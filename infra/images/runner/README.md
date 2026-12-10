@@ -62,7 +62,7 @@ trusted pipeline with reviewed inputs and a hash manifest that goes into the inf
   `.deb` hashes recorded.
 - **runner user**: uid 1001, `/etc/subuid` and `/etc/subgid` `runner:100000:65536`, linger on, shell nologin.
   `/etc/systemd/system/user@.service.d/delegate.conf` = `Delegate=cpu cpuset io memory pids`.
-- **cgroup v2 check** (fails the bake): `/sys/fs/cgroup` is `cgroup2fs`; `user@1001.service/cgroup.controllers`
+- **cgroup v2 check** (fails the bake): `/sys/fs/cgroup` is `cgroup2fs`; the runner user manager's `cgroup.controllers` (`user-1001.slice`)
   holds all five controllers; a rootless `podman run --rm --network none --read-only --cap-drop ALL
   --security-opt no-new-privileges --user 1000:1000 --memory 64m --pids-limit 64 --cpus 0.5` of the harness image reads
   back `memory.max = 67108864`, `pids.max = 64`, `cpu.max = 50000 100000`.
