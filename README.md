@@ -21,7 +21,7 @@ signature).
 | | |
 |---|---|
 | Protocol version | 0.3.0 (2026-12-10) |
-| Protocol SHA-256 | `8a7a8522613f767b6f5fd3f994d80ebea53a0aa5958f6d47d811d95905ae3be7` |
+| Protocol SHA-256 | `69be8182cca839cf5dd37fb0284999b620d33016b96017e8495ec53de45e51cd` |
 | Signatures | owner-signed git tag `protocol-v0.3.0` and the minisign signature `protocol/protocol.txt.minisig` (also kept as `protocol/versions/protocol-v0.3.0.txt.minisig`), both published by the owner; `/join` and `/status` show whether a signature that verifies against these bytes is in the build. Earlier releases keep theirs in `protocol/versions/` ([0.2.0](protocol/versions/protocol-v0.2.0.txt.minisig)). See [`protocol/README.md`](protocol/README.md#signing) for how to check either |
 | minisign public key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
 | Original | `protocol/protocol.txt` at git tag `protocol-v0.3.0` |

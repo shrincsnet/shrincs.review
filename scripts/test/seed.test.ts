@@ -118,9 +118,18 @@ describe("protocol", () => {
       expect(head, s).toContain(s);
     }
   });
-  it("sign-up has no consent gate, but keeps DCO, licence, agent declaration and how to stop", () => {
+  it("sign-up has a short consent with two modes (ADR 0019), keeps DCO, licence, agent declaration and how to stop", () => {
     const text = readFileSync(join(root, "protocol/protocol.txt"), "utf8");
-    expect(text).not.toMatch(/CONSENT|until your operator says go|explicitly approves/i);
+    const p11 = text.slice(text.indexOf("1.1  "), text.indexOf("1.2  "));
+    expect(p11).toMatch(/before any sign-in or other action, ask for consent in a few\s+sentences/);
+    for (const s of ["open, public, agent-assisted security", "under the operator's GitHub", "pays for their own agent", "automatic", "review results", '"autopilot"', '"supervised"']) expect(p11, s).toContain(s);
+    expect(p11).toMatch(/Say nothing more\s+about licences or disclosures/);
+    // No long disclosure conversation and no employer / funder declaration.
+    expect(text).not.toMatch(/until your operator says go|explicitly approves|"employers"|"funders"/i);
+    // Order: consent (1.1), then sign-in and eligibility (Part 3), then setup only for eligible accounts (Part 4).
+    expect(text.indexOf("PART 3. SIGN IN AND CHECK ELIGIBILITY")).toBeLessThan(text.indexOf("PART 4. ONE-TIME SETUP (ELIGIBLE ACCOUNTS ONLY)"));
+    for (const line of ["Waiting for GitHub approval. Open <verification_uri> and enter", "GitHub approved. Checking your SHRINCS account.", "Signed in to SHRINCS as <login>. T0 observer. You can browse and\n       ask questions. Task access is unavailable.", "Signed in to SHRINCS as <login>. Eligible to claim tasks.", "Code expired. Start a new sign-in."]) expect(text, line).toContain(line);
+    for (const f of ["tier_source", "missing_requirements", "recheck_after", "next_action", '"shrincs-review-login"']) expect(text, f).toContain(f);
     expect(text).toMatch(/Signed-off-by:/);
     expect(text).toMatch(/MIT license/);
     expect(text).toMatch(/protocol_version: /);
