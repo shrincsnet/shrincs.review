@@ -1,7 +1,7 @@
 // ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { minisignVerify, renderMarkdown, type ApiSnapshot, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { deriveFollowUps, followUpViews, minisignVerify, renderMarkdown, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
 import { allAudit, auditTail, suppressed, verifyChain, type AuditEntry } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { mode, pauses } from "./controls.ts";
@@ -83,6 +83,11 @@ export function intakeItems(ctx: Ctx): SnapshotIntake[] {
     .map(({ body: _b, redaction: _r, ...rest }) => rest);
 }
 
+/** Derived follow-up leads from the last imported main (ADR 0016), text in untrusted envelopes with one boundary. */
+export function followUpItems(ctx: Ctx, boundary?: string): SnapshotFollowUp[] {
+  return ctx.repo ? followUpViews(deriveFollowUps(ctx.repo), boundary) : [];
+}
+
 export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
   const now = iso(ctx.now());
   return {
@@ -99,6 +104,7 @@ export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
     people: all<PersonRow>(ctx.db, "SELECT * FROM people ORDER BY id").map((p) => publicPerson(ctx, p)),
     intake: intakeItems(ctx),
     orchestrator_runs: all<{ data: string }>(ctx.db, "SELECT data FROM orchestrator_runs ORDER BY at").map((r) => JSON.parse(r.data) as ApiSnapshot["orchestrator_runs"][number]),
+    follow_ups: followUpItems(ctx),
   };
 }
 
@@ -133,6 +139,7 @@ export function exportData(ctx: Ctx, dir: string, segmentSize = 1000): { manifes
   put("tasks", snap.tasks);
   put("people", snap.people);
   put("intake", snap.intake);
+  put("follow-ups", snap.follow_ups ?? []);
   put("status", snap.status);
   const chain = verifyChain(audit);
   const manifest = { schema: "shrincs-api-manifest/1", generated_at: iso(ctx.now()), audit_head: chain.head, audit_entries: audit.length, chain_ok: chain.ok, files };

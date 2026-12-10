@@ -27,6 +27,15 @@ describe("shrincs-gate", () => {
     expect(d.conclusion).toBe("success");
     expect(d.intake?.finding_id).toBe("FND-000010");
   });
+  it("fails a PR carrying more than 5 follow-up questions (ADR 0016)", () => {
+    const entry = "  - {title: t, question: q, why: w, targets: [SPC-root]}";
+    const md = (n: number) => `---\nid: FND-000010\nfollow_ups:\n${Array.from({ length: n }, () => entry).join("\n")}\n---\nbody\n`;
+    expect(evaluateGate(base({ contents: { "findings/FND-000010/finding.md": md(5) } }), policy).conclusion).toBe("success");
+    const d = evaluateGate(base({ contents: { "findings/FND-000010/finding.md": md(6) } }), policy);
+    expect(d.conclusion).toBe("failure");
+    expect(d.reasons).toContain("schema");
+    expect(d.issues).toContainEqual({ path: "files", rule: "follow-up.cap-pr" });
+  });
   it("closes T0 PRs without intake (REQ-212, REQ-1211)", () => {
     const d = evaluateGate(base({ author: { tier: "T0", open_prs: 0, maintainer: false } }), policy);
     expect(d.close).toBe("tier-t0");

@@ -17,7 +17,7 @@ import {
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
 import { RateLimiter } from "./ratelimit.ts";
-import { INTAKE_CSP, buildSnapshot, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
+import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
 import { all } from "./db.ts";
 import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
@@ -232,6 +232,8 @@ export function createApp(deps: Deps): App {
   }));
   app.get("/api/v1/audit/verify", (c) => cached(c, () => ({ status: 200, body: verifyDbChain(ctx.db) })));
   app.get("/api/v1/snapshot", (c) => cached(c, () => ({ status: 200, body: buildSnapshot(ctx) })));
+  // ADR 0016: open follow-up questions (derived proposed leads), contributor text enveloped.
+  app.get("/api/v1/follow-ups", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), follow_ups: followUpItems(ctx) } })));
 
   // ---- auth --------------------------------------------------------------------------------------
   app.post("/api/v1/auth/device/start", async (c) => {
