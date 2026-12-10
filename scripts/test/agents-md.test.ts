@@ -21,7 +21,8 @@ describe("AGENTS.md", () => {
   });
 
   const text = existsSync(join(ROOT, "AGENTS.md")) ? read("AGENTS.md") : "";
-  const head = text.split("\n").slice(0, 12).join("\n");
+  // The top: everything before section 1 (the Hard rules box, ADR 0018, then the context notes).
+  const head = text.slice(0, text.indexOf("\n## 1."));
 
   it("is marked context, not protocol, at the top, deferring to protocol/protocol.txt", () => {
     expect(head).toMatch(/CONTEXT, NOT PROTOCOL/);

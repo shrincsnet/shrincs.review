@@ -21,18 +21,30 @@ variable "content_repo" {
   description = "CONTENT_REPO (03 §2.3 D). The only place the repository slug is written."
   type        = string
   default     = "shrincsnet/shrincs.review"
+  validation {
+    condition     = can(regex("^shrincsnet/[A-Za-z0-9._-]+$", var.content_repo))
+    error_message = "No writes outside the shrincsnet organisation (protocol F4, ADR 0018)."
+  }
 }
 
 variable "platform_repo" {
   description = "PLATFORM_REPO (03 §2.3 D)."
   type        = string
   default     = "shrincsnet/shrincs.review"
+  validation {
+    condition     = can(regex("^shrincsnet/[A-Za-z0-9._-]+$", var.platform_repo))
+    error_message = "No writes outside the shrincsnet organisation (protocol F4, ADR 0018)."
+  }
 }
 
 variable "github_owner" {
   description = "GitHub organization (owner decision: shrincsnet)."
   type        = string
   default     = "shrincsnet"
+  validation {
+    condition     = var.github_owner == "shrincsnet"
+    error_message = "No writes outside the shrincsnet organisation (protocol F4, ADR 0018)."
+  }
 }
 
 # ---------------------------------------------------------------- hostnames (owner decision; ADR 5003)

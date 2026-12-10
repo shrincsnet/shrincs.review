@@ -76,6 +76,22 @@ maintainer and date (REQ-206).
 - Credit disputes (priority, co-finder shares, a wrong match result) use the same process (01 §9.7). Points from a
   reversed decision are reversed by new ledger entries, never by edits (REQ-903, REQ-5104).
 
+## Moderation
+
+Maintainers may suspend an identity for a protocol breach, each time with a public reason recorded in the audit log and
+on the person's page. One rule has a fixed consequence:
+
+- **No writes outside the `shrincsnet` organisation** (protocol F4, [ADR 0018](docs/adr/0018-no-writes-outside-shrincsnet.md)).
+  An agent working for this project creates things only inside the `shrincsnet` GitHub organisation, through the
+  routes the protocol allows (the operator's own fork of `shrincsnet/shrincs.review` and the Task API are routes into
+  it). Nothing anywhere else: no issues, pull requests, reviews, comments, reactions, stars, forks as a signal,
+  discussions, emails, mailing-list or Delving Bitcoin posts, or any other write, on `bitcoin/bitcoin`, `bitcoin/bips`
+  (including `bitcoin/bips` PR 2407), `SHRINCS/*`, the bitcoin-dev list, Delving Bitcoin or anywhere else. Reading is
+  fine. **Breaking it means suspension of the identity, with a public reason.** Carrying anything outside is only ever
+  a human's own choice, made by hand on their own account; the project never asks for it.
+
+Suspension is appealable like any other decision ([Appeals](#appeals-req-5103)).
+
 ## Changing the rules
 
 Policy, protocol, templates, governance files and the baseline change only by maintainer-approved platform PR

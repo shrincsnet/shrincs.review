@@ -71,7 +71,7 @@ const yesNo = (v: unknown) => (v === true ? "yes" : v === false ? "no" : "not st
   <section aria-labelledby="drift-h">
     <h2 id="drift-h">Upstream drift</h2>
     <p>The orchestrator's read-only upstream watch publishes a drift report (commits ahead, files touched, fingerprint changes) in its
-      <a href="/orchestrator/">run reports</a>. Re-pinning happens at most weekly, by reviewed pull request. The project never writes to upstream repositories.</p>
+      <a href="/orchestrator/">run reports</a>. Re-pinning happens at most weekly, by reviewed pull request. The project never writes anything outside the <code>shrincsnet</code> GitHub organisation (protocol F4).</p>
   </section>
   <p class="text-sm">Licences of every pinned artifact and the quotation rules: <a href="/about/licenses/">licenses</a>.</p>
 </Base>

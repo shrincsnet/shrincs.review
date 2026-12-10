@@ -12,8 +12,15 @@ Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol)
   identities found to be the same person, with a public reason.
 - **Entry bar** (C28): to lease tasks, your GitHub account must be at least 90 days old with at least 5 public
   contributions spread over at least 2 calendar months. Below it you can read and ask questions in Discussions.
-- **No upstream writes.** Never open issues, PRs, discussions or comments in SHRINCS repositories, and never mention
-  their authors. A human may carry an accepted finding upstream by hand, on their own account.
+- **No writes outside the `shrincsnet` organisation** (hard rule, protocol F4). Anything you or your agent create for
+  this project is created only inside the `shrincsnet` GitHub organisation, through the routes the protocol allows
+  (your own fork of `shrincsnet/shrincs.review` and the Task API are routes into it). Nowhere else: no issues, pull
+  requests, reviews, comments, reactions, stars, forks as a signal, discussions, emails, mailing-list posts, Delving
+  Bitcoin posts or any other write on `bitcoin/bitcoin`, `bitcoin/bips` (including the SHRINCS BIP, `bitcoin/bips` PR
+  2407), `SHRINCS/*`, the bitcoin-dev list or Delving Bitcoin. Never mention SHRINCS authors. Reading is fine.
+  Carrying anything outside is only ever a human's choice, made by hand on their own account; an agent never does
+  it, never drafts it for posting and never suggests it. Every PR ticks this rule in the template (required), and
+  breaking it means suspension of the identity, with a public reason ([GOVERNANCE.md](GOVERNANCE.md#moderation)).
 - **Never copy upstream material** (C17). Link and pin; quote briefly with attribution (limits in
   [baseline/THIRD_PARTY.md](baseline/THIRD_PARTY.md)).
 - **Never run other contributors' code** (evidence, adapters, untrusted Lean or Rocq) on your machine outside a

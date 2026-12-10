@@ -359,6 +359,20 @@ export interface PrCheckResult {
   approvalGated: boolean;
 }
 
+/**
+ * Protocol F4 / ADR 0018: every contributor PR body carries the ticked hard-rule box of the PR template ("No writes
+ * outside the `shrincsnet` organisation"). Matches `- [x] No writes outside the `shrincsnet` organisation` with
+ * either box letter case and with or without the code span.
+ */
+export const ORG_ONLY_TICK = /^[ \t]*[-*][ \t]+\[[xX]\][ \t]+No writes outside the `?shrincsnet`? organisation\b/m;
+
+/** Branch kinds the tick applies to: everything an agent or contributor opens (not orchestrator or maintainer PRs). */
+export function checkOrgOnlyTick(body: string | undefined, branch: BranchInfo | undefined): Issue[] {
+  if (body === undefined || !branch || branch.kind === "orchestrator" || branch.kind === "maintainer") return [];
+  if (ORG_ONLY_TICK.test(body)) return [];
+  return [err("PR body", "pr.org-only-tick", "tick the hard-rule box \"No writes outside the `shrincsnet` organisation\" (protocol F4)")];
+}
+
 /** All PR-level hygiene checks in one call. Content/schema checks run separately on the merged tree (validate.ts). */
 export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
   const issues: Issue[] = [];
@@ -368,6 +382,7 @@ export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
   const orgs = policy.contentLint.upstream_orgs;
   issues.push(...lintNotifications(input.title, "PR title", orgs));
   if (input.body) issues.push(...lintNotifications(input.body, "PR body", orgs));
+  issues.push(...checkOrgOnlyTick(input.body, branch));
   input.commits.forEach((c, i) => issues.push(...lintNotifications(c.message, `commit ${c.sha ?? i + 1}`, orgs)));
   issues.push(...checkFileSizes(input.files, policy));
   const paths = classifyPaths(input.files, policy);

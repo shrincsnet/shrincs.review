@@ -128,6 +128,13 @@ describe("scripts/maintainer/enqueue-pr.sh", () => {
       expect(r.calls).toEqual([]);
     }
     expect(sandbox().run(["51", "--repo", "not a repo"]).code).toBe(1);
+    for (const repo of ["bitcoin/bips", "SHRINCS/shrincs-bip", "alice/shrincs.review"]) {
+      const o = sandbox().run(["51", "--repo", repo]); // protocol F4, ADR 0018
+      expect(o.code).toBe(1);
+      expect(o.err).toMatch(/outside the shrincsnet organisation/);
+      expect(o.calls).toEqual([]);
+    }
+    expect(sandbox().run(["51", "--repo", "ShrincsNet/shrincs.review", "--sha", "0".repeat(40)]).err).not.toMatch(/outside the shrincsnet/);
     expect(sandbox().run(["51", "--sha", "abc"]).code).toBe(1);
     const f = sandbox({ graphqlFail: true }).run(["51"]);
     expect(f.code).toBe(1);
