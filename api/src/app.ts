@@ -1,4 +1,5 @@
 // Task API (01 §6) as a Hono app. createApp(deps) wires routes to the service modules.
+import type { OrchestratorCredentialResponse } from "@shrincs/checker/internal-dto";
 import { Hono, type Context } from "hono";
 import { listAudit, verifyDbChain } from "./audit.ts";
 import {
@@ -11,7 +12,7 @@ import {
   attention, claimTask, extend, heartbeat, leasePublic, leaseRow, linkSubmission, nextTask, postNote, release, reserveIds, sweep, type LeaseRow,
 } from "./leases.ts";
 import {
-  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, report, revoke, updateProfile,
+  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, recordDelivery, report, revoke, updateProfile,
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
@@ -24,6 +25,9 @@ import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
 export const PUBLIC_BODY_LIMIT = 64 * 1024;
 export const INTERNAL_BODY_LIMIT = 512 * 1024;
 const CACHE_MS = 15_000;
+const CACHE_MAX = 2_000;
+/** Query parameters any public read uses; anything else is left out of the cache key (and ignored by handlers). */
+const CACHE_PARAMS = ["kind", "state", "after", "limit", "object", "op"];
 
 type Env = { Variables: { requestId: string; raw: string } };
 
@@ -44,11 +48,11 @@ export function createApp(deps: Deps): App {
 
   const nowMs = () => ctx.now().getTime();
   const addrKey = (c: Context<Env>): string => {
-    // CloudFront sets CloudFront-Viewer-Address (`<ip>:<port>`) from the real connection; viewers can't forge it.
-    // Without it, take the LAST X-Forwarded-For hop (the one CloudFront appended); the first one is viewer-controlled.
-    const cva = c.req.header("cloudfront-viewer-address");
+    // Key on the LAST X-Forwarded-For hop: CloudFront appends the real viewer address to it, and every earlier hop is
+    // viewer-controlled. Never trust CloudFront-Viewer-Address here: the API origin request policy forwards all viewer
+    // headers, and a viewer-supplied CloudFront-Viewer-Address reaches the origin unchanged.
     const xff = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-    const raw = (cva ? cva.replace(/:\d+$/, "") : "") || xff[xff.length - 1] || "unknown";
+    const raw = xff[xff.length - 1] || "unknown";
     return hmacHex(ctx.secrets.addressHashKey, raw).slice(0, 32); // keyed hash only (REQ-1318)
   };
 
@@ -79,9 +83,7 @@ export function createApp(deps: Deps): App {
     if (Buffer.byteLength(text) > limit) throw new ApiError("invalid-input", `body larger than ${limit} bytes`, undefined, 413);
     return text;
   }
-  async function json(c: Context<Env>, limit = PUBLIC_BODY_LIMIT): Promise<Record<string, unknown>> {
-    const text = await readBody(c, limit);
-    c.set("raw", text);
+  function parseJsonObject(text: string): Record<string, unknown> {
     if (!text.trim()) return {};
     try {
       const v = JSON.parse(text) as unknown;
@@ -90,6 +92,11 @@ export function createApp(deps: Deps): App {
     } catch {
       throw new ApiError("invalid-input", "body must be a JSON object");
     }
+  }
+  async function json(c: Context<Env>, limit = PUBLIC_BODY_LIMIT): Promise<Record<string, unknown>> {
+    const text = await readBody(c, limit);
+    c.set("raw", text);
+    return parseJsonObject(text);
   }
 
   function requireAuth(c: Context<Env>): Auth {
@@ -102,16 +109,34 @@ export function createApp(deps: Deps): App {
     limiter.take(`read:${addrKey(c)}`, rates.public_burst ?? 30, (rates.public_reads_per_minute ?? 120) / 60_000, nowMs(), "public-reads");
   }
 
-  /** Public reads are served from a 15 s snapshot cache (REQ-604). */
+  /** Unauthenticated routes outside publicRead (OAuth start, HMAC-gated internal calls): per-address bucket. */
+  function unauthCall(c: Context<Env>, kind: string): void {
+    const perMin = rates[`${kind}_per_minute_per_address`] ?? 60;
+    limiter.take(`${kind}:${addrKey(c)}`, perMin, perMin / 60_000, nowMs(), `${kind.replace(/_/g, "-")}-per-address`);
+  }
+
+  /** Route path plus only the parameters handlers read, in a fixed order, so junk query strings share one entry. */
+  function cacheKey(c: Context<Env>): string {
+    const q = new URL(c.req.url).searchParams;
+    return CACHE_PARAMS.reduce((k, p) => (q.has(p) ? `${k}&${p}=${encodeURIComponent(q.get(p) ?? "")}` : k), c.req.path);
+  }
+
+  /** Public reads are served from a 15 s snapshot cache (REQ-604): bounded LRU, stale entries dropped on access. */
   function cached(c: Context<Env>, produce: () => { status: number; body: unknown }): Response {
     publicRead(c);
-    const key = c.req.url;
+    const key = cacheKey(c);
     const hit = cache.get(key);
-    if (hit && nowMs() - hit.at < CACHE_MS) return c.body(hit.body, hit.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
+    if (hit) {
+      cache.delete(key); // re-inserted below (fresh) or dropped (stale): Map order stays least-recently-used first
+      if (nowMs() - hit.at < CACHE_MS) {
+        cache.set(key, hit);
+        return c.body(hit.body, hit.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
+      }
+    }
     const r = produce();
     const body = JSON.stringify(r.body);
     cache.set(key, { at: nowMs(), status: r.status, body });
-    if (cache.size > 5000) cache.clear();
+    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
     return c.body(body, r.status as 200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=15" });
   }
 
@@ -189,6 +214,7 @@ export function createApp(deps: Deps): App {
   }));
   app.get("/api/v1/leases", (c) => {
     if (c.req.query("include_grace") === "1") {
+      unauthCall(c, "internal");
       // Grace-period leases are for internal hygiene checks: HMAC-authenticated, never cached.
       verifyHmac(ctx, { timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") }, "", { dedupe: false });
       const since = iso(new Date(nowMs() - ctx.policy.leases.grace_minutes * MIN));
@@ -197,8 +223,10 @@ export function createApp(deps: Deps): App {
     return cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), leases: snapshotLeases(ctx) } }));
   });
   app.get("/api/v1/audit", (c) => cached(c, () => {
-    const after = Number(c.req.query("after") ?? 0) || 0;
-    const limit = Math.min(500, Number(c.req.query("limit") ?? 100) || 100);
+    const rawAfter = Number(c.req.query("after") ?? 0);
+    const after = Number.isFinite(rawAfter) && rawAfter > 0 ? Math.floor(rawAfter) : 0;
+    const rawLimit = Number(c.req.query("limit") ?? 100);
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(500, Math.floor(rawLimit)) : 100;
     const entries = listAudit(ctx.db, { after, limit, object: c.req.query("object"), op: c.req.query("op") });
     return { status: 200, body: { entries, next_after: entries.length === limit ? entries[entries.length - 1]?.seq ?? null : null } };
   }));
@@ -237,7 +265,11 @@ export function createApp(deps: Deps): App {
 
   // Browser web flow (maintainers, badge confirmations). GitHub interaction is behind GitHubClient.
   app.get("/auth/github/login", (c) => {
+    unauthCall(c, "oauth_start");
     const state = randomToken(18);
+    // States are only deleted by a successful callback; drop abandoned ones past the 10-minute window so the meta
+    // table can't grow without bound.
+    run(ctx.db, "DELETE FROM meta WHERE key LIKE 'oauth-state:%' AND value < ?", iso(new Date(nowMs() - 10 * MIN)));
     run(ctx.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `oauth-state:${sha256(state)}`, iso(ctx.now()));
     c.header("Set-Cookie", `__Host-shrincs_oauth=${state}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`);
     return c.redirect(ctx.github.webAuthorizeUrl(state), 302);
@@ -296,7 +328,11 @@ export function createApp(deps: Deps): App {
     if (a.session.channel !== "browser") throw new ApiError("not-eligible", "browser-confirmation-required");
     return confirmHuman(ctx, a.person, c.req.param("id"), c.get("requestId"));
   }));
-  app.post("/api/v1/questions/:n/accept-answer", (c) => mutate(c, (a, b) => acceptAnswer(ctx, a.person, Number(c.req.param("n")), b, c.get("requestId"))));
+  app.post("/api/v1/questions/:n/accept-answer", (c) => mutate(c, (a, b) => {
+    const rawN = c.req.param("n");
+    const n = /^[1-9]\d*$/.test(rawN) ? Number(rawN) : Number.NaN;
+    return acceptAnswer(ctx, a.person, n, b, c.get("requestId"));
+  }));
   app.post("/api/v1/reports/prior-work", (c) => mutate(c, (a, b) => report(ctx, a.person, "prior-work", b, c.get("requestId"))));
   app.post("/api/v1/reports/content-concern", (c) => mutate(c, (a, b) => report(ctx, a.person, "content-concern", b, c.get("requestId"))));
 
@@ -307,22 +343,25 @@ export function createApp(deps: Deps): App {
   app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
 
   // ---- internal (HMAC) -------------------------------------------------------------------------------
+  // Rate-limit before any body read or signature check, so unsigned floods cost one map lookup each.
+  app.use("/internal/*", async (c, next) => {
+    unauthCall(c, "internal");
+    await next();
+  });
   const hmacHeaders = (c: Context<Env>) => ({ timestamp: c.req.header("x-shrincs-timestamp"), delivery: c.req.header("x-shrincs-delivery"), signature: c.req.header("x-shrincs-signature-256") });
   app.post("/internal/events", async (c) => {
     const raw = await readBody(c, INTERNAL_BODY_LIMIT);
-    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
-    let ev: Record<string, unknown>;
-    try {
-      ev = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      throw new ApiError("invalid-input", "body must be JSON");
-    }
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    const ev = parseJsonObject(raw);
+    recordDelivery(ctx, delivery);
     return c.json({ delivery, result: handleEvent(ctx, ev, `delivery:${delivery}`) });
   });
   app.post("/internal/quotas/consume", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
-    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
-    return c.json(consumeQuota(ctx, JSON.parse(raw || "{}") as Record<string, unknown>, `delivery:${delivery}`));
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    const body = parseJsonObject(raw);
+    recordDelivery(ctx, delivery);
+    return c.json(consumeQuota(ctx, body, `delivery:${delivery}`));
   });
   app.get("/internal/leases/verify", (c) => {
     verifyHmac(ctx, hmacHeaders(c), "", { dedupe: false });
@@ -333,13 +372,7 @@ export function createApp(deps: Deps): App {
   app.post("/internal/approvals/involvement", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
     verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
-    let body: Record<string, unknown>;
-    try {
-      body = JSON.parse(raw || "{}") as Record<string, unknown>;
-    } catch {
-      throw new ApiError("invalid-input", "body must be JSON");
-    }
-    return c.json(approverInvolvement(ctx, body));
+    return c.json(approverInvolvement(ctx, parseJsonObject(raw)));
   });
   // orchestrator lease steward (01 §8.4): expired/released, not yet reassigned; paged by lease ID.
   app.get("/internal/leases/reassignable", (c) => {
@@ -349,8 +382,9 @@ export function createApp(deps: Deps): App {
   });
   app.post("/internal/orchestrator/credential", async (c) => {
     const raw = await readBody(c, PUBLIC_BODY_LIMIT);
-    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: true });
-    const body = JSON.parse(raw || "{}") as { run_id?: string };
+    const delivery = verifyHmac(ctx, hmacHeaders(c), raw, { dedupe: false });
+    const body = parseJsonObject(raw);
+    recordDelivery(ctx, delivery);
     if (typeof body.run_id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(body.run_id)) throw new ApiError("invalid-input", "run_id");
     // One credential per run (01 §6.1 "issued per run"), and at most 60 runs per rolling 24 h (03 §2.3 C: ≤48 passes/day).
     const since = iso(new Date(ctx.now().getTime() - 24 * 60 * MIN));
@@ -359,7 +393,8 @@ export function createApp(deps: Deps): App {
     const ins = run(ctx.db, "INSERT OR IGNORE INTO orchestrator_credentials (run_id, at) VALUES (?, ?)", body.run_id, iso(ctx.now()));
     if (Number(ins.changes) === 0) throw new ApiError("idempotency-conflict", "credential-already-issued-for-run", undefined, 409);
     const t = createSession(ctx, 0, "orchestrator", "run", { runId: body.run_id, ttlMs: ctx.config.orchestratorRunMinutes * MIN });
-    return c.json({ delivery, access_token: t.access_token, expires_at: t.access_expires_at, session_id: t.session_id });
+    const out: OrchestratorCredentialResponse = { delivery, access_token: t.access_token, expires_at: t.access_expires_at, session_id: t.session_id };
+    return c.json(out);
   });
 
   // ---- intake HTML fallback (REQ-1211) ---------------------------------------------------------------

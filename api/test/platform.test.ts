@@ -65,8 +65,11 @@ describe("rate limits (§6.4)", () => {
     expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "198.51.100.1" } })).status).toBe(200);
     // A spoofed first X-Forwarded-For hop doesn't escape the limit: the key is CloudFront's last hop...
     expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "10.9.9.9, 203.0.113.7" } })).status).toBe(429);
-    // ...and CloudFront-Viewer-Address wins over any X-Forwarded-For.
-    expect((await env.req("GET", "/api/v1/status", { headers: { "x-forwarded-for": "198.51.100.77", "cloudfront-viewer-address": "203.0.113.7:51234" } })).status).toBe(429);
+    // ...and a viewer-supplied CloudFront-Viewer-Address is ignored (CloudFront forwards it unchanged).
+    for (let i = 0; i < 5; i++) {
+      const forged = { "x-forwarded-for": "203.0.113.7", "cloudfront-viewer-address": `198.51.100.${100 + i}:4444` };
+      expect((await env.req("GET", "/api/v1/status", { headers: forged })).status).toBe(429);
+    }
     let signinLimited = false;
     for (let i = 0; i < 35; i++) if ((await env.req("POST", "/api/v1/auth/device/start", { key: null, headers: { "x-forwarded-for": "192.0.2.9" } })).status === 429) signinLimited = true;
     expect(signinLimited).toBe(true);
@@ -297,5 +300,50 @@ describe("public reads", () => {
     expect(snap.schema).toBe("shrincs-api-snapshot/1");
     expect(snap.people[0]).not.toHaveProperty("capability");
     expect(Object.keys(snap)).toEqual(["schema", "generated_at", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs"]);
+  });
+});
+
+describe("bounded read cache and limiter memory", () => {
+  it("ignores unknown query parameters in the cache key", async () => {
+    const env = makeEnv();
+    const a = (await (await env.req("GET", "/api/v1/status?x=1", { headers: { "x-forwarded-for": "192.0.2.80" } })).json()) as { generated_at?: string };
+    env.clock.advance(5_000);
+    const b = (await (await env.req("GET", "/api/v1/status?x=2&y=3", { headers: { "x-forwarded-for": "192.0.2.81" } })).json()) as { generated_at?: string };
+    expect(b).toEqual(a); // same entry: served from cache despite a different junk query string
+  });
+
+  it("drops buckets once they are back to their fresh state", async () => {
+    const { RateLimiter } = await import("../src/ratelimit.ts");
+    const l = new RateLimiter();
+    for (let i = 0; i < 999; i++) l.take(`k${i}`, 30, 120 / 60_000, 0, "r");
+    expect(l.size).toBe(999);
+    l.take("late", 30, 120 / 60_000, 60_000, "r"); // 1000th write sweeps; the others refilled after 0.5 s
+    expect(l.size).toBe(1);
+    // a drained bucket is kept until it has refilled, so sweeping never resets a limit early
+    for (let i = 0; i < 31; i++) try { l.take("hot", 1, 1 / 60_000, 60_000, "r"); } catch {}
+    for (let i = 0; i < 1_000; i++) l.take(`f${i}`, 30, 120 / 60_000, 60_000 + 1_000, "r");
+    expect(() => l.take("hot", 1, 1 / 60_000, 60_000 + 1_000, "r")).toThrow();
+  });
+});
+
+describe("unauthenticated surface limits", () => {
+  it("rate-limits OAuth start, sweeps stale states, rate-limits /internal before HMAC, and integer-clamps audit limit", async () => {
+    const env = makeEnv();
+    const states = () => (env.ctx.db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key LIKE 'oauth-state:%'").get() as { n: number }).n;
+    let loginLimited = false;
+    for (let i = 0; i < 15; i++) if ((await env.req("GET", "/auth/github/login", { headers: { "x-forwarded-for": "192.0.2.50" } })).status === 429) loginLimited = true;
+    expect(loginLimited).toBe(true);
+    expect(states()).toBe(POLICY.rates.oauth_start_per_minute_per_address);
+    env.clock.advance(11 * MIN);
+    expect((await env.req("GET", "/auth/github/login", { headers: { "x-forwarded-for": "192.0.2.50" } })).status).toBe(302);
+    expect(states()).toBe(1); // abandoned states past the 10-minute window are swept
+    let internalLimited = false;
+    for (let i = 0; i < 700 && !internalLimited; i++) {
+      if ((await env.req("GET", "/internal/leases/verify", { headers: { "x-forwarded-for": "192.0.2.60" } })).status === 429) internalLimited = true;
+    }
+    expect(internalLimited).toBe(true);
+    for (const l of ["1.5", "2.5", "-3", "1e9"]) {
+      expect((await env.req("GET", `/api/v1/audit?limit=${l}`, { headers: { "x-forwarded-for": `192.0.2.7${l.length}` } })).status).toBe(200);
+    }
   });
 });
