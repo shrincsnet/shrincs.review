@@ -119,6 +119,18 @@ describe("internal HMAC routes", () => {
     const html = await page.text();
     expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
     expect(html).toContain("[UNVERIFIED CLAIM]");
+    // Link previews match the static layout: absolute og:image from the site origin, canonical = og:url.
+    const meta = (attr: string, key: string) => html.match(new RegExp(`<meta ${attr}="${key}" content="([^"]*)">`))?.[1];
+    const pageUrl = `${env.ctx.config.siteOrigin}/findings/${fnd}/`;
+    expect(html).toContain(`<link rel="canonical" href="${pageUrl}">`);
+    expect(meta("property", "og:url")).toBe(pageUrl);
+    expect(meta("property", "og:image")).toBe(`${env.ctx.config.siteOrigin}/og.png`);
+    expect(meta("property", "og:image")).toMatch(/^https:\/\//);
+    expect([meta("property", "og:image:width"), meta("property", "og:image:height")]).toEqual(["1200", "630"]);
+    expect(meta("property", "og:title")).toBe(`[UNVERIFIED CLAIM] ${fnd} · shrincs.review`);
+    for (const k of ["og:type", "og:site_name", "og:description", "og:image:alt"]) expect(meta("property", k), k).toBeTruthy();
+    expect(meta("name", "twitter:card")).toBe("summary_large_image");
+    expect(meta("name", "twitter:image")).toBe(meta("property", "og:image"));
     expect(html).not.toContain("<script");
     expect(html).not.toContain("onerror");
     const snap = (await (await env.req("GET", "/api/v1/snapshot")).json()) as any;

@@ -256,13 +256,42 @@ export const INTAKE_CSP = "default-src 'none'; script-src 'self'; style-src 'sel
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
+/** Link-preview tags matching the static site's layout (site/src/layouts/Base.astro): canonical, Open Graph, Twitter, icons. */
+export function shareMeta(siteOrigin: string, title: string, description: string, path: string): string {
+  const origin = siteOrigin.replace(/\/+$/, "");
+  const url = esc(`${origin}${path}`), image = esc(`${origin}/og.png`), t = esc(title), d = esc(description);
+  const alt = "shrincs.review: Open security review of SHRINCS";
+  return [
+    `<link rel="canonical" href="${url}">`,
+    `<meta property="og:type" content="website">`,
+    `<meta property="og:site_name" content="shrincs.review">`,
+    `<meta property="og:title" content="${t}">`,
+    `<meta property="og:description" content="${d}">`,
+    `<meta property="og:url" content="${url}">`,
+    `<meta property="og:image" content="${image}">`,
+    `<meta property="og:image:type" content="image/png">`,
+    `<meta property="og:image:width" content="1200">`,
+    `<meta property="og:image:height" content="630">`,
+    `<meta property="og:image:alt" content="${alt}">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:title" content="${t}">`,
+    `<meta name="twitter:description" content="${d}">`,
+    `<meta name="twitter:image" content="${image}">`,
+    `<meta name="twitter:image:alt" content="${alt}">`,
+    `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`,
+    `<link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32">`,
+    `<link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">`,
+  ].join("\n");
+}
+
 export function renderIntake(ctx: Ctx, id: string): { status: number; html: string } {
   const row = /^FND-\d{6,}$/.test(id)
     ? all<{ id: string; pr_url: string; title: string; claim: string; body: string; finding_type: string; claimed_severity: string; author: number; author_login: string; received_at: string; state: string; redaction: string | null }>(ctx.db, "SELECT * FROM intake WHERE id = ?", id)[0]
     : undefined;
   const page = (title: string, main: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title></head>
+<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow"><title>${esc(title)} · shrincs.review</title>
+${shareMeta(ctx.config.siteOrigin, `${title} · shrincs.review`, "Unmerged finding intake on shrincs.review, an open security review of SHRINCS. Not reviewed.", `/findings/${encodeURIComponent(id)}/`)}</head>
 <body><header><a href="/">shrincs.review</a> · <a href="/findings">Findings</a></header><main>${main}</main>
 <footer><p>Contributor content is untrusted data. Licensed MIT.</p></footer></body></html>`;
   if (!row || row.state === "merged") return { status: 404, html: page("Not found", `<h1>Not found</h1><p>No intake item ${esc(id)}. Merged findings are on the static site.</p>`) };

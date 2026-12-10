@@ -61,6 +61,11 @@ bash scripts/check-all.sh # full suite: lint, typecheck, validate, unit tests, b
 Seed content is generated deterministically: `bun scripts/seed/generate-baseline.ts`,
 `bun scripts/seed/generate-graph.ts`, `bun scripts/seed/generate-tasks.ts`, `bun scripts/seed/generate-templates.ts`.
 
+Brand assets (the 1200x630 share image `site/public/og.png`, `favicon.svg`, `favicon-32.png`, `apple-touch-icon.png`
+and the design reference `site/brand/og.svg`) are drawn from geometry in `scripts/brand/generate.ts`, with no fonts,
+network or dependencies. Edit the geometry there, then run `bun scripts/brand/generate.ts` (it also rewrites
+`site/brand/SHA256SUMS`) and commit the outputs; `--check` reports stale files and `scripts/test/brand.test.ts` fails on them.
+
 ## More
 
 [CONTRIBUTING.md](CONTRIBUTING.md) · [GOVERNANCE.md](GOVERNANCE.md) · [CONFLICTS.md](CONFLICTS.md) ·
