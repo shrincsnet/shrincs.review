@@ -40,9 +40,11 @@ export interface PersonInfo {
   tier: Tier | null;
   badge: boolean;
   maintainer: boolean;
-  employers: string[];
-  funders: string[];
   probation: boolean;
+  /** Where the tier comes from (ADR 0019): computed from the entry bar and track record, an exception, or the maintainer roster. */
+  tier_source: "computed" | "exception" | "maintainer" | null;
+  /** Active eligibility exception (governance/exceptions.yaml or the task API snapshot), if any. */
+  exception: { tier: Tier; issue: number; expires: string } | null;
   tier_inputs: Record<string, number | string | boolean>;
 }
 
@@ -50,7 +52,7 @@ const peopleById = new Map<number, PersonInfo>();
 function person(id: number): PersonInfo {
   let p = peopleById.get(id);
   if (!p) {
-    p = { id, login: null, tier: null, badge: false, maintainer: false, employers: [], funders: [], probation: false, tier_inputs: {} };
+    p = { id, login: null, tier: null, badge: false, maintainer: false, probation: false, tier_source: null, exception: null, tier_inputs: {} };
     peopleById.set(id, p);
   }
   return p;
@@ -66,19 +68,14 @@ for (const sp of snapshot.people) {
   p.tier = sp.tier;
   p.badge = sp.badge;
   p.maintainer = sp.maintainer;
-  p.employers = sp.employers ?? [];
-  p.funders = sp.funders ?? [];
   p.probation = sp.probation;
+  p.tier_source = sp.tier_source ?? null;
+  p.exception = sp.exception ?? null;
   p.tier_inputs = sp.tier_inputs ?? {};
 }
 for (const f of repo.people) {
   const id = Number(String(f.data.id ?? f.path.split("/").pop()?.replace(/\.md$/, "")).replace(/^u/, ""));
   noteLogin(id, f.data.login);
-  if (Number.isFinite(id)) {
-    const p = person(id);
-    if (!p.employers.length) p.employers = f.data.employers ?? [];
-    if (!p.funders.length) p.funders = f.data.funders ?? [];
-  }
 }
 for (const m of repo.governance.maintainers) {
   noteLogin(m.id, m.login);
@@ -88,7 +85,16 @@ for (const b of repo.governance.badges) {
   noteLogin(b.id, b.login);
   if (!b.revoked) person(b.id).badge = true;
 }
-for (const t of repo.governance.tier_overrides) noteLogin(t.id, t.login);
+for (const x of repo.governance.exceptions ?? []) {
+  noteLogin(x.id, x.login);
+  // The public list is the source of truth; the build shows an exception active at snapshot time (ADR 0019).
+  const today = NOW.toISOString().slice(0, 10);
+  if (x.granted_at <= today && today < x.expires) {
+    const p = person(x.id);
+    p.exception = { tier: x.tier, issue: x.issue, expires: x.expires };
+    p.tier_source = "exception";
+  }
+}
 for (const i of snapshot.intake) noteLogin(i.author, i.author_login);
 for (const l of snapshot.leases) noteLogin(l.holder, l.holder_login);
 for (const t of snapshot.tasks) for (const h of t.holders ?? []) noteLogin(h.id, h.login);
@@ -114,7 +120,7 @@ export function personHref(id: number): string {
 
 function reviewerInfo(id: number): ReviewerInfo {
   const p = person(id);
-  return { tier: p.tier ?? "T1", badge: p.badge, employers: p.employers, funders: p.funders };
+  return { tier: p.tier ?? "T1", badge: p.badge };
 }
 
 /** Map lease → finding for the wait barrier. Leases carry a task ID; review slots use the finding ID or a task targeting it. */

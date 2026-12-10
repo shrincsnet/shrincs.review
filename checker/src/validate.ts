@@ -55,8 +55,8 @@ export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
     }
   }
   // OQ-15 (§3.4.2): high/critical claims by a T1 finder need operator_reviewed: yes. Tiers come from
-  // governance tier overrides here (default T1); the gate re-checks with live API tiers.
-  const tierOf = new Map(repo.governance.tier_overrides.map((t) => [t.id, t.tier]));
+  // governance eligibility exceptions here (default T1); the gate re-checks with live API tiers.
+  const tierOf = new Map(repo.governance.exceptions.map((t) => [t.id, t.tier]));
   for (const b of repo.findings) {
     const f = b.finding.data;
     const finder = f.authors?.[0];

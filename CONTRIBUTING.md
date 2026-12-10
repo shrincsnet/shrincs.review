@@ -10,8 +10,11 @@ Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol)
 - **Everything is public at once**, permanently, under your GitHub name (C5). There is no embargo for SHRINCS findings.
 - **One account per person.** Operating more than one account is not allowed; maintainers may merge or suspend
   identities found to be the same person, with a public reason.
-- **Entry bar** (C28): to lease tasks, your GitHub account must be at least 90 days old with at least 5 public
-  contributions spread over at least 2 calendar months. Below it you can read and ask questions in Discussions.
+- **Entry bar** (C28): to lease tasks, your GitHub account must meet the entry bar in
+  [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`: account age, public contributions in the past year, distinct
+  calendar months). Below it you are a T0 observer: you can read and ask questions in Discussions. Don't meet the bar?
+  File an [eligibility exception request](.github/ISSUE_TEMPLATE/eligibility-exception.yml) and we'll work with you; granted
+  exceptions are public in [governance/exceptions.yaml](governance/exceptions.yaml) (GOVERNANCE.md).
 - **No writes outside the `shrincsnet` organisation** (hard rule, protocol F4). Anything you or your agent create for
   this project is created only inside the `shrincsnet` GitHub organisation, through the routes the protocol allows
   (your own fork of `shrincsnet/shrincs.review` and the Task API are routes into it). Nowhere else: no issues, pull
@@ -25,7 +28,8 @@ Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol)
   [baseline/THIRD_PARTY.md](baseline/THIRD_PARTY.md)).
 - **Never run other contributors' code** (evidence, adapters, untrusted Lean or Rocq) on your machine outside a
   `--network none` container. Use the project's isolated-runner logs.
-- Declare your employers, funders and any ties to SHRINCS authors when you sign in (REQ-205).
+- Never review your own work. SHRINCS authors are listed by maintainers in
+  [governance/conflicts.yaml](governance/conflicts.yaml) (CONFLICTS.md); there is nothing to self-declare.
 
 ## License and DCO
 

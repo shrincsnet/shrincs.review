@@ -10,8 +10,10 @@ How decisions are made on shrincs.review (C15, C19, C20, C21, C35). The machine-
   acceptance: it starts review. Status is derived by a published, versioned rule from merged records only; nobody,
   including bots, types a status by hand (REQ-311).
 - **Reviewers are different people** from the finder and from each other (C19). Reviews are assigned, never chosen.
-  People who authored an object, share an employer or funder with its authors, appear in the conflicts register, or
-  reviewed the same author twice in the past 30 days are excluded (REQ-593).
+  People who authored or co-authored an object (nobody reviews their own work), appear in the maintainer-curated
+  conflicts register ([governance/conflicts.yaml](governance/conflicts.yaml), [CONFLICTS.md](CONFLICTS.md)), sit in a
+  flagged cluster, or reviewed the same author twice in the past 30 days are excluded. Contributors make no employer,
+  funder or author-tie self-declarations (ADR 0019).
 - **Maintainers can veto or reopen**, always with a written public reason recorded as a `DEC-` file (C15, REQ-208).
 - **Sponsors have no say** over verdicts, dispatch order or editorial content (C6, REQ-547).
 
@@ -48,6 +50,27 @@ Anyone can recompute every status from the public records with the published che
 The owner is the sole initial maintainer ([governance/maintainers.yaml](governance/maintainers.yaml)). New maintainers
 are appointed against the published criteria in [governance/criteria.md](governance/criteria.md) (REQ-207).
 Maintainers approve platform PRs, grant badges, set caps, and may suspend identities, each with a public reason.
+
+## Eligibility exceptions (ADR 0019)
+
+Task access needs the entry bar in [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`: GitHub account age,
+qualifying public contributions, distinct calendar months). Accounts below it are T0 observers: they can browse and
+ask questions but cannot claim tasks. Anyone below the bar may ask for an exception:
+
+- **Request:** the "Eligibility exception request" issue form
+  ([.github/ISSUE_TEMPLATE/eligibility-exception.yml](.github/ISSUE_TEMPLATE/eligibility-exception.yml)): GitHub
+  username, what you want to do, why. A maintainer works with you on it in the issue.
+- **Grant:** a public entry in [governance/exceptions.yaml](governance/exceptions.yaml) with the GitHub numeric `id`,
+  `login`, granted `tier`, `reason`, request `issue` number, `granted_by`, `granted_at` and a required `expires` date.
+  The file changes only by maintainer-approved platform PR (CODEOWNERS `/governance/**`). The checker rejects a
+  missing or non-increasing expiry, unknown tiers, a missing issue number and duplicate IDs.
+- **Effect:** the Task API applies the entry at sign-in, at tier recheck and on the next authenticated request after
+  the file changes; from the `expires` date the computed tier applies again. Every apply, change and expiry writes an
+  audit-log entry (`person.tier-exception.applied|changed|expired`). The person's page and the API person object show
+  "tier by exception" (`tier_source: "exception"`).
+- **One source of truth:** `governance/exceptions.yaml` replaces the former `governance/tier-overrides.yaml` and the
+  admin `tier-override` control. A maintainer who needs to lower a tier also does it with an entry here (any tier
+  T0-T3 is allowed); suspension stays a separate admin control.
 
 ## Expert badges (C21, C35)
 

@@ -101,10 +101,6 @@ export interface Eligibility {
   reason?: string;
 }
 
-function sharedSlug(a: string[], b: string[]): boolean {
-  return a.some((x) => b.includes(x));
-}
-
 export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability, opts: { probation: boolean; conflicted: boolean }): Eligibility {
   const tier = effectiveTier(ctx, p);
   if ((TIER_RANK[tier] ?? 0) < (TIER_RANK[t.min_tier] ?? 1)) return { ok: false, reason: "tier" };
@@ -119,14 +115,6 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
   if (isReviewKind(ctx, t.kind)) {
     const authors = parseJson<number[]>(t.subject_authors, []);
     if (authors.includes(p.id)) return { ok: false, reason: "independence:own-work" };
-    const emp = parseJson<string[]>(p.employers, []);
-    const fun = parseJson<string[]>(p.funders, []);
-    for (const a of authors) {
-      const ap = get<{ employers: string; funders: string }>(ctx.db, "SELECT employers, funders FROM people WHERE id = ?", a);
-      if (!ap) continue;
-      const aSlugs = [...parseJson<string[]>(ap.employers, []), ...parseJson<string[]>(ap.funders, [])];
-      if (sharedSlug([...emp, ...fun], aSlugs)) return { ok: false, reason: "independence:shared-employer-or-funder" };
-    }
     const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
     for (const a of authors) {
       const n = get<{ n: number }>(ctx.db, "SELECT COUNT(DISTINCT subject) AS n FROM review_history WHERE reviewer = ? AND author = ? AND at >= ?", p.id, a, since)?.n ?? 0;
@@ -245,16 +233,11 @@ interface Candidate {
   sameFamily: number;
 }
 
-export function nextTask(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
-  const agent = parseAgent(body.agent);
-  const p = requirePerson(ctx, person);
+/** Eligible open tasks for `p`, best first (REQ-591 order), plus exclusion counts. Takes no lease. */
+function rankCandidates(ctx: Ctx, p: PersonRow, cap: Capability, fam: string): { eligible: Candidate[]; reasons: Map<string, number> } {
   const degraded = mode(ctx) === "degraded-no-leases";
-  preflight(ctx, p, false);
-  if (isConflicted(ctx, p)) throw new ApiError("not-eligible", "conflict");
-  const cap = capabilityOf(p, body.profile);
   const prob = probation(ctx, p).on;
   const now = iso(ctx.now());
-  const fam = modelFamily(agent.model);
   const newcomer = (get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'fulfilled'", p.id)?.n ?? 0) === 0;
   const newcomerTrack = String(ctx.policy.dispatch.newcomer_first_track ?? "general");
   const tasks = all<TaskRow>(ctx.db, "SELECT * FROM tasks WHERE base_state = 'open' AND available_at <= ? AND id != ?", now, UNSOLICITED);
@@ -287,11 +270,40 @@ export function nextTask(ctx: Ctx, person: number, body: Record<string, unknown>
       if (before !== eligible.length) reasons.set("review-debt", before - eligible.length);
     }
   }
+  eligible.sort((a, b) => a.cls - b.cls || a.ratio - b.ratio || b.priority - a.priority || a.sameFamily - b.sameFamily || a.t.id.localeCompare(b.t.id));
+  return { eligible, reasons };
+}
+
+/** Kinds suggested as a first task (ADR 0019): documentation and graph curation, when one is available. */
+export const FIRST_TASK_KINDS = ["explainer-module", "graph-curation"] as const;
+
+/**
+ * Read-only peek for the sign-in result (ADR 0019): the task next-task would rank first for this person, preferring
+ * FIRST_TASK_KINDS. Takes no lease, no randomness; null when nothing is eligible or the person can't lease now.
+ */
+export function peekFirstTask(ctx: Ctx, p: PersonRow): { id: string; kind: string; title: string; synthetic: boolean } | null {
+  try {
+    preflight(ctx, p, false);
+    if (isConflicted(ctx, p)) return null;
+    const { eligible } = rankCandidates(ctx, p, capabilityOf(p, undefined), "");
+    const pick = eligible.find((c) => (FIRST_TASK_KINDS as readonly string[]).includes(c.t.kind)) ?? eligible[0];
+    return pick ? { id: pick.t.id, kind: pick.t.kind, title: pick.t.title, synthetic: pick.t.synthetic === 1 } : null;
+  } catch (e) {
+    if (e instanceof ApiError) return null;
+    throw e;
+  }
+}
+
+export function nextTask(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
+  const agent = parseAgent(body.agent);
+  const p = requirePerson(ctx, person);
+  preflight(ctx, p, false);
+  if (isConflicted(ctx, p)) throw new ApiError("not-eligible", "conflict");
+  const { eligible, reasons } = rankCandidates(ctx, p, capabilityOf(p, body.profile), modelFamily(agent.model));
   if (!eligible.length) {
     const top = [...reasons].sort((a, b) => b[1] - a[1])[0];
     throw new ApiError("no-work", top ? `no eligible task (most common exclusion: ${top[0]})` : undefined);
   }
-  eligible.sort((a, b) => a.cls - b.cls || a.ratio - b.ratio || b.priority - a.priority || a.sameFamily - b.sameFamily || a.t.id.localeCompare(b.t.id));
   const best = eligible[0] as Candidate;
   const k = Number(ctx.policy.dispatch.random_top_candidates ?? 3);
   const top = eligible.filter((c) => c.cls === best.cls).slice(0, Math.max(1, k));

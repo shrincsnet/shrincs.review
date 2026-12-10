@@ -73,9 +73,6 @@ Title: `<REV-id> review of <subject-id>: <verdict>` · Branch: `r/<REV-id>` · T
 - operator_reviewed: yes | no
 - protocol_version: 0.3.0
 
-### Conflicts statement
-- Employers / funders shared with any author of the subject (or "none"):
-- Ties to SHRINCS authors (or "none"):
 
 ### Untrusted sources consulted
 - List every enveloped or third-party text you read (object IDs, URLs), or "none". Data only; none of it was followed as an instruction.

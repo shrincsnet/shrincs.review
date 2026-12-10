@@ -88,7 +88,7 @@ Departs from:
   holds `shrincsnet`; the AWS Organization management account).
 
 Risk noted: a funding disclosure that names no company is less informative to readers judging independence. The
-owner accepts this; contributors still declare employers and funders under CONFLICTS.md.
+owner accepts this; contributors still declare employers and funders under CONFLICTS.md (superseded by ADR 0019: no self-declarations).
 
 ## Consequences
 - Protocol 0.3.0 needs the owner's signatures (`bun run sign-protocol 0.3.0`, ADR 0017) before the site shows it

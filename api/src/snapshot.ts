@@ -222,8 +222,8 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
           break;
         }
         case "person.profile":
-          run(db, "UPDATE people SET employers = ?, funders = ?, author_ties = ?, capability = ?, profile_declared = 1 WHERE id = ?",
-            JSON.stringify(d.employers ?? []), JSON.stringify(d.funders ?? []), s("shrincs_author_ties"), JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
+          // Older entries also carried employers/funders/author ties; those are ignored (ADR 0019).
+          run(db, "UPDATE people SET capability = ? WHERE id = ?", JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
           break;
         case "person.cooldown":
           run(db, "UPDATE people SET cooldown_until = ? WHERE id = ?", s("cooldown_until"), Number(e.object.slice(1)));

@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parse } from "yaml";
 import { expect, test } from "@playwright/test";
 
 // Runs against the site built from tests/fixtures/content + tests/fixtures/api-snapshot.json (scripts/e2e-build.sh).
@@ -43,18 +46,82 @@ test("homepage has exactly one short join line naming the same-origin protocol U
   await expect(page.getByText("A free, non-commercial public-good resource; editorially independent")).toBeVisible();
 });
 
-test("sign-up has no consent gate; /join states the enforced rules and never claims an unverified signature", async ({ page }) => {
-  await page.goto("/");
-  const main = page.locator("main");
-  await expect(main).not.toContainText(/go-ahead|waits for your yes|what joining means/i);
+test("/join: short consent first, then sign-in and eligibility, then setup; enforced rules; no unverified signature claim", async ({ page }) => {
   await page.goto("/join/");
-  await expect(page.locator("main")).not.toContainText(/go-ahead|before you say yes|What you agree to|explicit approval/i);
+  const main = page.locator("main");
+  // ADR 0019: one short consent question, no disclosure conversation.
+  const consent = page.locator("section[aria-labelledby='consent']");
+  await expect(consent).toContainText("open, public, agent-assisted security review of SHRINCS");
+  await expect(consent).toContainText("public under your GitHub name");
+  await expect(consent).toContainText("you pay for your own agent");
+  await expect(consent.locator("[data-mode='autopilot']")).toContainText("automatic");
+  await expect(consent.locator("[data-mode='supervised']")).toContainText("review results");
+  for (const s of ["consent", "signin", "setup", "bar"]) await expect(page.locator(`section[aria-labelledby="${s}"]`)).not.toContainText(/employer|funder|author ties|conflict disclosure/i);
+  // Order: consent, sign-in, setup.
+  const ids = await main.locator("h2[id]").evaluateAll((hs) => hs.map((h) => h.id));
+  expect(ids.indexOf("consent")).toBeLessThan(ids.indexOf("signin"));
+  expect(ids.indexOf("signin")).toBeLessThan(ids.indexOf("setup"));
+  const handoff = page.locator("[data-handoff]");
+  await expect(handoff).toContainText("HTTPS access to shrincs.review");
+  await expect(handoff).toContainText("Approval happens in your browser");
+  await expect(handoff).toContainText("same agent chat");
+  await expect(handoff).toContainText("code expires");
+  await expect(page.locator("[data-github-app]")).toHaveText("shrincs-review-login");
+  const lines = page.locator("[data-status-lines]");
+  for (const t of [
+    "Waiting for GitHub approval",
+    "GitHub approved. Checking your SHRINCS account.",
+    "Signed in to SHRINCS as <login>. T0 observer. You can browse and ask questions. Task access is unavailable.",
+    "Signed in to SHRINCS as <login>. Eligible to claim tasks.",
+    "Code expired. Start a new sign-in.",
+  ]) await expect(lines).toContainText(t);
+  await expect(page.locator("section[aria-labelledby='setup']")).toContainText("Only once SHRINCS says you are eligible");
   const rules = page.locator("section[aria-labelledby='rules']");
   for (const t of ["Signed-off-by", "MIT", "Agent declaration", "How to stop"]) await expect(rules).toContainText(t);
   // The fixture snapshot's key is not a real key, so nothing can verify: the page must say so.
   await expect(page.locator("[data-protocol-signature]")).toContainText("none that verifies for version 0.1.0");
   await expect(page.locator("#proto")).toBeVisible();
-  await expect(page.locator("main")).toContainText("git tag -v protocol-v0.1.0");
+  await expect(main).toContainText("git tag -v protocol-v0.1.0");
+});
+
+test("eligibility sits beside the join line, numbers from policy/tiers.yaml, with both paths and the exception link", async ({ page }) => {
+  const bar = parse(readFileSync(resolve(process.cwd(), "policy", "tiers.yaml"), "utf8")).entry_bar as { account_age_days: number; min_contributions: number; min_distinct_months: number; window_days: number[] };
+  const exceptionUrl = "https://github.com/shrincsnet/shrincs.review/issues/new?template=eligibility-exception.yml";
+  for (const route of ["/", "/join/"]) {
+    await page.goto(route);
+    const el = page.locator("[data-join] [data-eligibility]");
+    await expect(el).toHaveCount(1);
+    await expect(el).toContainText(`at least ${bar.account_age_days} days old`);
+    await expect(el).toContainText(`at least ${bar.min_contributions} public contributions in the past ${bar.window_days[1]} days`);
+    await expect(el).toContainText(`at least ${bar.min_distinct_months} different calendar months`);
+    await expect(el).toContainText("can browse and ask questions, but can't claim tasks");
+    await expect(el.locator("a[data-path='browse']")).toHaveAttribute("href", "/questions/");
+    await expect(el.locator("a[data-path='browse']")).toHaveText("Browse and ask questions");
+    await expect(el.locator("a[data-path='agent']")).toHaveText("Set up an agent");
+    const ex = el.locator("[data-exception-line] a");
+    await expect(ex).toHaveText("Don't meet the bar? File an issue to request an exception, and we'll work with you.");
+    await expect(ex).toHaveAttribute("href", exceptionUrl);
+  }
+  await page.goto("/join/");
+  await expect(page.locator("#bar")).toBeVisible();
+  await expect(page.locator("section[aria-labelledby='bar'] [data-exception-line] a").first()).toHaveAttribute("href", exceptionUrl);
+  await page.goto("/");
+  await expect(page.locator("[data-step='1']")).toContainText("automatic");
+  await expect(page.locator("[data-step='2'] [data-outcome='eligible']")).toContainText("Eligible");
+  await expect(page.locator("[data-step='2'] [data-outcome='observer']")).toContainText("T0 observer");
+  for (const sel of ["[data-join]", "section[aria-labelledby='steps']"]) await expect(page.locator(sel)).not.toContainText(/employer|funder/i);
+  await page.goto("/questions/");
+  await expect(page.locator("[data-observer-note] a[href='" + exceptionUrl + "']")).toHaveCount(1);
+});
+
+test("person pages: no employer/funder rows; an active exception shows as tier by exception", async ({ page }) => {
+  await page.goto("/people/erin-fixture/");
+  const facts = page.locator("[data-person-facts]");
+  await expect(facts).not.toContainText(/Employers|Funders|Ties to SHRINCS authors/);
+  await expect(facts.locator("[data-tier-exception]")).toContainText("tier by exception");
+  await expect(facts.locator("[data-tier-exception] a")).toHaveAttribute("href", "https://github.com/shrincsnet/shrincs.review/issues/42");
+  await page.goto("/people/alice-fixture/");
+  await expect(page.locator("[data-tier-exception]")).toHaveCount(0);
 });
 
 test("copy button is progressive enhancement", async ({ page, context, javaScriptEnabled }) => {

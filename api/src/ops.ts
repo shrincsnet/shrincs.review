@@ -1,5 +1,4 @@
 // Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations.
-import type { Tier } from "@shrincs/checker";
 import type { LeaseVerifyResult, QuotaResult } from "@shrincs/checker/internal-dto";
 import { verifyInternal } from "@shrincs/checker/internal-hmac";
 import { appendAudit } from "./audit.ts";
@@ -8,24 +7,19 @@ import { deleteControl, getControl, setControl } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
 import { releaseOnClose } from "./internal.ts";
 import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from "./leases.ts";
-import { effectiveTier, isBadge, isMaintainer, limits, personRow, refreshTier, requirePerson, throughput } from "./people.ts";
+import { standing } from "./onboarding.ts";
+import { effectiveTier, isBadge, isMaintainer, limits, personRow, refreshTier, requirePerson, syncException, throughput, tierException } from "./people.ts";
 import { importRepo, recordReviewHistory } from "./tasks.ts";
 import { EMERGENCY_MAX_DAYS } from "./throughput.ts";
 import { ApiError, DAY, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
 
-const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const BANNED_SLUGS = new Set(["none", "self", "n-a", "na", "null"]);
+/** Fields the capability profile no longer accepts (ADR 0019: no employer, funder or author-tie self-declarations). */
+const DROPPED_PROFILE_FIELDS = ["employers", "funders", "shrincs_author_ties"];
 
-function slugs(v: unknown, field: string): string[] {
-  if (!isStringArray(v)) throw new ApiError("invalid-input", `${field} must be an array of slugs ([] when none)`);
-  for (const s of v) if (!SLUG.test(s) || BANNED_SLUGS.has(s)) throw new ApiError("invalid-input", `${field}: "${s}" is not a canonical lowercase slug`);
-  return [...new Set(v)].sort();
-}
-
+/** PUT /me/profile: the capability profile only (tracks, tools, time budget, languages). */
 export function updateProfile(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
-  const employers = slugs(body.employers, "employers");
-  const funders = slugs(body.funders, "funders");
-  const ties = body.shrincs_author_ties === undefined || body.shrincs_author_ties === null ? null : String(body.shrincs_author_ties).slice(0, 500);
+  const dropped = DROPPED_PROFILE_FIELDS.filter((f) => f in body);
+  if (dropped.length) throw new ApiError("invalid-input", `${dropped.join(", ")}: no longer collected (ADR 0019); send capability only`);
   const cap = (body.capability ?? {}) as Record<string, unknown>;
   const capability = {
     tracks: isStringArray(cap.tracks) ? cap.tracks : [],
@@ -35,26 +29,25 @@ export function updateProfile(ctx: Ctx, person: number, body: Record<string, unk
   };
   return tx(ctx.db, () => {
     const p = requirePerson(ctx, person);
-    run(ctx.db, "UPDATE people SET employers = ?, funders = ?, author_ties = ?, capability = ?, profile_declared = 1, updated_at = ? WHERE id = ?",
-      JSON.stringify(employers), JSON.stringify(funders), ties, JSON.stringify(capability), iso(ctx.now()), person);
+    run(ctx.db, "UPDATE people SET capability = ?, updated_at = ? WHERE id = ?", JSON.stringify(capability), iso(ctx.now()), person);
     appendAudit(ctx.db, {
       at: iso(ctx.now()), actor: `u${person}`, op: "person.profile", object: `u${person}`,
-      prior_state: canonical({ employers: parseJson(p.employers, []), funders: parseJson(p.funders, []) }), new_state: canonical({ employers, funders }),
-      request_id: requestId, data: { employers, funders, shrincs_author_ties: ties, capability },
+      prior_state: canonical(parseJson(p.capability, {})), new_state: canonical(capability),
+      request_id: requestId, data: { capability },
     });
-    return { employers, funders, shrincs_author_ties: ties, capability };
+    return { capability };
   });
 }
 
-export function me(ctx: Ctx, person: number): Record<string, unknown> {
-  const p = requirePerson(ctx, person);
+export function me(ctx: Ctx, person: number, requestId = "system"): Record<string, unknown> {
+  const p = syncException(ctx, requirePerson(ctx, person), requestId);
   const now = ctx.now();
   const since = iso(new Date(now.getTime() - 24 * HOUR));
   const count = (sql: string, ...a: (string | number)[]) => get<{ n: number }>(ctx.db, sql, ...a)?.n ?? 0;
   return {
     id: p.id,
     login: p.login,
-    tier: p.tier,
+    ...standing(ctx, p),
     effective_tier: effectiveTier(ctx, p),
     tier_inputs: parseJson(p.tier_inputs, {}),
     probation: p.probation_started !== null,
@@ -67,10 +60,7 @@ export function me(ctx: Ctx, person: number): Record<string, unknown> {
     cooldown_until: p.cooldown_until,
     badge: isBadge(ctx, p.id),
     maintainer: isMaintainer(ctx, p.id),
-    employers: parseJson(p.employers, []),
-    funders: parseJson(p.funders, []),
-    shrincs_author_ties: p.author_ties,
-    profile_declared: p.profile_declared === 1,
+    exception: ((ex) => (ex ? { tier: ex.tier, issue: ex.issue, expires: ex.expires } : null))(tierException(ctx, p.id)),
     capability: parseJson(p.capability, {}),
   };
 }
@@ -223,7 +213,7 @@ export function approveRunner(ctx: Ctx, person: number, pr: number, body: Record
   });
 }
 
-const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "tier-override", "redact", "flag-cluster", "suspend", "reimport", "throughput"] as const;
+const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "redact", "flag-cluster", "suspend", "reimport", "throughput"] as const;
 
 export function control(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
   const reason = reasonOf(body);
@@ -261,16 +251,6 @@ export function control(ctx: Ctx, person: number, body: Record<string, unknown>,
         setControl(ctx, `cap:${scope}`, { leases }, reason, by);
         audit(scope, null, String(leases), { leases });
         return { action, scope, leases };
-      }
-      case "tier-override": {
-        const target = body.person;
-        const tier = body.tier as Tier;
-        if (typeof target !== "number" || !(tier in TIER_RANK)) throw new ApiError("invalid-input", "person, tier");
-        setControl(ctx, `tier:${target}`, { tier }, reason, by);
-        let prior: string | null = null;
-        if (get(ctx.db, "SELECT 1 AS x FROM people WHERE id = ?", target)) prior = refreshTier(ctx, target).prior;
-        audit(`u${target}`, prior, tier, { tier });
-        return { action, person: target, tier };
       }
       case "throughput": {
         // Temporary emergency grant (ADR 0020); governance/throughput.yaml is the primary path. `days: 0` clears it.

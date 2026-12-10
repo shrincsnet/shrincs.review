@@ -3,8 +3,7 @@ import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { defaultContext, deriveAll, loadRepo } from "@shrincs/checker";
-import { setControl } from "../src/controls.ts";
+import { defaultContext, deriveAll, loadRepo, type Tier } from "@shrincs/checker";
 import { all } from "../src/db.ts";
 import { reviewDebt } from "../src/leases.ts";
 import { effectiveTier, limits, probation, publicPerson, refreshTier, requirePerson } from "../src/people.ts";
@@ -13,14 +12,17 @@ import { buildSnapshot } from "../src/snapshot.ts";
 import { AGENT, MIN, POLICY, REAL_ROOT, makeEnv, type TestEnv } from "./helpers.ts";
 
 const CONTENT = resolve(REAL_ROOT, "tests", "fixtures", "content");
-const capability = { employers: [], funders: [], capability: { tracks: ["cryptography", "engineering"], tools: ["python"] } };
+const capability = { capability: { tracks: ["cryptography", "engineering"], tools: ["python"] } };
 
 function grant(id: number, over: Record<string, unknown> = {}) {
   return { id, login: `u${id}`, profile: "partner", reason: "test partner", granted_by: "Rob1Ham", granted_at: "2026-12-01", expires: "2027-01-01", ...over };
 }
 
 function setTier(env: TestEnv, id: number, tier: string): void {
-  setControl(env.ctx, `tier:${id}`, { tier }, "test", "u1");
+  // Tiers outside the computed rule come only from governance/exceptions.yaml (ADR 0019).
+  const list = env.ctx.governance.exceptions.filter((e) => e.id !== id);
+  list.push({ id, login: `u${id}`, tier: tier as Tier, reason: "test", issue: 1, granted_by: "u1", granted_at: "2000-01-01", expires: "2999-01-01" });
+  env.ctx.governance.exceptions = list;
   refreshTier(env.ctx, id);
 }
 
@@ -203,9 +205,9 @@ describe("throughput profiles never change anything but throughput", () => {
     if (withProfile) env.ctx.governance.throughput = ids.map((id) => grant(id));
     env.clock.advance(16 * MIN);
     const out: unknown[] = [];
-    const finder = await contributor(env, 9001, "finder", { ...capability, employers: ["acme-corp"] });
+    const finder = await contributor(env, 9001, "finder", capability);
     setTier(env, 9001, "T2");
-    const colleague = await contributor(env, 300, "colleague", { ...capability, employers: ["acme-corp"] });
+    const colleague = await contributor(env, 300, "colleague", capability);
     setTier(env, 300, "T2");
     const reviewer = await contributor(env, 301, "rev");
     setTier(env, 301, "T2");

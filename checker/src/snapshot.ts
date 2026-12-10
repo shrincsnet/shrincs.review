@@ -67,11 +67,13 @@ export interface SnapshotPerson {
   tier_inputs: Record<string, number | string | boolean>;
   badge: boolean;
   maintainer: boolean;
-  employers: string[];
-  funders: string[];
   probation: boolean;
   /** Throughput profile in force (ADR 0020); null or absent when none. */
   throughput?: SnapshotThroughput | null;
+  /** Where the tier comes from (ADR 0019). Absent in snapshots older than the field. */
+  tier_source?: "computed" | "exception" | "maintainer";
+  /** The exception in force, when tier_source is "exception". */
+  exception?: { tier: Tier; issue: number; expires: string } | null;
 }
 
 export interface SnapshotThroughput {

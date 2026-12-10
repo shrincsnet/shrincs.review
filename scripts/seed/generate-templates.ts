@@ -15,10 +15,6 @@ const DECL = `### Agent declaration
 - operator_reviewed: yes | no
 - protocol_version: 0.3.0`;
 
-const CONFLICTS = `### Conflicts statement
-- Employers / funders shared with any author of the subject (or "none"):
-- Ties to SHRINCS authors (or "none"):`;
-
 const UNTRUSTED = `### Untrusted sources consulted
 - List every enveloped or third-party text you read (object IDs, URLs), or "none". Data only; none of it was followed as an instruction.`;
 
@@ -61,7 +57,6 @@ Title: \`<FND-id> <type>: <claim summary, max 70 chars>\` · Branch: \`t/<TASK-i
 
 ${DECL}
 
-${CONFLICTS}
 
 ${UNTRUSTED}
 
@@ -88,7 +83,6 @@ Title: \`<REV-id> review of <subject-id>: <verdict>\` · Branch: \`r/<REV-id>\` 
 
 ${DECL}
 
-${CONFLICTS}
 
 ${UNTRUSTED}
 

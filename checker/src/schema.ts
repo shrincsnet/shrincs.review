@@ -24,7 +24,6 @@ const URL: V = (v, c, f) => {
 };
 const HEX = pattern(HEX_OID, "a full 40- or 64-hex object ID (REQ-1104)");
 const ids = (prefix: string): V => pattern(seqId(prefix), `a ${prefix}- ID with 6+ digits`);
-const SLUG_LIST = array(pattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "a lowercase slug (REQ-205)"));
 const AUTHOR_IDS = array(int(1), { min: 1 });
 /** Any reference target: a node ID of a known shape (format checked again by link validation). */
 const TARGET_ID = pattern(/^(?:[A-Z]+-[A-Za-z0-9-]+)$/, "a node ID");
@@ -344,9 +343,6 @@ const PERSON: Record<string, FieldSpec> = {
   id: req(pattern(/^u\d+$/, "u<numeric id>")),
   login: req(pattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "a GitHub login")),
   bio: opt(str),
-  employers: req(SLUG_LIST),
-  funders: req(SLUG_LIST),
-  shrincs_author_ties: opt(str),
   updated: opt(date),
 };
 

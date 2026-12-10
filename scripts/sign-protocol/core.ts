@@ -349,9 +349,9 @@ operator_reviewed: yes
 protocol_version: ${currentVersion}
 \`\`\`
 
-## Conflicts
+## Hard rule (required)
 
-none
+- [x] No writes outside the \`shrincsnet\` organisation: for this work, nothing was created outside the \`shrincsnet\` GitHub organisation.
 
 ## Untrusted sources consulted
 

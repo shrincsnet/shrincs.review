@@ -48,7 +48,7 @@ describe("task API on the real repo", () => {
     const tok = await env.signIn(5001, "newcomer");
     setControl(env.ctx, "tier:5001", { tier: "T1" }, "test", "u1");
     refreshTier(env.ctx, 5001);
-    await env.req("PUT", "/api/v1/me/profile", { token: tok, body: { employers: [], funders: [], capability: { tracks: ["general"], tools: [] } } });
+    await env.req("PUT", "/api/v1/me/profile", { token: tok, body: { capability: { tracks: ["general"], tools: [] } } });
     const r = await env.req("POST", "/api/v1/leases/next", { token: tok, body: { agent: AGENT } });
     expect(r.status).toBe(200);
     const j = (await r.json()) as { lease: { id: string; task: string }; packet: Record<string, unknown> };

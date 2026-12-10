@@ -284,15 +284,26 @@ export interface PersonFile {
   id: string; // u<id>
   login: string;
   bio?: string;
-  employers: string[];
-  funders: string[];
-  shrincs_author_ties?: string;
+}
+
+export interface TierException {
+  id: number;
+  login: string;
+  tier: Tier;
+  reason: string;
+  /** Number of the "Eligibility exception request" issue. */
+  issue: number;
+  granted_by: string;
+  granted_at: string;
+  /** Required. From this date (UTC, exclusive end) the computed tier applies again. */
+  expires: string;
 }
 
 export interface GovernanceRoster {
   maintainers: { id: number; login: string; since: string; reason: string; granted_by: string; unverified?: boolean }[];
   badges: { id: number; login: string; path: 1 | 2 | 3 | 4; reason: string; granted_by: string; date: string; revoked?: string; unverified?: boolean }[];
-  tier_overrides: { id: number; login: string; tier: Tier; reason: string; by: string; date: string }[];
+  /** Eligibility exceptions (ADR 0019): the one source of tiers granted outside the computed rule. */
+  exceptions: TierException[];
   conflicts: { id?: number; login?: string; name?: string; relationship: string; source: string; date: string }[];
   /** Throughput profile assignments (governance/throughput.yaml, ADR 0020). Optional: absent = none. */
   throughput?: { id: number; login?: string; profile: string; reason: string; granted_by: string; granted_at: string; expires: string }[];

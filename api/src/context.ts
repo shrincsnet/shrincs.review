@@ -8,6 +8,8 @@ export interface ApiConfig {
   apiBase: string;
   protocolVersion: string;
   contentRepo: string;
+  /** File name of the eligibility exception issue form in .github/ISSUE_TEMPLATE/ (ADR 0019). */
+  exceptionTemplate: string;
   /** Isolated-runner jobs per identity per UTC day (ADR 4006). */
   jobQuotaPerDay: number;
   /** Maintainer browser sign-in freshness for admin mutations (01 §6.1). */
@@ -67,6 +69,7 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
     apiBase: "https://shrincs.review/api/v1",
     protocolVersion: "0.3.0",
     contentRepo: "shrincsnet/shrincs.review",
+    exceptionTemplate: "eligibility-exception.yml",
     jobQuotaPerDay: 5, // 03 §2.3 B, Q-I4: 5 isolated-runner jobs per identity per UTC day (ADR 4005)
     maintainerFreshMinutes: 15,
     orchestratorRunMinutes: 60,

@@ -303,7 +303,7 @@ export function createApp(deps: Deps): App {
   });
 
   // ---- me ------------------------------------------------------------------------------------------
-  app.get("/api/v1/me", (c) => c.json(me(ctx, requireAuth(c).person)));
+  app.get("/api/v1/me", (c) => c.json(me(ctx, requireAuth(c).person, c.get("requestId"))));
   app.put("/api/v1/me/profile", (c) => mutate(c, (a, b) => updateProfile(ctx, a.person, b, c.get("requestId"))));
   app.get("/api/v1/me/attention", (c) => c.json(attention(ctx, requireAuth(c).person)));
   app.get("/api/v1/me/ledger", (c) => c.json(myLedger(ctx, requireAuth(c).person)));

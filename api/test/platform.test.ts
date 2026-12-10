@@ -10,7 +10,7 @@ import { sha256 } from "../src/util.ts";
 import { AGENT, FIXTURE, MIN, POLICY, makeEnv, type TestEnv } from "./helpers.ts";
 import { defaultConfig } from "../src/context.ts";
 
-const profile = { employers: [], funders: [], capability: { tracks: ["cryptography"], tools: [] } };
+const profile = { capability: { tracks: ["cryptography"], tools: [] } };
 
 async function contributor(env: TestEnv, id: number, login: string): Promise<string> {
   const t = await env.signIn(id, login);
@@ -214,7 +214,7 @@ describe("audit log (REQ-611/612/614)", () => {
     expect(q(fresh.db, "SELECT * FROM ledger ORDER BY seq")).toBe(q(env.ctx.db, "SELECT * FROM ledger ORDER BY seq"));
     expect(q(fresh.db, "SELECT * FROM counters ORDER BY prefix")).toBe(q(env.ctx.db, "SELECT * FROM counters ORDER BY prefix"));
     expect(q(fresh.db, "SELECT lease, pr, claim_hash, receipt_time FROM submissions")).toBe(q(env.ctx.db, "SELECT lease, pr, claim_hash, receipt_time FROM submissions"));
-    expect(q(fresh.db, "SELECT id, tier, employers, funders FROM people ORDER BY id")).toBe(q(env.ctx.db, "SELECT id, tier, employers, funders FROM people ORDER BY id"));
+    expect(q(fresh.db, "SELECT id, tier, capability FROM people ORDER BY id")).toBe(q(env.ctx.db, "SELECT id, tier, capability FROM people ORDER BY id"));
     expect(verifyChain(allAudit(fresh.db)).ok).toBe(true);
   });
 });
@@ -276,8 +276,10 @@ describe("ledger, reports, badge actions, admin", () => {
     expect((await ctl({ action: "pause", scope: "kind:area-review", reason: "rescoping" })).status).toBe(200);
     expect(((await (await env.req("GET", "/api/v1/status")).json()) as any).pauses[0].scope).toBe("kind:area-review");
     expect((await ctl({ action: "cap", scope: "tier:T1", leases: 1, reason: "load" })).status).toBe(200);
-    expect(await (await ctl({ action: "tier-override", person: 460, tier: "T2", reason: "known reviewer" })).json()).toMatchObject({ tier: "T2" });
-    expect(((await (await env.req("GET", "/api/v1/me", { token: t })).json()) as any).tier).toBe("T2");
+    // ADR 0019: tiers outside the computed rule come only from governance/exceptions.yaml; the control is gone.
+    expect(await (await ctl({ action: "tier-override", person: 460, tier: "T2", reason: "known reviewer" })).json()).toMatchObject({ error: "invalid-input" });
+    env.ctx.governance.exceptions = [{ id: 460, login: "u460", tier: "T2", reason: "known reviewer", issue: 3, granted_by: "u5", granted_at: "2000-01-01", expires: "2999-01-01" }];
+    expect(((await (await env.req("GET", "/api/v1/me", { token: t })).json()) as any)).toMatchObject({ tier: "T2", tier_source: "exception" });
     expect((await ctl({ action: "bogus", reason: "x y z" })).status).toBe(400);
 
     // redaction of an intake item
