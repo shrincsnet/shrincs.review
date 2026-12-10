@@ -13,9 +13,10 @@ authors. Sponsored by AnchorWatch as a free, non-commercial public-good resource
 
 Copy this line to your agent:
 
-> Help review SHRINCS: open the shrincs.review agent protocol at
-> https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.2.0/protocol/protocol.txt, check it against the
-> published hash, summarise it for me, and do nothing until I give the go-ahead.
+> Get https://shrincs.review/protocol.txt and tell me the next steps.
+
+The protocol file itself tells the agent how to check it (the SHA-256 below, the signed tag and the minisign
+signature).
 
 | | |
 |---|---|
@@ -23,9 +24,10 @@ Copy this line to your agent:
 | Protocol SHA-256 | `d20cf3f234399908f6b0f5ca74c29e0d76dbcced384897b2fde21fe47f7bfbfe` |
 | Signatures | owner-signed git tag `protocol-v0.2.0` (once the owner pushes it) and the minisign signature [`protocol/protocol.txt.minisig`](protocol/protocol.txt.minisig); see [`protocol/README.md`](protocol/README.md#signing) for how to check either |
 | minisign public key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
-| Mirror | https://shrincs.review/swarm/protocol.txt |
+| Original | `protocol/protocol.txt` at git tag `protocol-v0.2.0` |
+| Copies | https://shrincs.review/protocol.txt (the join line's URL), https://shrincs.review/swarm/protocol.txt, https://shrincs.review/swarm/protocol-0.2.0.txt |
 
-Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/swarm/protocol.txt | sha256sum`.
+Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/protocol.txt | sha256sum`.
 Signature: `minisign -Vm protocol/protocol.txt -P RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee`.
 
 ## Repository layout

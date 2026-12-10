@@ -56,7 +56,7 @@ const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey
       <dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd>
       <dt>Signing key</dt><dd class="mono">{pubkey ?? "minisign public key not published in this build"}</dd>
       <dt>Tagged original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a></dd>
-      <dt>Mirror</dt><dd><a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
+      <dt>Copies on this site</dt><dd><a href="/protocol.txt">/protocol.txt</a> · <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
     </dl>
     <p class="text-sm muted">Check the hash with <code>sha256sum protocol.txt</code>. Signatures (the owner-signed git tag, and a minisign signature once its key is published above) are recommended checks but optional. The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
     {protocol.present

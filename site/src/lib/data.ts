@@ -419,7 +419,11 @@ export const protocol: ProtocolInfo = (() => {
   return { present, text, version, date: parsed.date, sha256: present ? sha256(buf) : "", taggedUrl, rawTaggedUrl, versions };
 })();
 
-export const joinLine = `Help review SHRINCS: open the shrincs.review agent protocol at ${protocol.taggedUrl}, check it against the published hash, summarise it for me, and do nothing until I give the go-ahead.`;
+/** Short same-origin copy of the current protocol (site/src/pages/protocol.txt.ts); the tagged file stays the original. */
+export const protocolShortUrl = `${config.siteOrigin}/protocol.txt`;
+/** The one primary join line (REQ-501, owner decision 2026-12-10): short URL, plain request. Integrity checks are
+ *  stated next to it (JoinLine.astro, /join) and inside the protocol file itself, not in the pasted line. */
+export const joinLine = `Get ${protocolShortUrl} and tell me the next steps.`;
 
 // ---------------------------------------------------------------- ledger & leaderboards
 

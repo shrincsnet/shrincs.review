@@ -30,12 +30,16 @@ test("unknown route gives the 404 page", async ({ page }) => {
   await expect(page.locator("h1")).toHaveText("Page not found");
 });
 
-test("homepage has exactly one join line naming the tagged protocol URL", async ({ page }) => {
+test("homepage has exactly one short join line naming the same-origin protocol URL", async ({ page }) => {
   await page.goto("/");
   const line = page.locator("[data-join-line]");
   await expect(line).toHaveCount(1);
-  await expect(line).toContainText("https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt");
-  await expect(line).toContainText("do nothing until I give the go-ahead");
+  await expect(line).toHaveText("Get https://shrincs.review/protocol.txt and tell me the next steps.");
+  // Integrity stays discoverable next to the line: hash, tagged original and how to check the signature.
+  const integrity = page.locator("[data-join-integrity]");
+  await expect(integrity).toContainText(/SHA-256 [0-9a-f]{64}/);
+  await expect(integrity.locator("a[href='https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt']")).toHaveCount(1);
+  await expect(integrity.locator("a[href='/join/#proto']")).toHaveCount(1);
   await expect(page.getByText("Sponsored by AnchorWatch as a free public resource; editorially independent")).toBeVisible();
 });
 
@@ -52,7 +56,7 @@ test("copy button is progressive enhancement", async ({ page, context, javaScrip
   await btn.click();
   await expect(page.locator("#join-copy-status")).toHaveText("Copied to clipboard.");
   const clip = await page.evaluate(() => navigator.clipboard.readText());
-  expect(clip).toContain("protocol-v0.1.0/protocol/protocol.txt");
+  expect(clip).toBe("Get https://shrincs.review/protocol.txt and tell me the next steps.");
 });
 
 test("intake items never appear on the homepage but do on /findings, /activity and their own page", async ({ page }) => {
@@ -124,13 +128,14 @@ test("person redirect from numeric ID", async ({ page, javaScriptEnabled }) => {
 });
 
 test("protocol mirrors are served as plain text", async ({ request }) => {
-  for (const path of ["/swarm/protocol.txt", "/swarm/protocol-0.1.0.txt"]) {
+  for (const path of ["/protocol.txt", "/swarm/protocol.txt", "/swarm/protocol-0.1.0.txt"]) {
     const res = await request.get(path);
     expect(res.status()).toBe(200);
     expect(res.headers()["content-type"]).toContain("text/plain");
     expect(await res.text()).toContain("Version: 0.1.0");
   }
-  const text = await (await request.get("/swarm/protocol.txt")).text();
+  const text = await (await request.get("/protocol.txt")).text();
+  expect(await (await request.get("/swarm/protocol.txt")).text()).toBe(text);
   const sha = createHash("sha256").update(text).digest("hex");
   const join = await (await request.get("/join/")).text();
   expect(join).toContain(sha);
