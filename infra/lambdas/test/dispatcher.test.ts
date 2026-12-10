@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { createHash } from "node:crypto";
 import { Dispatcher, jobFile, limitBytes, makeHandler, parseMessage, parseTestMessage, verifySha256, type DispatchMessage } from "../dispatcher/handler.ts";
-import { canTransition, evidenceDirs, jobHoursUsed, jobId, jobTypesFor, sourcesOf, type JobRecord } from "../dispatcher/jobs.ts";
+import { canTransition, evidenceDirs, jobHoursUsed, jobId, jobTypesFor, runningCount, sourcesOf, vmMayBeAlive, type JobRecord, type TestSpec } from "../dispatcher/jobs.ts";
 import { REQUIRED_ENV, configFromEnv } from "../dispatcher/main.ts";
 import type { CompareFile, DispatcherDeps, QuotaConsumeRequest, RunInstancesRequest } from "../dispatcher/ports.ts";
 import { Clock, FakeJobsTable } from "./dispatcher-fakes.ts";
@@ -31,7 +31,7 @@ function bytes(n: number): ReadableStream<Uint8Array> {
   });
 }
 
-function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) => { allowed: boolean; reason: string }; tarball?: number; contentLength?: number; spotError?: string; mode?: "quarantine" | "live"; fixtures?: Record<string, Uint8Array>; fixtureLength?: number } = {}) {
+function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) => { allowed: boolean; reason: string }; tarball?: number; contentLength?: number; spotError?: string; mode?: "quarantine" | "live"; fixtures?: Record<string, Uint8Array>; fixtureLength?: number; testPersonIds?: number[] } = {}) {
   const clock = new Clock();
   const jobs = new FakeJobsTable();
   const calls = { run: [] as RunInstancesRequest[], terminated: [] as string[], sent: [] as { body: any; delay: number }[], collector: [] as Record<string, unknown>[], put: [] as { Key: string; size: number; sha256?: string }[], quota: [] as QuotaConsumeRequest[], logs: [] as string[], text: [] as { Key: string; Body: string }[], order: [] as string[], gets: [] as string[] };
@@ -41,7 +41,7 @@ function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) =
       mode: over.mode ?? "live", runnerRoleId: ROLE,
       stagingBucket: "shrincs-review-staging", launchTemplates: { "harness-untrusted": "lt-0abc" }, subnets: ["subnet-1", "subnet-2"], securityGroupIds: ["sg-runner"],
       maxRunningVms: 4, maxJobHoursPerDay: 40, debounceSeconds: 120, tarballMaxBytes: 1024 * 1024, enabledJobTypes: ["harness-untrusted"],
-      baseRef: "main", capRetrySeconds: 300, maxDeferrals: 2,
+      baseRef: "main", capRetrySeconds: 300, maxDeferrals: 2, testPersonIds: over.testPersonIds ?? [77],
     },
     github: {
       compareCommits: async () => ({ files: over.files ?? [{ filename: "findings/FND-000010/evidence/poc.py", status: "added" }, { filename: "findings/FND-000010/finding.md", status: "added" }] }),
@@ -313,6 +313,9 @@ describe("dispatcher main", () => {
     expect(() => configFromEnv({ ...env, DISPATCH_MODE: "Live" })).toThrow(/DISPATCH_MODE/);
     expect(() => configFromEnv({ ...env, RUNNER_ROLE_ID: "i-0123" })).toThrow(/RUNNER_ROLE_ID/);
     expect(() => configFromEnv({})).toThrow(/missing env/);
+    expect(c.testPersonIds).toEqual([]);
+    expect(configFromEnv({ ...env, TEST_PERSON_IDS: "77, 9001" }).testPersonIds).toEqual([77, 9001]);
+    for (const bad of ["0", "-1", "7x", "1.5", "99999999999999999"]) expect(() => configFromEnv({ ...env, TEST_PERSON_IDS: bad }), bad).toThrow(/TEST_PERSON_IDS/);
   });
 });
 
@@ -328,7 +331,7 @@ const IID1 = "i-00000000000000001";
 describe("test message parsing (strict)", () => {
   it("accepts a full message and applies only the documented defaults", () => {
     expect(parsed()).toEqual({ type: "test", test_id: "p4-ok-20261211t101500-ab12", scenario: "ok", job_type: "harness-untrusted", fixture_sha256: FIX_SHA, market: "spot", selftest: [], hold_seconds: 0, deferrals: 0 });
-    expect(parsed({ market: "on-demand", selftest: ["host-isolation", "second-put"], hold_seconds: 900, deadline_minutes: 5 })).toMatchObject({ market: "on-demand", selftest: ["host-isolation", "second-put"], hold_seconds: 900, deadline_minutes: 5 });
+    expect(parsed({ market: "on-demand", selftest: ["host-isolation", "second-put"], hold_seconds: 300, deadline_minutes: 5 })).toMatchObject({ market: "on-demand", selftest: ["host-isolation", "second-put"], hold_seconds: 300, deadline_minutes: 5 });
     expect(parsed({ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 3, head_sha: SHA1, author_id: 9 } })).toMatchObject({ scenario: "eligibility", eligibility: { pr: 3, head_sha: SHA1, author_id: 9 } });
   });
   it("rejects anything outside the contract", () => {
@@ -344,7 +347,8 @@ describe("test message parsing (strict)", () => {
       [{ selftest: ["rm-rf"] }, "selftest"],
       [{ selftest: ["second-put", "second-put"] }, "selftest"],
       [{ selftest: "host-isolation" }, "selftest"],
-      [{ hold_seconds: 901 }, "hold_seconds"],
+      [{ hold_seconds: 301 }, "hold_seconds"],
+      [{ hold_seconds: 900 }, "hold_seconds"],
       [{ hold_seconds: 1.5 }, "hold_seconds"],
       [{ deadline_minutes: 4 }, "deadline_minutes"],
       [{ deadline_minutes: 26 }, "deadline_minutes"],
@@ -470,6 +474,25 @@ describe("dispatcher test jobs (quarantine)", () => {
     expect(no.calls.run).toEqual([]);
   });
 
+  it("eligibility: refused unless TEST_PERSON_IDS names the author; no quota call when refused", async () => {
+    const el = (author_id: number) => parsed({ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 5, head_sha: SHA1, author_id } });
+    const off = setup({ mode: "quarantine", testPersonIds: [] });
+    expect(await off.d.handle(el(77))).toEqual(["rejected:not-configured"]);
+    const on = setup({ mode: "quarantine", testPersonIds: [77] });
+    expect(await on.d.handle(el(42))).toEqual(["rejected:author-not-allowed"]);
+    for (const x of [off, on]) {
+      expect(x.calls.quota).toEqual([]);
+      expect(x.jobs.items.size).toBe(0);
+    }
+  });
+
+  it("eligibility: an existing row under the same test_id (even QUEUED) never consumes quota again", async () => {
+    const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
+    await jobs.putItem({ kind: "job", job_id: "test-p4-ok-20261211t101500-ab12", pr: 0, head_sha: "0".repeat(40), job_type: "harness-untrusted", author_id: 0, market: "spot", attempt: 1, state: "QUEUED", created_at: "", expires_at: 0 });
+    expect(await d.handle(parsed({ scenario: "eligibility", fixture_sha256: undefined, eligibility: { pr: 5, head_sha: SHA1, author_id: 77 } }))).toEqual(["exists:test-p4-ok-20261211t101500-ab12"]);
+    expect(calls.quota).toEqual([]);
+  });
+
   it("a Spot-interrupted test parent re-runs once on demand as -a2, keeping `test`; live mode ignores it", async () => {
     const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
     await d.handle(parsed({ scenario: "spot-requeue", test_id: "p4-spot-1" }));
@@ -501,6 +524,32 @@ describe("dispatcher test jobs (quarantine)", () => {
     expect(calls.terminated).toEqual([]);
   });
 
+  it("a DONE test row still counts as a VM until finished_at + hold_seconds + 120 s", async () => {
+    const { d, calls, jobs, clock } = setup({ mode: "quarantine", fixtures });
+    d["d"].config.maxRunningVms = 1;
+    await d.handle(parsed({ hold_seconds: 300 }));
+    const id = "test-p4-ok-20261211t101500-ab12";
+    await jobs.updateItem(id, { state: "DONE", finished_at: clock.now().toISOString() });
+    expect(await d.handle(parsed({ test_id: "p4-second" }))).toEqual(["deferred:cap-running-vms"]);
+    clock.advance((300 + 119) * 1000);
+    expect(await d.handle(parsed({ test_id: "p4-second" }))).toEqual(["deferred:cap-running-vms"]);
+    clock.advance(2000);
+    expect(await d.handle(parsed({ test_id: "p4-second" }))).toEqual(["launched:test-p4-second"]);
+    expect(calls.run).toHaveLength(2);
+  });
+
+  it("vmMayBeAlive: real terminal rows and VM-less test rows do not count; time-less test rows do", () => {
+    const now = new Date("2026-12-10T12:00:00Z");
+    const base = { kind: "job", pr: 0, head_sha: SHA1, job_type: "harness-untrusted", author_id: 0, market: "spot", attempt: 1, created_at: "", expires_at: 0 } as const;
+    const test: TestSpec = { scenario: "ok", selftest: [], hold_seconds: 60 };
+    expect(vmMayBeAlive({ ...base, job_id: "a", state: "DONE", started_at: "2026-12-10T11:59:00Z", finished_at: "2026-12-10T11:59:30Z" }, now)).toBe(false);
+    expect(vmMayBeAlive({ ...base, job_id: "b", state: "DONE", test: { ...test, scenario: "eligibility" }, finished_at: "2026-12-10T11:59:30Z" }, now)).toBe(false);
+    expect(vmMayBeAlive({ ...base, job_id: "c", state: "FAILED", test, instance_id: IID1, started_at: "2026-12-10T11:50:00Z", finished_at: "2026-12-10T11:58:00Z" }, now)).toBe(true);
+    expect(vmMayBeAlive({ ...base, job_id: "d", state: "FAILED", test, instance_id: IID1, started_at: "2026-12-10T11:50:00Z", finished_at: "2026-12-10T11:56:59Z" }, now)).toBe(false);
+    expect(vmMayBeAlive({ ...base, job_id: "e", state: "TIMED_OUT", test, instance_id: IID1 }, now)).toBe(true);
+    expect(runningCount([{ ...base, job_id: "f", state: "RUNNING" }], now)).toBe(1);
+  });
+
   it("a running test VM counts against the caps of real jobs", async () => {
     const { d, calls, jobs } = setup({ mode: "quarantine", fixtures });
     d["d"].config.maxRunningVms = 1;
@@ -514,7 +563,21 @@ describe("dispatcher test jobs (quarantine)", () => {
 describe("job.json and evidence dirs", () => {
   it("derives sorted unique FND-<digits> evidence dirs from touched paths", () => {
     expect(evidenceDirs(["findings/FND-000010/evidence/b.py", "findings/FND-000002/evidence/x/a.py", "findings/FND-000010/evidence/a.py", "findings/FND-abc/evidence/x", "findings/FND-000003/finding.md", "findings/FND-000004/evidence"])).toEqual(["findings/FND-000002/evidence", "findings/FND-000010/evidence"]);
-    expect(evidenceDirs(Array.from({ length: 60 }, (_, i) => `findings/FND-${i}/evidence/x`))).toHaveLength(50);
+    expect(evidenceDirs(Array.from({ length: 60 }, (_, i) => `findings/FND-${i}/evidence/x`))).toHaveLength(60); // never truncated
+  });
+  it("more than 50 evidence dirs fails the job visibly: FAILED row, no quota, no VM", async () => {
+    const files = Array.from({ length: 51 }, (_, i) => ({ filename: `findings/FND-${i}/evidence/x.py`, status: "added" }));
+    const { d, calls, jobs } = setup({ files });
+    expect(await d.handle(await arrive(d, calls, prEvent()))).toEqual(["failed:too-many-evidence-dirs"]);
+    expect(calls.quota).toEqual([]);
+    expect(calls.run).toEqual([]);
+    expect(calls.logs).toContain("dispatcher: job refused");
+    expect(jobs.job(jobId(7, "harness-untrusted", SHA1))).toMatchObject({ state: "FAILED", reason: "too-many-evidence-dirs" });
+    expect(await d.handle({ type: "debounced", event: prEvent(), deferrals: 0 })).toEqual(["exists:" + jobId(7, "harness-untrusted", SHA1)]);
+    // Exactly 50 still runs.
+    const ok = setup({ files: files.slice(0, 50) });
+    expect(await ok.d.handle(await arrive(ok.d, ok.calls, prEvent()))).toEqual(["launched:" + jobId(7, "harness-untrusted", SHA1)]);
+    expect(JSON.parse(ok.calls.text[0]!.Body).evidence_dirs).toHaveLength(50);
   });
   it("a harness PR whose evidence path has no numeric finding ID launches nothing", async () => {
     const { d, calls } = setup({ files: [{ filename: "findings/FND-x/evidence/poc.py", status: "added" }] });
@@ -526,6 +589,7 @@ describe("job.json and evidence dirs", () => {
     const { d, calls, jobs } = setup();
     await d.handle(await arrive(d, calls, prEvent()));
     const id = jobId(7, "harness-untrusted", SHA1);
+    expect(jobs.job(id).evidence_dirs).toEqual(["findings/FND-000010/evidence"]); // stored at first dispatch
     await jobs.updateItem(id, { state: "FAILED", requeued: true });
     await d.handle({ type: "requeue", job_id: id, market: "on-demand" });
     expect(JSON.parse(calls.text.at(-1)!.Body)).toMatchObject({ job_id: jobId(7, "harness-untrusted", SHA1, 2), evidence_dirs: ["findings/FND-000010/evidence"], test: null });

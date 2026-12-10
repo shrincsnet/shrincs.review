@@ -66,8 +66,14 @@ a PR that doesn't exist, no public log), and real PR events must not reach a fle
 - **Threat notes.** A test message can only pick a fixture already in `test-fixtures/` (operator upload; hash
   pinned), one of the fixed scenarios and self-tests, and bounded hold/deadline values; it cannot change the launch
   template, instance type, SG, profile or user data, so isolation is the same as for real jobs (T-16). Caps and
-  the Budgets action still bound cost (T-10). `eligibility` spends real quota for the named person: an injector can
-  burn one quota unit per `test_id`; this is limited to administrators by the grant above. The FIS role can interrupt
+  the Budgets action still bound cost (T-10). `eligibility` spends real quota for the named person, so the
+  dispatcher only accepts persons listed in `TEST_PERSON_IDS` (root var `runner_test_person_ids`, quarantine only,
+  default `[]` = scenario refused with `not-configured`): any `sqs:SendMessage` holder, including a compromised
+  reaper role, can at most spend the test person's quota, never a real contributor's. The allowlist and the
+  existing-row check run before the quota call, so a repeated `test_id` never consumes again.
+- **Holds and caps.** `hold_seconds` (≤ 300, also clamped by the agent) keeps a test VM up after its row is terminal.
+  The cap check counts a terminal test row that had a VM as running until `finished_at + hold_seconds + 120 s`, and
+  job-hours include the hold, so holds cannot push the fleet past `MAX_RUNNING_VMS` or the daily job-hours cap. The FIS role can interrupt
   only instances tagged with both test tags (FIS AND-semantics of resource tags and `DescribeInstances` on `*` are
   UNVERIFIED against AWS). Real jobs never carry `shrincs:test`. The host agent honours `test` only when its user
   data says quarantine, so a stray `test` in `job.json` on a live VM is inert.
