@@ -159,6 +159,43 @@ Before you start:
     # ... "0 failed: OK", then the post-main evidence list to tick by hand
     ```
 
+## C. Maintainer merge path (platform PRs and anything the merge-queue Lambda skips)
+
+The `merge-queue` Lambda never enqueues a PR labelled `kind:platform` or touching a platform path other than
+`baseline/**` (REQ-753, ADR 5034). Those PRs are merged by a human. `gh pr merge` (and `gh pr merge --auto`) fails
+because repo auto-merge is off and M requires the merge queue, so the maintainer adds the PR to the queue with the
+GraphQL `enqueuePullRequest` mutation. `scripts/maintainer/enqueue-pr.sh` does the checks and the call.
+
+1. **Review and approve** the PR on GitHub at its current head commit (code-owner review for CODEOWNERS paths). Note
+   the head SHA you reviewed: `gh pr view <n> -R $REPO --json headRefOid --jq .headRefOid`.
+2. **Gate green:** `shrincs-gate` from `shrincs-review-bot` is `success` on that head. Since the review fix, hygiene
+   re-runs the gate on the approval itself (`pull_request_review.submitted`), so `platform-approval-required`
+   clears within a minute. If it doesn't, check `.github/apps/README.md` "Pull request review events reach hygiene".
+3. **Enqueue**, pinned to the reviewed head:
+
+   ```sh
+   scripts/maintainer/enqueue-pr.sh <n> --repo $REPO --sha <head sha from step 1> --dry-run   # checks only
+   scripts/maintainer/enqueue-pr.sh <n> --repo $REPO --sha <head sha from step 1>
+   # PR #<n> (<repo>): head <sha>, approved by <login>, shrincs-gate success
+   # enqueued: PR #<n> at merge queue position <k> (QUEUED)
+   ```
+
+   The script refuses (exit 1, nothing enqueued) unless the PR is open, not a draft, based on the default branch,
+   approved at the current head by someone other than the author with no blocking review decision, the newest
+   `shrincs-gate` run on that head from `shrincs-review-bot` is completed/success, and the head equals `--sha`.
+   `expectedHeadOid` makes GitHub reject the enqueue if the head moved after the checks. It needs `gh` (logged in
+   as a maintainer with write access) and `jq`. Equivalent by hand:
+   `gh api graphql -f query='mutation($id: ID!, $oid: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $oid}) { mergeQueueEntry { position state } } }' -f id=<PR node id> -f oid=<head sha>`.
+4. The queue builds the group; hygiene posts `shrincs-gate` on it; the PR merges as one squash commit. Then run the
+   trailer audit (step 10): `bun scripts/audit-main-trailers.ts <merge commit>~1..<merge commit>`.
+
+**The owner's own PRs.** Nobody else can approve them while the owner is the sole maintainer, so the script refuses
+(no non-author approval). The owner merges those with the Ruleset M admin bypass (ADR 0010 and ADR 5092 updates),
+then runs the trailer audit on the result. Every bypass shows in Rule insights; use it for nothing else.
+
+UNVERIFIED: that `gh pr view --json latestReviews` includes each review's `commit.oid` in the `gh` version on the
+admin box (the script fails closed, "no approval of head", if it doesn't; upgrade `gh`).
+
 ## Rollback
 
 Nothing here rewrites history. If `main` was created at the wrong commit **before any merge**, the owner deletes
