@@ -1,0 +1,126 @@
+# Runner job contract (dispatcher ↔ job VM ↔ result-collector ↔ phase 4 tests)
+
+Status: PROPOSED with ADRs 5094 (quarantine mode and test jobs), 5095 (runner AMI bake and host agent) and
+5096 (`harness-untrusted` job contract). Spec: 03 §2.3 B, §3.2, §3.3, §5 phase 4. This file is the single
+interface definition the bake, the host agent, the dispatcher and the phase 4 scripts are written against.
+
+## 1. Fleet mode
+
+Root variable `runner_fleet_mode` (`envs/prod`), `"quarantine"` (default) or `"live"`; passed to
+`modules/runner-fleet` as `mode`. It only matters when `enable_runner_fleet = true`.
+
+| Effect | quarantine | live |
+|---|---|---|
+| webhook-ingest forwards PR events to the jobs queue | no (`JOB_QUEUE_URL=disabled`, no `sqs:SendMessage` grant) | yes |
+| `broker-dispatcher`, `broker-collector` exist | no | yes |
+| dispatcher env `DISPATCH_MODE` | `quarantine`: drops `event`/`debounced` messages (`quarantine:ignored`), runs `test` messages | `live`: drops `test` messages (`ignored:test-disabled`) |
+| dispatcher `s3:GetObject` on `test-fixtures/*` (staging bucket) | yes | no |
+| launch-template user data `mode` | `quarantine` (host agent honours `test.selftest`) | `live` (host agent ignores `test`) |
+| FIS experiment template `…-spot-requeue-test` + its role | yes | no |
+| result-collector | test rows never touch GitHub or the public artifacts bucket (both modes) | same |
+
+## 2. Test message (SQS body on the jobs queue; sent by `infra/tests/phase4/inject.sh` with operator credentials)
+
+```json
+{
+  "type": "test",
+  "test_id": "p4-isolation-20261211t101500-ab12",
+  "scenario": "ok | isolation | tarbomb-size | tarbomb-inodes | spot-requeue | hang | eligibility",
+  "job_type": "harness-untrusted",
+  "fixture_sha256": "<64 hex>",
+  "market": "spot | on-demand",
+  "selftest": ["host-isolation", "second-put", "hang-host"],
+  "hold_seconds": 0,
+  "deadline_minutes": 25,
+  "eligibility": { "pr": 1, "head_sha": "<40 hex>", "author_id": 1 }
+}
+```
+
+- `test_id` matches `^p4-[a-z0-9-]{1,48}$`. The job row's `job_id` is `test-<test_id>`; the single Spot re-run is
+  `test-<test_id>-a2`. Rows carry `pr: 0`, `head_sha: "0"×40`, `author_id: 0` and
+  `test: { scenario, fixture_sha256?, selftest, hold_seconds, deadline_minutes? }`.
+- `selftest` ⊆ {`host-isolation`, `second-put`, `hang-host`}; `hold_seconds` 0–900 (default 0);
+  `deadline_minutes` 5–25 (optional; overrides the reaper deadline for this row only; default timeout + 10).
+- `market` defaults to `spot`. `job_type` must be an enabled job type.
+- Non-eligibility scenarios: no Task API call (no person), caps still apply (running VMs, job-hours). The dispatcher
+  streams `s3://<staging>/test-fixtures/<fixture_sha256>.tar.gz` to `jobs/<instance-id>/input.tar.gz`, verifying
+  size (≤ tarball cap) and sha256 on the way; on mismatch it terminates the VM and the row ends `FAILED`
+  (`reason: fixture-mismatch`). Instance tags add `shrincs:test=true` and `shrincs:test-scenario=<scenario>`.
+- `eligibility` scenario: no fixture, no VM. The dispatcher calls the real `POST /internal/quotas/consume` with
+  `{job_id: "test-<test_id>", person: author_id, job_type, pr, head_sha}` and writes a terminal row:
+  `DONE` with `reason: "eligible:<api reason>"` or `FAILED` with `reason: "not-eligible:<api reason>"`.
+
+## 3. `jobs/<instance-id>/job.json` (written by the dispatcher **after** `input.tar.gz`; it is the ready marker)
+
+```json
+{
+  "schema": "shrincs-job-1",
+  "job_id": "harness-untrusted-12-<sha>",
+  "instance_id": "i-0123456789abcdef0",
+  "job_type": "harness-untrusted",
+  "timeout_minutes": 15,
+  "evidence_dirs": ["findings/FND-000123/evidence"],
+  "test": null
+}
+```
+
+- `evidence_dirs`: sorted, unique, ≤ 50, each `^findings/FND-[0-9]{1,9}/evidence$`; live jobs: the touched
+  (non-removed) paths' evidence dirs; test jobs: `["findings/FND-999999/evidence"]` (fixtures use that layout).
+- `test`: `null` for real jobs, else `{ "scenario", "selftest": [...], "hold_seconds" }`.
+- The host agent rejects the file (status `error`, no container) if any key is unknown, `instance_id` is not its own,
+  `job_type` differs from the user data, or `timeout_minutes` differs from the user data.
+
+## 4. Launch-template user data (JSON, from `modules/runner-fleet`)
+
+`{ job_type, role, timeout_minutes, memory_gib, cpus, swap: false, container: { pids_limit, work_volume_gib,
+work_inodes, tmpfs_size, log_max_size, network, read_only_rootfs, cap_drop, no_new_privileges }, staging_bucket,
+results_bucket, result_max_mib, mode }` — `mode` is new. The agent reads it from IMDSv2 and refuses to run if
+`container.network != "none"`, `read_only_rootfs != true`, `cap_drop != "ALL"` or `no_new_privileges != true`.
+
+## 5. AMI layout (baked by `infra/images/runner/bake.sh`)
+
+| Path | What |
+|---|---|
+| `/opt/shrincs/agent/shrincs-agent.py` | host agent (Python 3 stdlib only), root, `shrincs-agent.service` |
+| `/opt/shrincs/harness/run-harness.sh` | container entrypoint, mounted read-only at `/harness` |
+| `/opt/shrincs/tests/check-isolation.sh` | isolation suite (host run) |
+| `/etc/nftables.conf` | `infra/images/runner/agent/nftables.conf` (DNS rate limit, runner user has no network) |
+| `/etc/systemd/system/user@.service.d/delegate.conf` | `Delegate=cpu cpuset io memory pids` |
+| `/etc/shrincs/image-manifest.json` | the bake manifest |
+| user `runner` (uid 1001), linger on | rootless Podman; image `localhost/shrincs-harness:<manifest tag>` in its storage |
+
+## 6. Host agent sequence
+
+1. IMDSv2 token; instance id, region, user data; credentials of `shrincs-runner-io`.
+2. Poll `GET jobs/<iid>/job.json` every 5 s for up to 10 min (dispatcher `BOOT_GRACE_MIN`); none → power off.
+3. `GET jobs/<iid>/input.tar.gz` to `/var/lib/shrincs/input/input.tar.gz` (≤ 200 MiB). **Never unpacked on the host.**
+4. Sparse `work.img` (`work_volume_gib`, `mkfs.ext4 -N work_inodes -m 0`, root owned by the container user's
+   mapped uid), loop-mounted `nodev,nosuid` on `/var/lib/shrincs/work`.
+5. Rootless `podman run` as `runner`: `--network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=<tmpfs>
+   --cap-drop ALL --security-opt no-new-privileges --pids-limit <n> --memory <m> --memory-swap <m> --cpus <c>
+   --user 1000:1000 --log-opt max-size=<log_max_size>`, mounts `input.tar.gz` and `job.json` read-only under
+   `/input`, the work volume at `/work`, `/opt/shrincs/harness` read-only at `/harness`; wall clock
+   `timeout_minutes` from the **user data**. Memory is `min(memory_gib, MemTotal − 1.5 GiB)` so the host survives.
+6. Inside: `run-harness.sh` unpacks with `tar -xzf … --strip-components=1 --no-same-owner --no-same-permissions`
+   into `/work/src`, then runs `sh run.sh` in each `evidence_dirs` entry that has one. Exit 0 all passed, 1 any
+   failed, 3 unpack failed, 4 bad job file.
+7. Result `results/<iid>/result.tar.zst` (ustar `manifest.json` + `log.txt`, zstd, ≤ `result_max_mib`), schema
+   `shrincs-result-1` (see `infra/lambdas/result-collector/result.ts`): status `passed` (exit 0), `failed` (1),
+   `error` (other, timeout = exit −1). One `PUT` with `If-None-Match: *` (SigV4, virtual-host
+   `https://<bucket>.s3.<region>.amazonaws.com`).
+8. Quarantine only (`mode = quarantine` **and** `test` set): the log gets a `== host report ==` section (root fs
+   bytes/inodes free before and after, container exit, the limits podman applied); `host-isolation` runs
+   `/opt/shrincs/tests/check-isolation.sh --where host` as root and appends its output; `second-put` repeats the
+   PUT after success and expects `412`; `hang-host` stops after reading `job.json` (no container, no upload, no
+   power-off) to simulate a hung VM; `hold_seconds` waits before power-off.
+9. Power off (`instance_initiated_shutdown_behavior = terminate`).
+
+Console lines (serial console, read with `aws ec2 get-console-output --latest`): one JSON object per line,
+prefixed `SHRINCS-AGENT `, with `event` ∈ `start, job, container-exit, upload, second-put, selftest, hang, error,
+shutdown`. `second-put` carries `{"status": <http status>, "ok": <status == 412>}`.
+
+## 7. Isolation suite output
+
+`check-isolation.sh [--where host|container|auto] [--staging FQDN] [--results FQDN] [--resolver IP]` prints
+`PASS <id> <text>`, `FAIL <id> <text>` or `SKIP <id> <text>` per check and ends with
+`SHRINCS-ISOLATION {"where":"host","pass":N,"fail":N,"skip":N,"failed":["id",…]}`. Exit 0 iff `fail = 0`.
