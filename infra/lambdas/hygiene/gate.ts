@@ -36,7 +36,7 @@ export interface GateInput {
   /** Text of added/changed content files (path → text), for content lint. */
   contents: Record<string, string>;
   form?: PrForm;
-  author: { tier: Tier; open_prs: number; maintainer: boolean };
+  author: { tier: Tier; open_prs: number; maintainer: boolean; open_prs_limit?: number };
   lease: LeaseVerification;
   approvals: Approval[];
   /** Schema/link issues from `validate` on the merged tree, restricted to changed paths. */
@@ -101,7 +101,9 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
     reasons.add("tier-t0");
     close ??= "tier-t0";
   }
-  const limit = policy.tiers.tiers[input.author.tier]?.open_prs ?? 0;
+  const tierLimit = policy.tiers.tiers[input.author.tier]?.open_prs ?? 0;
+  // A throughput profile (ADR 0020) may raise, never lower, the open-PR limit.
+  const limit = Math.max(tierLimit, input.author.open_prs_limit ?? 0);
   if (isRecordPr && !input.author.maintainer && input.author.tier !== "T0" && input.author.open_prs > limit) {
     reasons.add("limit-open-prs");
     close ??= "limit-open-prs";

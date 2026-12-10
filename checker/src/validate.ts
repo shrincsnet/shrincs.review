@@ -2,6 +2,7 @@
 // Used by the CLI (REQ-565) and by the hygiene gate on a PR's merged tree.
 import { validateFollowUps } from "./follow-ups.ts";
 import { validateGovernance } from "./governance.ts";
+import { validateThroughput } from "./throughput.ts";
 import { indexRepo } from "./graph.ts";
 import { err, type Issue } from "./issues.ts";
 import { lintContent } from "./lint-content.ts";
@@ -64,6 +65,7 @@ export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
     }
   }
   issues.push(...validateGovernance(repo.governance));
+  issues.push(...validateThroughput(policy, repo.governance));
   issues.push(...checkBaselineCurrent(repo));
   const index = indexRepo(repo);
   issues.push(...index.issues);

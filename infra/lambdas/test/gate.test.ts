@@ -63,6 +63,13 @@ describe("shrincs-gate", () => {
   it("closes over the open-PR limit", () => {
     expect(evaluateGate(base({ author: { tier: "T1", open_prs: 4, maintainer: false } }), policy).close).toBe("limit-open-prs");
   });
+  it("a throughput profile's open-PR limit raises, never lowers, the tier limit (ADR 0020)", () => {
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 4, maintainer: false, open_prs_limit: 20 } }), policy).close).not.toBe("limit-open-prs");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 21, maintainer: false, open_prs_limit: 20 } }), policy).close).toBe("limit-open-prs");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 3, maintainer: false, open_prs_limit: 1 } }), policy).close).not.toBe("limit-open-prs");
+    // T0 stays closed whatever the limit
+    expect(evaluateGate(base({ author: { tier: "T0", open_prs: 0, maintainer: false, open_prs_limit: 20 } }), policy).close).toBe("tier-t0");
+  });
   it("closes blank bodies with no-form (REQ-721)", () => {
     expect(evaluateGate(base({ pr: { ...base().pr, body: "  " } }), policy).close).toBe("no-form");
   });

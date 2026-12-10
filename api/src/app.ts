@@ -16,6 +16,7 @@ import {
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
+import { personRow, throughput } from "./people.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
@@ -107,6 +108,13 @@ export function createApp(deps: Deps): App {
     return a;
   }
 
+  /** A per-person throughput limit: the policy default unless the person's profile is in force (ADR 0020). */
+  function personLimit(person: number, key: "contributor_mutations_per_minute" | "next_task_min_interval_seconds", fallback: number): number {
+    const p = personRow(ctx, person);
+    const th = p ? throughput(ctx, p) : null;
+    return th?.profile ? (th.limits[key] ?? fallback) : fallback;
+  }
+
   function publicRead(c: Context<Env>): void {
     limiter.take(`read:${addrKey(c)}`, rates.public_burst ?? 30, (rates.public_reads_per_minute ?? 120) / 60_000, nowMs(), "public-reads");
   }
@@ -163,7 +171,9 @@ export function createApp(deps: Deps): App {
       if (used >= (rates.orchestrator_mutations_per_run ?? 100)) throw new ApiError("rate-limited", "orchestrator-run-cap", 3600);
       run(ctx.db, "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `orch-calls:${auth.session.id}`, String(used + 1));
     } else {
-      limiter.take(`mut:${auth.person}`, rates.contributor_mutations_per_minute ?? 30, (rates.contributor_mutations_per_minute ?? 30) / 60_000, nowMs(), "contributor-mutations");
+      // Keyed by person, never by address (REQ-1318); a throughput profile raises this person's bucket (ADR 0020).
+      const perMin = personLimit(auth.person, "contributor_mutations_per_minute", rates.contributor_mutations_per_minute ?? 30);
+      limiter.take(`mut:${auth.person}`, perMin, perMin / 60_000, nowMs(), "contributor-mutations");
     }
     const key = c.req.header("idempotency-key");
     if (!key || key.length < 8 || key.length > 200) throw new ApiError("invalid-input", "Idempotency-Key header required (8-200 chars)");
@@ -300,7 +310,7 @@ export function createApp(deps: Deps): App {
 
   // ---- leasing -------------------------------------------------------------------------------------
   app.post("/api/v1/leases/next", (c) => mutate(c, (a, b) => {
-    limiter.interval(`next:${a.person}`, (rates.next_task_min_interval_seconds ?? 10) * 1000, nowMs(), "next-task-interval");
+    limiter.interval(`next:${a.person}`, personLimit(a.person, "next_task_min_interval_seconds", rates.next_task_min_interval_seconds ?? 10) * 1000, nowMs(), "next-task-interval");
     sweep(ctx);
     return nextTask(ctx, a.person, b, c.get("requestId"));
   }));

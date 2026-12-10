@@ -56,6 +56,35 @@ and owner discretion. Thresholds are in [governance/criteria.md](governance/crit
 is a public file change in [governance/badges.yaml](governance/badges.yaml) with its path, reason, granting
 maintainer and date (REQ-206).
 
+## Throughput profiles
+
+Some contributors (for example a lab running many supervised agents) need more capacity than their tier allows. A
+throughput profile is a named set of higher limits in [policy/throughput.yaml](policy/throughput.yaml) (for example
+`partner`), assigned to one GitHub numeric ID in [governance/throughput.yaml](governance/throughput.yaml) with a
+reason, the granting maintainer, a start date and a required expiry (at most 366 days later). Both files change only
+by maintainer-approved platform PR, so every grant, renewal and removal is public and reviewable. ADR 0020 records the
+decision.
+
+- **What it can change:** only throughput. `open_prs`, `submissions_per_day`, the per-person API limits
+  (`contributor_mutations_per_minute`, `next_task_min_interval_seconds`, `heartbeat_min_interval_seconds`,
+  `questions_per_day`, `pushes_per_hour`) and the runner job quota (`job_quota_per_day`). A missing key keeps the
+  tier or policy default.
+- **What it never changes:** review quorum, independence and conflict rules, who may review whom, points and credit,
+  tier-gated eligibility for task kinds, the lease count (still the tier limit or a maintainer `cap`), probation and
+  suspension. At tier T0 a profile has no effect. Tests in `api/test/throughput.test.ts` run the same people with
+  and without a profile and require identical eligibility, review assignment, ledger and derived outcomes.
+- **Never a lower limit:** `bun run validate` rejects a profile value below the highest default among T1, T2, T3 and
+  E (or an interval slower than its default), an unknown profile, a missing expiry and duplicate IDs. The API also
+  applies only values more generous than the default.
+- **Expiry:** checked when the limit is read. From the `expires` day (UTC) the person is back on tier defaults with
+  no further action; the Task API writes one audit-log entry when a profile first applies and one when it expires.
+- **Visible:** the person's public page and the API person object (`throughput`: profile, expiry, limits) show it.
+- **Emergency grant:** a maintainer may apply an existing profile to a person for at most 7 days with the `throughput`
+  admin control (audited, with a reason). Anything longer goes through the file.
+
+Why this is fair: a profile buys capacity, not advantage. More open PRs and faster calls let a contributor submit more
+work, but every submission still needs the same independent quorum and earns the same points as anyone else's.
+
 ## Veto and reopen (REQ-208, REQ-5102)
 
 - Any maintainer may veto an acceptance or reopen a decided finding with a written reason, recorded as a `DEC-` file

@@ -294,6 +294,8 @@ export interface GovernanceRoster {
   badges: { id: number; login: string; path: 1 | 2 | 3 | 4; reason: string; granted_by: string; date: string; revoked?: string; unverified?: boolean }[];
   tier_overrides: { id: number; login: string; tier: Tier; reason: string; by: string; date: string }[];
   conflicts: { id?: number; login?: string; name?: string; relationship: string; source: string; date: string }[];
+  /** Throughput profile assignments (governance/throughput.yaml, ADR 0020). Optional: absent = none. */
+  throughput?: { id: number; login?: string; profile: string; reason: string; granted_by: string; granted_at: string; expires: string }[];
 }
 
 /** Everything loaded from a checkout of the repo. */

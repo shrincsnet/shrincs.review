@@ -4,13 +4,14 @@ import type { LeaseVerifyResult, QuotaResult } from "@shrincs/checker/internal-d
 import { verifyInternal } from "@shrincs/checker/internal-hmac";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
-import { deleteControl, setControl } from "./controls.ts";
+import { deleteControl, getControl, setControl } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
 import { releaseOnClose } from "./internal.ts";
 import { inGrace, leasePublic, leaseRow, linkSubmission, type LeaseRow } from "./leases.ts";
-import { effectiveTier, isBadge, isMaintainer, limits, refreshTier, requirePerson } from "./people.ts";
+import { effectiveTier, isBadge, isMaintainer, limits, personRow, refreshTier, requirePerson, throughput } from "./people.ts";
 import { importRepo, recordReviewHistory } from "./tasks.ts";
-import { ApiError, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
+import { EMERGENCY_MAX_DAYS } from "./throughput.ts";
+import { ApiError, DAY, HOUR, TIER_RANK, canonical, hmacHex, iso, isStringArray, parseJson, randomToken, sha256, utcDay } from "./util.ts";
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const BANNED_SLUGS = new Set(["none", "self", "n-a", "na", "null"]);
@@ -222,7 +223,7 @@ export function approveRunner(ctx: Ctx, person: number, pr: number, body: Record
   });
 }
 
-const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "tier-override", "redact", "flag-cluster", "suspend", "reimport"] as const;
+const CONTROL_ACTIONS = ["pause", "resume", "mode", "cap", "tier-override", "redact", "flag-cluster", "suspend", "reimport", "throughput"] as const;
 
 export function control(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string): Record<string, unknown> {
   const reason = reasonOf(body);
@@ -270,6 +271,27 @@ export function control(ctx: Ctx, person: number, body: Record<string, unknown>,
         if (get(ctx.db, "SELECT 1 AS x FROM people WHERE id = ?", target)) prior = refreshTier(ctx, target).prior;
         audit(`u${target}`, prior, tier, { tier });
         return { action, person: target, tier };
+      }
+      case "throughput": {
+        // Temporary emergency grant (ADR 0020); governance/throughput.yaml is the primary path. `days: 0` clears it.
+        const target = body.person;
+        const days = body.days;
+        if (typeof target !== "number" || typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > EMERGENCY_MAX_DAYS) {
+          throw new ApiError("invalid-input", `person, days (0-${EMERGENCY_MAX_DAYS}; 0 clears), profile`);
+        }
+        const prior = getControl<{ profile: string; expires: string }>(ctx, `throughput:${target}`)?.value;
+        const priorLabel = prior ? `${prior.profile} until ${prior.expires}` : "default";
+        if (days === 0) {
+          deleteControl(ctx, `throughput:${target}`);
+          audit(`u${target}`, priorLabel, "default");
+          return { action, person: target, profile: null };
+        }
+        const profile = body.profile;
+        if (typeof profile !== "string" || !Object.hasOwn(ctx.policy.throughput?.profiles ?? {}, profile)) throw new ApiError("invalid-input", "profile: a name in policy/throughput.yaml");
+        const expires = iso(new Date(ctx.now().getTime() + days * DAY));
+        setControl(ctx, `throughput:${target}`, { profile, expires, reason, by }, reason, by);
+        audit(`u${target}`, priorLabel, `${profile} until ${expires}`, { profile, expires, days });
+        return { action, person: target, profile, expires };
       }
       case "suspend": {
         const target = body.person;
@@ -438,6 +460,13 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
   }
 }
 
+/** Per-person runner job quota: the host default, raised (never lowered) by a throughput profile (ADR 0020). */
+function jobQuota(ctx: Ctx, person: number): number {
+  const p = personRow(ctx, person);
+  const th = p ? throughput(ctx, p) : null;
+  return th?.profile ? Math.max(ctx.config.jobQuotaPerDay, th.limits.job_quota_per_day ?? 0) : ctx.config.jobQuotaPerDay;
+}
+
 export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId: string): QuotaResult {
   const jobId = body.job_id;
   const person = body.person;
@@ -446,8 +475,9 @@ export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId:
   return tx(ctx.db, () => {
     const prev = get<{ allowed: number; reason: string; day: string }>(ctx.db, "SELECT * FROM quota_jobs WHERE job_id = ?", jobId);
     const day = utcDay(ctx.now());
+    const quotaPerDay = jobQuota(ctx, person);
     const used = () => get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM quota_jobs WHERE person = ? AND day = ? AND allowed = 1", person, day)?.n ?? 0;
-    if (prev) return { job_id: jobId, allowed: prev.allowed === 1, reason: prev.reason, remaining: Math.max(0, ctx.config.jobQuotaPerDay - used()), replayed: true };
+    if (prev) return { job_id: jobId, allowed: prev.allowed === 1, reason: prev.reason, remaining: Math.max(0, quotaPerDay - used()), replayed: true };
     const p = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", person);
     const approved = typeof body.pr === "number" && typeof body.head_sha === "string" && !!get(ctx.db, "SELECT 1 AS x FROM runner_approvals WHERE pr = ? AND head_sha = ?", body.pr, body.head_sha);
     let allowed = false;
@@ -456,11 +486,11 @@ export function consumeQuota(ctx: Ctx, body: Record<string, unknown>, requestId:
       allowed = true;
       reason = "maintainer-approved-sha";
     } else if (!p || (TIER_RANK[p.tier] ?? 0) < 1) reason = "below-entry-bar";
-    else if (used() >= ctx.config.jobQuotaPerDay) reason = "quota-exhausted";
+    else if (used() >= quotaPerDay) reason = "quota-exhausted";
     else allowed = true;
     run(ctx.db, "INSERT INTO quota_jobs (job_id, person, job_type, day, allowed, reason, at) VALUES (?,?,?,?,?,?,?)", jobId, person, jobType, day, allowed ? 1 : 0, reason, iso(ctx.now()));
     appendAudit(ctx.db, { at: iso(ctx.now()), actor: "internal:dispatcher", op: "quota.consume", object: `job:${jobId}`, new_state: allowed ? "allowed" : "denied", reason, request_id: requestId, data: { person, job_type: jobType } });
-    return { job_id: jobId, allowed, reason, remaining: Math.max(0, ctx.config.jobQuotaPerDay - used()) };
+    return { job_id: jobId, allowed, reason, remaining: Math.max(0, quotaPerDay - used()) };
   });
 }
 

@@ -9,7 +9,7 @@ import { clusters, isPaused, mode } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
 import { lintText } from "./lint.ts";
 import {
-  effectiveTier, isBadge, isConflicted, limits, probation, requirePerson, type Capability, type PersonRow,
+  effectiveTier, isBadge, isConflicted, limits, probation, requirePerson, throughput, type Capability, type PersonRow,
 } from "./people.ts";
 import { UNBOUNDED, UNSOLICITED, liveState, nextId, recordReviewHistory, slotCounts, taskRow, type TaskRow } from "./tasks.ts";
 import { ApiError, DAY, HOUR, MIN, SEV_RANK, TIER_RANK, addMs, canonical, iso, isStringArray, parseJson, sha256 } from "./util.ts";
@@ -440,7 +440,9 @@ export function heartbeat(ctx: Ctx, person: number, id: string, body: Record<str
     const respond = (lease: LeaseRow) => ({ boundary, state: lease.state, signal, lease: leasePublic(ctx, lease), notes, cursor: nextCursor });
     if (l.state !== "active") return respond(l);
     if (seq !== null && seq <= l.hb_seq) return respond(l); // replay of an already-applied heartbeat
-    const minGap = ctx.policy.leases.heartbeat_min_interval_minutes * MIN;
+    let minGap = ctx.policy.leases.heartbeat_min_interval_minutes * MIN;
+    const th = throughput(ctx, requirePerson(ctx, person)); // ADR 0020: a profile may shorten (never lengthen) the gap
+    if (th.profile && th.limits.heartbeat_min_interval_seconds !== null) minGap = Math.min(minGap, th.limits.heartbeat_min_interval_seconds * 1000);
     const since = now.getTime() - new Date(l.last_heartbeat_at).getTime();
     if (since < minGap && l.hb_seq > 0) throw new ApiError("rate-limited", "heartbeat-min-interval", Math.ceil((minGap - since) / 1000));
     const silence = addMs(now, ctx.policy.leases.expire_after_silence_minutes * MIN);

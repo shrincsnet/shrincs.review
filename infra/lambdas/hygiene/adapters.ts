@@ -223,6 +223,8 @@ export interface SnapshotPerson {
   login: string;
   tier: Tier;
   maintainer?: boolean;
+  /** Throughput profile in force (ADR 0020); `limits.open_prs` raises the gate's open-PR limit. */
+  throughput?: { profile: string; expires: string; limits: { open_prs?: number | null } } | null;
 }
 
 /** People from the public API snapshot, cached for `ttlMs` (the API has no per-person internal route yet). */
@@ -277,7 +279,8 @@ export function makeTaskApiPort(api: TaskApiClient, gh: GitHubClient, people: Pe
       const p = (await people.get(api)).get(id);
       if (!p) throw new Error("person not in snapshot"); // handler falls back to "unknown → T1, mark not close"
       const open_prs = await gh.searchIssuesCount(`repo:${gh.repo} is:pr is:open author:${p.login}`);
-      return { tier: p.tier, open_prs };
+      const open_prs_limit = p.throughput?.limits.open_prs;
+      return typeof open_prs_limit === "number" ? { tier: p.tier, open_prs, open_prs_limit } : { tier: p.tier, open_prs };
     },
     async approvers(pr, ids, subject) {
       if (!subject) {

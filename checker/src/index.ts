@@ -22,3 +22,4 @@ export * from "./pr.ts";
 export * from "./points.ts";
 export * from "./minisign.ts";
 export * from "./follow-ups.ts";
+export * from "./throughput.ts";

@@ -70,6 +70,15 @@ export interface SnapshotPerson {
   employers: string[];
   funders: string[];
   probation: boolean;
+  /** Throughput profile in force (ADR 0020); null or absent when none. */
+  throughput?: SnapshotThroughput | null;
+}
+
+export interface SnapshotThroughput {
+  profile: string;
+  expires: string;
+  source: "governance" | "control";
+  limits: Record<string, number | null>;
 }
 
 export interface SnapshotIntake {

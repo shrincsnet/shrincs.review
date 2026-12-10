@@ -1,10 +1,11 @@
 // People, tiers (01 §2.3, policy/tiers.yaml), probation, limits, conflicts and badges.
-import type { Tier } from "@shrincs/checker";
+import type { SnapshotThroughput, Tier } from "@shrincs/checker";
 import type { Ctx } from "./context.ts";
 import { all, get, run } from "./db.ts";
 import type { Viewer } from "./github.ts";
 import { ApiError, DAY, TIER_RANK, iso, parseJson, utcDay } from "./util.ts";
 import { getControl } from "./controls.ts";
+import { throughputOf, type PersonThroughput } from "./throughput.ts";
 
 export interface PersonRow {
   id: number;
@@ -187,6 +188,13 @@ export interface Limits {
   open_prs: number;
   submissions_per_day: number | null;
   lease_penalty: boolean;
+  /** Throughput profile in force and the resolved per-person limits (ADR 0020). */
+  throughput: PersonThroughput;
+}
+
+/** Throughput profile and limits (ADR 0020). Capacity only: never read by eligibility, review or points code. */
+export function throughput(ctx: Ctx, p: PersonRow): PersonThroughput {
+  return throughputOf(ctx, p.id, limitsKey(ctx, p));
 }
 
 /** Per-tier limits, admin caps and REQ-216 hoarding penalty. */
@@ -204,7 +212,8 @@ export function limits(ctx: Ctx, p: PersonRow): Limits {
   const releases = get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'released' AND release_reason != 'submitted' AND ended_at >= ?", p.id, since)?.n ?? 0;
   const penalty = expiries > h.expiries_per_7d || releases > h.non_submitted_releases_per_7d;
   if (penalty && leases > 0) leases = Math.max(h.min_slots, leases - 1);
-  return { leases, open_prs: base.open_prs, submissions_per_day: base.submissions_per_day, lease_penalty: penalty };
+  const th = throughput(ctx, p);
+  return { leases, open_prs: th.limits.open_prs ?? base.open_prs, submissions_per_day: th.limits.submissions_per_day, lease_penalty: penalty, throughput: th };
 }
 
 export function upsertFromViewer(ctx: Ctx, v: Viewer): { person: PersonRow; created: boolean } {
@@ -229,5 +238,12 @@ export function publicPerson(ctx: Ctx, p: PersonRow) {
     employers: parseJson<string[]>(p.employers, []),
     funders: parseJson<string[]>(p.funders, []),
     probation: p.probation_started !== null && probation(ctx, p).on,
+    throughput: publicThroughput(ctx, p),
   };
+}
+
+/** Public view of a throughput profile (ADR 0020): name, expiry and the limits it sets; null when none is in force. */
+export function publicThroughput(ctx: Ctx, p: PersonRow): SnapshotThroughput | null {
+  const th = throughput(ctx, p);
+  return th.profile ? { profile: th.profile.name, expires: th.profile.expires, source: th.profile.source, limits: th.limits } : null;
 }

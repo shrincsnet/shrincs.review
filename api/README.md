@@ -41,7 +41,8 @@ Contributor (Bearer token, `Idempotency-Key` on mutations): `GET /me`, `PUT /me/
 
 Maintainer (browser session ≤15 min, Origin + `X-CSRF-Token` for cookies): `POST /admin/leases/:id/reassign`
 (also orchestrator), `/admin/leases/:id/revoke`, `/admin/prs/:pr/approve-runner`, `/admin/control`
-(`pause|resume|mode|cap|tier-override|suspend|flag-cluster|redact|reimport`, each with `reason`).
+(`pause|resume|mode|cap|tier-override|suspend|flag-cluster|redact|reimport|throughput`, each with `reason`;
+`throughput` takes `person`, `profile`, `days` 1-7 or 0 to clear: a temporary grant, ADR 0020).
 
 Internal (HMAC): `POST /internal/events` (`pr.opened|pr.synchronized|pr.closed|pr.merged|pr.checks|lease.link|push|ledger.post|ledger.reverse|review.result|question.needs-expert|orchestrator.run`),
 `POST /internal/quotas/consume`, `GET /internal/leases/verify`, `POST /internal/orchestrator/credential`.

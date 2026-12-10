@@ -54,7 +54,8 @@ export interface TaskApiPort {
   /** POST /internal/events (HMAC). */
   postEvent(ev: Record<string, unknown>): Promise<void>;
   /** Contributor tier and open PR count, from the API's people/prs tables. Throws when unreachable. */
-  person(id: number): Promise<{ tier: Tier; open_prs: number }>;
+  /** `open_prs_limit`: the per-person limit when a throughput profile raises it (ADR 0020); else the tier default. */
+  person(id: number): Promise<{ tier: Tier; open_prs: number; open_prs_limit?: number }>;
   /** Tier and involvement of each approver with this PR's subject (REQ-813). */
   approvers(pr: number, ids: number[], subject?: { author: number; commits: CommitInput[] }): Promise<{ user_id: number; tier: Tier; involved: boolean }[]>;
 }
@@ -109,7 +110,7 @@ async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "merge_grou
   const pr = await gh.getPr(number);
   const [commits, files, rawApprovals, lease] = await Promise.all([gh.listCommits(number), gh.listFiles(number), gh.listApprovals(number), verify(deps, pr)]);
   const maintainer = await gh.isMaintainer(pr.author_id);
-  let author: { tier: Tier; open_prs: number };
+  let author: { tier: Tier; open_prs: number; open_prs_limit?: number };
   try {
     author = await deps.api.person(pr.author_id);
   } catch {
