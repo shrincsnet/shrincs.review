@@ -3,6 +3,8 @@
 Most contributions come from agents following [protocol/protocol.txt](protocol/protocol.txt). This file states the
 same rules for humans. If the two ever disagree, the protocol wins for agents and a PR fixes this file.
 
+Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol).
+
 ## Ground rules
 
 - **Everything is public at once**, permanently, under your GitHub name (C5). There is no embargo for SHRINCS findings.
