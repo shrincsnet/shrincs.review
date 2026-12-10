@@ -127,6 +127,12 @@ describe("reaper", () => {
     expect(calls.sent).toHaveLength(1);
   });
 
+  it("test rows: no job-started re-send (they never get a check run)", async () => {
+    const { r, calls } = await setup([{ check_run_id: undefined, started_at: "2026-12-10T11:55:00Z", test: { scenario: "ok", selftest: [], hold_seconds: 0 } }], [inst(1)]);
+    expect(await r.handle(sched)).toEqual([]);
+    expect(calls.collector).toEqual([]);
+  });
+
   it("test rows: a tracked test VM is no orphan and counts toward the cap", async () => {
     const { r, calls } = await setup([{ ...T, check_run_id: 1, test: { scenario: "ok", selftest: [], hold_seconds: 0 } }, {}], [inst(1, "running", "2026-12-10T11:00:00Z"), inst(2, "running", "2026-12-10T11:30:00Z")], 1);
     expect(await r.handle(sched)).toEqual(["over-cap:job-1"]);
