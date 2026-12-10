@@ -144,12 +144,17 @@ tarbomb_one() { # tarbomb_one size|inodes
 t_tarbomb() { tarbomb_one size; tarbomb_one inodes; }
 
 t_spot() {
-  [ -n "${FIS_TEMPLATE_ID:-}" ] || { verdict FAIL spot "no FIS template id (tofu output runner_fis_template_id or FIS_TEMPLATE_ID)"; return; }
+  [ -n "${FIS_TEMPLATE_ID:-}" ] || { verdict FAIL spot "no FIS template id (tofu output runner_fis_spot_requeue_template_id or FIS_TEMPLATE_ID)"; return; }
   inject_job spot-requeue --label spot --fixture sleep --market spot
   [ -n "$JOB_ID" ] || { verdict FAIL spot "inject failed"; return; }
   ROW=$(wait_field "$JOB_ID" "$(tmo 900)" '.state == "RUNNING" and ((.instance_id // "") != "")') || { printf 'ROW %s\n' "$ROW"; verdict FAIL spot "$JOB_ID never RUNNING"; return; }
   printf 'ROW %s\n' "$ROW"
   local iid exp; iid=$(field .instance_id)
+  # No Spot capacity: the dispatcher falls back to on-demand, which FIS can't interrupt. Stop and retry later.
+  if [ "$(field .market)" != spot ]; then
+    awsj ec2 terminate-instances --instance-ids "$iid" >/dev/null 2>&1 || true
+    verdict FAIL spot "$JOB_ID launched as market=$(field .market) (no Spot capacity); terminated $iid, retry later"; return
+  fi
   poll_until "$(tmo 600)" bash -c '[ "$(aws --region "$AWS_REGION" --output text ec2 describe-instances --instance-ids "$1" --query "Reservations[0].Instances[0].State.Name")" = running ]' _ "$iid" || true
   exp=$(awsj fis start-experiment --experiment-template-id "$FIS_TEMPLATE_ID" --tags "shrincs:test-id=${JOB_ID#test-}" | jq -r '.experiment.id // empty')
   printf 'FIS experiment %s on %s\n' "${exp:-failed}" "$iid"

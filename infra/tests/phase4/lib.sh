@@ -67,7 +67,7 @@ resolve_names() {
   if [ -z "$JOBS_QUEUE_URL" ]; then
     JOBS_QUEUE_URL=$(awsj sqs get-queue-url --queue-name "$NAME_PREFIX-jobs" | jq -r .QueueUrl) || die "cannot resolve the jobs queue URL"
   fi
-  FIS_TEMPLATE_ID=${FIS_TEMPLATE_ID:-$(tofu_out runner_fis_template_id)}
+  FIS_TEMPLATE_ID=${FIS_TEMPLATE_ID:-$(tofu_out runner_fis_spot_requeue_template_id)}
   DISPATCHER_LOG_GROUP=${DISPATCHER_LOG_GROUP:-/aws/lambda/$NAME_PREFIX-dispatcher}
   MAX_RUNNING_VMS=${MAX_RUNNING_VMS:-4}
   export JOBS_TABLE STAGING_BUCKET RESULTS_BUCKET JOBS_QUEUE_URL FIS_TEMPLATE_ID DISPATCHER_LOG_GROUP MAX_RUNNING_VMS

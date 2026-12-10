@@ -34,7 +34,8 @@ case "$market" in spot|on-demand) ;; *) die "bad market $market" ;; esac
 st_json=$(jq -nc --arg s "$selftest" '$s | split(",") | map(select(. != ""))')
 printf '%s' "$st_json" | jq -e 'all(. == "host-isolation" or . == "second-put" or . == "hang-host")' >/dev/null || die "selftest must be a subset of host-isolation,second-put,hang-host"
 if [ "$scenario" = eligibility ]; then
-  { [[ "$pr" =~ ^[0-9]+$ ]] && [[ "$head" =~ ^[0-9a-f]{40}$ ]] && [[ "$author" =~ ^[0-9]+$ ]]; } || die "eligibility needs --pr N --head-sha <40 hex> --author-id N"
+  # Same bounds as the dispatcher's parseTestMessage: pr and author_id are positive integers.
+  { [[ "$pr" =~ ^[1-9][0-9]{0,9}$ ]] && [[ "$head" =~ ^[0-9a-f]{40}$ ]] && [[ "$author" =~ ^[1-9][0-9]{0,15}$ ]]; } || die "eligibility needs --pr N --head-sha <40 hex> --author-id N (N >= 1)"
   msg=$(jq -cn --arg t "$test_id" --arg jt "$JOB_TYPE" --arg m "$market" --argjson pr "$pr" --arg h "$head" --argjson a "$author" \
     '{type: "test", test_id: $t, scenario: "eligibility", job_type: $jt, market: $m, selftest: [], hold_seconds: 0,
       eligibility: {pr: $pr, head_sha: $h, author_id: $a}}')

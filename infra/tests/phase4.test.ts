@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
+import { parseTestMessage } from "../lambdas/dispatcher/handler.ts";
 import { writeTar } from "../lambdas/result-collector/result.ts";
 import { hostReport, isolationSummaries } from "./phase4/read-result.ts";
 
@@ -291,6 +292,7 @@ case "$svc $op" in
     cp "$S/result-$iid.tar.zst" "$dst" ;;
   "ec2 describe-instances") echo '{"Reservations":[{"Instances":[{"State":{"Name":"terminated"},"MetadataOptions":{"HttpTokens":"required","HttpPutResponseHopLimit":1}}]}]}' ;;
   "ec2 get-console-output") echo '{"Output":""}' ;;
+  "ec2 terminate-instances") echo '{"TerminatingInstances":[]}' ;;
   *) echo "stub aws: unhandled $svc $op" >&2; exit 254 ;;
 esac`);
   const fx = join(base, "fixtures");
@@ -366,6 +368,34 @@ describe("run-phase4.sh (stub aws)", () => {
     const none = p4(["eligibility"], bad);
     expect(none.out).toMatch(/^FAIL eligibility needs --pr/m);
     expect(none.code).toBe(1);
+  });
+
+  it("inject.sh messages pass the dispatcher's strict parseTestMessage", () => {
+    const s = awsSandbox({});
+    const inj = (args: string[]) => run("bash", [join(P4, "inject.sh"), ...args, "--dry-run"], s.env);
+    const cases: string[][] = [
+      ["ok"], ["isolation", "--selftest", "host-isolation"], ["ok", "--selftest", "second-put", "--hold", "300"],
+      ["tarbomb-size"], ["tarbomb-inodes"], ["spot-requeue", "--fixture", "sleep", "--market", "spot"],
+      ["hang", "--fixture", "ok", "--selftest", "hang-host", "--deadline", "5"],
+      ["eligibility", "--pr", "7", "--head-sha", "a".repeat(40), "--author-id", "999999"],
+    ];
+    for (const c of cases) {
+      const r = inj(c);
+      expect(r.code, `${c.join(" ")}: ${r.err}`).toBe(0);
+      const parsed = parseTestMessage(JSON.parse(r.out) as Record<string, unknown>);
+      expect(typeof parsed, `${c.join(" ")} -> ${String(parsed)}`).toBe("object");
+    }
+    expect(inj(["eligibility", "--pr", "0", "--head-sha", "a".repeat(40), "--author-id", "1"]).code).toBe(2);
+    expect(inj(["ok", "--selftest", "rm-rf"]).code).toBe(2);
+  });
+
+  it("spot: an on-demand fallback on row 1 fails fast instead of waiting", () => {
+    const s = awsSandbox({ spot: { state: "RUNNING", market: "on-demand", instance_id: OKIID } });
+    const r = run("bash", [join(P4, "run-phase4.sh"), "spot", "--evidence-dir", s.evid], { ...s.env, FIS_TEMPLATE_ID: "EXT123" });
+    expect(r.out).toMatch(/^FAIL spot .*market=on-demand \(no Spot capacity\)/m);
+    expect(s.calls()).toContain(`ec2 terminate-instances --instance-ids ${OKIID}`);
+    expect(s.calls()).not.toContain("fis start-experiment");
+    expect(r.code).toBe(1);
   });
 
   it("all without a full environment is NO-GO, never GO", () => {
