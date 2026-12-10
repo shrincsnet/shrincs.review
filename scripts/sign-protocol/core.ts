@@ -210,7 +210,11 @@ export function signProtocol(args: SignArgs, deps: Deps): number {
     if (tagCommit !== head && ro("git", ["merge-base", "--is-ancestor", tagCommit, head]).code !== 0) {
       throw new SignError(EXIT.precondition, `${tag} points at ${tagCommit}, which is not on ${remote}/${base}`);
     }
-    if (tagCommit !== head) checkAt(tagCommit);
+    if (tagCommit !== head) {
+      const atTag = checkAt(tagCommit);
+      // The tag and the minisign signature must cover the same bytes (the file is signed from origin/main below).
+      if (atTag.sha !== sha) throw new SignError(EXIT.precondition, `${tag} is on ${tagCommit}, where ${versionPath} has SHA-256 ${atTag.sha}, but ${remote}/${base} has ${sha}; refusing to sign bytes the tag does not cover`);
+    }
     if (ro("git", ["verify-tag", tag]).code !== 0) throw new SignError(EXIT.failed, `${tag} exists but does not verify against ${allowed}; fix the allowed signers file, or delete the tag (git tag -d ${tag}) if it was never pushed`);
     log(`skip: ${tag} already exists on ${tagCommit.slice(0, 12)} and verifies`);
   } else if (!remoteTag) {
@@ -224,7 +228,7 @@ export function signProtocol(args: SignArgs, deps: Deps): number {
     log(`ok: git verify-tag ${tag}`);
   } else if (tagCreated) log(`[dry-run] would run: git verify-tag ${tag}`);
 
-  // 4. minisign over the version file, extracted from the tagged commit to a private directory.
+  // 4. minisign over the version file (from origin/main; identical to the tagged commit's copy, checked above).
   const scratch = dry ? mkdtempSync(join(tmpdir(), "sign-protocol-")) : join(deps.workDir ?? join(out(ro("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"])), "sign-protocol"), v);
   try {
     mkdirSync(scratch, { recursive: true, mode: 0o700 });

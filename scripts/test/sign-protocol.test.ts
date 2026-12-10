@@ -9,6 +9,7 @@ import { EXIT, parseArgs, prBranch, type Deps, type RunResult } from "../sign-pr
 
 const HEAD = "a".repeat(40);
 const TAG_OBJ = "b".repeat(40);
+const OLD = "c".repeat(40);
 const SECRET = "untrusted comment: minisign encrypted secret key\nRWRTY0IyTOPSECRETKEYMATERIAL\n";
 const sha = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
 const ok = (stdout = ""): RunResult => ({ code: 0, stdout: Buffer.from(stdout), stderr: "" });
@@ -16,6 +17,8 @@ const fail = (stderr = ""): RunResult => ({ code: 1, stdout: Buffer.alloc(0), st
 
 interface World {
   main: Map<string, string>;
+  /** Files at an older commit OLD on main (for tags made earlier). */
+  old?: Map<string, string>;
   config: Record<string, string>;
   localTag?: { obj: string; commit: string; verifies: boolean; type?: string };
   remoteTag?: string;
@@ -86,7 +89,7 @@ function deps(w: World, env: Record<string, string | undefined> = {}): Deps & { 
           }
           case "show": {
             const [commit, path] = (rest[0] as string).split(":") as [string, string];
-            const f = commit === HEAD ? w.main.get(path) : undefined;
+            const f = commit === HEAD ? w.main.get(path) : commit === OLD ? w.old?.get(path) : undefined;
             return f === undefined ? fail(`fatal: path ${path} does not exist`) : ok(f);
           }
           case "ls-remote": {
@@ -273,6 +276,21 @@ describe("sign-protocol", () => {
     expect(r.code).toBe(EXIT.ok);
     expect(mutating(w.calls)).toEqual(["git fetch origin main"]);
     expect(r.out).toContain("no PR needed");
+  });
+
+  it("refuses when an existing tag is on an older commit whose version file differs from main's", () => {
+    const old = protocolFiles();
+    const text = "SHRINCS.REVIEW AGENT PROTOCOL\nVersion: 0.3.0\nDate: 2026-12-09\n\nolder body\n";
+    old.set("protocol/versions/protocol-v0.3.0.txt", text);
+    old.set("protocol/protocol.txt", text);
+    old.set("protocol/SHA256SUMS", `${sha(text)}  protocol.txt\n${sha(text)}  versions/protocol-v0.3.0.txt\n`);
+    old.set("README.md", `| SHA-256 | \`${sha(text)}\` |\n`);
+    const w = world({ old, localTag: { obj: TAG_OBJ, commit: OLD, verifies: true } });
+    const r = run(w, ["0.3.0", "--key", keyPath]);
+    expect(r.code).toBe(EXIT.precondition);
+    expect(r.err).toMatch(/refusing to sign bytes the tag does not cover/);
+    expect(w.calls.some((c) => c.startsWith("minisign -S"))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith("git push"))).toBe(false);
   });
 
   it("refuses an existing tag that does not verify, and a remote tag that differs", () => {
