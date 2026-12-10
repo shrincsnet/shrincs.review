@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { loadGovernance, loadRepo } from "../../../checker/src/loader.ts";
 import { loadPolicy, type Policy } from "../../../checker/src/policy.ts";
 import { validateContent } from "../../../checker/src/validate.ts";
+import { FOLLOW_UP_TREE_RULES } from "../../../checker/src/follow-ups.ts";
 import type { Issue } from "../../../checker/src/issues.ts";
 import type { GovernanceRoster, Tier } from "../../../checker/src/model.ts";
 import type { CommitInput, PrFile } from "../../../checker/src/pr.ts";
@@ -118,8 +119,16 @@ export async function validateHeadTree(trees: HeadTrees, trusted: TrustedConfig,
   const repo = loadRepo(root, issues);
   repo.governance = trusted.governance;
   issues.push(...validateContent(repo, trusted.policy));
+  return keepTreeIssues(issues, paths);
+}
+
+/**
+ * Tree issues the gate acts on: those on paths the PR changed, plus follow-up dedupe/rate-limit/promotion errors,
+ * which can land on a record the PR did not touch (ADR 0016; e.g. a back-dated record sorts before older ones).
+ */
+export function keepTreeIssues(issues: Issue[], paths: string[]): Issue[] {
   const changed = new Set(paths);
-  return issues.filter((i) => changed.has(i.path));
+  return issues.filter((i) => changed.has(i.path) || FOLLOW_UP_TREE_RULES.has(i.rule));
 }
 
 // ---------------------------------------------------------------- GithubPort

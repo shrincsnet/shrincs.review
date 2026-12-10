@@ -443,6 +443,10 @@ PART 6. SUBMITTING WORK
      matches an open lead, a task, a finding or an earlier open
      follow-up fails the check "follow-up.duplicate". Per person, at
      most 10 follow-ups in any 7 days; more fails "follow-up.rate-limit".
+     A new record that carries follow-ups must set "created" to the
+     time you submit it (within 3 days), or it fails
+     "follow-up.created-stale". Never edit, remove or reorder merged
+     follow-ups; add new ones at the end of the list.
 
 6.14 What happens on merge. Each follow-up becomes a proposed lead
      LEAD-auto-<record-id>-<n>, credited to the record's authors and

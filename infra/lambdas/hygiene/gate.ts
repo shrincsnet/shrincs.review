@@ -2,7 +2,7 @@
 // 755, 1211, 1218; 03 §2.3 D–E). Pure decision logic: GitHub and Task API access are injected by the handler.
 // The check-run output carries only structured fields generated here (REQ-577) — never free text from the PR.
 import { checkPr, type CommitInput, type PrFile, type PrForm } from "../../../checker/src/pr.ts";
-import { checkFollowUpCap } from "../../../checker/src/follow-ups.ts";
+import { checkFollowUpCap, checkFollowUpCreated } from "../../../checker/src/follow-ups.ts";
 import { lintContent } from "../../../checker/src/lint-content.ts";
 import type { Issue } from "../../../checker/src/issues.ts";
 import type { Policy } from "../../../checker/src/policy.ts";
@@ -43,6 +43,8 @@ export interface GateInput {
   treeIssues: Issue[];
   /** Whether the branch is under `orchestrator/**` (always approval-gated, REQ-755). */
   orchestrator?: boolean;
+  /** Gate clock (ISO 8601), for the follow-up `created` bound (ADR 0016); defaults to the current time. */
+  now?: string;
 }
 
 export interface GateDecision {
@@ -88,7 +90,7 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
     policy,
   );
   // ADR 0016: at most `follow_ups.per_pr` follow-up questions across the PR's changed records.
-  const errors = [...r.issues, ...checkFollowUpCap(input.contents, policy), ...input.treeIssues].filter((i) => i.level === "error");
+  const errors = [...r.issues, ...checkFollowUpCap(input.contents, policy), ...checkFollowUpCreated(input.contents, input.files, input.now ?? new Date().toISOString()), ...input.treeIssues].filter((i) => i.level === "error");
   for (const e of errors) reasons.add(reasonFor(e.rule));
 
   const kind = r.branch?.kind;

@@ -101,3 +101,21 @@ frozen R0 seed manifest does not cover templates). The PR template gains an opti
 - Dedupe is lexical. Paraphrases below the threshold pass; triage drops them by hand.
 - The rate limit uses record `created` dates, which the author writes. A back-dated record could dodge the window;
   PR review is the backstop (a gate check of `created` against the PR's open date would close it).
+
+## Update 2026-12-10 (independent review fixes)
+An independent review of the first implementation found, and this update fixes:
+- **Back-dated `created` bypassed the rate limit and dedupe.** Both order records by the author-written `created`,
+  and the gate only kept tree issues on paths the PR changed, so an error that a back-dated record pushed onto an
+  older record was dropped. Now: (a) the gate keeps `follow-up.duplicate`, `follow-up.rate-limit`,
+  `follow-up.promotes-unknown` and `follow-up.promoted-twice` wherever they land in the head tree
+  (`keepTreeIssues`, `infra/lambdas/hygiene/adapters.ts`); main is validated clean, so any such error comes from the
+  PR or from its interaction with merged content; (b) a record the PR **adds** with follow-ups must have `created`
+  within 3 days of the gate's clock (`follow-up.created-stale`, `checkFollowUpCreated`). Protocol 6.13 says so.
+- **Raw follow-up text on node pages.** `NodeView` no longer prints `follow_ups` as a raw fact; it renders the
+  record's own follow-ups through `FollowUpList` (untrusted container).
+- **Reviews of a redacted finding** no longer publish follow-ups.
+
+Still open (accepted for now): amendments that add follow-ups to an old record are not bounded by (b), only by the
+per-PR cap; list-position IDs rely on review to keep merged entries append-only (protocol 6.13 now says so); the
+per-PR cap counts entries already merged in an amended file; the snapshot uses its own envelope boundary for
+follow-ups, and the content export carries raw front matter (as it does for every record body).

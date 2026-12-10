@@ -87,7 +87,8 @@ function carriers(repo: RepoContent, allKinds = false): Carrier[] {
   for (const b of repo.findings) {
     const redacted = b.decisions.some((d) => d.data.kind === "redaction" || d.data.outcome === "redacted");
     if (!redacted) push("finding", b.finding);
-    for (const r of b.reviews) push("review", r);
+    // A redacted finding publishes no follow-ups, neither its own nor its reviews' (they may restate it).
+    if (!redacted || allKinds) for (const r of b.reviews) push("review", r);
     if (allKinds) for (const d of b.decisions) push("decision", d);
   }
   for (const r of repo.reviews) push("review", r);
@@ -286,6 +287,37 @@ export function checkFollowUpCap(contents: Record<string, string>, policy: Polic
     }
   }
   return n > p.per_pr ? [err("files", "follow-up.cap-pr", `a PR may carry at most ${p.per_pr} follow-ups (has ${n})`)] : [];
+}
+
+/** Rules whose findings depend on the whole tree, so the gate keeps them even on paths the PR did not change. */
+export const FOLLOW_UP_TREE_RULES: ReadonlySet<string> = new Set([
+  "follow-up.duplicate", "follow-up.rate-limit", "follow-up.promotes-unknown", "follow-up.promoted-twice",
+]);
+
+/** How far a new record's `created` may lie from the gate's clock when it carries follow-ups. */
+export const FOLLOW_UP_CREATED_SLACK_DAYS = 3;
+
+/**
+ * `created` is author-written. The rate limit and dedupe order records by it, so a record that the PR ADDS with
+ * follow-ups must carry a `created` within FOLLOW_UP_CREATED_SLACK_DAYS of `now` (no back- or forward-dating).
+ */
+export function checkFollowUpCreated(
+  contents: Record<string, string>, files: { path: string; status?: string }[], now: string,
+): Issue[] {
+  const added = new Set(files.filter((f) => f.status === "added" || f.status === "renamed").map((f) => f.path));
+  const t = Date.parse(now);
+  const out: Issue[] = [];
+  for (const [path, text] of Object.entries(contents)) {
+    if (!path.endsWith(".md") || !added.has(path)) continue;
+    let data: Record<string, unknown>;
+    try { data = parseFrontMatter(text, path).data as Record<string, unknown>; } catch { continue; }
+    if (!Array.isArray(data.follow_ups) || data.follow_ups.length === 0) continue;
+    const c = Date.parse(String(data.created ?? ""));
+    if (Number.isNaN(c) || Math.abs(t - c) > FOLLOW_UP_CREATED_SLACK_DAYS * DAY_MS) {
+      out.push(err(path, "follow-up.created-stale", `created: a new record with follow_ups must be dated within ${FOLLOW_UP_CREATED_SLACK_DAYS} days of submission`));
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- API / snapshot view

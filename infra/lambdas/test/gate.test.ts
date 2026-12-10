@@ -29,12 +29,21 @@ describe("shrincs-gate", () => {
   });
   it("fails a PR carrying more than 5 follow-up questions (ADR 0016)", () => {
     const entry = "  - {title: t, question: q, why: w, targets: [SPC-root]}";
-    const md = (n: number) => `---\nid: FND-000010\nfollow_ups:\n${Array.from({ length: n }, () => entry).join("\n")}\n---\nbody\n`;
-    expect(evaluateGate(base({ contents: { "findings/FND-000010/finding.md": md(5) } }), policy).conclusion).toBe("success");
-    const d = evaluateGate(base({ contents: { "findings/FND-000010/finding.md": md(6) } }), policy);
+    const md = (n: number) => `---\nid: FND-000010\ncreated: 2026-12-10T12:00:00Z\nfollow_ups:\n${Array.from({ length: n }, () => entry).join("\n")}\n---\nbody\n`;
+    const now = "2026-12-10T23:00:00Z";
+    expect(evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(5) } }), policy).conclusion).toBe("success");
+    const d = evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md(6) } }), policy);
     expect(d.conclusion).toBe("failure");
     expect(d.reasons).toContain("schema");
     expect(d.issues).toContainEqual({ path: "files", rule: "follow-up.cap-pr" });
+  });
+  it("fails a new record with follow-ups whose created date is back-dated (ADR 0016 rate limit and dedupe order)", () => {
+    const md = (created: string) => `---\nid: FND-000010\ncreated: ${created}\nfollow_ups:\n  - {title: t, question: q, why: w, targets: [SPC-root]}\n---\nbody\n`;
+    const now = "2026-12-10T23:00:00Z";
+    expect(evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md("2026-12-09T08:00:00Z") } }), policy).conclusion).toBe("success");
+    const d = evaluateGate(base({ now, contents: { "findings/FND-000010/finding.md": md("2026-11-01T00:00:00Z") } }), policy);
+    expect(d.conclusion).toBe("failure");
+    expect(d.issues).toContainEqual({ path: "findings/FND-000010/finding.md", rule: "follow-up.created-stale" });
   });
   it("closes T0 PRs without intake (REQ-212, REQ-1211)", () => {
     const d = evaluateGate(base({ author: { tier: "T0", open_prs: 0, maintainer: false } }), policy);
