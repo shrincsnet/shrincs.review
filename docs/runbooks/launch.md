@@ -106,7 +106,9 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
 21. [ ] Turn on the orchestrator in dry-run mode only (`enable_orchestrator = true`, `ORCHESTRATOR_DRY_RUN=true`), and
     review a week of dry-run passes before you turn off dry-run (phase 5 exit criteria).
 22. [ ] Turn on the runner fleet only after the phase 4 isolation suite passes (`infra/tests/isolation`) on a baked
-    runner AMI (`enable_runner_fleet = true`).
+    runner AMI (`enable_runner_fleet = true`). Follow [runner-fleet.md](runner-fleet.md): bake, apply in
+    `runner_fleet_mode = "quarantine"`, run `infra/tests/phase4/run-phase4.sh all` until it prints `PHASE4 GO`, then
+    switch to `runner_fleet_mode = "live"`.
 
 ## D. After launch (owner)
 
