@@ -443,10 +443,11 @@ fi
 log "snapshot $SNAP_ID data size: ${SNAP_FULL:-unknown} ($SNAP_STATUS)"
 
 mkdir -p "$HERE/manifests"
+# The record is committed to a public repo: keep the role, drop the session name (often a person's login/e-mail).
 OUT_FILE="$HERE/manifests/$AMI_NAME.json"
 jq --arg id "$IMAGE_ID" --arg name "$AMI_NAME" --arg region "$REGION" --arg snap "$SNAP_ID" --arg full "$SNAP_FULL" \
   --arg snapst "$SNAP_STATUS" --arg msha "$MANIFEST_SHA" --arg bake "$BAKE_ID" --arg sha "$SOURCE_SHA" \
-  --argjson dirty "$SOURCE_DIRTY" --arg arn "$CALLER_ARN" --arg bsha "$BUNDLE_SHA" --arg subnet "$SUBNET" \
+  --argjson dirty "$SOURCE_DIRTY" --arg arn "${CALLER_ARN%/*}" --arg bsha "$BUNDLE_SHA" --arg subnet "$SUBNET" \
   --arg itype "$INSTANCE_TYPE" --arg bpin "$BASE_PIN_STATUS" \
   '{schema:"shrincs-runner-bake-record-1",
     ami:{id:$id, name:$name, region:$region, snapshot_id:$snap,
