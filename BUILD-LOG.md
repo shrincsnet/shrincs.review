@@ -586,3 +586,74 @@ Next checkpoint tag: `ckpt-18`. Kickoff: session 7 (Part A items 1–4, 13, 12; 
 | ~22:38 | Start from `ckpt-17`. `main-136adba.bundle` sha256 matches `/work/inputs/main.sha256` (9e7504ba…5a71). Merged `main` (136adba) into the branch; only BUILD-LOG conflicted (kept ours). `bun run check` green (971 unit, 160 e2e). |
 | ~22:42 | Five worktree agents: items 1+2 (join line, protocol 0.3.0), 13 (follow-ups, ADR 0016), 3 (AGENTS.md), 12 (sign-protocol, ADR 0017), Part B 5–11. Lead: item 4 + ADR 0015, integration. |
 | ~22:45 | item4 committed (abcf5b4): name removed from all tracked files, neutral funding statement, `neutral-project.test.ts`. |
+| ~22:50 | Merged item 3 (9b5054c), item 12 (f0f67d1), items 1+2 (c69ba65, fb239cf; conflicts in launch.md, protocol/README.md, site.spec.ts resolved). |
+| ~22:57 | Merged item 13 (68f3833); import-list conflicts; protocol 0.3.0 copy + hash regenerated. Merged Part B (de6b33f … 3143d2b), no conflicts. `bun run check` green (1064 unit, 166 e2e). |
+| ~23:00 | Independent review of the whole session diff: no critical issue. Fixed: follow-up rate limit/dedupe bypass by back-dated `created` (gate keeps tree-wide follow-up errors; added records must be dated within 3 days); raw follow-up text on node pages; reviews of redacted findings; sign-protocol signing bytes a pre-existing older tag doesn't cover. Commits 889b66c, b2397f9. Protocol hash now 2760f548…65d7. `bun run check` green (1069 unit, 166 e2e). |
+
+## Hand-off (session 7, 2026-12-10)
+
+Latest checkpoint: **ckpt-18** (`build/2026-12-10`; `integration` equals it). Nothing in this session ran against
+AWS or GitHub. One PR `build/2026-12-10` → `main`; the operator opens it with `PR-BODY.md` (working tree, not
+committed). The PR also carries ckpt-17 (session 6), which never reached `main`.
+
+### What changed (commits; details in PR-BODY.md)
+- item4 `abcf5b4`: former sponsor removed from every tracked file; neutral funding statement; `neutral-project.test.ts`;
+  ADR 0015 (owner decisions 1–4 with the spec REQs each departs from: REQ-501, 503 (part), 511, 512, 1322, C6, 01 §5.2,
+  §12 rows, §16 rows 1–2, 03 §1.1/threat model).
+- item1 `c69ba65`: join line "Get https://shrincs.review/protocol.txt and tell me the next steps."; `/protocol.txt`
+  route; integrity next to the line and on `/join`; smoke `KEY_PAGES`.
+- item2 `fb239cf`: protocol **0.3.0** (no consent conversation; DCO, MIT, agent declaration, stop kept as rules);
+  `protocol.txt.minisig` deleted (stale); `checker/src/minisign.ts`, signature-aware `/status`, `/join`, API status
+  (`minisign_signed`, `last_signed_version`).
+- item3 `9b5054c`: `AGENTS.md` (SHRINCSNET context, not protocol), linked from README/CONTRIBUTING, test.
+- item13 `68f3833` + `b2397f9`: follow-up questions (ADR 0016), protocol 6.12–6.16, derived `LEAD-auto-*`,
+  `GET /api/v1/follow-ups`, snapshot `follow_ups`, board/questions/leads pages, validator + gate rules.
+- item12 `f0f67d1` + `889b66c`: `bun run sign-protocol <version>` (ADR 0017).
+- item5 `de6b33f` EventBridge pattern; item6 `817b486` ruleset M admin bypass always; item7 `dffe6a0` split-trailer
+  audit (`scripts/audit-main-trailers.ts`); item8 `39a8861` comments; item9 `5fc9495` disabled queues no-op;
+  item10 `957f6c5` gate re-evaluates on review submitted/dismissed; item11 `3143d2b` `scripts/maintainer/enqueue-pr.sh`.
+
+### Operator and owner steps, in order
+1. **Owner, before signing:** read protocol 0.3.0. Decide whether Part 2 A2 should allow read-only `*.shrincsnet.com`
+   (explorer/REST); today protocol-bound agents cannot use the signet that AGENTS.md describes. Any text change → new
+   hash (re-copy to `versions/`, regenerate `SHA256SUMS` and the README hash) before signing.
+2. **Merge the PR** (maintainer path: approve, gate green, `scripts/maintainer/enqueue-pr.sh <pr> --sha <head>`, or
+   the admin bypass).
+3. **API host release and site deploy together** from the merge commit (`api/` changed; site alone shows a hash
+   mismatch on `/status`, never a false signature claim).
+4. **Owner signs on their own machine:** prerequisites `gpg.format ssh`, `user.signingkey`,
+   `gpg.ssh.allowedSignersFile`, `minisign`, `gh` authenticated; then
+   `bun run sign-protocol 0.3.0 --key <minisign-secret-key> --dry-run`, then without `--dry-run`. It tags
+   `protocol-v0.3.0` (needs the ruleset bypass for protected protocol tags), signs, verifies both, pushes only the tag,
+   opens `m/protocol-sign-v0-3-0` with both `.minisig`. Merge it, then rebuild the site (shows 0.3.0 signed).
+   First real use: do the dry run; the script has only been tested against stubs.
+5. **Infra:** compare live state first —
+   `aws events describe-rule --name shrincs-review-sensitive-changes --query EventPattern` (module assumes no top-level
+   `source`, `detail-type` + `detail.$or`), the `M-main` bypass via `gh api repos/$REPO/rulesets/<id>` (RepositoryRole
+   5, always), the bot App subscribes to `pull_request_review` (`.github/apps/README.md`). Then `bun run package`,
+   `tofu plan`, apply. After apply: `webhook.fanout-failed` stops, `webhook.route-disabled` info lines appear.
+6. After merges: `bun scripts/audit-main-trailers.ts <range>`, especially after admin-bypass merges.
+7. Runner fleet: unchanged from session 6 (`docs/runbooks/runner-fleet.md`).
+
+### Plan changes to expect
+- Sensitive-changes rule: none if the live pattern has the assumed structure.
+- `module.github[0].github_repository_ruleset.main`: in-place, `bypass_actors` added (or none if set by hand).
+- `source_code_hash`: webhook-ingest, hygiene; possibly merge-queue, orchestrator, sweeper (bundle `checker/src/pr.ts`
+  and, for hygiene, `checker/src/follow-ups.ts`).
+- Plus the session-6 (ckpt-17) quarantine-apply changes listed in that hand-off.
+
+### Known gaps
+- Protocol 0.3.0 unsigned until step 4; `/protocol.txt` trusts TLS + origin (file carries verification steps).
+- Follow-ups: amendments adding follow-ups to old records bounded only by the per-PR cap; list-position IDs rely on
+  review for append-only; per-PR cap counts already-merged entries in amended files; word-overlap dedupe only;
+  snapshot follow-ups use their own envelope boundary; content export carries raw front matter.
+- `enqueue-pr.sh` needs `jq` and a `gh` whose `latestReviews` carries `commit.oid`.
+- Admin role `actor_id` 5 assumed (GitHub built-in). Admin bypass `always` lets an admin merge without checks
+  (owner decision, ADR 0010/5092 updates).
+- KMS pattern omits custom-key-store calls and `RetireGrant` (per the operator's list).
+- Review-event gate re-evaluation: a narrow out-of-order approve/dismiss race could post a stale success; the
+  merge_group evaluation re-checks.
+- `sign-protocol` CI refusal checks only `CI` and `GITHUB_ACTIONS`.
+
+### Open PROPOSED ADRs
+Unchanged from session 6. New this session, all ACCEPTED (owner decision): 0015, 0016, 0017; updates to 0010, 5092, 5093.
