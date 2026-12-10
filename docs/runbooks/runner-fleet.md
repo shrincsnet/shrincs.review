@@ -90,10 +90,14 @@ Also expected from this session's code, independent of the flag:
   `firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"` (S3 names answer with a CNAME; without this the
   `*.` block rule would block the chain and runners could not resolve their buckets). The queried name must still
   be one of the two bucket FQDNs.
-- **update in place**, `source_code_hash` only: Lambdas whose bundle changed (`lib/aws/s3.ts`, `lib/ports.ts`,
-  `webhook-ingest/main.ts` changed). webhook-ingest certainly (it now treats `JOB_QUEUE_URL = disabled` as a logged
-  no-op instead of a 502 that made GitHub redeliver); compare the zip hashes from `bun run package` with the
-  deployed ones for the others. Nothing but `source_code_hash` may change on them.
+- **update in place**, `source_code_hash` only, after `bun run package` (bundle contents compared with `ckpt-16`):
+  - `module.github_app_broker.aws_lambda_function.fn["webhook-ingest"]`: it now treats `JOB_QUEUE_URL = disabled`
+    as a logged no-op instead of a 502 that made GitHub redeliver;
+  - `…fn["reconciler"]`, `…fn["sweeper"]` and `module.web_host.aws_lambda_function.deployer` (site-deployer): only
+    the shared S3 adapter gained an unused `getStream` method;
+  - `envs/mail`: `mail-forwarder` likewise (apply it whenever convenient; no behaviour change).
+  - Unchanged bundles: `broker` (all brokers), `hygiene`, `merge-queue`, `orchestrator`, `edge-not-found`.
+  Nothing but `source_code_hash` may change on them.
 - new outputs (`bake_subnet_id`, `runner_*`); no resource.
 
 Stop if the plan updates or replaces anything else, or destroys anything. In particular nothing under
