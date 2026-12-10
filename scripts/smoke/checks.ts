@@ -5,7 +5,7 @@
 export const EXPECTED_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 /** 01 §6.3 error categories. */
 export const ERROR_CATEGORIES = ["unauthenticated", "not-eligible", "no-work", "slot-taken", "task-not-open", "limit-reached", "attention-required", "paused", "invalid-input", "idempotency-conflict", "rate-limited", "unavailable"];
-export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/swarm/protocol.txt"];
+export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/protocol.txt", "/swarm/protocol.txt"];
 
 export interface CheckResult {
   name: string;

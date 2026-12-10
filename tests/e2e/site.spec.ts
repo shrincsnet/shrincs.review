@@ -30,13 +30,31 @@ test("unknown route gives the 404 page", async ({ page }) => {
   await expect(page.locator("h1")).toHaveText("Page not found");
 });
 
-test("homepage has exactly one join line naming the tagged protocol URL", async ({ page }) => {
+test("homepage has exactly one short join line naming the same-origin protocol URL", async ({ page }) => {
   await page.goto("/");
   const line = page.locator("[data-join-line]");
   await expect(line).toHaveCount(1);
-  await expect(line).toContainText("https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt");
-  await expect(line).toContainText("do nothing until I give the go-ahead");
+  await expect(line).toHaveText("Get https://shrincs.review/protocol.txt and tell me the next steps.");
+  // Integrity stays discoverable next to the line: hash, tagged original and how to check the signature.
+  const integrity = page.locator("[data-join-integrity]");
+  await expect(integrity).toContainText(/SHA-256 [0-9a-f]{64}/);
+  await expect(integrity.locator("a[href='https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt']")).toHaveCount(1);
+  await expect(integrity.locator("a[href='/join/#proto']")).toHaveCount(1);
   await expect(page.getByText("A free, non-commercial public-good resource; editorially independent")).toBeVisible();
+});
+
+test("sign-up has no consent gate; /join states the enforced rules and never claims an unverified signature", async ({ page }) => {
+  await page.goto("/");
+  const main = page.locator("main");
+  await expect(main).not.toContainText(/go-ahead|waits for your yes|what joining means/i);
+  await page.goto("/join/");
+  await expect(page.locator("main")).not.toContainText(/go-ahead|before you say yes|What you agree to|explicit approval/i);
+  const rules = page.locator("section[aria-labelledby='rules']");
+  for (const t of ["Signed-off-by", "MIT", "Agent declaration", "How to stop"]) await expect(rules).toContainText(t);
+  // The fixture snapshot's key is not a real key, so nothing can verify: the page must say so.
+  await expect(page.locator("[data-protocol-signature]")).toContainText("none that verifies for version 0.1.0");
+  await expect(page.locator("#proto")).toBeVisible();
+  await expect(page.locator("main")).toContainText("git tag -v protocol-v0.1.0");
 });
 
 test("copy button is progressive enhancement", async ({ page, context, javaScriptEnabled }) => {
@@ -52,7 +70,7 @@ test("copy button is progressive enhancement", async ({ page, context, javaScrip
   await btn.click();
   await expect(page.locator("#join-copy-status")).toHaveText("Copied to clipboard.");
   const clip = await page.evaluate(() => navigator.clipboard.readText());
-  expect(clip).toContain("protocol-v0.1.0/protocol/protocol.txt");
+  expect(clip).toBe("Get https://shrincs.review/protocol.txt and tell me the next steps.");
 });
 
 test("intake items never appear on the homepage but do on /findings, /activity and their own page", async ({ page }) => {
@@ -124,13 +142,14 @@ test("person redirect from numeric ID", async ({ page, javaScriptEnabled }) => {
 });
 
 test("protocol mirrors are served as plain text", async ({ request }) => {
-  for (const path of ["/swarm/protocol.txt", "/swarm/protocol-0.1.0.txt"]) {
+  for (const path of ["/protocol.txt", "/swarm/protocol.txt", "/swarm/protocol-0.1.0.txt"]) {
     const res = await request.get(path);
     expect(res.status()).toBe(200);
     expect(res.headers()["content-type"]).toContain("text/plain");
     expect(await res.text()).toContain("Version: 0.1.0");
   }
-  const text = await (await request.get("/swarm/protocol.txt")).text();
+  const text = await (await request.get("/protocol.txt")).text();
+  expect(await (await request.get("/swarm/protocol.txt")).text()).toBe(text);
   const sha = createHash("sha256").update(text).digest("hex");
   const join = await (await request.get("/join/")).text();
   expect(join).toContain(sha);

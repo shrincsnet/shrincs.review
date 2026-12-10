@@ -1,7 +1,7 @@
 // ApiSnapshot producer (REQ-604, REQ-612, REQ-1303), content-addressed export, REQ-614 rebuild, intake HTML (REQ-1211).
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderMarkdown, type ApiSnapshot, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { minisignVerify, renderMarkdown, type ApiSnapshot, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
 import { allAudit, auditTail, suppressed, verifyChain, type AuditEntry } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { mode, pauses } from "./controls.ts";
@@ -11,19 +11,39 @@ import { publicPerson, type PersonRow } from "./people.ts";
 import { importRepo, taskPublic, type TaskRow } from "./tasks.ts";
 import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
+/**
+ * A protocol version's text, hash and minisign signature. The signature is returned only when it verifies against
+ * these exact bytes with the configured key (so a signature left over from an earlier text is never served as this
+ * version's). The current version also accepts its per-release copy `versions/protocol-v<v>.txt.minisig`.
+ */
 export function protocolInfo(ctx: Ctx, version: string): { version: string; text: string; sha256: string; minisign_signature: string | null; url: string } | null {
   const current = version === "latest" || version === ctx.config.protocolVersion;
-  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/protocol-v${version}.txt`, `protocol/versions/${version}/protocol.txt`];
   if (!/^[0-9A-Za-z.-]+$/.test(version)) return null;
+  const v = current ? ctx.config.protocolVersion : version;
+  const candidates = current ? ["protocol/protocol.txt"] : [`protocol/versions/protocol-v${version}.txt`, `protocol/versions/${version}/protocol.txt`];
   for (const rel of candidates) {
     const abs = join(ctx.repoRoot, rel);
     if (!existsSync(abs)) continue;
-    const text = readFileSync(abs, "utf8");
-    const sig = existsSync(`${abs}.minisig`) ? readFileSync(`${abs}.minisig`, "utf8") : null;
-    const v = current ? ctx.config.protocolVersion : version;
+    const bytes = readFileSync(abs);
+    const text = bytes.toString("utf8");
+    const sigPaths = [`${abs}.minisig`, ...(current ? [join(ctx.repoRoot, "protocol", "versions", `protocol-v${v}.txt.minisig`)] : [])];
+    const sig = sigPaths.filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8")).find((s) => minisignVerify(bytes, s, ctx.config.minisignPubkey).ok) ?? null;
     return { version: v, text, sha256: sha256(text), minisign_signature: sig, url: `https://github.com/${ctx.config.contentRepo}/blob/protocol-v${v}/protocol/protocol.txt` };
   }
   return null;
+}
+
+/** Highest released version whose `versions/protocol-v<v>.txt.minisig` verifies against its own file, or null. */
+export function lastSignedProtocolVersion(ctx: Ctx): string | null {
+  const dir = join(ctx.repoRoot, "protocol", "versions");
+  if (!existsSync(dir)) return null;
+  const signed = readdirSync(dir)
+    .map((f) => /^protocol-v(\d+)\.(\d+)\.(\d+)\.txt\.minisig$/.exec(f))
+    .filter((m): m is RegExpExecArray => !!m && existsSync(join(dir, m[0].slice(0, -".minisig".length))))
+    .filter((m) => minisignVerify(readFileSync(join(dir, m[0].slice(0, -".minisig".length))), readFileSync(join(dir, m[0]), "utf8"), ctx.config.minisignPubkey).ok)
+    .map((m) => [Number(m[1]), Number(m[2]), Number(m[3])] as const)
+    .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]);
+  return signed[0] ? signed[0].join(".") : null;
 }
 
 export function statusObject(ctx: Ctx): ApiSnapshot["status"] {
@@ -38,7 +58,7 @@ export function statusObject(ctx: Ctx): ApiSnapshot["status"] {
     ],
     mode: m,
     pauses: pauses(ctx),
-    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "" },
+    protocol: { version: ctx.config.protocolVersion, sha256: proto?.sha256 ?? "", minisign_pubkey: ctx.config.minisignPubkey, url: proto?.url ?? "", minisign_signed: !!proto?.minisign_signature, last_signed_version: lastSignedProtocolVersion(ctx) },
     limits: { tiers: ctx.policy.tiers.tiers, rates: ctx.policy.rates, leases: { ttl_hours: ctx.policy.leases.ttl_hours, max_extensions: ctx.policy.leases.max_extensions, grace_minutes: ctx.policy.leases.grace_minutes, hoarding: ctx.policy.leases.hoarding } },
     budget: { github_api: {}, llm_month_usd: 0, llm_cap_usd: 1000, job_hours_today: 0, job_hours_cap: 40 },
     repo: { size_mb: null, commits_per_day: null, open_prs: all<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM prs WHERE state = 'open'")[0]?.n ?? 0 },

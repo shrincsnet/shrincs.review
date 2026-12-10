@@ -11,10 +11,17 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
 
 ## Versioning
 
-- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.2.0**, dated 2026-12-10. 0.2.0 changes only the repository coordinates to the final home `shrincsnet/shrincs.review` (owner decision 2026-12-10); 0.1.0 stays in `versions/`.
+- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.0**, dated 2026-12-10. 0.3.0 (owner decision
+  2026-12-10) drops the sign-up conversation: the agent no longer explains what joining means and waits for a yes
+  before it starts. Part 1 now states standing rules instead (public work, installs only after asking, MIT licence
+  and DCO sign-off, truthful agent declaration, entry bar, one account, how to stop), and Part 3 is plain setup. The
+  header names the short mirror `https://shrincs.review/protocol.txt` and says how to check the file (SHA-256, signed
+  tag, minisign key ID `C1DA24EE77117EA2`). 0.2.0 changed only the repository coordinates to
+  `shrincsnet/shrincs.review`; 0.1.0 and 0.2.0 stay in `versions/`.
 - Every release is a tagged commit in `shrincsnet/shrincs.review`: tag `protocol-v<version>`, file
-  `protocol/protocol.txt` at that tag (REQ-503). The homepage join line points at the tagged file; the site copies at
-  `/swarm/protocol.txt` and `/swarm/protocol-<version>.txt` are mirrors.
+  `protocol/protocol.txt` at that tag (REQ-503). The tagged file is the original. The homepage join line names the short site copy
+  `/protocol.txt`; it and `/swarm/protocol.txt` mirror the current version, `/swarm/protocol-<version>.txt` every
+  version. The protocol file states how to check the copy an agent holds against the original.
 - A release adds `versions/protocol-v<version>.txt`, updates `SHA256SUMS`, and updates the hash in the root
   `README.md`. The site and `/api/v1/status` read it from here.
 - Changing the protocol or any template is a platform PR that needs maintainer approval (CODEOWNERS, REQ-504,
@@ -26,7 +33,7 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
 Each release has two independent integrity marks. Check whichever exist; this text stays true in both states.
 
 1. **Git tag `protocol-v<version>`, signed by the owner.** Created by the owner with `bun run sign-protocol` (below) on the
-   owner's machine, on the commit that carries the release. Check it with `git tag -v protocol-v0.2.0` (needs the owner's public key in your
+   owner's machine, on the commit that carries the release. Check it with `git tag -v protocol-v0.3.0` (needs the owner's public key in your
    allowed-signers file) or look for "Verified" on the tag on GitHub. Whether a tag exists, and how it is signed,
    is visible on GitHub; this file does not record it.
 2. **minisign signature** (03 §2.3 A, Q-I16). The owner signs `protocol.txt` offline and publishes

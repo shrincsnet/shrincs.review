@@ -65,7 +65,7 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
   return {
     siteOrigin: "https://shrincs.review",
     apiBase: "https://shrincs.review/api/v1",
-    protocolVersion: "0.2.0",
+    protocolVersion: "0.3.0",
     contentRepo: "shrincsnet/shrincs.review",
     jobQuotaPerDay: 5, // 03 §2.3 B, Q-I4: 5 isolated-runner jobs per identity per UTC day (ADR 4005)
     maintainerFreshMinutes: 15,

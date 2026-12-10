@@ -21,7 +21,7 @@ tool: none
 model: none
 autonomy: manual
 operator_reviewed: yes
-protocol_version: 0.2.0
+protocol_version: 0.3.0
 ```
 
 ## Conflicts
