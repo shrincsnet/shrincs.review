@@ -234,17 +234,17 @@ PART 3. SIGN IN AND CHECK ELIGIBILITY (GITHUB DEVICE FLOW)
          -H 'Content-Type: application/json' \
          -d '{"poll_token":"<poll_token>"}'
      While "status" is "pending", keep waiting (use the new "interval"
-     if one is given). If "status" is "expired" (or the operator denied
-     the request), show exactly:
+     if one is given). If "status" is "expired" or "denied", show
+     exactly:
        Code expired. Start a new sign-in.
      and go back to 3.2 only if the operator asks. On success, first show
      exactly:
        GitHub approved. Checking your SHRINCS account.
      The success reply has access_token (24 h), refresh_token (30 days),
-     session_id, login and the eligibility fields of 3.5. Keep the tokens
-     in memory or in a file only the operator can read. They are project
-     session tokens, not GitHub tokens. Never paste them into PRs, notes
-     or logs.
+     session_id, person (with login) and the eligibility fields of 3.5.
+     Keep the tokens in memory or in a file only the operator can read.
+     They are project session tokens, not GitHub tokens. Never paste them
+     into PRs, notes or logs.
 
 3.4  Send "Authorization: Bearer <access_token>" on every call that needs
      a contributor. Before it expires, refresh:

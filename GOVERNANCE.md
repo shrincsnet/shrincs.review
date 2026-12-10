@@ -91,7 +91,8 @@ decision.
 - **What it can change:** only throughput. `open_prs`, `submissions_per_day`, the per-person API limits
   (`contributor_mutations_per_minute`, `next_task_min_interval_seconds`, `heartbeat_min_interval_seconds`,
   `questions_per_day`, `pushes_per_hour`) and the runner job quota (`job_quota_per_day`). A missing key keeps the
-  tier or policy default.
+  tier or policy default. Today `questions_per_day`, `pushes_per_hour` and `submissions_per_day` are published per
+  person but no component enforces them yet (ADR 0020); a profile value for them is a ceiling for when one does.
 - **What it never changes:** review quorum, independence and conflict rules, who may review whom, points and credit,
   tier-gated eligibility for task kinds, the lease count (still the tier limit or a maintainer `cap`), probation and
   suspension. At tier T0 a profile has no effect. Tests in `api/test/throughput.test.ts` run the same people with

@@ -2,6 +2,7 @@
 // eligibility exceptions from governance/exceptions.yaml, and the capability-only profile.
 import { describe, expect, it } from "vitest";
 import { all } from "../src/db.ts";
+import { sweep } from "../src/leases.ts";
 import { HOUR } from "../src/util.ts";
 import { makeEnv, type TestEnv } from "./helpers.ts";
 
@@ -122,6 +123,35 @@ describe("eligibility exceptions (governance/exceptions.yaml)", () => {
     grant(env, 7011, "2027-03-01");
     expect(await me(env, r.access_token)).toMatchObject({ tier: "T1", tier_source: "exception" });
     expect(audits(env, "u7011").map((a) => a.op)).toEqual(["person.tier-exception.applied"]);
+  });
+});
+
+describe("eligibility exceptions expire without GET /me (review fix)", () => {
+  const grant = (env: TestEnv, id: number, expires: string) => {
+    env.ctx.governance.exceptions = [{ id, login: "x", tier: "T1", reason: "r", issue: 12, granted_by: "Rob1Ham", granted_at: "2026-12-01", expires }];
+  };
+  const tierOf = (env: TestEnv, id: number) => all<{ tier: string }>(env.ctx.db, "SELECT tier FROM people WHERE id = ?", id)[0]?.tier;
+
+  it("on any authenticated call", async () => {
+    const env = makeEnv();
+    grant(env, 7020, "2026-12-11");
+    const r = await poll(env, 7020, "x", { ageDays: 10, contributions: 1 });
+    expect(tierOf(env, 7020)).toBe("T1");
+    env.clock.advance(13 * HOUR);
+    await env.req("GET", "/api/v1/me/attention", { token: r.access_token });
+    expect(tierOf(env, 7020)).toBe("T0");
+    expect(audits(env, "u7020").map((a) => a.op)).toEqual(["person.tier-exception.applied", "person.tier-exception.expired"]);
+  });
+
+  it("on the timer sweep, for a person who makes no calls", async () => {
+    const env = makeEnv();
+    grant(env, 7021, "2026-12-11");
+    await poll(env, 7021, "x", { ageDays: 10, contributions: 1 });
+    env.clock.advance(13 * HOUR);
+    sweep(env.ctx);
+    expect(tierOf(env, 7021)).toBe("T0");
+    sweep(env.ctx);
+    expect(audits(env, "u7021").map((a) => a.op)).toEqual(["person.tier-exception.applied", "person.tier-exception.expired"]);
   });
 });
 

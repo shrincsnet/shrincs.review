@@ -9,7 +9,7 @@ import { clusters, isPaused, mode } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
 import { lintText } from "./lint.ts";
 import {
-  effectiveTier, isBadge, isConflicted, limits, probation, requirePerson, throughput, type Capability, type PersonRow,
+  effectiveTier, isBadge, isConflicted, limits, personRow, probation, requirePerson, syncException, throughput, type Capability, type PersonRow,
 } from "./people.ts";
 import { UNBOUNDED, UNSOLICITED, liveState, nextId, recordReviewHistory, slotCounts, taskRow, type TaskRow } from "./tasks.ts";
 import { ApiError, DAY, HOUR, MIN, SEV_RANK, TIER_RANK, addMs, canonical, iso, isStringArray, parseJson, sha256 } from "./util.ts";
@@ -564,6 +564,14 @@ export function sweep(ctx: Ctx, now: Date = ctx.now(), requestId = `sweep-${now.
     run(ctx.db, "DELETE FROM signin_addresses WHERE at < ?", iso(new Date(now.getTime() - 30 * DAY)));
     run(ctx.db, "DELETE FROM device_flows WHERE expires_at < ?", iso(new Date(now.getTime() - HOUR)));
   });
+  // ADR 0019: apply or expire eligibility exceptions on the timer too, so an expired exception stops counting even
+  // for a person who never calls GET /me (stored tiers feed leasing, quotas and the gate). Cheap when unchanged.
+  const ids = new Set<number>(ctx.governance.exceptions.map((e) => e.id));
+  for (const r of all<{ id: number }>(ctx.db, "SELECT id FROM people WHERE tier_inputs LIKE '%\"exception\"%'")) ids.add(r.id);
+  for (const id of ids) {
+    const p = personRow(ctx, id);
+    if (p) syncException(ctx, p, requestId);
+  }
   return { expired };
 }
 

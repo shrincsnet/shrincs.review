@@ -16,7 +16,7 @@ import {
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
-import { personRow, throughput } from "./people.ts";
+import { personRow, syncException, throughput } from "./people.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
@@ -105,6 +105,9 @@ export function createApp(deps: Deps): App {
   function requireAuth(c: Context<Env>): Auth {
     const a = authenticate(ctx, c.req.header("authorization"), c.req.header("cookie"));
     if (!a) throw new ApiError("unauthenticated");
+    // ADR 0019: an exception that expired (or was granted) since the last refresh takes effect on the next call.
+    const p = personRow(ctx, a.person);
+    if (p) syncException(ctx, p, "auth-sync");
     return a;
   }
 

@@ -1,7 +1,7 @@
 // Repo-wide validation: schemas, IDs, pins, typed links, cycles, required links, content and quote lints.
 // Used by the CLI (REQ-565) and by the hygiene gate on a PR's merged tree.
 import { validateFollowUps } from "./follow-ups.ts";
-import { validateGovernance } from "./governance.ts";
+import { activeException, validateGovernance } from "./governance.ts";
 import { validateThroughput } from "./throughput.ts";
 import { indexRepo } from "./graph.ts";
 import { err, type Issue } from "./issues.ts";
@@ -56,7 +56,9 @@ export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
   }
   // OQ-15 (§3.4.2): high/critical claims by a T1 finder need operator_reviewed: yes. Tiers come from
   // governance eligibility exceptions here (default T1); the gate re-checks with live API tiers.
-  const tierOf = new Map(repo.governance.exceptions.map((t) => [t.id, t.tier]));
+  // Only exceptions in force today count; an expired one falls back to the default (ADR 0019).
+  const today = new Date();
+  const tierOf = new Map(repo.governance.exceptions.filter((t) => activeException(repo.governance, t.id, today) === t).map((t) => [t.id, t.tier]));
   for (const b of repo.findings) {
     const f = b.finding.data;
     const finder = f.authors?.[0];

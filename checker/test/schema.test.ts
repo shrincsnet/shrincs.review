@@ -268,6 +268,12 @@ describe("eligibility exceptions (ADR 0019)", () => {
   it("rejects an expiry not after the grant", () => expect(check([{ ...base, expires: "2026-12-01" }])).toContain("governance.exception-expiry"));
   it("rejects unknown tiers", () => expect(check([{ ...base, tier: "T9" }]).length).toBeGreaterThan(0));
   it("rejects duplicates", () => expect(check([base, { ...base, login: "t2" }])).toContain("governance.exception-duplicate"));
+  it("rejects date-times, terms over 366 days and a second id for the same login", () => {
+    expect(check([{ ...base, granted_at: "2026-12-01T12:00:00Z" }])).toContain("governance.exception-date");
+    expect(check([{ ...base, expires: "2028-01-01" }])).toContain("governance.exception-term");
+    expect(check([base, { ...base, id: 99, login: "T" }])).toContain("governance.exception-duplicate");
+    expect(check([base, { ...base, id: 99, login: "other" }])).toEqual([]);
+  });
   it("rejects a missing issue number", () => expect(check([{ ...base, issue: undefined }]).length).toBeGreaterThan(0));
   it("activeException honours granted_at and expires", () => {
     const g = { exceptions: [base as never] };
