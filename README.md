@@ -63,6 +63,8 @@ Seed content is generated deterministically: `bun scripts/seed/generate-baseline
 [CONTRIBUTING.md](CONTRIBUTING.md) · [GOVERNANCE.md](GOVERNANCE.md) · [CONFLICTS.md](CONFLICTS.md) ·
 [CLEAN-ROOM.md](CLEAN-ROOM.md) · [SECURITY.md](SECURITY.md) · [baseline/THIRD_PARTY.md](baseline/THIRD_PARTY.md)
 
+Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol).
+
 ## License
 
 MIT for everything in this repository, code and prose alike ([LICENSE](LICENSE)). Upstream SHRINCS material is linked
