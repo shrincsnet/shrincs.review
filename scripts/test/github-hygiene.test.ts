@@ -147,4 +147,40 @@ describe("squash commit on main keeps the REQ-541 trailers (ADR 1005, 5092)", ()
     const issues = checkCommits([{ message: `Title (#58)\n\n${prBody}` }]);
     expect(issues.map((i) => i.rule)).toContain("pr.trailers");
   });
+
+  // The shape GitHub actually writes on `main` (PR #6, #14, #43-#45; ADR 5093): `Agent:`/`Task:`, a blank line, then
+  // GitHub's own `Signed-off-by:`/`Co-authored-by:` paragraph. Accepted on `main` only; PR commits stay strict.
+  const split = (title: string, body = "") => [
+    `${title} (#45)`, "", ...(body ? [body, "", ""] : []), "Agent: claude-code/claude-opus-5-5", "Task: TASK-000052", "",
+    "Signed-off-by: contributor <1001+contributor@users.noreply.github.com>", "Co-authored-by: contributor <1001+contributor@users.noreply.github.com>",
+  ].join("\n");
+
+  it("the observed split squash shape on main passes the post-main audit (ADR 5093)", async () => {
+    const { checkMainCommits, parseMainTrailers } = await import("../../checker/src/pr.ts");
+    const { audit, parseGitLog } = await import("../audit-main-trailers.ts");
+    // #45-style (title only) and #14-style (body, then two blank lines before the trailers).
+    for (const m of [split("TASK-000052 area-review: ctx binding second pass"), split("api: rate-limit OAuth routes", "api: rate-limit OAuth routes\n\n- one\n- two")]) {
+      expect(checkMainCommits([{ message: m }]), m).toEqual([]);
+      expect(parseMainTrailers(m)?.get("task")).toEqual(["TASK-000052"]);
+    }
+    // The one-paragraph shape is still fine on main.
+    expect(checkMainCommits([{ message: `Title (#58)\n\n${commit}\n` }])).toEqual([]);
+    // Through the script's parser, as `git log -z --format=%H%x1f%B` prints it.
+    const log = `${"a".repeat(40)}\x1f${split("T")}\n\0\n${"b".repeat(40)}\x1fsubject only (#1)\n\0`;
+    expect(audit(parseGitLog(log)).map((r) => [r.sha[0], r.ok])).toEqual([["a", true], ["b", false]]);
+  });
+
+  it("the post-main audit still rejects commits without the trailers, and PR commits stay strict", async () => {
+    const { checkCommits, checkMainCommits } = await import("../../checker/src/pr.ts");
+    const rules = (m: string) => checkMainCommits([{ message: m }]).map((i) => i.rule);
+    expect(rules("subject only (#1)")).toEqual(["main.trailers"]);
+    expect(rules("T (#1)\n\nSigned-off-by: a <1+a@users.noreply.github.com>")).toEqual(["main.trailers"]); // no Agent/Task anywhere
+    expect(rules("T (#1)\n\nAgent: x/y\nTask: none\n\nbody text\n\nSigned-off-by: a <a@b>")).toEqual(["main.trailers"]); // not the paragraph just before
+    expect(rules("T (#1)\n\nAgent: x/y\nTask: none\n\nReviewed-by: a <a@b>")).toEqual(["main.trailers"]); // last paragraph must be GitHub's sign-off block
+    expect(rules("Agent: x/y\nTask: none\n\nSigned-off-by: a <a@b>")).toEqual(["main.trailers"]); // no subject
+    expect(rules("T (#1)\n\nAgent: x/y\n\nSigned-off-by: a <a@b>")).toEqual(["main.trailer-task"]);
+    expect(rules("T (#1)\n\nAgent: x/y\nTask: none\n\nSigned-off-by: nobody")).toEqual(["main.trailer-dco"]);
+    // The PR rule is unchanged: a PR commit in the split shape fails shrincs-gate.
+    expect(checkCommits([{ message: split("T") }]).map((i) => i.rule)).toEqual(["pr.trailer-agent", "pr.trailer-task"]);
+  });
 });

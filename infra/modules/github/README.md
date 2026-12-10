@@ -125,6 +125,7 @@ the first merge.
 Observed on the first merge (PR #6, ADR 5093): GitHub put `Signed-off-by:` in its own final paragraph, after a
 blank line, so `Agent:`/`Task:` are the paragraph before it. The preset above sets only the title (`PR_TITLE`).
 The body is `COMMIT_MESSAGES` either way, and no preset keeps the three together. Accept the split shape on `main`.
+`scripts/audit-main-trailers.ts` is the post-main audit that accepts it (on `main` only).
 
 ## UNVERIFIED
 

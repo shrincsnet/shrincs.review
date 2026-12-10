@@ -179,7 +179,7 @@ describe("smoke runner", () => {
     expect(bare.notes).toEqual([expect.stringMatching(/intake page was NOT checked/)]);
     const text = renderHuman(bare);
     expect(text).toMatch(/Phase 2 exit \(post-main\)/);
-    for (const s of ["no-lease", "site-deployer.deployed", "git interpret-trailers --parse", "base-missing", "merge_queues", "COMMIT_MESSAGES"]) expect(text, s).toContain(s);
+    for (const s of ["no-lease", "site-deployer.deployed", "scripts/audit-main-trailers.ts", "base-missing", "merge_queues", "COMMIT_MESSAGES"]) expect(text, s).toContain(s);
     const good = await runSmoke(parseArgs(["phase-exit", "--phase", "2", "--post-main", "--finding", "FND-000042", "--base", base, "--allow-http"]));
     expect(good.results.find((c) => c.name === "intake page /findings/FND-000042")).toMatchObject({ ok: true, detail: "200 noindex" });
     expect(good.notes).toEqual([]);

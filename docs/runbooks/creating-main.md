@@ -133,13 +133,17 @@ Before you start:
     ```sh
     git fetch origin main
     git log -1 --format=%s origin/main              # <PR title> (#<n>)
-    git log -1 --format=%B origin/main | git interpret-trailers --parse
-    # Agent: <tool>/<model>
-    # Task: <TASK-id>
-    # Signed-off-by: Name <email>
+    bun scripts/audit-main-trailers.ts origin/main~1..origin/main
+    # ok   <sha> <PR title> (#<n>)
+    # ok: 1 commit(s), 0 without the trailers
     ```
-    If the trailers are missing, the repo squash preset is not "Pull request title and commit details", or the
-    queue doesn't use it (ADR 5092). Fix the setting and repeat step 9 with a new test PR. Never rewrite `main`.
+    GitHub's squash puts `Signed-off-by:` (and `Co-authored-by:`) in its own last paragraph, after `Agent:`/`Task:`
+    (ADR 5093), so plain `git interpret-trailers --parse` shows only `Signed-off-by`. The audit accepts that split
+    shape on `main` only; PR commits are still gated strictly by `shrincs-gate`. Run it over any range later, e.g.
+    after an admin-bypass merge (ADR 0010 update): `bun scripts/audit-main-trailers.ts <last-audited>..origin/main`.
+    If it reports `FAIL`, the repo squash preset is not "Pull request title and commit details", the queue doesn't
+    use it (ADR 5092), or a commit reached `main` without the trailers (bypass). Fix the setting and repeat step 9
+    with a new test PR. Never rewrite `main`.
 11. [ ] **hygiene stops logging base-missing.** The repo now has a `main` base for every PR.
 
     ```sh
