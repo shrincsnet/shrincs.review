@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  deriveFinding, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo,
-  type ApiSnapshot, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
+  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo,
+  type ApiSnapshot, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
   type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotIntake, type SnapshotTaskLive, type TaskFrontMatter,
   type TaskState, type Tier,
@@ -249,8 +249,24 @@ for (const d of repo.decisions) addNode(d, "decision", d.data.subject ? [{ type:
 for (const l of repo.leads) addNode(l, "lead", (l.data.source_questions ?? []).map((target) => ({ type: "derived-from", target })));
 for (const g of repo.graveyard) addNode(g, "graveyard", g.data.subject ? [{ type: "about", target: g.data.subject }] : []);
 
+// ---------------------------------------------------------------- follow-up questions (ADR 0016)
+
+/** Proposed leads derived from follow-ups on merged deliverables. Their text is contributor-written: render via UntrustedText. */
+export const followUps: DerivedLead[] = (() => {
+  try {
+    return deriveFollowUps(repo);
+  } catch (e) {
+    console.warn("[site] deriveFollowUps threw", e);
+    return [];
+  }
+})();
+/** Follow-ups not yet promoted or dropped through triage: the swarm's open questions. */
+export const openFollowUps: DerivedLead[] = followUps.filter((f) => f.state === "proposed");
+for (const f of followUps) touchAuthors(f.credited);
+
 /** Canonical page for an ID, or null when it has none on this site. */
 export function hrefFor(id: string): string | null {
+  if (id.startsWith("LEAD-auto-")) return followUps.some((f) => f.id === id) ? `/leads/${id}/` : null;
   if (/^FND-\d+$/.test(id)) return findings.some((f) => f.id === id) ? `/findings/${id}/` : null;
   if (id.startsWith("LEAD-") && nodeIndex.has(id)) return `/leads/${id}/`;
   if (/^u\d+$/.test(id)) return personHref(Number(id.slice(1)));

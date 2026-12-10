@@ -1,5 +1,6 @@
 // Repo-wide validation: schemas, IDs, pins, typed links, cycles, required links, content and quote lints.
 // Used by the CLI (REQ-565) and by the hygiene gate on a PR's merged tree.
+import { validateFollowUps } from "./follow-ups.ts";
 import { validateGovernance } from "./governance.ts";
 import { indexRepo } from "./graph.ts";
 import { err, type Issue } from "./issues.ts";
@@ -71,6 +72,7 @@ export function validateContent(repo: RepoContent, policy: Policy): Issue[] {
   issues.push(...linkIssues);
   issues.push(...checkCycles(links, policy, index));
   issues.push(...checkRequiredLinks(index, links));
+  issues.push(...validateFollowUps(repo, policy));
   return issues;
 }
 

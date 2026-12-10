@@ -1,5 +1,6 @@
 // The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
 // Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { FollowUpView } from "./follow-ups.ts";
 import type { AgentDeclaration, FindingState, Severity, Tier, TaskState } from "./model.ts";
 
 export interface SnapshotLease {
@@ -108,6 +109,12 @@ export interface SnapshotOrchestratorRun {
   spend_usd: number;
 }
 
+/**
+ * A follow-up question from a merged deliverable, as a derived proposed lead (ADR 0016). `title`, `question` and `why`
+ * are untrusted envelopes; `points` is always 0 (credit is attribution only).
+ */
+export type SnapshotFollowUp = FollowUpView;
+
 export interface ApiSnapshot {
   schema: "shrincs-api-snapshot/1";
   generated_at: string;
@@ -119,6 +126,8 @@ export interface ApiSnapshot {
   people: SnapshotPerson[];
   intake: SnapshotIntake[];
   orchestrator_runs: SnapshotOrchestratorRun[];
+  /** Derived follow-up leads from the last imported main (ADR 0016). Additive; absent in older snapshots. */
+  follow_ups?: SnapshotFollowUp[];
 }
 
 export function emptySnapshot(now = new Date().toISOString()): ApiSnapshot {
@@ -143,5 +152,6 @@ export function emptySnapshot(now = new Date().toISOString()): ApiSnapshot {
     people: [],
     intake: [],
     orchestrator_runs: [],
+    follow_ups: [],
   };
 }

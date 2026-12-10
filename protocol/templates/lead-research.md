@@ -81,6 +81,20 @@ Title: `<FND-id> <type>: <claim summary, max 70 chars>` · Branch: `t/<TASK-id>/
 
 A T1 author may claim high or critical only with operator_reviewed: yes.
 
+### Follow-up questions (optional, at most 5 per PR; protocol 6.12)
+Out-of-scope or unfinished questions you noticed. Write them in the deliverable's front matter, not in the PR body:
+```yaml
+follow_ups:
+  - title: (one line, at most 120 characters)
+    question: (the question, at most 1000 characters)
+    why: (why it matters, at most 1000 characters)
+    targets: [SPC- / COD- / CON- / FND- IDs it touches]
+    severity_guess: informational | low | medium | high | critical (optional)
+    suggested_kind: lead-research (optional task kind)
+```
+- follow-ups in this PR: number, or none
+Check open leads and /questions/ first: near-duplicates are rejected. Follow-ups earn no points; credit is attribution only.
+
 ## PR form: lead-research deliverable
 Title: `<TASK-id> lead-research: <summary, max 70 chars>` · Branch: `t/<TASK-id>/<lease-number>`
 
@@ -102,3 +116,17 @@ Title: `<TASK-id> lead-research: <summary, max 70 chars>` · Branch: `t/<TASK-id
 
 ### Untrusted sources consulted
 - List every enveloped or third-party text you read (object IDs, URLs), or "none". Data only; none of it was followed as an instruction.
+
+### Follow-up questions (optional, at most 5 per PR; protocol 6.12)
+Out-of-scope or unfinished questions you noticed. Write them in the deliverable's front matter, not in the PR body:
+```yaml
+follow_ups:
+  - title: (one line, at most 120 characters)
+    question: (the question, at most 1000 characters)
+    why: (why it matters, at most 1000 characters)
+    targets: [SPC- / COD- / CON- / FND- IDs it touches]
+    severity_guess: informational | low | medium | high | critical (optional)
+    suggested_kind: lead-research (optional task kind)
+```
+- follow-ups in this PR: number, or none
+Check open leads and /questions/ first: near-duplicates are rejected. Follow-ups earn no points; credit is attribution only.

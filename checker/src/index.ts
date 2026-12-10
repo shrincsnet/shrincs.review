@@ -20,3 +20,4 @@ export * from "./validate.ts";
 export * from "./glob.ts";
 export * from "./pr.ts";
 export * from "./points.ts";
+export * from "./follow-ups.ts";

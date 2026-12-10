@@ -71,6 +71,19 @@ export const NODE_TYPES = {
 } as const;
 export type NodeType = keyof typeof NODE_TYPES;
 
+/**
+ * A follow-up question attached to a deliverable's front matter (`follow_ups:`, ADR 0016). On merge each entry
+ * becomes a derived, proposed lead (`LEAD-auto-<record-id>-<n>`); it earns no points.
+ */
+export interface FollowUp {
+  title: string;
+  question: string;
+  why: string;
+  targets: string[];
+  severity_guess?: Severity;
+  suggested_kind?: TaskKind;
+}
+
 /** Agent declaration (01 §3.3). */
 export interface AgentDeclaration {
   tool: string;
@@ -143,6 +156,7 @@ export interface FindingFrontMatter extends CommonFrontMatter {
   author_response?: string;
   /** Input fact, not a status: 2 after the finder's single pre-quorum amendment (REQ-412, ADR-1002). Default 1. */
   review_round?: number;
+  follow_ups?: FollowUp[];
 }
 
 export interface ReviewFrontMatter extends CommonFrontMatter {
@@ -159,6 +173,7 @@ export interface ReviewFrontMatter extends CommonFrontMatter {
   reproduction_logs?: string[];
   reviewer_confidence: number;
   human_confirmed?: boolean; // browser confirmation, REQ-512 (mirrored from API)
+  follow_ups?: FollowUp[];
 }
 
 export interface DecisionFrontMatter extends CommonFrontMatter {
@@ -206,7 +221,10 @@ export interface TaskFrontMatter extends CommonFrontMatter {
 export interface LeadFrontMatter extends CommonFrontMatter {
   type: "lead";
   hypothesis: string;
-  source_questions: string[];
+  /** QST- IDs the lead came from. Optional when `from_follow_ups` names the source instead (ADR 0016). */
+  source_questions?: string[];
+  /** Derived follow-up leads (`LEAD-auto-…`) this lead promotes through triage (ADR 0016). */
+  from_follow_ups?: string[];
   targets: string[];
   suggested_kind: TaskKind;
   proposed_by: string;
@@ -225,6 +243,7 @@ export interface GraveyardFrontMatter extends CommonFrontMatter {
   where_it_broke: string;
   reusable_parts?: string;
   lease?: string;
+  follow_ups?: FollowUp[];
 }
 
 export interface PinFrontMatter {
