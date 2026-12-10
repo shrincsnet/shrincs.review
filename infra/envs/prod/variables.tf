@@ -78,6 +78,16 @@ variable "enable_runner_fleet" {
   default = false
 }
 
+variable "runner_fleet_mode" {
+  description = "quarantine (default): phase 4 operator test jobs only, no PR events, no GitHub brokers for the fleet; live: PR events run. Only matters with enable_runner_fleet = true (CONTRACT §1, ADR 5094)."
+  type        = string
+  default     = "quarantine"
+  validation {
+    condition     = contains(["quarantine", "live"], var.runner_fleet_mode)
+    error_message = "runner_fleet_mode must be quarantine or live."
+  }
+}
+
 variable "enable_orchestrator" {
   type    = bool
   default = false

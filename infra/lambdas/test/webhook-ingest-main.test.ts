@@ -18,7 +18,7 @@ const env = {
   TASK_API_BASE: "https://staging.shrincs.test", INTERNAL_HMAC_SECRET_ARN: "arn:hmac", CONTENT_REPO: REPO, PLATFORM_REPO: REPO, AWS_REGION: "us-east-1",
 };
 
-function world(apiStatus = 200) {
+function world(apiStatus = 200, over: Partial<typeof env> = {}) {
   const received: { delivery: string; body: Record<string, unknown> }[] = [];
   const f = fakeFetch((r) => {
     if (r.url.origin !== env.TASK_API_BASE || r.url.pathname !== "/internal/events") return undefined;
@@ -32,7 +32,7 @@ function world(apiStatus = 200) {
   const queue = new MemoryQueue();
   const invoker = new FakeInvoker();
   const secrets = new StaticSecrets({ "arn:webhook": WEBHOOK, "arn:hmac": HMAC });
-  const h = makeWebhookHandler(configFromEnv(env), { secrets, store, queue, invoker, fetch: f, sleep: async () => {}, now: () => NOW, logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
+  const h = makeWebhookHandler(configFromEnv({ ...env, ...over }), { secrets, store, queue, invoker, fetch: f, sleep: async () => {}, now: () => NOW, logger: { debug() {}, info() {}, warn() {}, error() {}, child() { return this; } } });
   return { h, received, store, queue, invoker, secrets, f };
 }
 
@@ -71,6 +71,14 @@ describe("webhook-ingest main", () => {
     expect(w.queue.json(env.JOB_QUEUE_URL)).toHaveLength(1);
     expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toHaveLength(1);
     expect(w.received).toEqual([]);
+  });
+
+  it("a disabled jobs queue (no fleet, or quarantine mode) is a no-op route, not a 502 (ADR 5094)", async () => {
+    const w = world(200, { JOB_QUEUE_URL: "disabled", ORCHESTRATOR_QUEUE_URL: "disabled" });
+    const r = await w.h(event("pull_request", pr("opened"), "d-open-q"));
+    expect(r.statusCode).toBe(202);
+    expect(w.queue.queues.size).toBe(0);
+    expect(w.invoker.calls).toHaveLength(1); // hygiene still runs
   });
 
   it("merged PR reaches the API as pr.merged", async () => {

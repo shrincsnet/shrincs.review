@@ -66,10 +66,14 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
   async function send(route: Route, ev: NormalizedEvent): Promise<void> {
     const msg = JSON.stringify(ev);
     switch (route) {
+      // A queue whose consumer is not deployed (or, for jobs, the runner fleet in quarantine mode, ADR 5094) is
+      // "disabled": the route is a no-op instead of a failing SendMessage that would make GitHub redeliver forever.
       case "jobs":
+        if (cfg.JOB_QUEUE_URL === "disabled") return void log.info("webhook.route-disabled", { route, delivery: ev.delivery });
         await ports.queue.send(cfg.JOB_QUEUE_URL, msg);
         return;
       case "orchestrator":
+        if (cfg.ORCHESTRATOR_QUEUE_URL === "disabled") return void log.info("webhook.route-disabled", { route, delivery: ev.delivery });
         await ports.queue.send(cfg.ORCHESTRATOR_QUEUE_URL, msg);
         return;
       case "api": {
