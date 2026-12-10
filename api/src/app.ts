@@ -49,8 +49,10 @@ export function createApp(deps: Deps): App {
   const nowMs = () => ctx.now().getTime();
   const addrKey = (c: Context<Env>): string => {
     // Key on the LAST X-Forwarded-For hop: CloudFront appends the real viewer address to it, and every earlier hop is
-    // viewer-controlled. Never trust CloudFront-Viewer-Address here: the API origin request policy forwards all viewer
-    // headers, and a viewer-supplied CloudFront-Viewer-Address reaches the origin unchanged.
+    // viewer-controlled. CloudFront overwrites a viewer-supplied CloudFront-Viewer-Address (tested on staging
+    // 2026-12-10: a forged value with the bucket drained still got 429), so that header would also be safe. Keying on
+    // the last XFF hop is defence in depth: it does not depend on the origin request policy or on CloudFront's
+    // header handling, and there is no single header to get wrong.
     const xff = (c.req.header("x-forwarded-for") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
     const raw = xff[xff.length - 1] || "unknown";
     return hmacHex(ctx.secrets.addressHashKey, raw).slice(0, 32); // keyed hash only (REQ-1318)
