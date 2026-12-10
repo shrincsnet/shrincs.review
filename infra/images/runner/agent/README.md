@@ -38,7 +38,7 @@ The bake also provides `/etc/shrincs/image-manifest.json` (the agent reads `harn
 7. Work volume: sparse `work.img` of `work_volume_gib`, `mkfs.ext4 -N <work_inodes> -m 0 -E root_owner=<u>:<g>`
    where `<u>`/`<g>` is the host id rootless Podman maps container uid/gid 1000 to (subordinate start + 999 for
    `runner`), loop-mounted `nodev,nosuid,noatime` on `/var/lib/shrincs/work`.
-8. `runuser -u runner -- env -i HOME=… XDG_RUNTIME_DIR=/run/user/1001 … podman run` with every CONTRACT §6.5 flag,
+8. `runuser -u runner -- env -i HOME=… XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus … podman run` with every CONTRACT §6.5 flag,
    `--log-driver k8s-file`, `--pull never`, the bind mounts `ro,nodev,nosuid` (input files also `noexec`, the work
    volume `rw,nodev,nosuid`). Memory and swap are `min(memory_gib, MemTotal − 1.5 GiB)`. `--cpus` is clamped to the
    CPUs the VM has.
@@ -65,13 +65,14 @@ reason tokens). Job output goes only into `log.txt`.
 These run only when the user data says `mode: "quarantine"` **and** `job.json` has a non-null `test`. In `live` mode
 `test` is ignored and the `job` event says `test_ignored: true`.
 
-- Host report: `== host report ==` section in the log with root fs bytes and inodes free before and after, the container exit, and the
+- Host report: `== host report ==` section in the separate result member `host.txt` (never in `log.txt`, where
+  container output could spoof it) with root fs bytes and inodes free before and after, the container exit, and the
   limits Podman applied (`podman container inspect` HostConfig).
 - `host-isolation`: runs `/opt/shrincs/tests/check-isolation.sh --where host` as root (5 min cap) and appends its
-  output under `== host isolation ==`.
+  output to `host.txt` under `== host isolation ==`.
 - `second-put`: repeats the `PUT` after success and emits `second-put {status, ok: status == 412}`.
 - `hang-host`: stops after reading `job.json`. No container, no upload, no power-off.
-- `hold_seconds`: waits that long before power-off.
+- `hold_seconds`: waits that long before power-off, clamped to 300 s (`HOLD_MAX_S`) so the VM stays inside its reaper deadline.
 
 ## run-harness.sh (CONTRACT §6.6)
 
@@ -79,7 +80,8 @@ Runs inside the container. It parses `/input/job.json` with `python3 -I` and che
 unpacks `/input/input.tar.gz` into `/work/src` with `--strip-components=1 --no-same-owner --no-same-permissions`.
 Then, for each evidence dir, it runs `sh run.sh` with that dir as the cwd and prints a
 `===== shrincs-harness: begin/end <dir> … =====` section. A dir or `run.sh` whose realpath escapes `/work/src` is
-refused and counts as a failure. Exit codes: 0 all passed, 1 any failed, 3 unpack failed, 4 bad job file.
+refused and counts as a failure. Exit codes: 0 all passed, 1 any failed, 3 unpack failed, 4 bad job file, 5 nothing ran (a non-empty list where
+no dir had a `run.sh`; the job ends `error`).
 `SHRINCS_HARNESS_INPUT` and `SHRINCS_HARNESS_WORK` override `/input` and `/work` for the local tests only. The
 agent passes no environment to the container.
 

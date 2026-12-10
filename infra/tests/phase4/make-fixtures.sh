@@ -6,7 +6,8 @@
 #
 # Fixtures:
 #   ok              prints a line and exits 0
-#   isolation       carries check-isolation.sh and runs it with --where container (bucket FQDNs embedded if given)
+#   isolation       carries check-isolation.sh and runs it with --where container --staging/--results (required:
+#                   without them dns.staging/dns.results would SKIP; run-phase4.sh checks the suite's INFO line)
 #   tarbomb-size    one member of TARBOMB_GIB (6) GiB of zeros (> the 4 GiB work volume), from a sparse file,
 #                   so nothing near that size is written to disk; compresses to a few MiB
 #   tarbomb-inodes  TARBOMB_FILES (250000) empty files (> the 200000-inode work volume)
@@ -29,6 +30,12 @@ while [ $# -gt 0 ]; do
 done
 fq_re='^[a-z0-9][a-z0-9.-]{1,252}$'
 for f in "$STAGING" "$RESULTS"; do [ -z "$f" ] || [[ "$f" =~ $fq_re ]] || { echo "bad FQDN $f" >&2; exit 2; }; done
+case ",$ONLY," in
+  *,isolation,*)
+    if [ -z "$STAGING" ] || [ -z "$RESULTS" ]; then
+      echo "the isolation fixture needs --staging FQDN --results FQDN (e.g. <bucket>.s3.<region>.amazonaws.com)" >&2; exit 2
+    fi ;;
+esac
 TARBOMB_GIB=${TARBOMB_GIB:-6}
 TARBOMB_FILES=${TARBOMB_FILES:-250000}
 MTIME=@1767225600   # 2026-01-01T00:00:00Z
@@ -60,10 +67,7 @@ build() {
       {
         printf '#!/bin/sh\n# Runs the isolation suite inside the --network none container (CONTRACT section 7).\n'
         printf 'cd "$(dirname "$0")" || exit 1\n'
-        printf 'exec bash ./check-isolation.sh --where container'
-        [ -n "$STAGING" ] && printf ' --staging %s' "$STAGING"
-        [ -n "$RESULTS" ] && printf ' --results %s' "$RESULTS"
-        printf '\n'
+        printf 'exec bash ./check-isolation.sh --where container --staging %s --results %s\n' "$STAGING" "$RESULTS"
       } > "$d/run.sh" ;;
     tarbomb-size)
       d=$(ev "$root")

@@ -5,9 +5,17 @@
 //   bun infra/tests/phase4/read-result.ts <result.tar.zst> --instance <iid> [--job-type harness-untrusted]
 //        [--isolation] [--host-report] [--no-log]
 //
-// Output (stdout): `MANIFEST <json>`; with --isolation one `ISOLATION <json>` per SHRINCS-ISOLATION summary line;
-// with --host-report `HOSTREPORT <key>=<int>` for each numeric field in the `== host report ==` section;
-// then `----- log -----` and the sanitized log. Exit 0 ok, 1 unreadable result, 2 usage.
+// Sources (CONTRACT §6.7/§6.8): container output only ever lands in log.txt, which is untrusted and comes first, so
+// host facts are read ONLY from host.txt (agent-written, quarantine test jobs) and container isolation results ONLY
+// from log.txt. A `where=host` summary or a `== host report ==` header printed by the container is ignored.
+//
+// Output (stdout): `MANIFEST <json>`, `HOSTFILE present|absent`; with --isolation, per source, one
+// `ISOLATION <json>` per SHRINCS-ISOLATION summary line (container: log.txt, where=container only; host: host.txt
+// `== host isolation ==` section, where=host only), `ISOCHECK <where> PASS|FAIL|SKIP <id>` per check line and
+// `ISOINFO <where> staging=<fqdn|?> results=<fqdn|?>` per suite INFO line; with --host-report
+// `HOSTREPORT <key>=<int>` for each numeric field in host.txt's `== host report ==` section; then the sanitized
+// log (`----- log ... -----` to `----- end log -----`) and host.txt (`----- host.txt -----` to `----- end host.txt -----`).
+// Exit 0 ok, 1 unreadable result, 2 usage.
 import { readFileSync, statSync } from "node:fs";
 import { decompress, parseManifest, readTar, ResultError } from "../../lambdas/result-collector/result.ts";
 import { sanitizeLog } from "../../lambdas/result-collector/sanitize.ts";
@@ -40,6 +48,50 @@ export function isolationSummaries(log: string): IsolationSummary[] {
       // not a summary line
     }
   }
+  return out;
+}
+
+export interface IsolationCheck {
+  status: "PASS" | "FAIL" | "SKIP";
+  id: string;
+}
+
+/** Every `PASS|FAIL|SKIP <id> ...` check line (check-isolation.sh, CONTRACT §7). */
+export function isolationChecks(text: string): IsolationCheck[] {
+  const out: IsolationCheck[] = [];
+  for (const line of text.split("\n")) {
+    const m = /^(PASS|FAIL|SKIP) ([a-z0-9][a-z0-9.-]*)(?: |$)/.exec(line);
+    if (m) out.push({ status: m[1] as IsolationCheck["status"], id: m[2]! });
+  }
+  return out;
+}
+
+/** The suite's `INFO where=<w> curl=<n> staging=<fqdn|?> results=<fqdn|?>` lines. */
+export function isolationInfo(text: string): { where: string; staging: string; results: string }[] {
+  const out: { where: string; staging: string; results: string }[] = [];
+  for (const line of text.split("\n")) {
+    const m = /^INFO where=([a-z]+) curl=[01] staging=(\S+) results=(\S+)$/.exec(line);
+    if (m) out.push({ where: m[1]!, staging: m[2]!, results: m[3]! });
+  }
+  return out;
+}
+
+/** The body of one `== <name> ==` section (to the next `== ... ==` header or the end); "" if absent. */
+export function section(text: string, name: string): string {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => l.trim() === `== ${name} ==`);
+  if (start < 0) return "";
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => /^== .* ==$/.test(l.trim()));
+  return (end < 0 ? rest : rest.slice(0, end)).join("\n");
+}
+
+/** Isolation lines from one trusted source, keeping only the expected `where`. */
+export function isolationLines(text: string, where: "host" | "container"): string[] {
+  const out: string[] = [];
+  for (const s of isolationSummaries(text)) if (s.where === where) out.push(`ISOLATION ${JSON.stringify(s)}`);
+  for (const c of isolationChecks(text)) out.push(`ISOCHECK ${where} ${c.status} ${c.id}`);
+  for (const i of isolationInfo(text)) if (i.where === where) out.push(`ISOINFO ${where} staging=${i.staging} results=${i.results}`);
   return out;
 }
 
@@ -105,10 +157,13 @@ function main(argv: string[]): number {
     const files = readTar(decompress(readFileSync(file), UNPACKED_MAX_BYTES));
     const manifest = parseManifest(files.get("manifest.json"), { instance_id: instance, job_type: jobType });
     const { text, truncated } = sanitizeLog(files.get("log.txt") ?? new Uint8Array(), LOG_MAX_BYTES);
-    const out: string[] = [`MANIFEST ${JSON.stringify(manifest)}`];
-    if (isolation) for (const s of isolationSummaries(text)) out.push(`ISOLATION ${JSON.stringify(s)}`);
-    if (host) for (const [k, v] of hostReport(text)) out.push(`HOSTREPORT ${k}=${v}`);
+    const hostRaw = files.get("host.txt");
+    const hostText = hostRaw ? sanitizeLog(hostRaw, LOG_MAX_BYTES).text : "";
+    const out: string[] = [`MANIFEST ${JSON.stringify(manifest)}`, `HOSTFILE ${hostRaw ? "present" : "absent"}`];
+    if (isolation) out.push(...isolationLines(text, "container"), ...isolationLines(section(hostText, "host isolation"), "host"));
+    if (host) for (const [k, v] of hostReport(hostText)) out.push(`HOSTREPORT ${k}=${v}`);
     if (showLog) out.push(`----- log (truncated: ${truncated}) -----`, text, "----- end log -----");
+    if (showLog && hostRaw) out.push("----- host.txt -----", hostText, "----- end host.txt -----");
     process.stdout.write(`${out.join("\n")}\n`);
     return 0;
   } catch (e) {
