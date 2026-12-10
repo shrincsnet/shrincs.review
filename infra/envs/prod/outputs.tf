@@ -92,3 +92,32 @@ output "lambda_function_names" {
   description = "Base-deploy Lambda names (webhook-ingest, hygiene, merge-queue, reconciler, sweeper)."
   value       = module.github_app_broker.function_names
 }
+
+# Runner fleet names for the operator scripts (infra/images/runner/bake.sh, infra/tests/phase4). Outputs only.
+output "bake_subnet_id" {
+  value = module.network.bake_subnet_id
+}
+
+output "runner_fleet_mode" {
+  value = var.enable_runner_fleet ? var.runner_fleet_mode : null
+}
+
+output "runner_jobs_table_name" {
+  value = one(module.runner_fleet[*].jobs_table_name)
+}
+
+output "runner_jobs_queue_url" {
+  value = one(module.runner_fleet[*].jobs_queue_url)
+}
+
+output "runner_staging_bucket" {
+  value = var.enable_runner_fleet ? local.buckets.staging : null
+}
+
+output "runner_results_bucket" {
+  value = var.enable_runner_fleet ? local.buckets.results : null
+}
+
+output "runner_role_id" {
+  value = one(module.runner_fleet[*].runner_role_id)
+}
