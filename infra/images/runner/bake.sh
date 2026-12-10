@@ -84,9 +84,18 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/shrincs-bake.XXXXXX")"
 INSTANCE_ID=""
 SG_ID=""
 BUNDLE_URI=""
+BUCKET_KEY="" # bucket/key pair of the bundle, set before the upload
+BUNDLE_VERSION=""
 IMAGE_ID=""
+BAKE_ID=""
+DISCOVER=0 # set once a resource tagged shrincs:bake-id=$BAKE_ID may exist
 SUCCESS=0
 CLEANED=0
+
+# Every resource is tagged shrincs:bake-id=$BAKE_ID at creation, so the trap finds what an interrupted call created
+# even when its id never came back. Prints unique ids (the known one first).
+uniq_ids() { printf '%s\n' "$@" | awk 'NF && !seen[$0]++'; }
+by_tag() { printf 'Name=tag:shrincs:bake-id,Values=%s' "$BAKE_ID"; }
 
 cleanup() {
   local rc=$?
@@ -94,31 +103,53 @@ cleanup() {
   CLEANED=1
   trap '' INT TERM # cleanup itself must not be interrupted
   set +e
-  if [ -n "$IMAGE_ID" ] && [ "$SUCCESS" != 1 ]; then
-    log "cleanup: deregistering unfinished AMI $IMAGE_ID"
+  local images=() instances=() sgs=() img s
+  # AMIs: the known one plus any tagged with this bake id; all of them unless the bake succeeded (then only the
+  # recorded IMAGE_ID survives).
+  read -r -a images <<<"$(uniq_ids "$IMAGE_ID" $([ "$DISCOVER" = 1 ] && awsc ec2 describe-images --owners self --filters "$(by_tag)" | jq -r '.Images[]?.ImageId // empty' 2>/dev/null) | tr '\n' ' ')"
+  for img in "${images[@]}"; do
+    [ "$SUCCESS" = 1 ] && [ "$img" = "$IMAGE_ID" ] && continue
+    log "cleanup: deregistering unfinished AMI $img"
     local snaps
-    snaps="$(awsc ec2 describe-images --image-ids "$IMAGE_ID" | jq -r '.Images[0].BlockDeviceMappings[]?.Ebs.SnapshotId // empty' 2>/dev/null)"
-    awsc ec2 deregister-image --image-id "$IMAGE_ID" >/dev/null || log "cleanup: WARNING deregister-image $IMAGE_ID failed; remove it by hand"
+    snaps="$(awsc ec2 describe-images --image-ids "$img" | jq -r '.Images[0].BlockDeviceMappings[]?.Ebs.SnapshotId // empty' 2>/dev/null)"
+    awsc ec2 deregister-image --image-id "$img" >/dev/null || log "cleanup: WARNING deregister-image $img failed; remove it by hand"
     for s in $snaps; do
       awsc ec2 delete-snapshot --snapshot-id "$s" >/dev/null || log "cleanup: WARNING delete-snapshot $s failed; remove it by hand"
     done
+  done
+  # Instances in any state but terminated.
+  read -r -a instances <<<"$(uniq_ids "$INSTANCE_ID" $([ "$DISCOVER" = 1 ] && awsc ec2 describe-instances --filters "$(by_tag)" \
+    Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down \
+    | jq -r '.Reservations[]?.Instances[]?.InstanceId // empty' 2>/dev/null) | tr '\n' ' ')"
+  if [ "${#instances[@]}" -gt 0 ]; then
+    log "cleanup: terminating bake VM ${instances[*]}"
+    awsc ec2 terminate-instances --instance-ids "${instances[@]}" >/dev/null || log "cleanup: WARNING terminate-instances ${instances[*]} failed; TERMINATE BY HAND"
+    awsc ec2 wait instance-terminated --instance-ids "${instances[@]}" || log "cleanup: WARNING ${instances[*]} not yet terminated"
   fi
-  if [ -n "$INSTANCE_ID" ]; then
-    log "cleanup: terminating bake VM $INSTANCE_ID"
-    awsc ec2 terminate-instances --instance-ids "$INSTANCE_ID" >/dev/null || log "cleanup: WARNING terminate-instances $INSTANCE_ID failed; TERMINATE IT BY HAND"
-    awsc ec2 wait instance-terminated --instance-ids "$INSTANCE_ID" || log "cleanup: WARNING $INSTANCE_ID not yet terminated"
-  fi
-  if [ -n "$SG_ID" ]; then
+  # Security groups, once the instances are gone.
+  read -r -a sgs <<<"$(uniq_ids "$SG_ID" $([ "$DISCOVER" = 1 ] && awsc ec2 describe-security-groups --filters "$(by_tag)" | jq -r '.SecurityGroups[]?.GroupId // empty' 2>/dev/null) | tr '\n' ' ')"
+  for s in "${sgs[@]}"; do
     local i ok=0
     for i in 1 2 3 4 5 6 7 8 9 10; do
-      if awsc ec2 delete-security-group --group-id "$SG_ID" >/dev/null; then ok=1; break; fi
-      log "cleanup: security group $SG_ID still in use (try $i/10)"
+      if awsc ec2 delete-security-group --group-id "$s" >/dev/null; then ok=1; break; fi
+      log "cleanup: security group $s still in use (try $i/10)"
       sleep "$POLL"
     done
-    [ "$ok" = 1 ] && log "cleanup: deleted security group $SG_ID" || log "cleanup: WARNING security group $SG_ID left behind; delete it by hand"
-  fi
-  if [ -n "$BUNDLE_URI" ]; then
-    awsc s3 rm "$BUNDLE_URI" --only-show-errors >/dev/null && log "cleanup: deleted $BUNDLE_URI" || log "cleanup: WARNING $BUNDLE_URI left behind"
+    [ "$ok" = 1 ] && log "cleanup: deleted security group $s" || log "cleanup: WARNING security group $s left behind; delete it by hand"
+  done
+  # Bundle: the bucket is versioned, so delete the object version itself (a plain delete only adds a delete marker).
+  # If the upload was interrupted before its VersionId came back, delete every version under this bake's key.
+  if [ -n "$BUCKET_KEY" ]; then
+    local b="${BUCKET_KEY%%/*}" k="${BUCKET_KEY#*/}" versions v
+    if [ -n "$BUNDLE_VERSION" ]; then versions="$BUNDLE_VERSION"
+    else
+      versions="$(awsc s3api list-object-versions --bucket "$b" --prefix "$k" \
+        | jq -r --arg k "$k" '[(.Versions // [])[], (.DeleteMarkers // [])[]] | .[] | select(.Key == $k) | .VersionId' 2>/dev/null)"
+    fi
+    for v in $versions; do
+      awsc s3api delete-object --bucket "$b" --key "$k" --version-id "$v" >/dev/null \
+        && log "cleanup: deleted $BUNDLE_URI (version $v)" || log "cleanup: WARNING $BUNDLE_URI version $v left behind"
+    done
   fi
   rm -rf "$WORK"
   if [ "$SUCCESS" = 1 ]; then log "cleanup: done"; else log "cleanup: done; NO AMI was produced (exit $rc)"; fi
@@ -255,17 +286,24 @@ for f in "${BUNDLE_FILES[@]}"; do
   cp "$src" "$dst"
 done
 (cd "$STAGE" && find . -type f ! -name FILES.sha256 | LC_ALL=C sort | sed 's|^\./||' | xargs sha256sum >FILES.sha256)
+# No operator identity in anything uploaded or sent to the VM (the caller ARN carries the SSO session name).
 jq -n --arg id "$BAKE_ID" --arg sha "$SOURCE_SHA" --argjson dirty "$SOURCE_DIRTY" --arg ami "$BASE_AMI" \
-  --arg name "$BASE_NAME" --arg pin "$BASE_PIN_STATUS" --arg arn "$CALLER_ARN" \
-  '{bake_id:$id, source_sha:$sha, source_dirty:$dirty, base_ami:{id:$ami, name:$name, pin_status:$pin}, operator:$arn}' \
+  --arg name "$BASE_NAME" --arg pin "$BASE_PIN_STATUS" \
+  '{bake_id:$id, source_sha:$sha, source_dirty:$dirty, base_ami:{id:$ami, name:$name, pin_status:$pin}}' \
   >"$STAGE/bake-info.json"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$STAGE" -cf - . | gzip -n -9 >"$WORK/bundle.tar.gz"
 BUNDLE_SHA="$(sha256sum "$WORK/bundle.tar.gz" | cut -d' ' -f1)"
 log "bake id $BAKE_ID; bundle sha256 $BUNDLE_SHA ($(wc -c <"$WORK/bundle.tar.gz") bytes)"
 
 BUNDLE_KEY="bake/$BAKE_ID/bundle.tar.gz"
-BUNDLE_URI="s3://$BUCKET/$BUNDLE_KEY" # set before the upload: the trap removes partial uploads too
-awsc s3 cp "$WORK/bundle.tar.gz" "$BUNDLE_URI" --only-show-errors >/dev/null
+BUNDLE_URI="s3://$BUCKET/$BUNDLE_KEY"
+BUCKET_KEY="$BUCKET/$BUNDLE_KEY" # set before the upload: the trap removes an upload whose response never came back
+PUT_JSON="$(awsc s3api put-object --bucket "$BUCKET" --key "$BUNDLE_KEY" --body "$WORK/bundle.tar.gz")"
+BUNDLE_VERSION="$(jq -r '.VersionId // empty' <<<"$PUT_JSON")"
+if [ -z "$BUNDLE_VERSION" ] && [ "$DRY_RUN" != 1 ]; then
+  BUNDLE_VERSION="$(awsc s3api head-object --bucket "$BUCKET" --key "$BUNDLE_KEY" | jq -r '.VersionId // empty')"
+fi
+[ "$DRY_RUN" = 1 ] || [ -n "$BUNDLE_VERSION" ] || die "bucket $BUCKET returned no VersionId for the bundle (bucket versioning expected)"
 URL="$(awsc s3 presign "$BUNDLE_URI" --expires-in 3600)"
 [ "$DRY_RUN" = 1 ] && URL="https://$BUCKET.s3.$REGION.amazonaws.com/$BUNDLE_KEY?X-Amz-DRYRUN"
 [[ "$URL" =~ ^https://[^\'[:space:]]+$ ]] || die "unexpected presigned URL"
@@ -295,6 +333,7 @@ EOF
 TAGS_JSON() { jq -nc --arg t "$1" --arg n "$2" --arg id "$BAKE_ID" \
   '{ResourceType:$t, Tags:[{Key:"Name",Value:$n},{Key:"shrincs:role",Value:"bake"},{Key:"project",Value:"shrincs-review"},{Key:"shrincs:bake-id",Value:$id}]}'; }
 
+DISCOVER=1
 SG_JSON="$(awsc ec2 create-security-group --group-name "shrincs-bake-$BAKE_ID" --vpc-id "$VPC_ID" \
   --description "shrincs runner bake $BAKE_ID: no inbound, egress 80/443 and DNS only" \
   --tag-specifications "$(TAGS_JSON security-group "shrincs-bake-$BAKE_ID")")"
@@ -316,7 +355,9 @@ SG_NOW="$(awsc ec2 describe-security-groups --group-ids "$SG_ID")"
 
 NIC="$(jq -nc --arg s "$SUBNET" --arg g "$SG_ID" '[{DeviceIndex:0,SubnetId:$s,Groups:[$g],AssociatePublicIpAddress:true,DeleteOnTermination:true}]')"
 BDM="$(jq -nc --arg d "$ROOT_DEV" --argjson v "$BASE_VOL" '[{DeviceName:$d,Ebs:{VolumeSize:$v,VolumeType:"gp3",Encrypted:true,DeleteOnTermination:true}}]')"
+# --client-token: a retried call never starts a second VM; the tags let the trap find the VM if we never see its id.
 RUN_JSON="$(awsc ec2 run-instances --image-id "$BASE_AMI" --instance-type "$INSTANCE_TYPE" --count 1 \
+  --client-token "shrincs-bake-$BAKE_ID" \
   --network-interfaces "$NIC" \
   --metadata-options HttpEndpoint=enabled,HttpTokens=required,HttpPutResponseHopLimit=1,InstanceMetadataTags=disabled \
   --block-device-mappings "$BDM" \
