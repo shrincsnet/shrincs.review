@@ -483,5 +483,7 @@ Findings so far (pre-existing, not caused by this session):
 - DNS Firewall: S3 regional names answer with a CNAME; the default redirection inspection would block the chain
   under the `*.` block rule, so runners could not resolve their own buckets. Fixed by trusting redirection on the
   ALLOW rule only (UNVERIFIED against AWS).
-- `${ec2:InstanceId}` in the `shrincs-runner-io` policy is UNVERIFIED as an IAM policy variable; the phase 4 `ok`
-  test is the detector (403 on the job's own `job.json` → the VM powers off without a result → `failed`).
+- `${ec2:InstanceId}` in the `shrincs-runner-io` policy is not a documented IAM policy variable; if it does not
+  resolve, every runner GET/PUT is denied. Changed (20:40Z, contract §0) to `${aws:userid}` =
+  `<role-unique-id>:<instance-id>`, so per-VM keys are `jobs/<role-id>:<iid>/…`, `results/<role-id>:<iid>/…`. The
+  phase 4 `ok` test proves it on AWS.
