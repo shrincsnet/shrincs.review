@@ -564,7 +564,7 @@ describe("run-phase4.sh (stub aws)", () => {
     const none = p4(["eligibility"], bad);
     expect(none.out).toMatch(/^FAIL eligibility needs --pr/m);
     expect(none.code).toBe(1);
-  });
+  }, 90_000); // five stub-aws runs of the script; slow under the full parallel suite
 
   it("inject.sh messages pass the dispatcher's strict parseTestMessage", () => {
     const s = awsSandbox({});
