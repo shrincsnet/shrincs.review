@@ -467,3 +467,21 @@ Previous list plus **0014, 5005**.
 
 ### Open PROPOSED ADRs
 Previous list plus **5093**.
+
+## Session 6 (2026-12-10, phase 4: runner fleet readiness)
+
+Next checkpoint tag: `ckpt-17`. Kickoff: operator message (phase 4). Budget $75 / 3 h.
+
+| Time (UTC) | Event |
+|---|---|
+| ~20:10 | Start from `ckpt-16` (aa88b37). Gaps 1–3 confirmed: `images/runner` is README + all-`UNVERIFIED` manifest; `check-isolation.sh` is an unrun skeleton with a TODO for the 412 check; no dispatcher-side test path exists; no quarantine path (`enable_runner_fleet` is all-or-nothing and webhook-ingest forwards PR events as soon as the queue exists). |
+| ~20:30 | Contract `infra/images/runner/CONTRACT.md` (323319a). Four worktree agents: (C) fleet mode + dispatcher test jobs + FIS + ADR 5094; (B) host agent + harness entrypoint + nftables; (A) bake scripts + pins; (D) isolation suite + phase 4 operator scripts. Lead: ADRs 5095/5096, runbook, integration. |
+
+Findings so far (pre-existing, not caused by this session):
+- `job_templates["harness-untrusted"].memory_gib = 16` on a 16 GiB `c7a.2xlarge`: a container limit equal to VM RAM
+  leaves the host agent nothing. The agent clamps to `MemTotal − 1.5 GiB` (tighter, not weaker).
+- DNS Firewall: S3 regional names answer with a CNAME; the default redirection inspection would block the chain
+  under the `*.` block rule, so runners could not resolve their own buckets. Fixed by trusting redirection on the
+  ALLOW rule only (UNVERIFIED against AWS).
+- `${ec2:InstanceId}` in the `shrincs-runner-io` policy is UNVERIFIED as an IAM policy variable; the phase 4 `ok`
+  test is the detector (403 on the job's own `job.json` → the VM powers off without a result → `failed`).
