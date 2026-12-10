@@ -60,6 +60,15 @@ describe("fleet mode wiring", () => {
     expect(rf).toMatch(/DISPATCH_MODE\s+= var\.mode/);
     expect([...rf.matchAll(/RUNNER_ROLE_ID\s+= aws_iam_role\.runner_io\.unique_id/g)]).toHaveLength(2);
   });
+  it("dispatcher TEST_PERSON_IDS comes from test_person_ids in quarantine only; root var runner_test_person_ids", () => {
+    expect(code(RF)).toMatch(/TEST_PERSON_IDS\s+= local\.quarantine \? join\(",", \[for i in var\.test_person_ids : tostring\(i\)\]\) : ""/);
+    for (const [path, name] of [["modules/runner-fleet/variables.tf", "test_person_ids"], ["envs/prod/variables.tf", "runner_test_person_ids"]] as const) {
+      const v = variable(path, name);
+      expect(v).toMatch(/type\s+= list\(number\)/);
+      expect(v).toMatch(/default\s+= \[\]/);
+    }
+    expect(moduleBody("runner_fleet")).toMatch(/\n\s+test_person_ids\s+= var\.runner_test_person_ids\n/);
+  });
   it("launch-template user data carries mode and the runner role id", () => {
     const lt = block(RF, "aws_launch_template", "job");
     expect(lt).toMatch(/\n\s+mode\s+= var\.mode/);

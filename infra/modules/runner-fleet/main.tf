@@ -42,6 +42,8 @@ locals {
       COLLECTOR_FUNCTION_NAME  = local.collector_fn
       DISPATCH_MODE            = var.mode
       RUNNER_ROLE_ID           = aws_iam_role.runner_io.unique_id
+      # Persons an eligibility test message may name (CONTRACT §2, ADR 5094); quarantine only, empty = refused.
+      TEST_PERSON_IDS = local.quarantine ? join(",", [for i in var.test_person_ids : tostring(i)]) : ""
     }
     "result-collector" = {
       BROKER_FUNCTION_NAME = var.broker_collector_function_name

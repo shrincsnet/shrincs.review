@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { TransformStream, type ReadableStream } from "node:stream/web";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import {
-  BOOT_GRACE_MIN, JOB_TYPES, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA, evidenceDirs, instanceKey, jobHoursUsed, jobId,
+  BOOT_GRACE_MIN, HOLD_MAX_SECONDS, JOB_TYPES, MAX_EVIDENCE_DIRS, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA, evidenceDirs, instanceKey, jobHoursUsed, jobId,
   jobTypesFor, latestKey, runningCount, sourcesOf, utcDay, type JobRecord, type Market, type Selftest, type TestScenario, type TestSpec,
 } from "./jobs.ts";
 import type { DispatcherDeps, RunInstancesRequest } from "./ports.ts";
@@ -68,7 +68,7 @@ export function parseTestMessage(o: Record<string, unknown>): TestMessage | stri
   const selftest: unknown = o.selftest ?? [];
   if (!Array.isArray(selftest) || new Set(selftest).size !== selftest.length || !selftest.every((t) => (SELFTESTS as readonly unknown[]).includes(t))) return "selftest";
   const hold = o.hold_seconds ?? 0;
-  if (!isInt(hold, 0, 900)) return "hold_seconds";
+  if (!isInt(hold, 0, HOLD_MAX_SECONDS)) return "hold_seconds";
   if (o.deadline_minutes !== undefined && !isInt(o.deadline_minutes, 5, 25)) return "deadline_minutes";
   const deferrals = o.deferrals ?? 0;
   if (!isInt(deferrals, 0, 1000)) return "deferrals";
@@ -220,6 +220,8 @@ export class Dispatcher {
     for (const t of types) {
       // harness-untrusted runs per evidence dir; `FND-*` matching a non-numeric ID leaves nothing to run.
       if (t === "harness-untrusted" && evidence.length === 0) out.push(`no-evidence:${t}`);
+      // More than the contract allows: fail the job visibly instead of running a subset (no VM, no quota).
+      else if (t === "harness-untrusted" && evidence.length > MAX_EVIDENCE_DIRS) out.push(await this.refuse(ev, t, "too-many-evidence-dirs", evidence.length));
       else out.push(await this.dispatchOne(ev, t, msg.deferrals, t === "harness-untrusted" ? evidence : []));
     }
     return out;
@@ -246,7 +248,7 @@ export class Dispatcher {
   /** Cap check: running VMs and daily job-hours (03 §2.3 B). Returns a deferral reason or undefined. */
   private async capReason(jobType: string): Promise<string | undefined> {
     const jobs = await this.d.jobs.scanJobs();
-    if (runningCount(jobs) >= this.d.config.maxRunningVms) return "cap-running-vms";
+    if (runningCount(jobs, this.d.now()) >= this.d.config.maxRunningVms) return "cap-running-vms";
     const hours = jobHoursUsed(jobs, utcDay(this.d.now())) + (JOB_TYPES[jobType]?.timeout_min ?? 90) / 60;
     if (hours > this.d.config.maxJobHoursPerDay) return "cap-job-hours";
     return undefined;
@@ -281,12 +283,39 @@ export class Dispatcher {
     return this.launch(job, "spot");
   }
 
+  /** A terminal FAILED row for a job refused before launch (no VM, no quota consumed). */
+  private async refuse(ev: NormalizedEvent & { pr: NonNullable<NormalizedEvent["pr"]> }, jobType: string, reason: string, count: number): Promise<Outcome> {
+    const pr = ev.pr;
+    const id = jobId(pr.number, jobType, pr.head_sha);
+    const existing = await this.d.jobs.getItem(id);
+    if (existing && existing.kind === "job" && existing.state !== "QUEUED") return `exists:${id}`;
+    const now = this.d.now();
+    this.d.log("dispatcher: job refused", { job_id: id, reason, evidence_dirs: count, max: MAX_EVIDENCE_DIRS });
+    if (existing && existing.kind === "job") {
+      await this.d.jobs.updateItem(id, { state: "FAILED", reason, finished_at: iso(now) }, { state_in: ["QUEUED"] });
+    } else {
+      await this.d.jobs.putItem({
+        kind: "job", job_id: id, pr: pr.number, head_sha: pr.head_sha, job_type: jobType, author_id: pr.author_id,
+        market: "spot", attempt: 1, state: "FAILED", reason, created_at: iso(now), finished_at: iso(now), expires_at: ttl(now),
+      }, { ifAbsent: true });
+    }
+    return `failed:${reason}`;
+  }
+
   /** CONTRACT §2: a phase 4 test message (quarantine only). No person, no GitHub; caps still apply. */
   private async runTest(m: TestMessage): Promise<Outcome> {
     if (!this.d.config.enabledJobTypes.includes(m.job_type)) return "rejected:job-type-disabled";
     const id = `test-${m.test_id}`;
     const existing = await this.d.jobs.getItem(id);
     if (existing && (existing.kind !== "job" || existing.state !== "QUEUED")) return `exists:${id}`;
+    if (m.scenario === "eligibility") {
+      // Checked before any quota is consumed: a repeated test_id (any existing row) never consumes again, and only
+      // the allowlisted test person(s) can be named, so a SendMessage holder cannot drain a real contributor's quota.
+      if (existing) return `exists:${id}`;
+      const allowed = this.d.config.testPersonIds;
+      if (allowed.length === 0) return "rejected:not-configured";
+      if (!allowed.includes(m.eligibility!.author_id)) return "rejected:author-not-allowed";
+    }
     const now = this.d.now();
     const test: TestSpec = {
       scenario: m.scenario, selftest: m.selftest, hold_seconds: m.hold_seconds,

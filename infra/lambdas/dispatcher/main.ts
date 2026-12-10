@@ -66,7 +66,17 @@ export function configFromEnv(env: Record<string, string | undefined>): Dispatch
     baseRef: env.BASE_REF ?? "main",
     capRetrySeconds: env.CAP_RETRY_SECONDS ? int("CAP_RETRY_SECONDS", 1) : 300,
     maxDeferrals: env.MAX_DEFERRALS ? int("MAX_DEFERRALS", 0) : 24,
+    testPersonIds: personIds(env.TEST_PERSON_IDS),
   };
+}
+
+/** TEST_PERSON_IDS: comma-separated positive integers; anything else is a configuration error. */
+function personIds(v: string | undefined): number[] {
+  const parts = (v ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  return parts.map((p) => {
+    if (!/^[1-9][0-9]{0,15}$/.test(p) || !Number.isSafeInteger(Number(p))) throw new Error("dispatcher: TEST_PERSON_IDS must be comma-separated positive integers");
+    return Number(p);
+  });
 }
 
 export interface DispatcherPorts {

@@ -42,8 +42,19 @@ const NAME = "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-amd64-server-20261
 const subnets = { "subnet-bake1": ["vpc-main", "bake"], "subnet-job1": ["vpc-runner", "job"], "subnet-sneaky": ["vpc-runner", "bake"] };
 const vpcs = { "vpc-main": ["10.42.0.0/16", "network", "shrincs-review"], "vpc-runner": ["10.43.0.0/16", "runner-network", "shrincs-runners"] };
 if (svc === "sts") out({ Account: "123456789012", Arn: "arn:aws:iam::123456789012:user/operator" });
+const tagOf = (k) => { for (let i = 0; i < a.length; i++) { if (a[i] !== "--tag-specifications") continue; for (let j = i + 1; j < a.length && !a[j].startsWith("--"); j++) { const t = (JSON.parse(a[j]).Tags || []).find((x) => x.Key === k); if (t) return t.Value; } } return undefined; };
+const mark = (name, v) => fs.writeFileSync(path.join(dir, name), v);
+const marked = (name) => fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8") : undefined;
+// Discovery by tag answers only for the bake id the resource was tagged with at creation.
+const byTag = (name) => { const f = opt("--filters") || ""; const m = /^Name=tag:shrincs:bake-id,Values=(.+)$/.exec(f); return m && marked(name) === m[1]; };
+if (svc === "s3api" && op === "put-object") {
+  const f = opt("--body"); mark("bundle.sha256", crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex")); fs.copyFileSync(f, path.join(dir, "bundle.tar.gz"));
+  if (process.env.STUB_PUT_HANG) { mark("put-started", "1"); setTimeout(() => process.exit(1), 30000); return; }
+  out(process.env.STUB_PUT_NO_VERSION ? { ETag: "x" } : { ETag: "x", VersionId: "v-put-1" });
+}
+if (svc === "s3api" && op === "head-object") out({ ETag: "x", VersionId: "v-head-1" });
+if (svc === "s3api" && op === "list-object-versions") out({ Versions: [{ Key: opt("--prefix"), VersionId: "v-list-1" }, { Key: opt("--prefix") + ".other", VersionId: "v-other" }] });
 if (svc === "s3api") out({});
-if (svc === "s3" && op === "cp") { const f = a[2]; fs.writeFileSync(path.join(dir, "bundle.sha256"), crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex")); fs.copyFileSync(f, path.join(dir, "bundle.tar.gz")); out(""); }
 if (svc === "s3" && op === "presign") out("https://shrincs-review-artifacts-123456789012.s3.us-east-1.amazonaws.com/" + a[2].replace(/^s3:\/\/[^/]+\//, "") + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=" + opt("--expires-in") + "&X-Amz-Signature=abc");
 if (svc === "s3") out("");
 if (svc !== "ec2") { console.error("stub: unexpected " + svc); process.exit(2); }
@@ -57,18 +68,26 @@ switch (op) {
   case "describe-vpcs": { const v = vpcs[opt("--vpc-ids")]; out({ Vpcs: [{ CidrBlock: v[0], Tags: [{ Key: "shrincs:role", Value: v[1] }, { Key: "Name", Value: v[2] }] }] }); }
   case "describe-images": {
     const id = opt("--image-ids");
+    if (opt("--owners") === "self") out({ Images: byTag("image-tag") ? [{ ImageId: "ami-0new0000000000001" }] : [] });
     if (id === "ami-0new0000000000001") out({ Images: [{ ImageId: id, State: "available", BlockDeviceMappings: [{ DeviceName: "/dev/sda1", Ebs: { SnapshotId: "snap-0new1" } }] }] });
     if (id === "ami-0evil000000000001") out({ Images: [base(id, "111122223333", NAME)] });
     if (id) out({ Images: [base(id, OWNER, NAME)] });
     out({ Images: [base("ami-0old0000000000001", OWNER, NAME.replace("1201", "1101")), Object.assign(base("${BASE_AMI}", OWNER, NAME), { CreationDate: "2026-12-02T00:00:00.000Z" })] });
   }
-  case "create-security-group": out({ GroupId: "sg-0bake1" });
-  case "describe-security-groups": out({ SecurityGroups: [{ GroupId: "sg-0bake1", IpPermissions: [] }] });
+  case "create-security-group": mark("sg-tag", tagOf("shrincs:bake-id")); out({ GroupId: "sg-0bake1" });
+  case "describe-security-groups":
+    if (opt("--filters")) out({ SecurityGroups: byTag("sg-tag") ? [{ GroupId: "sg-0bake1" }] : [] });
+    out({ SecurityGroups: [{ GroupId: "sg-0bake1", IpPermissions: [] }] });
   case "run-instances": {
     const ud = opt("--user-data"); fs.copyFileSync(ud.replace(/^file:\/\//, ""), path.join(dir, "user-data.sh"));
+    mark("instance-tag", tagOf("shrincs:bake-id"));
+    // The VM exists but the response never arrives (the caller is interrupted while waiting).
+    if (process.env.STUB_RUN_HANG) { setTimeout(() => process.exit(1), 30000); return; }
     out({ Instances: [{ InstanceId: "i-0bake1" }] });
   }
-  case "describe-instances": out({ Reservations: [{ Instances: [{ State: { Name: process.env.STUB_HANG ? "running" : "stopped" } }] }] });
+  case "describe-instances":
+    if (opt("--filters")) out({ Reservations: byTag("instance-tag") ? [{ Instances: [{ InstanceId: "i-0bake1", State: { Name: "running" } }] }] : [] });
+    out({ Reservations: [{ Instances: [{ State: { Name: process.env.STUB_HANG ? "running" : "stopped" } }] }] });
   case "get-console-output": {
     let text = fs.readFileSync(path.join(dir, "console.txt"), "utf8");
     const mf = path.join(dir, "manifest-template.json");
@@ -80,7 +99,7 @@ switch (op) {
     }
     out({ InstanceId: "i-0bake1", Output: text.replace(/\n/g, "\r\n") });
   }
-  case "create-image": out({ ImageId: "ami-0new0000000000001" });
+  case "create-image": mark("image-tag", tagOf("shrincs:bake-id")); if (process.env.STUB_IMAGE_HANG) { setTimeout(() => process.exit(1), 30000); return; } out({ ImageId: "ami-0new0000000000001" });
   case "describe-snapshots": out({ Snapshots: [{ SnapshotId: "snap-0new1", Encrypted: true, FullSnapshotSizeInBytes: Number(process.env.STUB_SNAP_BYTES || 1610612736) }] });
   default: out({});
 }
@@ -117,7 +136,7 @@ const arg = (c: string[], k: string): string | undefined => {
   return i < 0 ? undefined : c[i + 1];
 };
 
-function bake(name: string, args: string[], opts: { console?: string; env?: Record<string, string>; killAfter?: (d: string) => boolean } = {}): Promise<Run> {
+function bake(name: string, args: string[], opts: { console?: string; env?: Record<string, string>; killAfter?: (d: string) => boolean; killGroup?: boolean } = {}): Promise<Run> {
   const d = stubDir(name);
   writeFileSync(join(d, "console.txt"), opts.console ?? "");
   copyFileSync(join(tmp, "manifest-template.json"), join(d, "manifest-template.json"));
@@ -132,7 +151,8 @@ function bake(name: string, args: string[], opts: { console?: string; env?: Reco
     ...opts.env,
   };
   return new Promise((done) => {
-    const p = spawn("bash", [join(fake, "infra/images/runner/bake.sh"), ...args], { env });
+    // killGroup: SIGTERM the whole process group, like Ctrl-C / a closed terminal (the in-flight aws call dies too).
+    const p = spawn("bash", [join(fake, "infra/images/runner/bake.sh"), ...args], { env, detached: opts.killGroup === true });
     let out = "";
     p.stdout.on("data", (b) => (out += b));
     p.stderr.on("data", (b) => (out += b));
@@ -142,7 +162,8 @@ function bake(name: string, args: string[], opts: { console?: string; env?: Reco
       timer = setInterval(() => {
         if (kill(d)) {
           clearInterval(timer);
-          p.kill("SIGTERM");
+          if (opts.killGroup && p.pid) process.kill(-p.pid, "SIGTERM");
+          else p.kill("SIGTERM");
         }
       }, 50);
     }
@@ -308,7 +329,9 @@ describe("bake.sh against a stub aws", () => {
     writeFileSync(join(tmp, "ud.sh"), ud);
     expect(spawnSync("bash", ["-n", join(tmp, "ud.sh")]).status).toBe(0);
     expect(arg(calls(ok, "s3 presign")[0] ?? [], "--expires-in")).toBe("3600");
-    expect(calls(ok, "s3 cp")[0]?.join(" ")).toMatch(/s3:\/\/shrincs-review-artifacts-123456789012\/bake\/\d{8}t\d{6}z-[0-9a-f]{7}\/bundle\.tar\.gz/);
+    const put = calls(ok, "s3api put-object")[0] ?? [];
+    expect(arg(put, "--bucket")).toBe("shrincs-review-artifacts-123456789012");
+    expect(arg(put, "--key")).toMatch(/^bake\/\d{8}t\d{6}z-[0-9a-f]{7}\/bundle\.tar\.gz$/);
   });
 
   it("bundle holds provision.sh, pins.json, the agent files and the isolation script", () => {
@@ -319,11 +342,42 @@ describe("bake.sh against a stub aws", () => {
     }
   });
 
+  it("nothing uploaded or sent to the VM names the operator", () => {
+    const x = join(tmp, "bundle-x");
+    mkdirSync(x, { recursive: true });
+    expect(spawnSync("tar", ["-xzf", join(tmp, "stub-ok", "bundle.tar.gz"), "-C", x]).status).toBe(0);
+    const info = JSON.parse(readFileSync(join(x, "bake-info.json"), "utf8")) as Record<string, unknown>;
+    expect(Object.keys(info).sort()).toEqual(["bake_id", "base_ami", "source_dirty", "source_sha"]);
+    const ud = readFileSync(join(tmp, "stub-ok", "user-data.sh"), "utf8");
+    for (const text of [JSON.stringify(info), ud]) {
+      expect(text).not.toContain("arn:aws:iam");
+      expect(text).not.toContain("operator");
+    }
+    // The local, committed record keeps the role but not the session name.
+    const files = readdirSync(join(fake, "infra/images/runner/manifests")).filter((f) => f.endsWith(".json"));
+    const rec = JSON.parse(readFileSync(join(fake, "infra/images/runner/manifests", files[0] ?? ""), "utf8")) as { bake: { operator: string } };
+    expect(rec.bake.operator).toBe("arn:aws:iam::123456789012:user");
+  });
+
+  it("tags every resource with the bake id at creation and launches with a client token", () => {
+    const id = (/bake id (\S+);/.exec(ok.out) ?? [])[1] ?? "";
+    expect(id).toMatch(/^\d{8}t\d{6}z-[0-9a-f]{7}$/);
+    const tag = `{"Key":"shrincs:bake-id","Value":"${id}"}`;
+    for (const name of ["ec2 create-security-group", "ec2 run-instances", "ec2 create-image"]) expect(calls(ok, name)[0]?.join(" ")).toContain(tag);
+    expect(arg(calls(ok, "ec2 run-instances")[0] ?? [], "--client-token")).toBe(`shrincs-bake-${id}`);
+    // On success the discovery finds the kept AMI and does not deregister it.
+    expect(calls(ok, "ec2 describe-images").some((c) => arg(c, "--owners") === "self")).toBe(true);
+  });
+
   it("on success the trap terminates the VM, deletes the SG and the bundle, keeps the AMI", () => {
     expect(calls(ok, "ec2 create-image")).toHaveLength(1);
     expect(calls(ok, "ec2 terminate-instances")[0]).toContain("i-0bake1");
     expect(calls(ok, "ec2 delete-security-group")[0]).toContain("sg-0bake1");
-    expect(calls(ok, "s3 rm")).toHaveLength(1);
+    const del = calls(ok, "s3api delete-object");
+    expect(del).toHaveLength(1);
+    expect(arg(del[0] ?? [], "--version-id")).toBe("v-put-1");
+    expect(arg(del[0] ?? [], "--key")).toMatch(/^bake\/\d{8}t\d{6}z-[0-9a-f]{7}\/bundle\.tar\.gz$/);
+    expect(calls(ok, "s3 rm")).toHaveLength(0);
     expect(calls(ok, "ec2 deregister-image")).toHaveLength(0);
     const ci = calls(ok, "ec2 create-image")[0]?.join(" ") ?? "";
     expect(ci).toContain("shrincs:manifest-sha256");
@@ -354,7 +408,7 @@ describe("bake.sh against a stub aws", () => {
     expect(calls(r, "ec2 create-image")).toHaveLength(0);
     expect(calls(r, "ec2 terminate-instances")).toHaveLength(1);
     expect(calls(r, "ec2 delete-security-group")).toHaveLength(1);
-    expect(calls(r, "s3 rm")).toHaveLength(1);
+    expect(arg(calls(r, "s3api delete-object")[0] ?? [], "--version-id")).toBe("v-put-1");
   });
 
   it("with no result marker on the console: no AMI", async () => {
@@ -375,7 +429,67 @@ describe("bake.sh against a stub aws", () => {
     expect(calls(r, "ec2 create-image")).toHaveLength(0);
     expect(calls(r, "ec2 terminate-instances")).toHaveLength(1);
     expect(calls(r, "ec2 delete-security-group")).toHaveLength(1);
-    expect(calls(r, "s3 rm")).toHaveLength(1);
+    expect(arg(calls(r, "s3api delete-object")[0] ?? [], "--version-id")).toBe("v-put-1");
+  });
+
+  it("when interrupted during run-instances: finds the VM by tag, terminates it, then deletes the SG and the bundle version", async () => {
+    const r = await bake("interrupt-run", [], {
+      console: okConsole(),
+      env: { STUB_RUN_HANG: "1" },
+      killGroup: true,
+      killAfter: (d) => existsSync(join(d, "instance-tag")),
+    });
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toContain("interrupted (TERM)");
+    const found = calls(r, "ec2 describe-instances").find((c) => arg(c, "--filters")?.startsWith("Name=tag:shrincs:bake-id,"));
+    expect(found).toBeDefined();
+    expect(found?.join(" ")).toContain("Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down");
+    const term = calls(r, "ec2 terminate-instances");
+    expect(term).toHaveLength(1);
+    expect(term[0]).toContain("i-0bake1");
+    const names = r.calls.map(op);
+    const sgDel = names.indexOf("ec2 delete-security-group");
+    expect(sgDel).toBeGreaterThan(names.indexOf("ec2 wait"));
+    expect(names.indexOf("ec2 wait")).toBeGreaterThan(names.indexOf("ec2 terminate-instances"));
+    expect(calls(r, "ec2 delete-security-group")).toHaveLength(1);
+    expect(arg(calls(r, "s3api delete-object")[0] ?? [], "--version-id")).toBe("v-put-1");
+    expect(calls(r, "ec2 create-image")).toHaveLength(0);
+  });
+
+  it("when interrupted during create-image: deregisters the AMI found by tag and deletes its snapshot", async () => {
+    const r = await bake("interrupt-image", [], {
+      console: okConsole(),
+      env: { STUB_IMAGE_HANG: "1" },
+      killGroup: true,
+      killAfter: (d) => existsSync(join(d, "image-tag")),
+    });
+    expect(r.code, r.out).not.toBe(0);
+    expect(calls(r, "ec2 deregister-image")[0]).toContain("ami-0new0000000000001");
+    expect(calls(r, "ec2 delete-snapshot")[0]).toContain("snap-0new1");
+    expect(calls(r, "ec2 terminate-instances")[0]).toContain("i-0bake1");
+    expect(r.out).not.toContain("runner_ami_id");
+  });
+
+  it("when interrupted during the upload: deletes every version of this bake's bundle key, nothing else", async () => {
+    const r = await bake("interrupt-put", [], {
+      env: { STUB_PUT_HANG: "1" },
+      killGroup: true,
+      killAfter: (d) => existsSync(join(d, "put-started")),
+    });
+    expect(r.code, r.out).not.toBe(0);
+    expect(calls(r, "s3api list-object-versions")).toHaveLength(1);
+    const del = calls(r, "s3api delete-object");
+    expect(del.map((c) => arg(c, "--version-id"))).toEqual(["v-list-1"]);
+    expect(calls(r, "ec2 create-security-group")).toHaveLength(0);
+    // Nothing tagged can exist yet, so no EC2 discovery call is made.
+    expect(calls(r, "ec2 describe-instances")).toHaveLength(0);
+  });
+
+  it("takes the bundle version from head-object when put-object does not return it", async () => {
+    const r = await bake("headver", [], { console: okConsole(), env: { STUB_PUT_NO_VERSION: "1" } });
+    expect(r.code, r.out).toBe(0);
+    expect(calls(r, "s3api head-object")).toHaveLength(1);
+    expect(arg(calls(r, "s3api delete-object")[0] ?? [], "--version-id")).toBe("v-head-1");
   });
 
   it("deregisters the AMI when the snapshot holds 3 GiB or more", async () => {

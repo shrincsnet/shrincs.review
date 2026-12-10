@@ -24,14 +24,18 @@ trusted pipeline with reviewed inputs and a hash manifest that goes into the inf
    `x86_64`, `available`; the newest, or `pins.json base_ami.ami_id` when set, or `--base-ami` (must equal the pin
    when one is set). Owner, name and architecture are checked on the returned image, also for `--base-ami`.
 4. **Bundle**: `provision.sh`, `pins.json`, the four `agent/` files, `infra/tests/isolation/check-isolation.sh`,
-   `FILES.sha256` and `bake-info.json`, as a deterministic `tar.gz`. Uploaded to
+   `FILES.sha256` and `bake-info.json` (bake id, source SHA, base AMI; no operator identity), as a deterministic
+   `tar.gz`. Uploaded with `put-object` to
    `s3://<artifacts bucket>/bake/<bake-id>/bundle.tar.gz` (`--bucket` to override; `bake/` is not served by
-   CloudFront and not readable by runners). The VM gets a 1 h presigned GET URL and the sha256 in user data.
+   CloudFront and not readable by runners); the bucket is versioned, so cleanup deletes that object version
+   (`--version-id`), not just adds a delete marker. The VM gets a 1 h presigned GET URL and the sha256 in user data.
 5. **Temporary security group** `shrincs-bake-<bake-id>`: no inbound rule, default egress revoked, egress
    tcp 443 and 80 to anywhere, tcp/udp 53 to the VPC resolver only.
 6. **Bake VM**: `t3.medium`, bake subnet, public IP, the temporary SG only, **no instance profile, no key pair**,
    IMDSv2 required with hop limit 1, encrypted gp3 root, instance-initiated shutdown = **stop**, tags
-   `shrincs:role=bake`, `project=shrincs-review`, `shrincs:bake-id`.
+   `shrincs:role=bake`, `project=shrincs-review`, `shrincs:bake-id`; `--client-token shrincs-bake-<bake-id>`.
+   The SG, the VM and the AMI are tagged `shrincs:bake-id` at creation, and the cleanup trap also finds them by that
+   tag, so a call interrupted before its ID came back leaves nothing behind.
 7. **On the VM** (`provision.sh`, each step prints `SHRINCS-BAKE-STEP <step>`): `preflight` (Ubuntu 26.04, x86_64,
    IMDS `ami-id` equals the expected base), `apt-config`, `apt-update`, `remove-unneeded`, `apt-install`,
    `runner-user`, `harness-rootfs`, `harness-import`, `cgroup-check`, `install-agent`, `purge-build-tools`, `harden`,
@@ -129,7 +133,7 @@ bake: TOFU values recorded by this bake (promote into pins.json in the infra PR,
   apt_keyring: <64 hex>
 bake: cleanup: terminating bake VM i-0...
 bake: cleanup: deleted security group sg-0...
-bake: cleanup: deleted s3://.../bake/<bake-id>/bundle.tar.gz
+bake: cleanup: deleted s3://.../bake/<bake-id>/bundle.tar.gz (version <version-id>)
 bake: cleanup: done
 ```
 
@@ -144,8 +148,9 @@ and on stdout the line to put in `envs/prod` tfvars: `runner_ami_id = "ami-0..."
   terminates the VM; the console lines it saw are printed. The full log lived in `/run` on the VM and is gone.
 - A manifest mismatch or a snapshot at or above 3 GiB after `create-image`: the AMI is deregistered and its
   snapshots deleted.
-- Cleanup prints `WARNING ... by hand` if an AWS call fails; look for resources tagged `shrincs:role=bake` (VMs,
-  SGs `shrincs-bake-*`) and `s3://<bucket>/bake/`.
+- Cleanup prints `WARNING ... by hand` if an AWS call fails; look for resources tagged `shrincs:bake-id=<bake-id>`
+  (VMs, SGs `shrincs-bake-*`, AMIs) and object versions under `s3://<bucket>/bake/`
+  (`aws s3api list-object-versions --prefix bake/`).
 - A presigned URL made with short-lived STS credentials expires with them; use a session of at least 1 h.
 
 ## Promoting TOFU values into pins.json (infra PR)
