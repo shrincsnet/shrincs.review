@@ -576,3 +576,13 @@ infra/tests/phase4/cleanup.sh
 
 ### Open PROPOSED ADRs
 Previous list plus **5094, 5095, 5096**.
+
+## Session 7 (2026-12-10, owner content requests and operator backlog)
+
+Next checkpoint tag: `ckpt-18`. Kickoff: session 7 (Part A items 1–4, 13, 12; Part B 5–11). Budget $40 / 150 min.
+
+| Time (UTC) | Event |
+|---|---|
+| ~22:38 | Start from `ckpt-17`. `main-136adba.bundle` sha256 matches `/work/inputs/main.sha256` (9e7504ba…5a71). Merged `main` (136adba) into the branch; only BUILD-LOG conflicted (kept ours). `bun run check` green (971 unit, 160 e2e). |
+| ~22:42 | Five worktree agents: items 1+2 (join line, protocol 0.3.0), 13 (follow-ups, ADR 0016), 3 (AGENTS.md), 12 (sign-protocol, ADR 0017), Part B 5–11. Lead: item 4 + ADR 0015, integration. |
+| ~22:45 | item4 committed (abcf5b4): name removed from all tracked files, neutral funding statement, `neutral-project.test.ts`. |
