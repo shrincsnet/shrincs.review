@@ -28,8 +28,9 @@ ENV=infra/envs/prod
 ## 1. Bake the runner AMI
 
 ```bash
-infra/images/runner/bake.sh --dry-run          # prints every AWS call; read it
-infra/images/runner/bake.sh                    # ~15–25 min
+ACCOUNT=097610387654
+infra/images/runner/bake.sh --account $ACCOUNT --dry-run   # builds the bundle, prints every AWS call; read it
+infra/images/runner/bake.sh --account $ACCOUNT             # ~15–25 min
 ```
 
 What it does (ADR 5095): resolves the newest Canonical (`099720109477`) Ubuntu 26.04 amd64 image, uploads the bake
@@ -37,16 +38,25 @@ bundle to S3 with a one-hour presigned URL, launches a VM **in the bake subnet**
 temporary security group with no inbound rule, waits for it to provision and power off, reads the hash manifest
 from the serial console, creates the AMI and **always** terminates the VM and deletes the group and bundle (trap).
 
-Expected end of output:
+Options: `--subnet` (default: `tofu output bake_subnet_id`, else the one subnet tagged `shrincs:role=bake`; a
+runner-VPC subnet is refused), `--base-ami` (must be Canonical-owned), `--bucket` (bundle bucket; default the
+artifacts bucket, prefix `bake/`, which CloudFront does not serve), `--timeout-minutes` (60). The bundle is built
+from committed files only (`--allow-dirty` is for throw-away bakes, never for the production AMI). Your session must
+last at least an hour (the presigned URL dies with the STS credentials that signed it).
+
+Expected end of output (stderr log lines, then the tfvars line on stdout):
 
 ```
-SHRINCS-BAKE-OK
-AMI ami-0… (shrincs-runner-YYYYMMDD-<sha>) available; root fs used <3 GiB
-manifest: infra/images/runner/manifests/shrincs-runner-YYYYMMDD-<sha>.json
-set in launch.tfvars: runner_ami_id = "ami-0…"
+… AMI ami-0… (shrincs-runner-YYYYMMDD-<sha>) pending
+… snapshot snap-0… data size: … (verified < 3 GiB, or UNVERIFIED with rootfs.used_bytes as the check)
+… wrote infra/images/runner/manifests/shrincs-runner-YYYYMMDD-<sha>.json
+… TOFU values recorded by this bake (promote into pins.json in the infra PR, see README.md):
+  base_ami: ami-0…
+  apt_keyring: <sha256>
+runner_ami_id = "ami-0…"
 ```
 
-Stop if: `SHRINCS-BAKE-FAILED <step>` (no AMI is created; the VM is terminated; the step names what failed, most
+Stop if: the console shows `SHRINCS-BAKE-FAILED <step>` (no AMI is created; the VM is terminated; the step names what failed, most
 likely the cgroup delegation check or the 3 GiB size check), or the script exits non-zero. Re-run after fixing.
 Check afterwards that nothing is left: `aws ec2 describe-instances --filters Name=tag:shrincs:role,Values=bake
 Name=instance-state-name,Values=pending,running,stopping,stopped` is empty.
@@ -75,9 +85,20 @@ queue + DLQ, jobs table, three Lambdas with roles and log groups, EventBridge ru
 and its action, the FIS spot-interruption test template and its role), plus the observability runner alarms. In
 quarantine **no** broker is added, and webhook-ingest does **not** change (it keeps `JOB_QUEUE_URL = disabled`).
 
-Stop if the plan updates or replaces anything outside `module.runner_fleet[0]` and `module.observability`'s runner
-alarms, or destroys anything. In particular: nothing under `module.web_host`, `module.dns`, `module.network`,
-`module.egress_proxy`, `module.github_app_broker` should change.
+Also expected from this session's code, independent of the flag:
+- **update in place** `module.network.aws_route53_resolver_firewall_rule.allow_buckets`:
+  `firewall_domain_redirection_action = "TRUST_REDIRECTION_DOMAIN"` (S3 names answer with a CNAME; without this the
+  `*.` block rule would block the chain and runners could not resolve their buckets). The queried name must still
+  be one of the two bucket FQDNs.
+- **update in place**, `source_code_hash` only: Lambdas whose bundle changed (`lib/aws/s3.ts`, `lib/ports.ts`,
+  `webhook-ingest/main.ts` changed). webhook-ingest certainly (it now treats `JOB_QUEUE_URL = disabled` as a logged
+  no-op instead of a 502 that made GitHub redeliver); compare the zip hashes from `bun run package` with the
+  deployed ones for the others. Nothing but `source_code_hash` may change on them.
+- new outputs (`bake_subnet_id`, `runner_*`); no resource.
+
+Stop if the plan updates or replaces anything else, or destroys anything. In particular nothing under
+`module.web_host`, `module.dns`, `module.egress_proxy`, and nothing in `module.github_app_broker` except the
+`source_code_hash` updates above. No broker, no KMS key change in quarantine.
 
 ## 3. Quarantine apply
 
@@ -102,7 +123,7 @@ aws lambda get-function-configuration --function-name shrincs-review-webhook-ing
 ## 4. Test sequence (phase 4 exit tests)
 
 ```bash
-infra/tests/phase4/make-fixtures.sh            # builds fixtures into infra/tests/phase4/.fixtures, prints sha256s
+infra/tests/phase4/make-fixtures.sh            # deterministic fixtures in infra/tests/phase4/fixtures/ (git-ignored); prints name, sha256, bytes
 infra/tests/phase4/upload-fixtures.sh          # s3://<staging>/test-fixtures/<sha256>.tar.gz
 ```
 
@@ -166,11 +187,14 @@ runner_fleet_mode = "live"
 tofu -chdir=$ENV plan -var-file=launch.tfvars -out=runner-live.plan
 ```
 
-Expected plan (see §9): **create** the two brokers `broker-dispatcher` and `broker-collector` (and their
-permissions); **update in place** webhook-ingest (`JOB_QUEUE_URL` becomes the jobs queue, IAM gets
-`sqs:SendMessage` on it), the dispatcher (`DISPATCH_MODE = live`; its role loses `test-fixtures/*`), the launch
-templates (user data `mode = live` → new default version); **destroy** the FIS test template and its role. Nothing
-else. Apply, then canary:
+Expected plan (exact list in §9): **create** the two brokers `broker-dispatcher` and `broker-collector` (role,
+log group, policy, function, caller permission) and their error alarms; **update in place** the bot KMS key
+policy (`aws_kms_external_key.app["bot-1"]`: the two brokers become signers — check that nothing else in the
+policy moves), webhook-ingest (`JOB_QUEUE_URL` becomes the jobs queue) and its role policy (`sqs:SendMessage` on
+it), the dispatcher (`DISPATCH_MODE = live`) and its role policy (the `test-fixtures/*` read goes away), the six
+launch templates (user data `mode = live`, new default version); **destroy** the FIS template, its role and policy.
+Nothing else. Upload the two broker zips first if `bun run package` did not already produce them. Apply, then
+canary:
 
 1. A maintainer opens a PR that adds `findings/FND-<n>/evidence/run.sh` (`echo ok`), from a T1+ account.
 2. Within ~3 min (2-min debounce + boot) a `shrincs-job/harness-untrusted` check run appears `in_progress`, and
@@ -225,6 +249,47 @@ aws budgets execute-budget-action --account-id <id> --budget-name shrincs-review
 
 ## 9. Exact resource lists
 
-Filled in from the module (session 6); verify against your plan.
+From the module and `tofu validate` (provider hashicorp/aws 6.75.0) in session 6; not from a real plan. Verify
+against yours and stop on any difference.
 
-<!-- PLAN-LISTS -->
+### 9.1 `enable_runner_fleet = true`, `runner_fleet_mode = "quarantine"` — creates
+
+`module.runner_fleet[0]`:
+- S3: `aws_s3_bucket.staging`, `aws_s3_bucket.results`, `aws_s3_bucket_public_access_block.{staging,results}`,
+  `aws_s3_bucket_server_side_encryption_configuration.runner["staging"|"results"]`,
+  `aws_s3_bucket_ownership_controls.runner["staging"|"results"]`, `aws_s3_bucket_lifecycle_configuration.{staging,results}`,
+  `aws_s3_bucket_policy.results`, `aws_s3_bucket_notification.results`
+- network: `aws_security_group.runner`, `aws_vpc_security_group_egress_rule.{runner_s3,runner_dns_udp,runner_dns_tcp}`
+  (no ingress rule exists)
+- identity: `aws_iam_role.runner_io`, `aws_iam_role_policy.runner_io`, `aws_iam_instance_profile.runner_io`
+- `aws_launch_template.job["harness-untrusted"|"crosstest"|"lean-build"|"rocq-build"|"lean-check"|"rocq-check"]`
+  (only `harness-untrusted` is ever used: `ENABLED_JOB_TYPES` defaults to it)
+- `aws_sqs_queue.jobs`, `aws_sqs_queue.jobs_dlq`, `aws_dynamodb_table.jobs`
+- per Lambda (`dispatcher`, `result-collector`, `reaper`): `aws_iam_role.fn[…]`, `aws_cloudwatch_log_group.fn[…]`,
+  `aws_iam_role_policy.logs[…]`, `aws_lambda_function.fn[…]`; plus `aws_iam_role_policy.{dispatcher,collector,reaper}`,
+  `aws_lambda_event_source_mapping.dispatcher`, `aws_lambda_permission.collector_s3`
+- reaper triggers: `aws_cloudwatch_event_rule.{reaper_schedule,spot_interruption,instance_state}`,
+  `aws_cloudwatch_event_target.reaper["schedule"|"spot"|"state"]`, `aws_lambda_permission.reaper_events[same keys]`
+- budget: `aws_iam_policy.deny_run_instances`, `aws_iam_role.budgets_action`, `aws_iam_role_policy.budgets_action`,
+  `aws_budgets_budget.hard_ceiling`, `aws_budgets_budget_action.deny_dispatcher`
+- quarantine only: `aws_iam_role.fis_spot_test[0]`, `aws_iam_role_policy.fis_spot_test[0]`,
+  `aws_fis_experiment_template.spot_requeue[0]`
+
+`module.observability`: `aws_cloudwatch_metric_alarm.lambda_errors["shrincs-review-dispatcher"|"…-result-collector"|"…-reaper"]`,
+`…sqs_age["shrincs-review-jobs"|"shrincs-review-jobs-dlq"]`, `…running_vms_over_cap[0]`, `…oldest_vm[0]`.
+
+`module.github_app_broker`: nothing created in quarantine.
+
+### 9.2 `runner_fleet_mode = "quarantine"` → `"live"`
+
+- create, for `dispatcher` and `collector`: `module.github_app_broker.aws_iam_role.broker[…]`,
+  `aws_cloudwatch_log_group.broker[…]`, `aws_iam_role_policy.broker[…]`, `aws_lambda_function.broker[…]`,
+  `aws_lambda_permission.broker_caller[…]`; `module.observability` `lambda_errors` alarms for the two brokers
+- update in place: `module.github_app_broker.aws_kms_external_key.app["bot-1"]` (key policy signers),
+  `module.github_app_broker.aws_lambda_function.fn["webhook-ingest"]` (`JOB_QUEUE_URL`),
+  `module.github_app_broker.aws_iam_role_policy.webhook_ingest` (SendMessage on the jobs queue),
+  `module.runner_fleet[0].aws_lambda_function.fn["dispatcher"]` (`DISPATCH_MODE`),
+  `module.runner_fleet[0].aws_iam_role_policy.dispatcher` (fixture read removed),
+  `module.runner_fleet[0].aws_launch_template.job[*]` ×6 (user data `mode`)
+- destroy: `module.runner_fleet[0].aws_fis_experiment_template.spot_requeue[0]`, `aws_iam_role.fis_spot_test[0]`,
+  `aws_iam_role_policy.fis_spot_test[0]`
