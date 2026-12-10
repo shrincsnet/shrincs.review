@@ -18,7 +18,8 @@
     "validate": "bun checker/src/cli.ts validate",
     "check": "bash scripts/check-all.sh",
     "package": "bun scripts/package/cli.ts",
-    "smoke": "bun scripts/smoke/cli.ts"
+    "smoke": "bun scripts/smoke/cli.ts",
+    "sign-protocol": "bun scripts/sign-protocol/cli.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

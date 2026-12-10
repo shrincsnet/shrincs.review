@@ -25,8 +25,8 @@ The agent protocol and the task-kind instruction templates (01 §5.1, REQ-501–
 
 Each release has two independent integrity marks. Check whichever exist; this text stays true in both states.
 
-1. **Git tag `protocol-v<version>`, signed by the owner.** Created by the owner (not automated) on the commit that
-   carries the release. Check it with `git tag -v protocol-v0.2.0` (needs the owner's public key in your
+1. **Git tag `protocol-v<version>`, signed by the owner.** Created by the owner with `bun run sign-protocol` (below) on the
+   owner's machine, on the commit that carries the release. Check it with `git tag -v protocol-v0.2.0` (needs the owner's public key in your
    allowed-signers file) or look for "Verified" on the tag on GitHub. Whether a tag exists, and how it is signed,
    is visible on GitHub; this file does not record it.
 2. **minisign signature** (03 §2.3 A, Q-I16). The owner signs `protocol.txt` offline and publishes
@@ -39,12 +39,26 @@ Each release has two independent integrity marks. Check whichever exist; this te
 The SHA-256 in `SHA256SUMS` and `README.md` is always available. Signature checking is recommended but optional, so
 `git`, `gh` and `curl` alone suffice (C29).
 
-Owner steps at release time (not automated):
+Owner step at release time, on the owner's own machine (never CI or a server; ADR 0017), after the release PR
+(version file, `SHA256SUMS`, `README.md` hash) is merged to `main`:
 
 ```sh
-minisign -S -s <offline-secret-key> -m protocol/protocol.txt   # writes protocol.txt.minisig
-git tag -s protocol-v0.2.0 && git push origin protocol-v0.2.0  # SSH or GPG signing, per the owner's git config
+bun run sign-protocol <version> --key <path-to-minisign-secret-key>   # or set MINISIGN_SECRET_KEY_PATH
+bun run sign-protocol <version> --key <path> --dry-run                 # print every command, change nothing
 ```
+
+The script fetches `main` and refuses unless `versions/protocol-v<version>.txt` (and `protocol.txt`, when it is that
+version) at `origin/main` match `SHA256SUMS` and the `README.md` hash. It then creates the SSH-signed annotated tag
+`protocol-v<version>` on that commit, runs `minisign -S` on the version file (minisign asks for the key password
+itself; the script never opens the key), checks both signatures locally (`git verify-tag`, `minisign -V -p
+protocol/shrincs-protocol.pub`), pushes only the tag, and opens a `m/protocol-sign-v<x-y-z>` PR adding
+`versions/protocol-v<version>.txt.minisig` (and `protocol.txt.minisig`, the same file, when `protocol.txt` is that
+version). Without an authenticated `gh` it prints the PR command instead. Re-running skips each step already done.
+
+Prerequisites: `git config gpg.format ssh`, `user.signingkey` set to the SSH signing key, and
+`gpg.ssh.allowedSignersFile` pointing at a file with the line `<owner-email> <ssh-public-key>`; `minisign` on `PATH`.
+Exit codes: 0 done, 1 a command or check failed, 2 usage, 3 refused (CI), 4 precondition (hash mismatch, git
+signing config, missing files).
 
 ## Clean room
 

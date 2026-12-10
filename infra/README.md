@@ -90,7 +90,7 @@ Secrets are created as **empty containers**; their values never enter state. The
 13. ~~Organization trail and SCP guardrails from the management account.~~ **Skipped by owner decision (ADR 0012).**
 14. Set up an Identity Center user with MFA for apply sessions, then attach `shrincs-review-ec2-phase1` and detach `shrincs-review-ec2-admin-use1`.
 15. Remove the personal `gh` token from the admin box.
-16. Create the offline minisign protocol signing key.
+16. Create the offline minisign protocol signing key (each release is then signed with `bun run sign-protocol <version>`, ADR 0017).
 17. Use hardware 2FA on the owner's GitHub and registrar accounts, and give the owner's agents a fine-grained token limited to the repo.
 18. Turn on transfer lock for `shrincsnet.com`.
 19. Confirm the `# UNVERIFIED` values: account ID, budget amounts, the apt package versions (`squid`, `sqlite3`, `zstd`; root variables `proxy_apt_packages` and `api_apt_packages`; set from the noble-updates/noble-security arm64 indexes on 2026-12-10, re-check before plan because the archive keeps only the newest version), the API subnet AZ (`api_subnet_az`: CloudFront VPC origins are not supported in every AZ ID, so check the AZ ID first) and the Bedrock foundation-model ARNs.
