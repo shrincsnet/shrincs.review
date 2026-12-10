@@ -10,7 +10,8 @@ import { Clock, FakeJobsTable } from "./dispatcher-fakes.ts";
 
 const IID = "i-0123456789abcdef0";
 const SHA = "c".repeat(40);
-const KEY = `results/${IID}/result.tar.zst`;
+const ROLE = "AROAEXAMPLEROLEID0001";
+const KEY = `results/${ROLE}:${IID}/result.tar.zst`;
 
 function job(extra: Partial<JobRecord> = {}): JobRecord {
   return {
@@ -29,7 +30,7 @@ async function setup(j: JobRecord = job(), obj?: Uint8Array) {
   const calls = { created: [] as CreateCheckRunParams[], updated: [] as [number, UpdateCheckRunParams][], put: [] as { Key: string; Body: string; ContentType: string }[] };
   let next = 500;
   const deps: CollectorDeps = {
-    config: { resultsBucket: "results-b", artifactsBucket: "artifacts-b", artifactsBaseUrl: "https://artifacts.shrincs.review", repo: "shrincsnet/shrincs.review", resultMaxBytes: 1024 * 1024, unpackedMaxBytes: 4 * 1024 * 1024, logMaxBytes: 64 * 1024 },
+    config: { runnerRoleId: ROLE, resultsBucket: "results-b", artifactsBucket: "artifacts-b", artifactsBaseUrl: "https://artifacts.shrincs.review", repo: "shrincsnet/shrincs.review", resultMaxBytes: 1024 * 1024, unpackedMaxBytes: 4 * 1024 * 1024, logMaxBytes: 64 * 1024 },
     jobs,
     s3: {
       getObject: async () => obj ?? archive([["manifest.json", manifest()], ["log.txt", Buffer.from("ok\n")]]),
@@ -157,9 +158,46 @@ describe("result-collector", () => {
 
   it("ignores keys outside the results layout and other buckets", async () => {
     const { c } = await setup();
-    expect(await c.handle(s3Event(`results/${IID}/other.txt`))).toEqual(["ignored:key"]);
+    expect(await c.handle(s3Event(`results/${ROLE}:${IID}/other.txt`))).toEqual(["ignored:key"]);
     expect(await c.handle(s3Event(KEY, 1, "elsewhere"))).toEqual(["ignored:key"]);
-    expect(await c.handle(s3Event("results/i-ffffffffffffffff0/result.tar.zst"))).toEqual(["unknown-instance"]);
+    expect(await c.handle(s3Event(`results/${ROLE}:i-ffffffffffffffff0/result.tar.zst`))).toEqual(["unknown-instance"]);
+  });
+
+  it("accepts only the runner role's per-VM prefix, URL-decoded like S3 notifications send it (CONTRACT §0)", async () => {
+    const { c, j } = await setup();
+    expect(await c.handle(s3Event(`results/${IID}/result.tar.zst`))).toEqual(["ignored:key"]); // bare instance ID: old layout
+    expect(await c.handle(s3Event(`results/AROAOTHERROLEID00001:${IID}/result.tar.zst`))).toEqual(["ignored:key"]); // another principal
+    expect(await c.handle(s3Event(`results/aroaexampleroleid0001:${IID}/result.tar.zst`))).toEqual(["ignored:key"]);
+    expect(await c.handle(s3Event(`results/${ROLE}%3A${IID}/result.tar.zst`))).toEqual([`collected:${j.job_id}`]);
+  });
+
+  it("test rows: claimed and recorded like real jobs, never the checks port, never the artifacts bucket", async () => {
+    const t = { scenario: "ok" as const, selftest: [], hold_seconds: 0 };
+    const ok = await setup(job({ job_id: "test-p4-ok-1", pr: 0, head_sha: "0".repeat(40), author_id: 0, test: t }));
+    expect(await ok.c.handle({ type: "job-started", instance_id: IID })).toEqual(["test-job"]);
+    expect(await ok.c.handle(s3Event())).toEqual(["collected:test-p4-ok-1"]);
+    expect(await ok.c.handle(s3Event())).toEqual(["duplicate"]);
+    expect(ok.jobs.job("test-p4-ok-1")).toMatchObject({ state: "DONE", conclusion: "success", result: { status: "passed", exit_code: 0 } });
+    expect(ok.jobs.job("test-p4-ok-1").log_url).toBeUndefined();
+    expect(ok.calls.put).toEqual([]);
+    expect(ok.calls.created).toEqual([]);
+    expect(ok.calls.updated).toEqual([]);
+
+    const hang = await setup(job({ job_id: "test-p4-hang-1", pr: 0, head_sha: "0".repeat(40), author_id: 0, test: { ...t, scenario: "hang", deadline_minutes: 5 } }));
+    expect(await hang.c.handle({ instance_id: IID, outcome: "timed_out", reason: "timeout" })).toEqual(["timed_out:test-p4-hang-1"]);
+    expect(hang.jobs.job("test-p4-hang-1")).toMatchObject({ state: "TIMED_OUT", conclusion: "timed_out", reason: "timeout" });
+    expect(hang.calls.created).toEqual([]);
+    expect(hang.calls.updated).toEqual([]);
+
+    const mm = await setup(job({ job_id: "test-p4-mm-1", pr: 0, head_sha: "0".repeat(40), author_id: 0, test: t }));
+    expect(await mm.c.handle({ instance_id: IID, outcome: "failure", reason: "fixture-mismatch" })).toEqual(["failure:test-p4-mm-1"]);
+    expect(mm.jobs.job("test-p4-mm-1")).toMatchObject({ state: "FAILED", conclusion: "failure", reason: "fixture-mismatch" });
+    expect(mm.calls.created).toEqual([]);
+
+    const bad = await setup(job({ job_id: "test-p4-bad-1", pr: 0, head_sha: "0".repeat(40), author_id: 0, test: t }), new Uint8Array([1, 2, 3]));
+    expect(await bad.c.handle(s3Event())).toEqual(["result-decompress:test-p4-bad-1"]);
+    expect(bad.jobs.job("test-p4-bad-1")).toMatchObject({ state: "FAILED", conclusion: "failure" });
+    expect(bad.calls.created).toEqual([]);
   });
 
   it("marks timed_out / failure from the reaper and cancelled from the dispatcher", async () => {
@@ -220,8 +258,9 @@ describe("result-collector", () => {
 describe("result-collector main", () => {
   it("parses configuration", async () => {
     const env: Record<string, string> = Object.fromEntries(REQUIRED_ENV.map((k) => [k, "x"]));
-    Object.assign(env, { ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review/", RESULT_MAX_MIB: "100" });
-    expect(configFromEnv(env)).toMatchObject({ artifactsBaseUrl: "https://artifacts.shrincs.review", resultMaxBytes: 100 * 1024 * 1024 });
+    Object.assign(env, { ARTIFACTS_BASE_URL: "https://artifacts.shrincs.review/", RESULT_MAX_MIB: "100", RUNNER_ROLE_ID: ROLE });
+    expect(configFromEnv(env)).toMatchObject({ runnerRoleId: ROLE, artifactsBaseUrl: "https://artifacts.shrincs.review", resultMaxBytes: 100 * 1024 * 1024 });
+    expect(() => configFromEnv({ ...env, RUNNER_ROLE_ID: "x" })).toThrow(/RUNNER_ROLE_ID/);
     expect(() => configFromEnv({ ...env, ARTIFACTS_BASE_URL: "http://x" })).toThrow();
   });
 });

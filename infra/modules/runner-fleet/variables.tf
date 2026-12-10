@@ -210,3 +210,15 @@ variable "alert_email" {
   description = "Budgets action notification address (owner action 12)."
   type        = string
 }
+
+# ---- fleet mode (CONTRACT §1, ADR 5094) ----
+
+variable "mode" {
+  description = "quarantine: the dispatcher runs only operator test messages (phase 4) and PR events are dropped; live: PR events run and test messages are dropped."
+  type        = string
+  default     = "quarantine"
+  validation {
+    condition     = contains(["quarantine", "live"], var.mode)
+    error_message = "mode must be quarantine or live."
+  }
+}

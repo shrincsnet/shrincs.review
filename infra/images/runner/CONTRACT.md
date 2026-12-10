@@ -4,6 +4,21 @@ Status: PROPOSED with ADRs 5094 (quarantine mode and test jobs), 5095 (runner AM
 5096 (`harness-untrusted` job contract). Spec: 03 §2.3 B, §3.2, §3.3, §5 phase 4. This file is the single
 interface definition the bake, the host agent, the dispatcher and the phase 4 scripts are written against.
 
+## 0. Object keys (amended 20:40Z: `${aws:userid}`, not `${ec2:InstanceId}`)
+
+`${ec2:InstanceId}` is not a documented IAM policy variable (UNVERIFIED either way; if it does not resolve, every
+runner request is denied). `${aws:userid}` is documented, and for a role session from an EC2 instance profile it is
+`<role-unique-id>:<instance-id>` (e.g. `AROAEXAMPLE123:i-0123456789abcdef0`). So the per-VM prefix is
+`<runner-role-id>:<instance-id>`, written `<vm>` below:
+
+- `s3://<staging>/jobs/<vm>/input.tar.gz`, `s3://<staging>/jobs/<vm>/job.json`
+- `s3://<results>/results/<vm>/result.tar.zst`
+
+`<runner-role-id>` is `aws_iam_role.runner_io.unique_id`, given to the dispatcher and result-collector as env
+`RUNNER_ROLE_ID` and to the VM in the user data as `runner_role_id`. The collector accepts a result key only when its
+role-id part equals `RUNNER_ROLE_ID`. SigV4 canonical URIs must percent-encode the `:` (`%3A`). Wherever this file
+says `jobs/<instance-id>/` or `results/<iid>/`, read `<vm>`.
+
 ## 1. Fleet mode
 
 Root variable `runner_fleet_mode` (`envs/prod`), `"quarantine"` (default) or `"live"`; passed to
@@ -74,7 +89,7 @@ Root variable `runner_fleet_mode` (`envs/prod`), `"quarantine"` (default) or `"l
 
 `{ job_type, role, timeout_minutes, memory_gib, cpus, swap: false, container: { pids_limit, work_volume_gib,
 work_inodes, tmpfs_size, log_max_size, network, read_only_rootfs, cap_drop, no_new_privileges }, staging_bucket,
-results_bucket, result_max_mib, mode }` — `mode` is new. The agent reads it from IMDSv2 and refuses to run if
+results_bucket, result_max_mib, mode, runner_role_id }` — `mode` and `runner_role_id` are new. The agent reads it from IMDSv2 and refuses to run if
 `container.network != "none"`, `read_only_rootfs != true`, `cap_drop != "ALL"` or `no_new_privileges != true`.
 
 ## 5. AMI layout (baked by `infra/images/runner/bake.sh`)

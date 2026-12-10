@@ -59,6 +59,11 @@ output "launch_template_ids" {
   value = one(module.runner_fleet[*].launch_template_ids)
 }
 
+output "runner_fis_spot_requeue_template_id" {
+  description = "FIS template for the phase 4 spot-requeue test; null unless the fleet is enabled in quarantine mode."
+  value       = one(module.runner_fleet[*].fis_spot_requeue_template_id)
+}
+
 output "site_bucket" {
   value = module.web_host.site_bucket
 }

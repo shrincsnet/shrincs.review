@@ -45,6 +45,27 @@ export const JOB_TYPES: Record<string, JobTypeSpec> = {
 /** Boot + staging allowance added to the container timeout before the reaper calls a job overdue. */
 export const BOOT_GRACE_MIN = 10;
 
+/** Phase 4 test scenarios (infra/images/runner/CONTRACT.md §2; ADR 5094). Accepted only in quarantine mode. */
+export const TEST_SCENARIOS = ["ok", "isolation", "tarbomb-size", "tarbomb-inodes", "spot-requeue", "hang", "eligibility"] as const;
+export type TestScenario = (typeof TEST_SCENARIOS)[number];
+export const SELFTESTS = ["host-isolation", "second-put", "hang-host"] as const;
+export type Selftest = (typeof SELFTESTS)[number];
+
+/** `test` on a job row. Test rows carry `pr: 0`, `head_sha: TEST_SHA`, `author_id: 0` and never touch GitHub. */
+export interface TestSpec {
+  scenario: TestScenario;
+  fixture_sha256?: string;
+  selftest: Selftest[];
+  hold_seconds: number;
+  /** Overrides the reaper deadline (minutes after launch) for this row only. */
+  deadline_minutes?: number;
+}
+
+export const TEST_PR = 0;
+export const TEST_SHA = "0".repeat(40);
+/** Evidence layout the phase 4 fixtures use (CONTRACT §3). */
+export const TEST_EVIDENCE_DIRS = ["findings/FND-999999/evidence"] as const;
+
 export interface JobRecord {
   kind: "job";
   job_id: string;
@@ -76,6 +97,10 @@ export interface JobRecord {
   spot_interrupted_at?: string;
   terminated_at?: string;
   requeued?: boolean;
+  /** `evidence_dirs` written to job.json (CONTRACT §3); copied to the on-demand re-run. */
+  evidence_dirs?: string[];
+  /** Present only on phase 4 test rows (quarantine mode). */
+  test?: TestSpec;
   /** DynamoDB TTL (epoch seconds). */
   expires_at: number;
 }
@@ -133,6 +158,20 @@ export async function jobByInstance(table: JobsTablePort, instanceId: string): P
   if (!p || p.kind !== "instance") return undefined;
   const j = await table.getItem(p.target);
   return j && j.kind === "job" ? j : undefined;
+}
+
+export const MAX_EVIDENCE_DIRS = 50;
+const EVIDENCE_RE = /^(findings\/FND-[0-9]{1,9}\/evidence)\/./;
+export const EVIDENCE_DIR_RE = /^findings\/FND-[0-9]{1,9}\/evidence$/;
+
+/** Sorted, unique `findings/FND-<digits>/evidence` dirs of the touched paths (CONTRACT §3), at most 50. */
+export function evidenceDirs(paths: readonly string[]): string[] {
+  const s = new Set<string>();
+  for (const p of paths) {
+    const m = EVIDENCE_RE.exec(p);
+    if (m && !p.split("/").includes("..")) s.add(m[1]!);
+  }
+  return [...s].sort().slice(0, MAX_EVIDENCE_DIRS);
 }
 
 export function utcDay(d: Date): string {
