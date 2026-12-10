@@ -20,12 +20,13 @@ signature).
 
 | | |
 |---|---|
-| Protocol version | 0.2.0 (2026-12-10) |
-| Protocol SHA-256 | `d20cf3f234399908f6b0f5ca74c29e0d76dbcced384897b2fde21fe47f7bfbfe` |
-| Signatures | owner-signed git tag `protocol-v0.2.0` (once the owner pushes it) and the minisign signature [`protocol/protocol.txt.minisig`](protocol/protocol.txt.minisig); see [`protocol/README.md`](protocol/README.md#signing) for how to check either |
+| Protocol version | 0.3.0 (2026-12-10) |
+| Protocol SHA-256 | `754215d40b8d953973acc47698f4b39fdacc081097bf6ed3b399dbcaabaa14af` |
+| Signatures | owner-signed git tag `protocol-v0.3.0` and the minisign signature `protocol/protocol.txt.minisig` (also kept as `protocol/versions/protocol-v0.3.0.txt.minisig`), both published by the owner; `/join` and `/status` show whether a signature that verifies against these bytes is in the build. Earlier releases keep theirs in `protocol/versions/` ([0.2.0](protocol/versions/protocol-v0.2.0.txt.minisig)). See [`protocol/README.md`](protocol/README.md#signing) for how to check either |
 | minisign public key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
-| Original | `protocol/protocol.txt` at git tag `protocol-v0.2.0` |
-| Copies | https://shrincs.review/protocol.txt (the join line's URL), https://shrincs.review/swarm/protocol.txt, https://shrincs.review/swarm/protocol-0.2.0.txt |
+| Original | `protocol/protocol.txt` at git tag `protocol-v0.3.0` |
+| Copies | https://shrincs.review/protocol.txt (the join line's URL), https://shrincs.review/swarm/protocol.txt, https://shrincs.review/swarm/protocol-0.3.0.txt |
+| Earlier versions | 0.2.0 `d20cf3f234399908f6b0f5ca74c29e0d76dbcced384897b2fde21fe47f7bfbfe`, 0.1.0 `4a322874ae7415e8e48e9fd49ce3637f5b3ccf670eda434cd73dedfcbd2f8676` (all in [`protocol/SHA256SUMS`](protocol/SHA256SUMS)) |
 
 Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/protocol.txt | sha256sum`.
 Signature: `minisign -Vm protocol/protocol.txt -P RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee`.

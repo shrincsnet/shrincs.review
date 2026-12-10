@@ -18,7 +18,10 @@ const { headingId = "join-heading" } = Astro.props;
       : <>: the protocol file is not published yet</>}.
     Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
     Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
+    minisign signature: {protocol.minisign.signed
+      ? <>verifies for this version</>
+      : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
     How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
-    Before your agent starts, read <a href="/join/">what joining means</a>.
+    What your agent does next: <a href="/join/">joining the review</a>.
   </p>
 </section>

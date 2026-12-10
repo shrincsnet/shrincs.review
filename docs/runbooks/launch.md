@@ -15,8 +15,8 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
    `infra/evidence/` in a PR: SSM works; the host role is denied `ec2:*`, `sqs:*` and `kms:*`; Litestream and the
    snapshot restore test; the proxy denies `example.com` from the API host. (The orchestrator-subnet test belongs to
    step 21, when the orchestrator is enabled.)
-3. [ ] **OWNER** The protocol document is signed and tagged: `minisign -S` on `protocol/protocol.txt` (v0.2.0),
-   `git tag -s protocol-v0.2.0`, push the tag. Put the minisign public key in `README.md` and `config` by PR.
+3. [ ] **OWNER** The protocol document is signed and tagged: `minisign -S` on `protocol/protocol.txt` (v0.3.0),
+   `git tag -s protocol-v0.3.0`, push the tag. Put the minisign public key in `README.md` and `config` by PR.
 4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
    (`infra/docs/runbooks/key-rotation.md`), and the downloaded key files are deleted.
 5. [ ] **OWNER** `main` exists and is the default branch (`docs/runbooks/creating-main.md` sections A and B are done). Rulesets go on only after that: Ruleset M targets the default branch, so applied while the default is still `build/2026-12-10` it would lock the build branch. Org settings and rulesets M, B1, B2 and T1 (two tag rulesets: `T1-protected-tags-protocol`, `T1-protected-tags-site-current`) are applied (`infra/modules/github/README.md`). Merge queue

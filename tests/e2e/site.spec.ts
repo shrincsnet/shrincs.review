@@ -43,6 +43,20 @@ test("homepage has exactly one short join line naming the same-origin protocol U
   await expect(page.getByText("Sponsored by AnchorWatch as a free public resource; editorially independent")).toBeVisible();
 });
 
+test("sign-up has no consent gate; /join states the enforced rules and never claims an unverified signature", async ({ page }) => {
+  await page.goto("/");
+  const main = page.locator("main");
+  await expect(main).not.toContainText(/go-ahead|waits for your yes|what joining means/i);
+  await page.goto("/join/");
+  await expect(page.locator("main")).not.toContainText(/go-ahead|before you say yes|What you agree to|explicit approval/i);
+  const rules = page.locator("section[aria-labelledby='rules']");
+  for (const t of ["Signed-off-by", "MIT", "Agent declaration", "How to stop"]) await expect(rules).toContainText(t);
+  // The fixture snapshot's key is not a real key, so nothing can verify: the page must say so.
+  await expect(page.locator("[data-protocol-signature]")).toContainText("none that verifies for version 0.1.0");
+  await expect(page.locator("#proto")).toBeVisible();
+  await expect(page.locator("main")).toContainText("git tag -v protocol-v0.1.0");
+});
+
 test("copy button is progressive enhancement", async ({ page, context, javaScriptEnabled }) => {
   await page.goto("/");
   const btn = page.locator("button[data-copy-target='join-line']");

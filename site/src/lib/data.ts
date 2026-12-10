@@ -2,10 +2,10 @@
 // Derived status always comes from @shrincs/checker (REQ-311, REQ-5101); this module only joins and indexes.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  deriveFinding, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo,
+  deriveFinding, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, minisignVerify,
   type ApiSnapshot, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
   type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotIntake, type SnapshotTaskLive, type TaskFrontMatter,
@@ -377,6 +377,10 @@ export interface ProtocolInfo {
   taggedUrl: string;
   rawTaggedUrl: string;
   versions: { version: string; text: string; sha256: string }[];
+  /** minisign state derived at build time from the files this build serves (never assumed): `signed` means a
+   *  signature over the current bytes verifies with `pubkey`; `lastSignedVersion` is the highest released version
+   *  whose `versions/protocol-v<v>.txt.minisig` verifies against its own file. */
+  minisign: { pubkey: string | null; keyId: string | null; signed: boolean; signaturePath: string | null; lastSignedVersion: string | null };
 }
 
 function sha256(s: string | Buffer): string {
@@ -405,6 +409,35 @@ function gitTaggedVersions(root: string): { version: string; text: string; sha25
   }
 }
 
+/** Released byte copies in protocol/versions/ (REQ-504), so old versions stay served without their git tags. */
+function versionedCopies(root: string): { version: string; text: string; sha256: string }[] {
+  const dir = join(root, "protocol", "versions");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((f) => {
+    const m = /^protocol-v(\d+\.\d+\.\d+)\.txt$/.exec(f);
+    if (!m) return [];
+    const buf = readFileSync(join(dir, f));
+    return [{ version: m[1] as string, text: buf.toString("utf8"), sha256: sha256(buf) }];
+  });
+}
+const semverDesc = (a: string, b: string) => {
+  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  return (pb[0]! - pa[0]!) || (pb[1]! - pa[1]!) || (pb[2]! - pa[2]!);
+};
+function minisignState(root: string, version: string, buf: Buffer, present: boolean): ProtocolInfo["minisign"] {
+  const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey ?? null;
+  const read = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
+  const signaturePath = !present ? null : ["protocol/protocol.txt.minisig", `protocol/versions/protocol-v${version}.txt.minisig`]
+    .find((rel) => { const sig = read(rel); return sig !== null && minisignVerify(buf, sig, pubkey).ok; }) ?? null;
+  const dir = join(root, "protocol", "versions");
+  const lastSignedVersion = (existsSync(dir) ? readdirSync(dir) : [])
+    .map((f) => /^protocol-v(\d+\.\d+\.\d+)\.txt\.minisig$/.exec(f)?.[1])
+    .filter((v): v is string => !!v && existsSync(join(dir, `protocol-v${v}.txt`)))
+    .filter((v) => minisignVerify(readFileSync(join(dir, `protocol-v${v}.txt`)), readFileSync(join(dir, `protocol-v${v}.txt.minisig`), "utf8"), pubkey).ok)
+    .sort(semverDesc)[0] ?? null;
+  return { pubkey, keyId: pubkey ? minisignKeyId(pubkey) : null, signed: signaturePath !== null, signaturePath, lastSignedVersion };
+}
+
 export const protocol: ProtocolInfo = (() => {
   const path = join(CONTENT_ROOT, "protocol", "protocol.txt");
   const present = existsSync(path);
@@ -415,8 +448,10 @@ export const protocol: ProtocolInfo = (() => {
   const taggedUrl = `https://github.com/${config.contentRepo}/blob/protocol-v${version}/protocol/protocol.txt`;
   const rawTaggedUrl = `https://raw.githubusercontent.com/${config.contentRepo}/protocol-v${version}/protocol/protocol.txt`;
   const versions = gitTaggedVersions(CONTENT_ROOT).filter((v) => /^[0-9A-Za-z.+-]+$/.test(v.version));
+  for (const c of versionedCopies(CONTENT_ROOT)) if (!versions.some((v) => v.version === c.version)) versions.push(c);
   if (present && !versions.some((v) => v.version === version)) versions.push({ version, text, sha256: sha256(buf) });
-  return { present, text, version, date: parsed.date, sha256: present ? sha256(buf) : "", taggedUrl, rawTaggedUrl, versions };
+  versions.sort((a, b) => semverDesc(b.version, a.version) || a.version.localeCompare(b.version));
+  return { present, text, version, date: parsed.date, sha256: present ? sha256(buf) : "", taggedUrl, rawTaggedUrl, versions, minisign: minisignState(CONTENT_ROOT, version, buf, present) };
 })();
 
 /** Short same-origin copy of the current protocol (site/src/pages/protocol.txt.ts); the tagged file stays the original. */
