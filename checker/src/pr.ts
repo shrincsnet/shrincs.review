@@ -117,6 +117,61 @@ export function checkCommits(commits: CommitInput[], branch?: BranchInfo, opts: 
   return out;
 }
 
+/** Trailer keys GitHub itself writes as the last paragraph of a squash commit (ADR 5093). */
+const GITHUB_SQUASH_KEYS = new Set(["signed-off-by", "co-authored-by"]);
+
+/**
+ * Trailers of a squash commit **on `main`** (ADR 5093). GitHub's squash writes `Signed-off-by:`/`Co-authored-by:` as
+ * their own final paragraph, so `Agent:`/`Task:` may sit in the paragraph just before it:
+ *
+ *     <PR title> (#n)                  <- subject
+ *     [body ...]
+ *     Agent: <tool>/<model>            <- trailer paragraph (or the same paragraph as below)
+ *     Task: <TASK-id|none>
+ *
+ *     Signed-off-by: Name <email>      <- only Signed-off-by / Co-authored-by
+ *     Co-authored-by: ...
+ *
+ * The one-paragraph shape is accepted too. Use this only for commits already on `main`; PR commits stay on
+ * `checkCommits` (one paragraph with all three, REQ-541). Returns undefined when neither shape is present.
+ */
+export function parseMainTrailers(message: string): Map<string, string[]> | undefined {
+  const paras = message.replace(/\r\n/g, "\n").trim().split(/\n(?:[ \t]*\n)+/).map((p) => p.trim());
+  const trailersOf = (n: number) => parseTrailers(paras.slice(0, n).join("\n\n"));
+  const last = trailersOf(paras.length);
+  if (!last) return undefined;
+  if (last.has("agent") || last.has("task")) return last;
+  if (![...last.keys()].every((k) => GITHUB_SQUASH_KEYS.has(k)) || paras.length < 3) return undefined;
+  const prev = trailersOf(paras.length - 1); // the paragraph before, with at least a subject before that
+  if (!prev) return undefined;
+  const out = new Map(prev);
+  for (const [k, v] of last) out.set(k, [...(out.get(k) ?? []), ...v]);
+  return out;
+}
+
+/**
+ * Post-merge audit of commits on `main` (ADR 5093): each has exactly one `Agent: <tool>/<model>`, one
+ * `Task: <TASK-id|none>` and at least one `Signed-off-by: Name <email>`, in either squash shape.
+ */
+export function checkMainCommits(commits: CommitInput[]): Issue[] {
+  const out: Issue[] = [];
+  commits.forEach((c, i) => {
+    const where = `commit ${c.sha ?? i + 1}`;
+    const t = parseMainTrailers(c.message);
+    if (!t) {
+      out.push(err(where, "main.trailers", "no trailer block: `Agent:`/`Task:` then `Signed-off-by:` (same or next paragraph)"));
+      return;
+    }
+    const agent = t.get("agent");
+    if (agent?.length !== 1 || !/^[^\s/]+\/\S+$/.test(agent[0] ?? "")) out.push(err(where, "main.trailer-agent", "needs exactly one `Agent: <tool>/<model>` trailer"));
+    const task = t.get("task");
+    if (task?.length !== 1 || !/^(?:TASK-\d{6,}|none)$/.test(task[0] ?? "")) out.push(err(where, "main.trailer-task", "needs exactly one `Task: <TASK-id | none>` trailer"));
+    const sob = t.get("signed-off-by");
+    if (!sob?.length || !sob.every((s) => /^\S.* <[^<>\s@]+@[^<>\s]+>$/.test(s))) out.push(err(where, "main.trailer-dco", "needs a `Signed-off-by: Name <email>` trailer (DCO)"));
+  });
+  return out;
+}
+
 export interface PrForm {
   task?: string;
   lease?: string;
