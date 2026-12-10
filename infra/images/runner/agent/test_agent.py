@@ -565,7 +565,8 @@ class Quarantine(unittest.TestCase):
         self.assertIn([A.ISOLATION_SUITE, "--where", "host"], ops.runs)
         log = untar(zstd_d(ops.result()))["log.txt"]
         self.assertIn(b"== host report ==", log)
-        self.assertIn(b"root_fs_before", log)
+        self.assertIn(b"\nroot_fs_bytes_free_before=", log)
+        self.assertIn(b"\nroot_fs_inodes_free_after=", log)
         self.assertIn(b"== host isolation ==\nsuite output", log)
         st = next(e for e in ops.events() if e["event"] == "selftest")
         self.assertEqual((st["name"], st["ok"]), ("host-isolation", True))

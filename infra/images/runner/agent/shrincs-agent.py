@@ -887,10 +887,13 @@ class Agent:
         if test is not None:
             limits = self.inspect_limits()
             fs_after = self.ops.statvfs("/")
-            rep = {"root_fs_before": fs_before, "root_fs_after": fs_after, "container_exit": code,
-                   "timed_out": timed_out, "memory_bytes": mem, "cpus": cpus, "podman_limits": limits}
-            sections.append(("\n== host report ==\n" + json.dumps(rep, sort_keys=True, indent=1, default=str)
-                             + "\n").encode("utf-8")[:SECTION_MAX])
+            # Flat `key=value` lines (infra/tests/phase4/read-result.ts --host-report reads the numeric ones).
+            rep = {"root_fs_bytes_free_before": fs_before.get("bytes_free"), "root_fs_bytes_free_after": fs_after.get("bytes_free"),
+                   "root_fs_inodes_free_before": fs_before.get("inodes_free"), "root_fs_inodes_free_after": fs_after.get("inodes_free"),
+                   "container_exit": code, "timed_out": int(bool(timed_out)), "memory_bytes": mem, "cpus": cpus,
+                   "podman_limits": json.dumps(limits, sort_keys=True, default=str)}
+            body = "".join(f"{k}={v}\n" for k, v in rep.items())
+            sections.append(("\n== host report ==\n" + body).encode("utf-8")[:SECTION_MAX])
             if "host-isolation" in test["selftest"]:
                 self.stage = "selftest"
                 irc, iout = self.ops.run([ISOLATION_SUITE, "--where", "host"], timeout=ISOLATION_TIMEOUT_S,

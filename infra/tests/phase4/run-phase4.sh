@@ -133,8 +133,9 @@ tarbomb_one() { # tarbomb_one size|inodes
   ib=$(printf '%s\n' "$hr" | grep -E '^[a-z0-9_]*root[a-z0-9_]*inode[a-z0-9_]*before[a-z0-9_]*=' | head -1 | cut -d= -f2)
   ia=$(printf '%s\n' "$hr" | grep -E '^[a-z0-9_]*root[a-z0-9_]*inode[a-z0-9_]*after[a-z0-9_]*=' | head -1 | cut -d= -f2)
   if [ -z "$bb" ] || [ -z "$ba" ] || [ -z "$ib" ] || [ -z "$ia" ]; then verdict FAIL "$name" "$JOB_ID host report has no root fs bytes/inodes free before/after"; return; fi
-  # The sparse work image lives on the root fs, so filling it may cost up to its own size; nothing else may.
-  local max_b=$(( WORK_GIB * 1073741824 + 268435456 ))
+  # The work image is preallocated before the "before" reading, so filling it costs the root fs nothing;
+  # allow 256 MiB for logs and the agent's own files.
+  local max_b=268435456
   if [ $(( bb - ba )) -gt "$max_b" ] || [ $(( ib - ia )) -gt 1000 ]; then
     verdict FAIL "$name" "$JOB_ID root fs lost $(( bb - ba )) bytes / $(( ib - ia )) inodes (limit $max_b / 1000)"; return
   fi
