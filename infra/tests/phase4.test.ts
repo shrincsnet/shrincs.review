@@ -414,6 +414,10 @@ case "$svc $op" in
   "ec2 describe-instances") echo '{"Reservations":[{"Instances":[{"State":{"Name":"terminated"},"MetadataOptions":{"HttpTokens":"required","HttpPutResponseHopLimit":1}}]}]}' ;;
   "ec2 get-console-output") echo '{"Output":""}' ;;
   "ec2 terminate-instances") echo '{"TerminatingInstances":[]}' ;;
+  "logs filter-log-events")
+    pat=""; while [ $# -gt 0 ]; do [ "$1" = --filter-pattern ] && pat=$2; shift; done
+    pat=$(printf '%s' "$pat" | tr -d '"')
+    if [ -n "$pat" ] && [ -f "$S/dispatcher.log" ] && grep -qF -- "$pat" "$S/dispatcher.log"; then echo '{"events":[{"message":"x"}]}'; else echo '{"events":[]}'; fi ;;
   *) echo "stub aws: unhandled $svc $op" >&2; exit 254 ;;
 esac`);
   const fx = join(base, "fixtures");
@@ -424,7 +428,7 @@ esac`);
     PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: base, TOFU_OUTPUT_JSON: join(base, "tofu.json"), FIXTURES_DIR: fx, P4_POLL_SECONDS: "0.1", P4_JOB_TIMEOUT: "5",
     STAGING_BUCKET: "stg", RESULTS_BUCKET: "res", JOBS_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/111111111111/shrincs-review-jobs", AWS_REGION: "us-east-1",
   };
-  return { env, evid: join(base, "evidence"), calls: () => readFileSync(join(st, "calls.log"), "utf8") };
+  return { env, evid: join(base, "evidence"), calls: () => readFileSync(join(st, "calls.log"), "utf8"), dispatcherLog: (t: string) => writeFileSync(join(st, "dispatcher.log"), t) };
 }
 
 const OKIID = "i-0aaaaaaaaaaaaaaa1";
@@ -549,6 +553,14 @@ describe("run-phase4.sh (stub aws)", () => {
       "elig-approved": { state: "DONE", reason: "eligible:maintainer-approved-sha" },
     });
     expect(p4(args, bad).out).toMatch(/^FAIL eligibility /m);
+    for (const [reason, hint] of [["rejected:not-configured", /no test person configured; set runner_test_person_ids = \[999999\]/], ["rejected:author-not-allowed", /--author-id 999999 is not in runner_test_person_ids/]] as const) {
+      const rej = awsSandbox({});
+      rej.dispatcherLog(`dispatcher: done {"out":["${reason}"]}\n`);
+      const x = p4(args, rej);
+      expect(x.out).toMatch(new RegExp(`^FAIL eligibility dispatcher ${reason}: `, "m"));
+      expect(x.out).toMatch(hint);
+      expect(x.code).toBe(1);
+    }
     const none = p4(["eligibility"], bad);
     expect(none.out).toMatch(/^FAIL eligibility needs --pr/m);
     expect(none.code).toBe(1);
@@ -571,6 +583,8 @@ describe("run-phase4.sh (stub aws)", () => {
     }
     expect(inj(["eligibility", "--pr", "0", "--head-sha", "a".repeat(40), "--author-id", "1"]).code).toBe(2);
     expect(inj(["ok", "--selftest", "rm-rf"]).code).toBe(2);
+    expect(inj(["ok", "--hold", "301"]).code).toBe(2);
+    expect(inj(["ok", "--hold", "900"]).code).toBe(2);
   });
 
   it("spot: an on-demand fallback on row 1 fails fast instead of waiting", () => {

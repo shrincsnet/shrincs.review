@@ -214,15 +214,35 @@ t_eligibility() {
   if ! [[ "$PR" =~ ^[0-9]+$ && "$APPROVED" =~ ^[0-9a-f]{40}$ && "$OTHER" =~ ^[0-9a-f]{40}$ && "$AUTHOR" =~ ^[0-9]+$ ]] || [ "$APPROVED" = "$OTHER" ]; then
     verdict FAIL eligibility "needs --pr N --approved-sha SHA --other-sha SHA (different) --author-id N"; return
   fi
-  local a b ra rb
+  local a b ra rb start_ms rej; start_ms=$(( $(date +%s) * 1000 ))
   inject_job eligibility --label elig-other --pr "$PR" --head-sha "$OTHER" --author-id "$AUTHOR"; a=$JOB_ID
   inject_job eligibility --label elig-approved --pr "$PR" --head-sha "$APPROVED" --author-id "$AUTHOR"; b=$JOB_ID
   { [ -n "$a" ] && [ -n "$b" ]; } || { verdict FAIL eligibility "inject failed"; return; }
   finish "$a" "$(tmo 600)"; ra="$(field .state) $(field .reason)"
   finish "$b" "$(tmo 600)"; rb="$(field .state) $(field .reason)"
+  # A refused eligibility message writes no row; the dispatcher only logs the outcome (CONTRACT §2).
+  if [ "$ra" = " " ] || [ "$rb" = " " ]; then
+    rej=$(dispatcher_rejection "$start_ms")
+    if [ -n "$rej" ]; then
+      case "$rej" in
+        rejected:not-configured) verdict FAIL eligibility "dispatcher $rej: no test person configured; set runner_test_person_ids = [$AUTHOR] in the quarantine tfvars and apply" ;;
+        *) verdict FAIL eligibility "dispatcher $rej: --author-id $AUTHOR is not in runner_test_person_ids (quarantine tfvars)" ;;
+      esac
+      return
+    fi
+  fi
   if [ "$ra" = "FAILED not-eligible:below-entry-bar" ] && [ "$rb" = "DONE eligible:maintainer-approved-sha" ]; then
     verdict PASS eligibility "other-sha: $ra; approved-sha: $rb"
   else verdict FAIL eligibility "other-sha: '$ra' (want FAILED not-eligible:below-entry-bar); approved-sha: '$rb' (want DONE eligible:maintainer-approved-sha)"; fi
+}
+
+# dispatcher_rejection <start-ms> -> the first eligibility refusal the dispatcher logged since then, or nothing
+dispatcher_rejection() {
+  local r n
+  for r in rejected:not-configured rejected:author-not-allowed; do
+    n=$(awsj logs filter-log-events --log-group-name "$DISPATCHER_LOG_GROUP" --start-time "$1" --filter-pattern "\"$r\"" 2>/dev/null | jq '.events | length' 2>/dev/null)
+    if [ "${n:-0}" -gt 0 ]; then printf '%s' "$r"; return; fi
+  done
 }
 
 t_caps() {
