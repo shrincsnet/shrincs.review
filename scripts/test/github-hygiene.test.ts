@@ -74,10 +74,18 @@ describe("Ruleset M and the merge queue agree with the checklist and the workflo
     return tf.slice(i, next === -1 ? undefined : next);
   };
 
-  it("M: default branch, no bypass, shrincs-gate from the bot only, squash merge queue", () => {
+  it("M: default branch, repo-admin bypass only, shrincs-gate from the bot only, squash merge queue", () => {
     const m = block("main");
     expect(m).toMatch(/include = \["~DEFAULT_BRANCH"\]/);
-    expect(m).not.toMatch(/bypass_actors/);
+    // Owner decision 2026-12-10 (ADR 0010, 5092): exactly one bypass, the repository Admin role, always.
+    const bypass = [...m.matchAll(/bypass_actors \{([^}]*)\}/g)].map((x) => x[1]!);
+    expect(bypass).toHaveLength(1);
+    expect(bypass[0]).toMatch(/actor_id\s+= 5\b/);
+    expect(bypass[0]).toMatch(/actor_type\s+= "RepositoryRole"/);
+    expect(bypass[0]).toMatch(/bypass_mode = "always"/);
+    expect(m).not.toMatch(/"Integration"|"Team"|OrganizationAdmin|DeployKey/);
+    expect(readme).toMatch(/\| `M-main` \| default branch \(`main`\) \| repository role \*\*Admin\*\* \(always\) \|/);
+    expect(readme).toMatch(/Bypass list: \*\*Repository admin\*\* role, mode \*\*Always allow\*\*/);
     expect(m).toMatch(/allowed_merge_methods\s+= \["squash"\]/);
     expect(m).toMatch(/require_code_owner_review\s+= true/);
     expect(m).toMatch(/merge_method\s+= "SQUASH"/);
