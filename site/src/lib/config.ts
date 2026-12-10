@@ -34,7 +34,6 @@ interface ProjectJson {
   protocolVersion: string;
   /** Owner's minisign public key for protocol.txt; the API snapshot's value wins when present. */
   minisignPubkey?: string | null;
-  sponsor: string;
 }
 
 const raw = JSON.parse(readFileSync(join(REPO_ROOT, "config", "project.json"), "utf8")) as ProjectJson;

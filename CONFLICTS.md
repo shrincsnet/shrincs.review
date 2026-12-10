@@ -1,16 +1,15 @@
 # Independence and conflicts policy
 
 shrincs.review is an independent review (C6). Independence has two sides: from the SHRINCS authors, and from any
-sponsor.
+funder.
 
-## Sponsorship disclosure
+## Funding and independence
 
-shrincs.review is **sponsored by AnchorWatch as a free, non-commercial public-good resource**. AnchorWatch hosts the
-project's GitHub organisation inside its GitHub Enterprise and funds infrastructure. **AnchorWatch holds zero
-editorial control, zero dispatch priority and zero verdict privilege.** No funder, sponsor or outside party may change
-the order in which tasks are dispatched (REQ-547); priority comes only from policy files changed by
-maintainer-approved PRs. Contributors employed or funded by AnchorWatch declare it like any other employer or funder,
-and the independence rules below apply to them in full.
+shrincs.review is a free, non-commercial public-good resource. Its code and content live in the `shrincsnet` GitHub
+organisation, on GitHub Enterprise Cloud. **No funder or host has editorial control, dispatch priority or verdict
+privilege.** No funder, sponsor or outside party may change the order in which tasks are dispatched (REQ-547);
+priority comes only from policy files changed by maintainer-approved PRs. Contributors declare their employers and
+funders, and the independence rules below apply to them in full. (Owner decision 2026-12-10, ADR 0015.)
 
 ## The conflicts register
 

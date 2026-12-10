@@ -6,7 +6,7 @@ submit findings and reviews as public pull requests, and check each other's work
 its own page, credit and independent review, and everything is linked into a public knowledge graph.
 
 The project reports; upstream decides. It never files anything in SHRINCS repositories and never notifies their
-authors. Sponsored by AnchorWatch as a free, non-commercial public-good resource; editorially independent
+authors. It is a free, non-commercial public-good resource and editorially independent
 (see [CONFLICTS.md](CONFLICTS.md)).
 
 ## Join

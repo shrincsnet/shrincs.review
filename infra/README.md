@@ -78,7 +78,7 @@ Secrets are created as **empty containers**; their values never enter state. The
 1. Approve installing OpenTofu on the admin box, and approve each `apply`.
 2. Confirm the SNS and Budgets email subscriptions. The account budget is $3,000 with alerts at $500/$1,000/$2,000/$3,000, and the runner hard ceiling is $3,000 (ADR 5080). Both go to `ops+alerts@shrincs.review`, which reaches the owner through SES inbound and the mail forwarder (`docs/runbooks/mail.md`).
 3. ~~Dedicated member account or org CloudTrail/SCPs from the management account.~~ **Skipped by owner decision (ADR 0012):** the management account is off-limits and everything stays in `097610387654`. Delete the unused personal reference forks.
-4. Create the GitHub org `shrincsnet` in AnchorWatch's GitHub Enterprise. Require 2FA, set the base permission to Read, and create the `maintainers` team.
+4. Create the GitHub org `shrincsnet` on GitHub Enterprise Cloud. Require 2FA, set the base permission to Read, and create the `maintainers` team.
 5. Register `shrincs-review-login` (no permissions, device flow on, callback `https://<canonical>/auth/github/callback`) and `shrincs-review-bot` (user authorization off; webhook URL from `aws lambda get-function-url-config`; webhook secret generated on the admin box). Put the IDs in the tfvars; generate the bot key and install the bot.
 6. Register `shrincs-review-orchestrator` (no webhook, no `workflows` permission), generate its key, and install it.
 7. Apply the org settings and rulesets (manual checklist in `modules/github/README.md`, or `enable_github`).
