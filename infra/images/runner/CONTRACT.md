@@ -54,14 +54,20 @@ Root variable `runner_fleet_mode` (`envs/prod`), `"quarantine"` (default) or `"l
 - `test_id` matches `^p4-[a-z0-9-]{1,48}$`. The job row's `job_id` is `test-<test_id>`; the single Spot re-run is
   `test-<test_id>-a2`. Rows carry `pr: 0`, `head_sha: "0"×40`, `author_id: 0` and
   `test: { scenario, fixture_sha256?, selftest, hold_seconds, deadline_minutes? }`.
-- `selftest` ⊆ {`host-isolation`, `second-put`, `hang-host`}; `hold_seconds` 0–900 (default 0);
+- `selftest` ⊆ {`host-isolation`, `second-put`, `hang-host`}; `hold_seconds` 0–300 (default 0; the host agent also
+  clamps to 300);
   `deadline_minutes` 5–25 (optional; overrides the reaper deadline for this row only; default timeout + 10).
 - `market` defaults to `spot`. `job_type` must be an enabled job type.
+- Caps: a terminal test row that had a VM keeps counting as a running VM until `finished_at + hold_seconds + 120 s`
+  (the row is terminal when the result lands; the VM then holds and powers off). Its job-hours include `hold_seconds`.
 - Non-eligibility scenarios: no Task API call (no person), caps still apply (running VMs, job-hours). The dispatcher
   streams `s3://<staging>/test-fixtures/<fixture_sha256>.tar.gz` to `jobs/<instance-id>/input.tar.gz`, verifying
   size (≤ tarball cap) and sha256 on the way; on mismatch it terminates the VM and the row ends `FAILED`
   (`reason: fixture-mismatch`). Instance tags add `shrincs:test=true` and `shrincs:test-scenario=<scenario>`.
-- `eligibility` scenario: no fixture, no VM. The dispatcher calls the real `POST /internal/quotas/consume` with
+- `eligibility` scenario: no fixture, no VM. Refused before any quota call when a row with that `job_id` already
+  exists (`exists:<job_id>`), when the dispatcher env `TEST_PERSON_IDS` is empty (`rejected:not-configured`) or does
+  not list `author_id` (`rejected:author-not-allowed`); `TEST_PERSON_IDS` comes from root var
+  `runner_test_person_ids` (quarantine only). Otherwise the dispatcher calls the real `POST /internal/quotas/consume` with
   `{job_id: "test-<test_id>", person: author_id, job_type, pr, head_sha}` and writes a terminal row:
   `DONE` with `reason: "eligible:<api reason>"` or `FAILED` with `reason: "not-eligible:<api reason>"`.
 
@@ -80,7 +86,9 @@ Root variable `runner_fleet_mode` (`envs/prod`), `"quarantine"` (default) or `"l
 ```
 
 - `evidence_dirs`: sorted, unique, ≤ 50, each `^findings/FND-[0-9]{1,9}/evidence$`; live jobs: the touched
-  (non-removed) paths' evidence dirs; test jobs: `["findings/FND-999999/evidence"]` (fixtures use that layout).
+  (non-removed) paths' evidence dirs, stored on the job row at first dispatch and reused by the on-demand re-run;
+  more than 50 → no VM, no quota, the row ends `FAILED` with `reason: too-many-evidence-dirs` (never a subset);
+  test jobs: `["findings/FND-999999/evidence"]` (fixtures use that layout).
 - `test`: `null` for real jobs, else `{ "scenario", "selftest": [...], "hold_seconds" }`.
 - The host agent rejects the file (status `error`, no container) if any key is unknown, `instance_id` is not its own,
   `job_type` differs from the user data, or `timeout_minutes` differs from the user data.

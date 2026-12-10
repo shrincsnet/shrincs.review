@@ -101,6 +101,11 @@ export interface DispatcherConfig {
   /** Deferral retry interval when a cap is full, and the number of deferrals before the event is dropped. */
   capRetrySeconds: number;
   maxDeferrals: number;
+  /**
+   * Person IDs an `eligibility` test message may name (env TEST_PERSON_IDS, comma-separated; quarantine only).
+   * Empty: the eligibility scenario is refused (`not-configured`).
+   */
+  testPersonIds: number[];
 }
 
 export interface DispatcherDeps {

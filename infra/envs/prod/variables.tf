@@ -88,6 +88,16 @@ variable "runner_fleet_mode" {
   }
 }
 
+variable "runner_test_person_ids" {
+  description = "Quarantine only: person IDs a phase 4 eligibility test message may name (runner-fleet test_person_ids). Default []: the eligibility scenario is refused. Set to a test person that is not a real contributor (runbook runner-fleet §4)."
+  type        = list(number)
+  default     = []
+  validation {
+    condition     = alltrue([for i in var.runner_test_person_ids : i >= 1 && floor(i) == i])
+    error_message = "runner_test_person_ids must be positive integers."
+  }
+}
+
 variable "enable_orchestrator" {
   type    = bool
   default = false

@@ -131,6 +131,21 @@ infra/tests/phase4/make-fixtures.sh            # deterministic fixtures in infra
 infra/tests/phase4/upload-fixtures.sh          # s3://<staging>/test-fixtures/<sha256>.tar.gz
 ```
 
+The eligibility test spends real quota for the person it names, so the dispatcher only accepts persons on an
+allowlist (ADR 5094). In the quarantine tfvars set a test person ID that is **not** a real contributor (not in
+`people`), then plan and apply as in §2–§3 (the only change is the dispatcher env `TEST_PERSON_IDS`):
+
+```hcl
+runner_test_person_ids = [<id not in people>]   # quarantine only; [] (default) refuses eligibility: not-configured
+```
+
+```bash
+aws lambda get-function-configuration --function-name shrincs-review-dispatcher \
+  --query 'Environment.Variables.TEST_PERSON_IDS'                    # "<id not in people>"
+```
+
+Use the same ID as `--author-id` below. Set it back to `[]` after phase 4.
+
 For the eligibility test, first record a maintainer approval for a test PR number and SHA through the admin API
 (signed in as a maintainer):
 

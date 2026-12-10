@@ -169,6 +169,7 @@ module "runner_fleet" {
   count                           = var.enable_runner_fleet ? 1 : 0
   source                          = "../../modules/runner-fleet"
   mode                            = var.runner_fleet_mode
+  test_person_ids                 = var.runner_test_person_ids
   name_prefix                     = var.name_prefix
   region                          = var.region
   runner_vpc_id                   = module.network.runner_vpc_id
