@@ -72,7 +72,7 @@ REGION_RE = re.compile(r"^[a-z]{2}(-[a-z]+)+-[0-9]$")
 ROLE_ID_RE = re.compile(r"^AROA[A-Z0-9]{12,}$")
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")  # no dots: virtual-host TLS must match *.s3.<region>
 SIZE_RE = re.compile(r"^([1-9][0-9]{0,6})([kmg])$")
-TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
+TAG_RE = re.compile(r"^localhost/shrincs-harness:[0-9a-f]{12}$")  # provision.sh: rootfs sha256 prefix
 SCENARIOS = {"ok", "isolation", "tarbomb-size", "tarbomb-inodes", "spot-requeue", "hang", "eligibility"}
 SELFTESTS = {"host-isolation", "second-put", "hang-host"}
 
@@ -711,12 +711,12 @@ class Agent:
     def image_ref(self) -> str:
         try:
             m = json.loads(self.ops.read_file(IMAGE_MANIFEST))
-            tag = m["container_image"]["tag"]
+            tag = m["harness"]["tag"]  # full reference written by provision.sh
         except (OSError, ValueError, KeyError, TypeError):
             raise AgentError("image-manifest") from None
         if not isinstance(tag, str) or not TAG_RE.match(tag):
             raise AgentError("image-tag")
-        return f"{IMAGE_REPO}:{tag}"
+        return tag
 
     def memory_bytes(self) -> int:
         want = self.ud["memory_gib"] * 1024**3
@@ -769,7 +769,9 @@ class Agent:
         uid = mapped_id(subuid, RUNNER_USER, CONTAINER_UID)
         gid = mapped_id(subgid, RUNNER_USER, CONTAINER_UID)
         steps = [
-            ["truncate", "-s", f"{c['work_volume_gib']}G", WORK_IMG],
+            # Preallocated (not sparse): the root fs pays for the whole volume before the job starts, so nothing the
+            # job writes can take more root-fs space, and the tar-bomb test can require "root fs unchanged".
+            ["fallocate", "-l", f"{c['work_volume_gib']}G", WORK_IMG],
             ["mkfs.ext4", "-q", "-F", "-N", str(c["work_inodes"]), "-m", "0", "-E",
              f"root_owner={uid}:{gid},nodiscard", WORK_IMG],
             ["mount", "-t", "ext4", "-o", "loop,nodev,nosuid,noatime", WORK_IMG, WORK_DIR],

@@ -102,14 +102,14 @@ results_bucket, result_max_mib, mode, runner_role_id }` — `mode` and `runner_r
 | `/etc/nftables.conf` | `infra/images/runner/agent/nftables.conf` (DNS rate limit, runner user has no network) |
 | `/etc/systemd/system/user@.service.d/delegate.conf` | `Delegate=cpu cpuset io memory pids` |
 | `/etc/shrincs/image-manifest.json` | the bake manifest |
-| user `runner` (uid 1001), linger on | rootless Podman; image `localhost/shrincs-harness:<manifest tag>` in its storage |
+| user `runner` (uid 1001), linger on | rootless Podman; image `localhost/shrincs-harness:<12 hex of the rootfs sha256>` in its storage (manifest key `harness.tag`) |
 
 ## 6. Host agent sequence
 
 1. IMDSv2 token; instance id, region, user data; credentials of `shrincs-runner-io`.
 2. Poll `GET jobs/<iid>/job.json` every 5 s for up to 10 min (dispatcher `BOOT_GRACE_MIN`); none → power off.
 3. `GET jobs/<iid>/input.tar.gz` to `/var/lib/shrincs/input/input.tar.gz` (≤ 200 MiB). **Never unpacked on the host.**
-4. Sparse `work.img` (`work_volume_gib`, `mkfs.ext4 -N work_inodes -m 0`, root owned by the container user's
+4. Preallocated (`fallocate`) `work.img` (`work_volume_gib`, `mkfs.ext4 -N work_inodes -m 0`, root owned by the container user's
    mapped uid), loop-mounted `nodev,nosuid` on `/var/lib/shrincs/work`.
 5. Rootless `podman run` as `runner`: `--network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=<tmpfs>
    --cap-drop ALL --security-opt no-new-privileges --pids-limit <n> --memory <m> --memory-swap <m> --cpus <c>

@@ -179,7 +179,7 @@ class FakeOps:
 
     def read_file(self, path, max_bytes=0):
         table = {
-            A.IMAGE_MANIFEST: json.dumps({"container_image": {"tag": "2026-12-10-abc123"}}).encode(),
+            A.IMAGE_MANIFEST: json.dumps({"harness": {"tag": "localhost/shrincs-harness:0123456789ab"}}).encode(),
             "/proc/meminfo": f"MemTotal:       {self.mem_kb} kB\nMemFree: 1 kB\n".encode(),
             "/etc/subuid": b"ubuntu:100000:65536\nrunner:165536:65536\n",
             "/etc/subgid": b"ubuntu:100000:65536\nrunner:231072:65536\n",
@@ -405,7 +405,7 @@ class Podman(unittest.TestCase):
         self.assertIn(f"{A.JOB_FILE}:/input/job.json:ro,nodev,nosuid,noexec", vols)
         self.assertIn(f"{A.WORK_DIR}:/work:rw,nodev,nosuid", vols)
         self.assertIn(f"{A.HARNESS_DIR}:/harness:ro,nodev,nosuid", vols)
-        self.assertEqual(p[-2:], ["localhost/shrincs-harness:2026-12-10-abc123", "/harness/run-harness.sh"])
+        self.assertEqual(p[-2:], ["localhost/shrincs-harness:0123456789ab", "/harness/run-harness.sh"])
         for forbidden in ("--privileged", "--network=host", "--net", "--cap-add", "--device", "--userns", "--pid",
                           "--ipc", "--uts", "--security-opt=seccomp=unconfined"):
             self.assertNotIn(forbidden, p)
@@ -438,8 +438,8 @@ class Podman(unittest.TestCase):
         self.assertIn("root_owner=166535:232071,nodiscard", mkfs)
         mount = next(a for a in ops.runs if a[0] == "mount")
         self.assertIn("loop,nodev,nosuid,noatime", mount)
-        trunc = next(a for a in ops.runs if a[0] == "truncate")
-        self.assertEqual(trunc[1:3], ["-s", "4G"])
+        alloc = next(a for a in ops.runs if a[0] == "fallocate")
+        self.assertEqual(alloc[1:3], ["-l", "4G"])
 
     def test_mapped_id(self):
         self.assertEqual(A.mapped_id("runner:100000:65536\n", "runner", 1000), 100999)

@@ -14,7 +14,7 @@ layout, §6 sequence). The spec is 03 §2.3 B "Job VM design" and §3.3.
 | `nftables.conf` | `/etc/nftables.conf` (`nftables.service` enabled) | host firewall, see below |
 | `test_agent.py` | not installed | unit tests with fakes; run by `infra/tests/runner-agent.test.ts` |
 
-The bake also provides `/etc/shrincs/image-manifest.json` (the agent reads `container_image.tag` and runs
+The bake also provides `/etc/shrincs/image-manifest.json` (the agent reads `harness.tag`, the full `localhost/shrincs-harness:<12 hex>` reference, and runs
 `localhost/shrincs-harness:<tag>` with `--pull never`), the user `runner` (uid 1001, linger on, a `/etc/subuid` and
 `/etc/subgid` range of at least 1000 ids), the `zstd` CLI, `e2fsprogs`, `podman` and
 `/opt/shrincs/tests/check-isolation.sh`.
