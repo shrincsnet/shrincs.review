@@ -487,3 +487,92 @@ Findings so far (pre-existing, not caused by this session):
   resolve, every runner GET/PUT is denied. Changed (20:40Z, contract §0) to `${aws:userid}` =
   `<role-unique-id>:<instance-id>`, so per-VM keys are `jobs/<role-id>:<iid>/…`, `results/<role-id>:<iid>/…`. The
   phase 4 `ok` test proves it on AWS.
+| ~20:50 | All four merged; contract mismatches fixed by lead (harness tag key, preallocated work volume, flat host report, envs/prod outputs, bake record without the SSO session name). `bun run check` green. |
+| ~20:55 | Independent security review of the whole diff: no live-mode path from job content to host/network/creds; 9 findings (false-GO paths in the phase 4 logic, log spoofing of host markers, bake cleanup/privacy, quarantine cap/quota edge cases). Two fix agents. |
+| ~21:15 | Fixes merged; `bun run check` green (963 unit, 142 e2e). Checkpoint `ckpt-17`. |
+
+## Hand-off (session 6, 2026-12-10)
+
+Latest checkpoint: **ckpt-17** (`build/2026-12-10`; `integration` equals it). Nothing in this session ran against
+AWS or GitHub. Runbook: **`docs/runbooks/runner-fleet.md`** (launch step 22 points to it).
+
+### What changed
+1. **Bake** (`infra/images/runner/`, ADR 5095): `bake.sh` (deploy box, AWS CLI) launches one VM in the bake subnet,
+   no instance profile, no inbound rule, bundle by presigned URL + sha256, results over the serial console; trap
+   terminates the VM, deletes the SG and the bundle (by version) and deregisters unfinished AMIs, also by tag
+   `shrincs:bake-id` after an interrupt. `provision.sh`: Canonical 26.04, apt-signed packages, rootless Podman as
+   `runner` (uid 1001), harness rootfs via `mmdebstrap` (no registry), `Delegate=cpu cpuset io memory pids` verified
+   by reading back container limits, nftables, agent install, sshd/snapd/unattended-upgrades purged, root fs < 3 GiB
+   enforced, manifest to `manifests/<ami-name>.json`. `pins.json` (verified / apt-signed / tofu-recorded). The old
+   placeholder `manifest.json` is gone. Phase 7 toolchains: out of scope.
+2. **Host agent** (`infra/images/runner/agent/`): Python stdlib, own SigV4; never unpacks on the host; preallocated
+   4 GiB / 200 000-inode ext4 loop volume; rootless `podman run --network none --read-only --cap-drop ALL
+   --security-opt no-new-privileges --pids-limit --memory(=swap) --cpus --user 1000:1000 --tmpfs /tmp:noexec`;
+   memory clamped to `MemTotal − 1.5 GiB`; single `If-None-Match: *` PUT; quarantine-only self tests
+   (`host-isolation`, `second-put`, `hang-host`, hold ≤ 300 s) written to a separate `host.txt` member.
+   `run-harness.sh` = ADR 5096 contract (`sh run.sh` per touched evidence dir).
+3. **Quarantine mode** (ADR 5094): root var `runner_fleet_mode` (default `quarantine`). Quarantine: webhook-ingest not
+   wired to the jobs queue, no dispatcher/collector broker, dispatcher drops non-test messages, runs operator test
+   messages (fixtures from `test-fixtures/<sha256>.tar.gz`, sha-checked), FIS spot-interruption template, eligibility
+   test limited to `runner_test_person_ids`. Live: the reverse. Collector never sends test rows to GitHub or the
+   public artifacts bucket. Dispatcher now writes `job.json` (the VM's ready marker) for every job.
+4. **Fixes to existing design** (findings): per-VM S3 keys use `${aws:userid}` (= `<role-id>:<instance-id>`) instead
+   of the undocumented `${ec2:InstanceId}`; DNS Firewall allow rule trusts the S3 CNAME chain; webhook-ingest no
+   longer 502s on `JOB_QUEUE_URL=disabled`; reaper no longer re-sends `job-started` for test rows.
+5. **Tests**: `infra/tests/isolation/check-isolation.sh` (host and container, required-id lists, JSON summary);
+   `infra/tests/phase4/` (`make-fixtures`, `upload-fixtures`, `inject`, `wait-job`, `console`, `read-result.ts`,
+   `run-phase4.sh`, `cleanup`). No shellcheck/bats here: vitest + stub `aws`/commands + `bash -n`
+   (`runner-agent`, `runner-bake`, `phase4`, `runner-contract`, `policy/runner-mode` tests).
+
+### Operator command sequence (details and expected output in the runbook)
+```bash
+infra/images/runner/bake.sh --account 097610387654 --dry-run
+infra/images/runner/bake.sh --account 097610387654            # → runner_ami_id = "ami-…"; commit manifests/<name>.json
+# tfvars: enable_runner_fleet = true; runner_fleet_mode = "quarantine"; runner_ami_id = "ami-…";
+#         runner_test_person_ids = [<GitHub id not in people>]
+bun run package
+tofu -chdir=infra/envs/prod plan -var-file=launch.tfvars -out=runner-q.plan   # compare with runbook §2/§9.1
+tofu -chdir=infra/envs/prod apply runner-q.plan
+infra/tests/phase4/make-fixtures.sh --staging <staging>.s3.us-east-1.amazonaws.com --results <results>.s3.us-east-1.amazonaws.com
+infra/tests/phase4/upload-fixtures.sh
+# maintainer: POST /api/v1/admin/prs/999999/approve-runner {"head_sha":"<A>","reason":"phase-4 test"}
+infra/tests/phase4/run-phase4.sh all --pr 999999 --approved-sha <A> --other-sha <B> --author-id <id>
+#   → PHASE4 GO (exit 0); attach infra/tests/phase4/evidence/<utc>.txt to the infra PR
+infra/tests/phase4/cleanup.sh
+# go/no-go (runbook §5), then runner_fleet_mode = "live"; plan (runbook §6/§9.2); apply; canary PR
+```
+
+### Plan changes to expect
+- **Quarantine apply:** creates only `module.runner_fleet[0].*` (list in runbook §9.1) and the runner alarms in
+  `module.observability`. Also, independent of the flag: in-place
+  `module.network.aws_route53_resolver_firewall_rule.allow_buckets` (redirection action) and `source_code_hash` on
+  webhook-ingest, reconciler, sweeper and `module.web_host.aws_lambda_function.deployer` (shared S3 adapter; bundle
+  contents compared with ckpt-16). `envs/mail` mail-forwarder: same hash-only update. No broker, no KMS change.
+- **Quarantine → live:** creates `broker-dispatcher`/`broker-collector` (+ alarms); updates the bot KMS key policy
+  (signers), webhook-ingest env + role policy, dispatcher env + role policy, the six launch templates; destroys the
+  three FIS resources (runbook §9.2).
+- **API host release:** not needed (`api/` unchanged). **Site:** no change.
+
+### UNVERIFIED and TOFU
+- TOFU (recorded at first bake, promote into `pins.json`): base AMI ID; apt keyring sha256. Recorded-only: harness
+  rootfs tar sha256 (not reproducible).
+- UNVERIFIED against AWS/Ubuntu: `${aws:userid}` form for instance-profile sessions (the `ok` test proves it);
+  `TRUST_REDIRECTION_DOMAIN` fixing S3 resolution; FIS tag AND-matching; Ubuntu 26.04 package names, Podman flags
+  (`--log-driver k8s-file` rootless, bind options, `--memory` units), `mkfs.ext4 -E root_owner`, mmdebstrap hook
+  behaviour; snapshot `FullSnapshotSizeInBytes`; console-output size; Python 3.13/3.14 (tested on 3.12); `nft -c`
+  only parsed (not loaded). Nothing in the AMI has booted.
+
+### Known gaps / findings
+- `job_templates["harness-untrusted"].memory_gib = 16` equals the VM's RAM; the agent clamps (tighter). Consider
+  `memory_gib = 14` in the module.
+- Test rows never exercise a real GitHub check run; the live canary (runbook §6) covers that path. `hang` proves
+  the `timed_out` conclusion recorded by the collector, not its GitHub post.
+- A job with > 50 evidence dirs fails as `too-many-evidence-dirs` in the row/log only (no check run).
+- The protocol text for executable evidence (`run.sh` entry point, ADR 5096) is not written: owner's protocol change.
+- If no Spot capacity exists, the `spot` test reports FAIL (retry later) instead of proving the requeue.
+- No SSM on runners: debugging is console + result log only.
+- Spec 03 §3.2 says build/checker VMs have IAM "None"; the design (and the module) give them the minimal
+  `shrincs-runner-io` profile — the existing owner decision, unchanged.
+
+### Open PROPOSED ADRs
+Previous list plus **5094, 5095, 5096**.
