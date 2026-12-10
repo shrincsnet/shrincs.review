@@ -62,6 +62,7 @@ MEM_HOST_RESERVE = 1536 * 1024 * 1024  # 1.5 GiB stays with the host
 MEM_MIN = 512 * 1024 * 1024
 KILL_GRACE_S = 30
 SECTION_MAX = 1024 * 1024  # host report / isolation output cap each
+HOLD_MAX_S = 300  # test hold_seconds cap (job.json allows 0-900); keeps a held VM inside its reaper deadline
 ISOLATION_TIMEOUT_S = 300
 
 EVIDENCE_RE = re.compile(r"^findings/FND-[0-9]{1,9}/evidence$")
@@ -286,13 +287,18 @@ def sigv4_sign(method: str, host: str, path: str, query: dict, headers: dict, pa
 
 # ---------------------------------------------------------------- result archive (result-collector/result.ts)
 
-def build_tar(manifest: dict, log: bytes | None, mtime: int) -> bytes:
-    """ustar, regular files only: manifest.json then (optionally) log.txt."""
+def build_tar(manifest: dict, log: bytes | None, mtime: int, host: bytes | None = None) -> bytes:
+    """ustar, regular files only: manifest.json, then (optionally) log.txt, then (optionally) host.txt.
+
+    host.txt carries only agent-written text (quarantine test jobs: host report, host isolation output), so no
+    container output can sit in front of it and spoof its markers (CONTRACT §6.7/§6.8)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
         members = [("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8"))]
         if log is not None:
             members.append(("log.txt", log))
+        if host is not None:
+            members.append(("host.txt", host))
         for name, data in members:
             ti = tarfile.TarInfo(name)
             ti.size = len(data)
@@ -308,12 +314,14 @@ def build_tar(manifest: dict, log: bytes | None, mtime: int) -> bytes:
 TRUNC_MARK = b"\n[shrincs-agent: log truncated to fit the result size limit]\n"
 
 
-def build_result(ops, manifest: dict, log: bytes, max_bytes: int, mtime: int) -> tuple[bytes, bool]:
-    """Compress with the zstd CLI; halve the log until the archive fits. Returns (archive, log_was_shrunk)."""
+def build_result(ops, manifest: dict, log: bytes, max_bytes: int, mtime: int,
+                 host: bytes | None = None) -> tuple[bytes, bool]:
+    """Compress with the zstd CLI; halve the log (never host.txt) until the archive fits.
+    Returns (archive, log_was_shrunk)."""
     shrunk = False
     cur = log
     for _ in range(64):
-        out = ops.zstd(build_tar(manifest, cur, mtime))
+        out = ops.zstd(build_tar(manifest, cur, mtime, host))
         if len(out) <= max_bytes:
             return out, shrunk
         shrunk = True
@@ -643,7 +651,8 @@ class Agent:
                                                   "hold_seconds": test["hold_seconds"]},
                   test_ignored=job["test"] is not None and test is None)
         if test is not None:
-            self.hold_seconds = test["hold_seconds"]
+            # Clamped: a held VM must still power off well inside its reaper deadline (default timeout + 10 min).
+            self.hold_seconds = min(test["hold_seconds"], HOLD_MAX_S)
             if "hang-host" in test["selftest"]:
                 self.stage = "hang"
                 self.emit("hang")
@@ -705,7 +714,10 @@ class Agent:
         uid, _, home = self.ops.getpwnam(RUNNER_USER)
         if uid != RUNNER_UID:
             raise AgentError("runner-uid")  # nftables.conf drops uid 1001 by number
+        # Same environment as the bake's probe (provision.sh): rootless podman reaches the user's systemd via
+        # the session bus for its cgroup scope.
         return ["runuser", "-u", RUNNER_USER, "--", "env", "-i", f"HOME={home}", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+                f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus",
                 "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"]
 
     def image_ref(self) -> str:
@@ -884,6 +896,7 @@ class Agent:
         foot = (f"\nshrincs-agent: container exit {code}" + (" (wall-clock timeout, killed)" if timed_out else "")
                 + (f"; {dropped} output bytes dropped at the {c['log_max_size']} cap" if dropped else "") + "\n")
         sections = [foot.encode("utf-8")]
+        host_parts: list[bytes] = []
         if test is not None:
             limits = self.inspect_limits()
             fs_after = self.ops.statvfs("/")
@@ -893,17 +906,19 @@ class Agent:
                    "container_exit": code, "timed_out": int(bool(timed_out)), "memory_bytes": mem, "cpus": cpus,
                    "podman_limits": json.dumps(limits, sort_keys=True, default=str)}
             body = "".join(f"{k}={v}\n" for k, v in rep.items())
-            sections.append(("\n== host report ==\n" + body).encode("utf-8")[:SECTION_MAX])
+            host_parts.append(("== host report ==\n" + body).encode("utf-8")[:SECTION_MAX])
             if "host-isolation" in test["selftest"]:
                 self.stage = "selftest"
                 irc, iout = self.ops.run([ISOLATION_SUITE, "--where", "host"], timeout=ISOLATION_TIMEOUT_S,
                                          cap=SECTION_MAX)
                 self.emit("selftest", name="host-isolation", exit_code=irc, ok=irc == 0)
-                sections.append(b"\n== host isolation ==\n" + iout + b"\n")
+                host_parts.append(b"== host isolation ==\n" + iout[:SECTION_MAX] + b"\n")
         log = compose_log(head, out, sections, log_cap)
+        # Host sections go to their own member, never after untrusted container output in log.txt.
+        host = b"".join(host_parts) if test is not None else None
         self.stage = "result"
         archive, _ = build_result(self.ops, self.manifest(status, code, start), log,
-                                  ud["result_max_mib"] * 1024**2, int(self.ops.time()))
+                                  ud["result_max_mib"] * 1024**2, int(self.ops.time()), host)
         self.ops.run(self.runner_env() + ["podman", "rm", "-f", CONTAINER_NAME], timeout=120)
         return archive, status
 

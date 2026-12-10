@@ -67,6 +67,21 @@ describe.skipIf(!PY)("shrincs-agent.py", () => {
     expect(parseManifest(files.get("manifest.json"), { instance_id: manifest.instance_id, job_type: manifest.job_type })).toEqual({ ...manifest, duration_s: 13 });
   });
 
+  it.skipIf(!ZSTD)("writes host.txt (quarantine test jobs) as a member the collector accepts", () => {
+    const manifest = { schema: "shrincs-result-1", instance_id: "i-0123456789abcdef0", job_type: "harness-untrusted", status: "error", exit_code: 3, duration_s: 2 };
+    const out = py(
+      [
+        "m = json.loads(sys.stdin.read())",
+        "archive, _ = A.build_result(A.RealOps(), m, b'== host report ==\\nfake=1\\n', 1024 * 1024, 0, b'== host report ==\\nroot_fs_bytes_free_before=5\\n')",
+        "sys.stdout.buffer.write(archive)",
+      ].join("\n"),
+      JSON.stringify(manifest),
+    );
+    const files = readTar(decompress(new Uint8Array(out), 1024 * 1024));
+    expect([...files.keys()]).toEqual(["manifest.json", "log.txt", "host.txt"]);
+    expect(files.get("host.txt")!.toString("utf8")).toBe("== host report ==\nroot_fs_bytes_free_before=5\n");
+  });
+
   it.skipIf(!ZSTD)("shrinks an oversized log until the archive fits and still parses", () => {
     const out = py(
       [
@@ -185,9 +200,22 @@ describe.skipIf(!BASH)("run-harness.sh", () => {
     expect(r.out).toContain(`end ${E2} result=refused (run.sh escapes the source tree)`);
   });
 
+  it("exits 5 when the list is non-empty but no dir had a run.sh; 0 for an empty list", () => {
+    const r = run(setup({ [`${E1}/notes.txt`]: "x" }, [E1, E2]));
+    expect(r.code, r.out).toBe(5);
+    expect(r.out).toContain("ran=0 failed=0");
+    expect(r.out).toContain("shrincs-harness: nothing ran (no evidence dir had a run.sh)");
+    expect(run(setup({}, [])).code).toBe(0);
+    // A refused dir with nothing else run stays a failure (1), not "nothing ran".
+    const outside = mkdtempSync(join(tmpdir(), "outside-"));
+    roots.push(outside);
+    expect(run(setup({}, [E1], { links: { [E1]: outside } })).code).toBe(1);
+  });
+
   it("exits 3 when the tarball does not unpack", () => {
     const r = run(setup({}, [E1], { rawTarball: Buffer.from("not a tarball") }));
     expect(r.code, r.out).toBe(3);
+    expect(r.out).toContain("shrincs-harness: unpack failed");
   });
 
   it("exits 4 on a bad job file", () => {

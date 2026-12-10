@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
 done
 [ ${#TESTS[@]} -gt 0 ] || TESTS=("${REQUIRED[@]}")
 
+ISO_SUITE="$P4_DIR/../isolation/check-isolation.sh"
 JOB_TIMEOUT=${P4_JOB_TIMEOUT:-2400}
 # tmo <seconds>: a step's own timeout, capped by P4_JOB_TIMEOUT when the operator (or a test) sets it.
 tmo() { if [ -n "${P4_JOB_TIMEOUT:-}" ] && [ "$1" -gt "$P4_JOB_TIMEOUT" ]; then printf '%s' "$P4_JOB_TIMEOUT"; else printf '%s' "$1"; fi; }
@@ -91,16 +92,38 @@ t_isolation() {
   local iid; iid=$(field .instance_id)
   [ -n "$iid" ] || { verdict FAIL isolation "$JOB_ID has no instance_id (state $(field .state) reason $(field .reason))"; return; }
   result_text "$iid" --isolation
-  local c h meta
-  c=$(sed -n 's/^ISOLATION //p' "$TMP/$iid.out" 2>/dev/null | jq -c 'select(.where == "container")' | head -1)
-  h=$(sed -n 's/^ISOLATION //p' "$TMP/$iid.out" 2>/dev/null | jq -c 'select(.where == "host")' | head -1)
+  # read-result.ts takes container results only from log.txt and host results only from host.txt (CONTRACT §6.8).
+  local out="$TMP/$iid.out" c h meta w nsum
+  local ok=1 why=""
+  grep -qx 'HOSTFILE present' "$out" 2>/dev/null || { ok=0; why="$why host.txt=missing"; }
+  for w in container host; do
+    nsum=$(sed -n 's/^ISOLATION //p' "$out" 2>/dev/null | jq -c --arg w "$w" 'select(.where == $w)' | grep -c . || true)
+    [ "$nsum" = 1 ] || { ok=0; why="$why $w-summaries=$nsum(want 1)"; }
+  done
+  c=$(sed -n 's/^ISOLATION //p' "$out" 2>/dev/null | jq -c 'select(.where == "container")' | head -1)
+  h=$(sed -n 's/^ISOLATION //p' "$out" 2>/dev/null | jq -c 'select(.where == "host")' | head -1)
+  [ -n "$c" ] && [ "$(printf '%s' "$c" | jq -r .fail)" = 0 ] || { ok=0; why="$why container=${c:-missing}"; }
+  [ -n "$h" ] && [ "$(printf '%s' "$h" | jq -r .fail)" = 0 ] || { ok=0; why="$why host=${h:-missing}"; }
+  # Every id the suite lists as required must be PASS exactly once (a SKIP or a duplicate line is not accepted).
+  local id st nreq
+  for w in container host; do
+    nreq=0
+    while read -r id; do
+      [ -n "$id" ] || continue
+      nreq=$((nreq + 1))
+      st=$(awk -v w="$w" -v id="$id" '$1 == "ISOCHECK" && $2 == w && $4 == id { print $3 }' "$out" 2>/dev/null | tr '\n' ' ')
+      [ "$st" = "PASS " ] || { ok=0; why="$why $w:$id=${st:-missing}"; }
+    done < <(bash "$ISO_SUITE" --list-required "$w")
+    [ "$nreq" -gt 0 ] || { ok=0; why="$why $w:no-required-ids"; }
+  done
+  # The fixture must have been built with the bucket FQDNs (make-fixtures.sh --staging/--results).
+  local want_info="ISOINFO container staging=$STAGING_BUCKET.s3.$AWS_REGION.amazonaws.com results=$RESULTS_BUCKET.s3.$AWS_REGION.amazonaws.com"
+  [ "$(grep -c '^ISOINFO container ' "$out" 2>/dev/null)" = 1 ] && grep -qxF "$want_info" "$out" \
+    || { ok=0; why="$why container-info=$(grep '^ISOINFO container ' "$out" 2>/dev/null | tr '\n' ';')(want ${want_info#ISOINFO container })"; }
   meta=$(awsj ec2 describe-instances --instance-ids "$iid" | jq -c '.Reservations[0].Instances[0].MetadataOptions | {HttpTokens, HttpPutResponseHopLimit}')
   printf 'METADATA %s %s\n' "$iid" "$meta"
-  local ok=1 why=""
-  [ -n "$c" ] && [ "$(printf '%s' "$c" | jq -r .fail)" = 0 ] && [ "$(printf '%s' "$c" | jq -r .pass)" -gt 0 ] || { ok=0; why="$why container=${c:-missing}"; }
-  [ -n "$h" ] && [ "$(printf '%s' "$h" | jq -r .fail)" = 0 ] && [ "$(printf '%s' "$h" | jq -r .pass)" -gt 0 ] || { ok=0; why="$why host=${h:-missing}"; }
   [ "$meta" = '{"HttpTokens":"required","HttpPutResponseHopLimit":1}' ] || { ok=0; why="$why metadata=$meta"; }
-  if [ "$ok" = 1 ]; then verdict PASS isolation "container $(printf '%s' "$c" | jq -r '"pass:\(.pass) fail:\(.fail) skip:\(.skip)"'), host $(printf '%s' "$h" | jq -r '"pass:\(.pass) fail:\(.fail) skip:\(.skip)"'), IMDSv2 required hop 1 ($iid)"
+  if [ "$ok" = 1 ]; then verdict PASS isolation "container $(printf '%s' "$c" | jq -r '"pass:\(.pass) fail:\(.fail) skip:\(.skip)"'), host $(printf '%s' "$h" | jq -r '"pass:\(.pass) fail:\(.fail) skip:\(.skip)"'), all required ids PASS, IMDSv2 required hop 1 ($iid)"
   else verdict FAIL isolation "$JOB_ID$why"; fi
 }
 
@@ -123,11 +146,18 @@ tarbomb_one() { # tarbomb_one size|inodes
   inject_job "$name" --label "$name"
   [ -n "$JOB_ID" ] || { verdict FAIL "$name" "inject failed"; return; }
   finish "$JOB_ID" || { verdict FAIL "$name" "$JOB_ID not terminal (state $(field .state))"; return; }
-  local st rs iid; st=$(field .state); rs=$(field .result.status); iid=$(field .instance_id)
-  case "$rs" in failed|error) ;; *) verdict FAIL "$name" "$JOB_ID state=$st result=${rs:-none} (want failed/error from the unpack)"; return ;; esac
+  local st rs rx iid; st=$(field .state); rs=$(field .result.status); rx=$(field .result.exit_code); iid=$(field .instance_id)
+  # Only the harness's own unpack failure counts: status error, exit 3 (run-harness.sh). The fixture's run.sh
+  # exits 1 (status failed) if the unpack wrongly succeeded, so `failed` is a FAIL here.
+  if [ "$rs" != error ] || [ "$rx" != 3 ]; then verdict FAIL "$name" "$JOB_ID state=$st result=${rs:-none} exit=${rx:-none} (want error/3 from the unpack)"; return; fi
   result_text "$iid" --host-report
+  local out="$TMP/$iid.out" lg
+  if ! grep -q '^MANIFEST .*"status":"error","exit_code":3[,}]' "$out" 2>/dev/null; then verdict FAIL "$name" "$JOB_ID result object is not status error / exit_code 3"; return; fi
+  lg=$(sed -n '/^----- log (truncated: [a-z]*) -----$/,/^----- end log -----$/p' "$out" 2>/dev/null)
+  if ! printf '%s\n' "$lg" | grep -qx 'shrincs-harness: unpack failed'; then verdict FAIL "$name" "$JOB_ID log has no 'shrincs-harness: unpack failed' line"; return; fi
+  if grep -qE "SHRINCS-FIXTURE $name:|===== shrincs-harness: begin " "$out"; then verdict FAIL "$name" "$JOB_ID the fixture's run.sh ran (unpack did not fail)"; return; fi
   local hr bb ba ib ia
-  hr=$(sed -n 's/^HOSTREPORT //p' "$TMP/$iid.out" 2>/dev/null)
+  hr=$(sed -n 's/^HOSTREPORT //p' "$out" 2>/dev/null)
   bb=$(printf '%s\n' "$hr" | grep -E '^[a-z0-9_]*root[a-z0-9_]*byte[a-z0-9_]*before[a-z0-9_]*=' | head -1 | cut -d= -f2)
   ba=$(printf '%s\n' "$hr" | grep -E '^[a-z0-9_]*root[a-z0-9_]*byte[a-z0-9_]*after[a-z0-9_]*=' | head -1 | cut -d= -f2)
   ib=$(printf '%s\n' "$hr" | grep -E '^[a-z0-9_]*root[a-z0-9_]*inode[a-z0-9_]*before[a-z0-9_]*=' | head -1 | cut -d= -f2)
@@ -140,7 +170,7 @@ tarbomb_one() { # tarbomb_one size|inodes
     verdict FAIL "$name" "$JOB_ID root fs lost $(( bb - ba )) bytes / $(( ib - ia )) inodes (limit $max_b / 1000)"; return
   fi
   if ! wait_gone "$iid" "$(tmo 600)"; then verdict FAIL "$name" "$JOB_ID instance $iid still $(instance_state "$iid")"; return; fi
-  verdict PASS "$name" "$JOB_ID result $rs, root fs delta $(( bb - ba )) bytes / $(( ib - ia )) inodes, $iid terminated"
+  verdict PASS "$name" "$JOB_ID result error/exit 3 (unpack failed, run.sh never ran), root fs delta $(( bb - ba )) bytes / $(( ib - ia )) inodes, $iid terminated"
 }
 t_tarbomb() { tarbomb_one size; tarbomb_one inodes; }
 
@@ -184,15 +214,35 @@ t_eligibility() {
   if ! [[ "$PR" =~ ^[0-9]+$ && "$APPROVED" =~ ^[0-9a-f]{40}$ && "$OTHER" =~ ^[0-9a-f]{40}$ && "$AUTHOR" =~ ^[0-9]+$ ]] || [ "$APPROVED" = "$OTHER" ]; then
     verdict FAIL eligibility "needs --pr N --approved-sha SHA --other-sha SHA (different) --author-id N"; return
   fi
-  local a b ra rb
+  local a b ra rb start_ms rej; start_ms=$(( $(date +%s) * 1000 ))
   inject_job eligibility --label elig-other --pr "$PR" --head-sha "$OTHER" --author-id "$AUTHOR"; a=$JOB_ID
   inject_job eligibility --label elig-approved --pr "$PR" --head-sha "$APPROVED" --author-id "$AUTHOR"; b=$JOB_ID
   { [ -n "$a" ] && [ -n "$b" ]; } || { verdict FAIL eligibility "inject failed"; return; }
   finish "$a" "$(tmo 600)"; ra="$(field .state) $(field .reason)"
   finish "$b" "$(tmo 600)"; rb="$(field .state) $(field .reason)"
+  # A refused eligibility message writes no row; the dispatcher only logs the outcome (CONTRACT §2).
+  if [ "$ra" = " " ] || [ "$rb" = " " ]; then
+    rej=$(dispatcher_rejection "$start_ms")
+    if [ -n "$rej" ]; then
+      case "$rej" in
+        rejected:not-configured) verdict FAIL eligibility "dispatcher $rej: no test person configured; set runner_test_person_ids = [$AUTHOR] in the quarantine tfvars and apply" ;;
+        *) verdict FAIL eligibility "dispatcher $rej: --author-id $AUTHOR is not in runner_test_person_ids (quarantine tfvars)" ;;
+      esac
+      return
+    fi
+  fi
   if [ "$ra" = "FAILED not-eligible:below-entry-bar" ] && [ "$rb" = "DONE eligible:maintainer-approved-sha" ]; then
     verdict PASS eligibility "other-sha: $ra; approved-sha: $rb"
   else verdict FAIL eligibility "other-sha: '$ra' (want FAILED not-eligible:below-entry-bar); approved-sha: '$rb' (want DONE eligible:maintainer-approved-sha)"; fi
+}
+
+# dispatcher_rejection <start-ms> -> the first eligibility refusal the dispatcher logged since then, or nothing
+dispatcher_rejection() {
+  local r n
+  for r in rejected:not-configured rejected:author-not-allowed; do
+    n=$(awsj logs filter-log-events --log-group-name "$DISPATCHER_LOG_GROUP" --start-time "$1" --filter-pattern "\"$r\"" 2>/dev/null | jq '.events | length' 2>/dev/null)
+    if [ "${n:-0}" -gt 0 ]; then printf '%s' "$r"; return; fi
+  done
 }
 
 t_caps() {

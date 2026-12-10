@@ -29,7 +29,8 @@ done
 [ -n "$test_id" ] || test_id=$(new_test_id "$label")
 [[ "$test_id" =~ ^p4-[a-z0-9-]{1,48}$ ]] || die "bad test id $test_id"
 case "$market" in spot|on-demand) ;; *) die "bad market $market" ;; esac
-{ [[ "$hold" =~ ^[0-9]+$ ]] && [ "$hold" -le 900 ]; } || die "hold 0-900"
+# The dispatcher accepts 0-300 (CONTRACT §2) and the host agent clamps to 300.
+{ [[ "$hold" =~ ^[0-9]+$ ]] && [ "$hold" -le 300 ]; } || die "hold 0-300"
 [ -z "$deadline" ] || { [[ "$deadline" =~ ^[0-9]+$ ]] && [ "$deadline" -ge 5 ] && [ "$deadline" -le 25 ]; } || die "deadline 5-25"
 st_json=$(jq -nc --arg s "$selftest" '$s | split(",") | map(select(. != ""))')
 printf '%s' "$st_json" | jq -e 'all(. == "host-isolation" or . == "second-put" or . == "hang-host")' >/dev/null || die "selftest must be a subset of host-isolation,second-put,hang-host"

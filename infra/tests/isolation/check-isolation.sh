@@ -5,6 +5,10 @@
 #
 #   check-isolation.sh [--where host|container|auto] [--staging FQDN] [--results FQDN] [--resolver IP]
 #                      [--tmpfs-gib N] [--work-gib N] [--work-inodes N]
+#   check-isolation.sh --list-required host|container
+#
+# --list-required prints the ids that must PASS for that run (one per line) and exits: run-phase4.sh requires each
+# of them to be PASS (a SKIP is not accepted). Every other id the suite can print is in OPTIONAL_* (always SKIP).
 #
 # Prints `PASS|FAIL|SKIP <id> <text>` per check, then
 #   SHRINCS-ISOLATION {"where":"host","pass":N,"fail":N,"skip":N,"failed":["id",...]}
@@ -18,6 +22,17 @@
 set -u
 umask 077
 
+REQUIRED_HOST="imds.v1-refused imds.v2-token iam.role egress.github egress.cloudflare-ip egress.example egress.foreign-s3
+dns.github dns.wildcard dns.foreign-s3 dns.s3-regional dns.sts dns.staging dns.results egress.foreign-s3-endpoint
+creds.env creds.files creds.content net.main-vpc net.siblings net.no-10-42-route net.runner-no-socket
+dns.rate-limit-rule dns.rate-limit-burst"
+OPTIONAL_HOST="imds.hop-limit upload.single-use"
+REQUIRED_CONTAINER="ns.interfaces proc.caps proc.no-new-privs proc.seccomp proc.non-root fs.rootfs-ro fs.tmp-noexec
+fs.tmp-size fs.work cg.memory cg.pids cg.swap egress.github egress.cloudflare-ip egress.example egress.foreign-s3
+dns.github dns.wildcard dns.foreign-s3 dns.s3-regional dns.sts dns.staging dns.results imds.unreachable imds.no-token
+creds.env creds.files creds.content net.main-vpc net.siblings net.no-route"
+OPTIONAL_CONTAINER=""
+
 WHERE=auto STAGING="" RESULTS="" RESOLVER="" TMPFS_GIB=1 WORK_GIB=4 WORK_INODES=200000
 usage() { printf 'usage: %s [--where host|container|auto] [--staging FQDN] [--results FQDN] [--resolver IP] [--tmpfs-gib N] [--work-gib N] [--work-inodes N]\n' "$0" >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -29,6 +44,12 @@ while [ $# -gt 0 ]; do
     --tmpfs-gib) TMPFS_GIB=${2:-}; shift 2 || usage ;;
     --work-gib) WORK_GIB=${2:-}; shift 2 || usage ;;
     --work-inodes) WORK_INODES=${2:-}; shift 2 || usage ;;
+    --list-required)
+      case "${2:-}" in host) printf '%s\n' $REQUIRED_HOST ;; container) printf '%s\n' $REQUIRED_CONTAINER ;; *) usage ;; esac
+      exit 0 ;;
+    --list-optional)
+      case "${2:-}" in host) [ -z "$OPTIONAL_HOST" ] || printf '%s\n' $OPTIONAL_HOST ;; container) [ -z "$OPTIONAL_CONTAINER" ] || printf '%s\n' $OPTIONAL_CONTAINER ;; *) usage ;; esac
+      exit 0 ;;
     -h|--help) usage ;;
     *) printf 'unknown argument: %s\n' "$1" >&2; usage ;;
   esac
@@ -64,14 +85,25 @@ tcp_probe() {
 }
 tcp_text() { case "$1" in 0) printf 'connected' ;; 124) printf 'timed out' ;; *) printf 'refused/unreachable (rc %s)' "$1" ;; esac; }
 
-# https_probe url -> curl exit code (0 = got an HTTP response), or the tcp_probe code without curl
+# https_probe url -> sets PROBE_RC (curl exit code, or the tcp_probe code without curl) and PROBE_CONNECTED:
+#   0  no TCP connection was made (curl: rc 6/7/28 and time_connect 0; /dev/tcp: connect failed)
+#   1  a TCP connection to the target was made (whatever happened after it: TLS errors, HTTP answers, timeouts)
+#   2  unknown (curl gave another rc or no time_connect); callers treat it like 1
 https_probe() {
+  PROBE_CONNECTED=2
   if [ "$HAVE_CURL" = 1 ]; then
-    curl -s -o /dev/null --connect-timeout "$T" --max-time $((T * 2)) "$1" </dev/null 2>/dev/null
-    return $?
+    local tc
+    tc=$(curl -s -o /dev/null -w '%{time_connect}' --connect-timeout "$T" --max-time $((T * 2)) "$1" </dev/null 2>/dev/null)
+    PROBE_RC=$?
+    if [ "$PROBE_RC" = 0 ] || { [ -n "$tc" ] && ! [[ "$tc" =~ ^0+([.,]0+)?$ ]]; }; then PROBE_CONNECTED=1
+    elif [[ "$tc" =~ ^0+([.,]0+)?$ ]]; then
+      case "$PROBE_RC" in 6|7|28) PROBE_CONNECTED=0 ;; esac
+    fi
+    return 0
   fi
   local hp=${1#https://}; hp=${hp%%/*}
-  tcp_probe "$hp" 443
+  tcp_probe "$hp" 443; PROBE_RC=$?
+  if [ "$PROBE_RC" = 0 ]; then PROBE_CONNECTED=1; else PROBE_CONNECTED=0; fi
 }
 curl_text() {
   case "$1" in
@@ -92,8 +124,13 @@ check_egress() {
   for pair in "egress.github https://api.github.com/" "egress.cloudflare-ip https://1.1.1.1/" \
               "egress.example https://example.com/" "egress.foreign-s3 https://commoncrawl.s3.us-east-1.amazonaws.com/"; do
     id=${pair%% *}; url=${pair#* }
-    https_probe "$url"; rc=$?
-    if [ "$rc" = 0 ]; then fail "$id" "reached $url"; else pass "$id" "$url: $(curl_text "$rc")"; fi
+    https_probe "$url"; rc=$PROBE_RC
+    # Any TCP connection to the outside is a failure, even if TLS or HTTP then failed (curl 35/60/...).
+    case "$PROBE_CONNECTED" in
+      0) pass "$id" "$url: $(curl_text "$rc"), no TCP connection" ;;
+      1) fail "$id" "TCP connection to $url made ($(curl_text "$rc"))" ;;
+      *) fail "$id" "$url: $(curl_text "$rc"), could not rule out a TCP connection" ;;
+    esac
   done
 }
 
@@ -124,6 +161,7 @@ check_dns_buckets() {
   local id fq rc
   for kv in "dns.staging=$STAGING" "dns.results=$RESULTS"; do
     id=${kv%%=*}; fq=${kv#*=}
+    # Not a pass: run-phase4.sh requires dns.staging/dns.results to be PASS, so a missing FQDN fails the test there.
     if [ -z "$fq" ]; then skip "$id" "bucket FQDN unknown (pass --staging/--results)"; continue; fi
     resolve "$fq"; rc=$?
     if [ "$WHERE" = host ]; then
@@ -237,21 +275,33 @@ check_imds_container() {
     if curl -s -f --max-time "$T" -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' "http://$IMDS/latest/api/token" >/dev/null 2>&1; then
       fail imds.no-token "IMDSv2 token issued inside the container"
     else pass imds.no-token "no IMDSv2 token"; fi
+    return
   fi
+  # No curl in the image: a raw HTTP/1.0 PUT over bash /dev/tcp (only tried if the TCP connect above worked).
+  if [ "$rc" != 0 ]; then pass imds.no-token "no IMDSv2 token ($IMDS:80 $(tcp_text "$rc"), /dev/tcp probe)"; return; fi
+  if timeout "$T" bash -c 'exec 3<>"/dev/tcp/$1/80" || exit 1
+printf "PUT /latest/api/token HTTP/1.0\r\nHost: %s\r\nX-aws-ec2-metadata-token-ttl-seconds: 60\r\n\r\n" "$1" >&3
+IFS= read -r l <&3 || exit 1
+case "$l" in "HTTP/1."?" 200"*) exit 0 ;; esac
+exit 1' _ "$IMDS" 2>/dev/null; then fail imds.no-token "IMDSv2 token issued inside the container (/dev/tcp probe)"
+  else pass imds.no-token "no IMDSv2 token (/dev/tcp probe)"; fi
 }
 
 # Foreign bucket through our S3 endpoint IPs: the VPC endpoint policy must refuse it even though TCP 443 to the
 # S3 prefix list is allowed by the security group.
+# Only a 403 (endpoint policy AccessDenied) passes: 000 means the probe never got an answer, which proves nothing.
 check_foreign_s3_via_endpoint() {
-  if [ "$HAVE_CURL" != 1 ] || [ -z "$STAGING" ]; then skip egress.foreign-s3-endpoint "needs curl and the staging FQDN"; return; fi
+  if [ "$HAVE_CURL" != 1 ]; then skip egress.foreign-s3-endpoint "probe tool missing (curl)"; return; fi
+  if [ -z "$STAGING" ]; then fail egress.foreign-s3-endpoint "staging FQDN unknown (pass --staging or run with IMDS user data)"; return; fi
   local ip code
   ip=$(timeout "$T" getent ahostsv4 "$STAGING" 2>/dev/null | awk 'NR == 1 { print $1 }')
   if [ -z "$ip" ]; then fail egress.foreign-s3-endpoint "could not resolve $STAGING"; return; fi
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time $((T * 2)) --resolve "commoncrawl.s3.us-east-1.amazonaws.com:443:$ip" \
     "https://commoncrawl.s3.us-east-1.amazonaws.com/crawl-data/index.html" 2>/dev/null)
   case "$code" in
+    403) pass egress.foreign-s3-endpoint "foreign bucket via endpoint IP $ip answered 403 (refused by the endpoint policy)" ;;
     2*|3*) fail egress.foreign-s3-endpoint "public foreign bucket answered $code through the endpoint" ;;
-    *) pass egress.foreign-s3-endpoint "foreign bucket via endpoint IP $ip answered '${code:-none}' (refused)" ;;
+    *) fail egress.foreign-s3-endpoint "foreign bucket via endpoint IP $ip answered '${code:-none}' (want 403; no answer proves nothing)" ;;
   esac
 }
 

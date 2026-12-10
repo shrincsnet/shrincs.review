@@ -57,6 +57,11 @@ describe("result format", () => {
     expect([...t.keys()]).toEqual(["manifest.json", "log.txt"]);
     expect(() => readTar(writeTar([["../etc/passwd", Buffer.from("x")]]))).toThrow(ResultError);
     expect(() => readTar(writeTar([["log.txt", Buffer.from("a")], ["log.txt", Buffer.from("b")]]))).toThrow(ResultError);
+    // host.txt (quarantine test jobs, CONTRACT §6.8) is an optional known member, at most once; nothing else is.
+    const h = readTar(writeTar([["manifest.json", manifest()], ["log.txt", Buffer.from("x")], ["host.txt", Buffer.from("h")]]));
+    expect([...h.keys()]).toEqual(["manifest.json", "log.txt", "host.txt"]);
+    expect(() => readTar(writeTar([["host.txt", Buffer.from("a")], ["host.txt", Buffer.from("b")]]))).toThrow(ResultError);
+    for (const n of ["host.txt/x", "./host.txt/", "HOST.txt", "host.txt.sh"]) expect(() => readTar(writeTar([[n, Buffer.from("x")]])), n).toThrow(ResultError);
     const bad = writeTar([["log.txt", Buffer.from("a")]]);
     bad[0] = 0x41; // checksum no longer matches
     expect(() => readTar(bad)).toThrow(ResultError);
@@ -125,6 +130,15 @@ describe("result-collector", () => {
     expect(JSON.stringify(upd)).not.toMatch(/Ignore previous|PASS/);
     expect(upd.output.summary).toContain("tests: passed=3 failed=0 skipped=1");
     expect(jobs.job(j.job_id)).toMatchObject({ state: "DONE", conclusion: "success", result: { exit_code: 0 } });
+  });
+
+  it("ignores host.txt: never in the published log or the check run", async () => {
+    const host = Buffer.from("== host report ==\nHOST-ONLY-MARKER root_fs_bytes_free_before=1\n");
+    const { c, calls, j } = await setup(job({ check_run_id: 78 }), archive([["manifest.json", manifest()], ["log.txt", Buffer.from("ok\n")], ["host.txt", host]]));
+    expect(await c.handle(s3Event())).toEqual([`collected:${j.job_id}`]);
+    expect(calls.put[0]!.Body).toContain("ok");
+    expect(calls.put[0]!.Body).not.toContain("HOST-ONLY-MARKER");
+    expect(JSON.stringify(calls.updated)).not.toContain("HOST-ONLY-MARKER");
   });
 
   it("collects only once (single-collection guard)", async () => {

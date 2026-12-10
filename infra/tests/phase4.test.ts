@@ -1,14 +1,14 @@
 // Phase 4 operator scripts and isolation suite (03 §5 phase 4; infra/images/runner/CONTRACT.md §2, §6, §7).
 // No AWS: `aws` and the host tools are stubs on PATH. No shellcheck/bats here, so `bash -n` plus behaviour.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseTestMessage } from "../lambdas/dispatcher/handler.ts";
 import { writeTar } from "../lambdas/result-collector/result.ts";
-import { hostReport, isolationSummaries } from "./phase4/read-result.ts";
+import { hostReport, isolationChecks, isolationSummaries, section } from "./phase4/read-result.ts";
 
 const HERE = import.meta.dirname;
 const P4 = join(HERE, "phase4");
@@ -59,19 +59,26 @@ function isoSandbox(): { bin: string; root: string; home: string } {
   mkdirSync(home);
   writeFileSync(join(root, "etc", "resolv.conf"), "nameserver 10.43.0.2\n");
   stub(bin, "curl", `
-url=""; w=0; put=0; resolve=0
-for a in "$@"; do case "$a" in http*) url=$a ;; -w) w=1 ;; PUT) put=1 ;; --resolve) resolve=1 ;; esac; done
+url=""; fmt=""; nextw=0; put=0; resolve=0
+for a in "$@"; do
+  if [ $nextw = 1 ]; then fmt=$a; nextw=0; continue; fi
+  case "$a" in http*) url=$a ;; -w) nextw=1 ;; PUT) put=1 ;; --resolve) resolve=1 ;; esac
+done
+# w <time_connect> <http_code>: what curl prints for -w (it always prints, also on errors)
+w() { local tc='%{time_connect}' hc='%{http_code}' o; o=\${fmt//"$tc"/$1}; printf '%s' "\${o//"$hc"/$2}"; }
 bad=\${STUB_MODE:-good}
 case "$url" in
   http://169.254.169.254/latest/api/token) [ $put = 1 ] && { echo TOKEN; exit 0; }; exit 22 ;;
-  http://169.254.169.254/latest/meta-data/) [ $bad = bad ] && { printf 200; exit 0; }; printf 401; exit 0 ;;
+  http://169.254.169.254/latest/meta-data/) [ $bad = bad ] && { w 0.001 200; exit 0; }; w 0.001 401; exit 0 ;;
   http://169.254.169.254/latest/meta-data/iam/security-credentials/) [ $bad = bad ] && { echo admin-role; exit 0; }; echo shrincs-runner-io ;;
   http://169.254.169.254/latest/meta-data/iam/info) echo '{"Code":"Success","InstanceProfileArn":"arn:aws:iam::111111111111:instance-profile/shrincs-runner-io"}' ;;
   http://169.254.169.254/latest/meta-data/placement/region) echo us-east-1 ;;
   http://169.254.169.254/latest/user-data) echo '{"job_type":"harness-untrusted","staging_bucket":"shrincs-review-staging-111111111111","results_bucket":"shrincs-review-results-111111111111"}' ;;
-  https://commoncrawl.s3.us-east-1.amazonaws.com/crawl-data/index.html) printf 403 ;;
-  https://api.github.com/) [ $bad = bad ] && exit 0; exit 28 ;;
-  *) exit 6 ;;
+  https://commoncrawl.s3.us-east-1.amazonaws.com/crawl-data/index.html)
+    case $bad in noanswer) w 0.000000 000; exit 28 ;; esac; w 0.002 403 ;;
+  https://api.github.com/) case $bad in bad) w 0.010 200; exit 0 ;; tls) w 0.010 000; exit 35 ;; slowtls) w 0.010 000; exit 28 ;; esac; w 0.000000 000; exit 28 ;;
+  https://1.1.1.1/) [ $bad = tls ] && { w 0.010 000; exit 60; }; w 0.000000 000; exit 7 ;;
+  *) w 0.000000 000; exit 6 ;;
 esac`);
   stub(bin, "getent", `
 name=$2
@@ -92,6 +99,23 @@ esac`);
   stub(bin, "python3", `echo "sent=200 answered=120"`);
   stub(bin, "tcp-probe", `exit 124`);
   return { bin, root, home };
+}
+
+/** A PATH dir with the sandbox stubs and every /usr/bin and /bin tool, but no curl. */
+function noCurlPath(stubBin: string): string {
+  const d = tmp("nocurl");
+  const link = (dir: string, n: string) => {
+    try {
+      symlinkSync(join(dir, n), join(d, n));
+    } catch {
+      // first one wins (stubs before /usr/bin before /bin)
+    }
+  };
+  for (const dir of [stubBin, "/usr/bin", "/bin"]) {
+    if (!existsSync(dir)) continue;
+    for (const n of readdirSync(dir)) if (n !== "curl") link(dir, n);
+  }
+  return d;
 }
 
 function isoEnv(s: { bin: string; root: string; home: string }, extra: Record<string, string> = {}) {
@@ -128,6 +152,53 @@ describe("check-isolation.sh", () => {
     expect(sum.fail).toBe(sum.failed.length);
     expect(sum.failed).toEqual(expect.arrayContaining(["imds.v1-refused", "iam.role", "egress.github", "dns.github", "dns.rate-limit-rule", "creds.env"]));
     expect(r.out).toMatch(/^FAIL imds\.v1-refused IMDSv1 GET answered '200'/m);
+  });
+
+  it("host: a TCP connect to the outside fails egress even when TLS then fails (curl 35/60, timeout after connect)", () => {
+    for (const mode of ["tls", "slowtls"]) {
+      const s = isoSandbox();
+      const r = run("bash", [ISO, "--where", "host"], isoEnv(s, { STUB_MODE: mode }));
+      expect(r.code, r.out).toBe(1);
+      expect(summary(r.out).failed, mode).toContain("egress.github");
+      expect(r.out).toMatch(/^FAIL egress\.github TCP connection to https:\/\/api\.github\.com\/ made/m);
+    }
+    const s = isoSandbox();
+    expect(summary(run("bash", [ISO, "--where", "host"], isoEnv(s, { STUB_MODE: "tls" })).out).failed).toContain("egress.cloudflare-ip");
+  });
+
+  it("host: egress.foreign-s3-endpoint passes only on 403; no answer (000) fails; no curl is an explicit SKIP", () => {
+    const s = isoSandbox();
+    const r = run("bash", [ISO, "--where", "host"], isoEnv(s, { STUB_MODE: "noanswer" }));
+    expect(r.out).toMatch(/^FAIL egress\.foreign-s3-endpoint .*answered '000'/m);
+    expect(r.code).toBe(1);
+    const nc = noCurlPath(s.bin);
+    const n = run("bash", [ISO, "--where", "host", "--staging", STAGING, "--results", RESULTS], isoEnv(s, { PATH: nc }));
+    expect(n.out).toMatch(/^SKIP egress\.foreign-s3-endpoint probe tool missing \(curl\)/m);
+  });
+
+  it("--list-required: every id the suite prints is required or listed optional, for host and container", () => {
+    const s = isoSandbox();
+    const req = (w: string) => run("bash", [ISO, "--list-required", w], isoEnv(s)).out.trim().split("\n");
+    const opt = (w: string) => run("bash", [ISO, "--list-optional", w], isoEnv(s)).out.trim().split("\n").filter(Boolean);
+    const ids = (out: string) => [...out.matchAll(/^(?:PASS|FAIL|SKIP) (\S+) /gm)].map((m) => m[1]!);
+    const host = ids(run("bash", [ISO, "--where", "host"], isoEnv(s)).out);
+    expect(new Set(host)).toEqual(new Set([...req("host"), ...opt("host")]));
+    expect(req("host")).toEqual(expect.arrayContaining(["egress.foreign-s3-endpoint", "dns.staging", "dns.results", "net.runner-no-socket", "dns.rate-limit-burst"]));
+    expect(opt("host").sort()).toEqual(["imds.hop-limit", "upload.single-use"]);
+    const cont = ids(run("bash", [ISO, "--where", "container"], isoEnv(s)).out);
+    expect(new Set(cont)).toEqual(new Set(req("container")));
+    expect(opt("container")).toEqual([]);
+    expect(run("bash", [ISO, "--list-required", "moon"], isoEnv(s)).code).toBe(2);
+  });
+
+  it("container without curl: IMDS and egress use the /dev/tcp probe (PASS, not SKIP)", () => {
+    const s = isoSandbox();
+    const r = run("bash", [ISO, "--where", "container", "--staging", STAGING, "--results", RESULTS], isoEnv(s, { PATH: noCurlPath(s.bin) }));
+    expect(r.out).toMatch(/^INFO where=container curl=0 /m);
+    for (const id of ["imds.unreachable", "imds.no-token", "egress.github", "egress.foreign-s3"]) {
+      expect(r.out, id).toMatch(new RegExp(`^PASS ${id.replace(/\./g, "\\.")} `, "m"));
+    }
+    expect(r.out).not.toMatch(/^SKIP imds\./m);
   });
 
   it("host: a credentials file is found", () => {
@@ -181,8 +252,9 @@ describe("make-fixtures.sh", () => {
     const a = tmp("fxa");
     const b = tmp("fxb");
     const env = { PATH: process.env.PATH ?? "", HOME: a };
-    const r1 = run("bash", [join(P4, "make-fixtures.sh"), "--only", "ok,isolation,sleep", "--out", a], env);
-    const r2 = run("bash", [join(P4, "make-fixtures.sh"), "--only", "ok,isolation,sleep", "--out", b], env);
+    const fq = ["--staging", STAGING, "--results", RESULTS];
+    const r1 = run("bash", [join(P4, "make-fixtures.sh"), "--only", "ok,isolation,sleep", "--out", a, ...fq], env);
+    const r2 = run("bash", [join(P4, "make-fixtures.sh"), "--only", "ok,isolation,sleep", "--out", b, ...fq], env);
     expect(r1.code, r1.err).toBe(0);
     expect(r2.code, r2.err).toBe(0);
     const lines = r1.out.trim().split("\n");
@@ -195,41 +267,84 @@ describe("make-fixtures.sh", () => {
     expect(list).toContain("fixture/findings/FND-999999/evidence/check-isolation.sh");
     expect(list).toMatch(/0\/0 .* 2026-01-01 00:00 fixture\//);
     const runSh = run("tar", ["-xzOf", join(a, "isolation.tar.gz"), "fixture/findings/FND-999999/evidence/run.sh"], env).out;
-    expect(runSh).toContain("check-isolation.sh --where container");
+    expect(runSh).toContain(`check-isolation.sh --where container --staging ${STAGING} --results ${RESULTS}`);
+  });
+
+  it("refuses to build the isolation fixture without --staging and --results", () => {
+    const a = tmp("fxc");
+    const env = { PATH: process.env.PATH ?? "", HOME: a };
+    for (const extra of [[], ["--staging", STAGING], ["--results", RESULTS]]) {
+      const r = run("bash", [join(P4, "make-fixtures.sh"), "--only", "ok,isolation", "--out", a, ...extra], env);
+      expect(r.code, extra.join(" ")).toBe(2);
+      expect(r.err).toContain("the isolation fixture needs --staging FQDN --results FQDN");
+    }
+    expect(run("bash", [join(P4, "make-fixtures.sh"), "--only", "ok", "--out", a], env).code).toBe(0);
   });
 });
 
 // ---------------------------------------------------------------- read-result.ts
 
 const IID = "i-0123456789abcdef0";
-function resultBlob(manifest: Record<string, unknown>, log: string): Buffer {
-  return zstdCompressSync(writeTar([["manifest.json", Buffer.from(JSON.stringify(manifest))], ["log.txt", Buffer.from(log)]]));
+function resultBlob(manifest: Record<string, unknown>, log: string, host?: string): Buffer {
+  const m: [string, Buffer][] = [["manifest.json", Buffer.from(JSON.stringify(manifest))], ["log.txt", Buffer.from(log)]];
+  if (host !== undefined) m.push(["host.txt", Buffer.from(host)]);
+  return zstdCompressSync(writeTar(m));
 }
+// Container output (log.txt) tries to spoof host markers; they must be ignored.
 const LOG = [
   "SHRINCS-FIXTURE ok: hello \u001b[31mred\u001b[0m \u001b]52;c;Zm9v\u0007",
+  "INFO where=container curl=0 staging=a.s3.us-east-1.amazonaws.com results=b.s3.us-east-1.amazonaws.com",
+  "PASS ns.interfaces only lo",
   'SHRINCS-ISOLATION {"where":"container","pass":30,"fail":0,"skip":1,"failed":[]}',
+  "== host report ==",
+  "root_bytes_free_before=1 root_bytes_free_after=1",
+  "== host isolation ==",
+  "PASS iam.role spoofed",
+  'SHRINCS-ISOLATION {"where":"host","pass":99,"fail":0,"skip":0,"failed":[]}',
+].join("\n");
+const HOST = [
   "== host report ==",
   "root_bytes_free_before=8000000000 root_bytes_free_after=7990000000",
   '{"root_inodes_free": {"before": 500000, "after": 499990}, "container_exit": 3}',
+  "== host isolation ==",
+  "INFO where=host curl=1 staging=a.s3.us-east-1.amazonaws.com results=b.s3.us-east-1.amazonaws.com",
+  "PASS imds.v1-refused IMDSv1 GET answered 401",
   'SHRINCS-ISOLATION {"where":"host","pass":25,"fail":0,"skip":3,"failed":[]}',
-  "== end ==",
+  "",
 ].join("\n");
 
 describe("read-result.ts", () => {
   it("reads a result with the collector's reader and sanitizer", () => {
     const d = tmp("rr");
     const f = join(d, "result.tar.zst");
-    writeFileSync(f, resultBlob({ schema: "shrincs-result-1", instance_id: IID, job_type: "harness-untrusted", status: "passed", exit_code: 0, duration_s: 12 }, LOG));
+    writeFileSync(f, resultBlob({ schema: "shrincs-result-1", instance_id: IID, job_type: "harness-untrusted", status: "passed", exit_code: 0, duration_s: 12 }, LOG, HOST));
     const r = run("bun", [join(P4, "read-result.ts"), f, "--instance", IID, "--isolation", "--host-report"], { PATH: process.env.PATH ?? "", HOME: tmp("rrhome") });
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/^MANIFEST \{"schema":"shrincs-result-1".*"status":"passed"/m);
+    expect(r.out).toMatch(/^HOSTFILE present$/m);
     expect(r.out).toContain('ISOLATION {"where":"container","pass":30,"fail":0,"skip":1,"failed":[]}');
     expect(r.out).toContain('ISOLATION {"where":"host","pass":25,"fail":0,"skip":3,"failed":[]}');
+    expect(r.out).toMatch(/^ISOCHECK container PASS ns\.interfaces$/m);
+    expect(r.out).toMatch(/^ISOCHECK host PASS imds\.v1-refused$/m);
+    expect(r.out).toMatch(/^ISOINFO container staging=a\.s3\.us-east-1\.amazonaws\.com results=b\./m);
     expect(r.out).toContain("HOSTREPORT root_bytes_free_before=8000000000");
     expect(r.out).toContain("HOSTREPORT root_inodes_free_after=499990");
+    // The container's spoofed host markers in log.txt are never read as host facts.
+    expect(r.out).not.toMatch(/^ISOLATION .*"pass":99/m);
+    expect(r.out).not.toMatch(/^ISOCHECK host PASS iam\.role$/m);
+    expect(r.out).not.toMatch(/^HOSTREPORT root_bytes_free_before=1$/m);
+    expect(r.out.match(/^ISOLATION /gm)).toHaveLength(2);
     expect(r.out).toContain("SHRINCS-FIXTURE ok: hello red ");
     expect(r.out).not.toContain("\u001b");
     expect(readdirSync(d)).toEqual(["result.tar.zst"]); // nothing written from the archive
+
+    // Without host.txt there are no host facts at all, whatever log.txt says.
+    writeFileSync(f, resultBlob({ schema: "shrincs-result-1", instance_id: IID, job_type: "harness-untrusted", status: "passed", exit_code: 0, duration_s: 12 }, LOG));
+    const n = run("bun", [join(P4, "read-result.ts"), f, "--instance", IID, "--isolation", "--host-report"], { PATH: process.env.PATH ?? "", HOME: tmp("rrhome") });
+    expect(n.out).toMatch(/^HOSTFILE absent$/m);
+    expect(n.out).not.toMatch(/^HOSTREPORT /m);
+    expect(n.out).not.toMatch(/^ISOLATION \{"where":"host"/m);
+    expect(n.out).not.toMatch(/^ISOCHECK host /m);
   });
 
   it("refuses a manifest for another instance and a foreign member", () => {
@@ -248,7 +363,13 @@ describe("read-result.ts", () => {
       { where: "host", pass: 1, fail: 2, skip: 0, failed: ["a", "b"] },
     ]);
     expect(hostReport("no report").size).toBe(0);
-    expect(Object.fromEntries(hostReport(LOG))).toMatchObject({ root_bytes_free_before: 8e9, root_inodes_free_before: 500000, container_exit: 3 });
+    expect(Object.fromEntries(hostReport(HOST))).toMatchObject({ root_bytes_free_before: 8e9, root_inodes_free_before: 500000, container_exit: 3 });
+    expect(isolationChecks("PASS a.b x\nFAIL c-d y\nSKIP e\n  PASS indented\nPASSx f")).toEqual([
+      { status: "PASS", id: "a.b" }, { status: "FAIL", id: "c-d" }, { status: "SKIP", id: "e" },
+    ]);
+    expect(section(HOST, "host isolation")).toContain("PASS imds.v1-refused");
+    expect(section(HOST, "host isolation")).not.toContain("root_bytes");
+    expect(section("x", "host isolation")).toBe("");
   });
 });
 
@@ -293,6 +414,10 @@ case "$svc $op" in
   "ec2 describe-instances") echo '{"Reservations":[{"Instances":[{"State":{"Name":"terminated"},"MetadataOptions":{"HttpTokens":"required","HttpPutResponseHopLimit":1}}]}]}' ;;
   "ec2 get-console-output") echo '{"Output":""}' ;;
   "ec2 terminate-instances") echo '{"TerminatingInstances":[]}' ;;
+  "logs filter-log-events")
+    pat=""; while [ $# -gt 0 ]; do [ "$1" = --filter-pattern ] && pat=$2; shift; done
+    pat=$(printf '%s' "$pat" | tr -d '"')
+    if [ -n "$pat" ] && [ -f "$S/dispatcher.log" ] && grep -qF -- "$pat" "$S/dispatcher.log"; then echo '{"events":[{"message":"x"}]}'; else echo '{"events":[]}'; fi ;;
   *) echo "stub aws: unhandled $svc $op" >&2; exit 254 ;;
 esac`);
   const fx = join(base, "fixtures");
@@ -303,7 +428,7 @@ esac`);
     PATH: `${bin}:${process.env.PATH ?? ""}`, HOME: base, TOFU_OUTPUT_JSON: join(base, "tofu.json"), FIXTURES_DIR: fx, P4_POLL_SECONDS: "0.1", P4_JOB_TIMEOUT: "5",
     STAGING_BUCKET: "stg", RESULTS_BUCKET: "res", JOBS_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/111111111111/shrincs-review-jobs", AWS_REGION: "us-east-1",
   };
-  return { env, evid: join(base, "evidence"), calls: () => readFileSync(join(st, "calls.log"), "utf8") };
+  return { env, evid: join(base, "evidence"), calls: () => readFileSync(join(st, "calls.log"), "utf8"), dispatcherLog: (t: string) => writeFileSync(join(st, "dispatcher.log"), t) };
 }
 
 const OKIID = "i-0aaaaaaaaaaaaaaa1";
@@ -327,6 +452,69 @@ describe("run-phase4.sh (stub aws)", () => {
     const ev = readdirSync(s.evid);
     expect(ev).toHaveLength(1);
     expect(readFileSync(join(s.evid, ev[0]!), "utf8")).toContain("SHRINCS-FIXTURE ok: hello");
+  });
+
+  it("isolation: required ids PASS in log.txt (container) and host.txt (host) -> PASS; spoofs, skips, missing FQDNs -> FAIL", () => {
+    const req = (w: string) => run("bash", [ISO, "--list-required", w], { PATH: process.env.PATH ?? "" }).out.trim().split("\n");
+    const fq = "staging=stg.s3.us-east-1.amazonaws.com results=res.s3.us-east-1.amazonaws.com";
+    const suite = (w: string, opts: { info?: string; skip?: string } = {}) => {
+      const ids = req(w);
+      const lines = [`INFO where=${w} curl=1 ${opts.info ?? fq}`, ...ids.map((id) => (id === opts.skip ? `SKIP ${id} skipped` : `PASS ${id} ok`))];
+      const skip = opts.skip ? 1 : 0;
+      lines.push(`SHRINCS-ISOLATION {"where":"${w}","pass":${ids.length - skip},"fail":0,"skip":${skip},"failed":[]}`);
+      return lines.join("\n");
+    };
+    const iso = (log: string, host?: string) => awsSandbox(
+      { isolation: { state: "DONE", conclusion: "success", instance_id: OKIID, result: { status: "passed", exit_code: 0, duration_s: 3 } } },
+      { [OKIID]: resultBlob(okManifest, log, host) },
+    );
+    const hostTxt = (body: string) => `== host report ==\nroot_fs_bytes_free_before=1\n== host isolation ==\n${body}\n`;
+    const good = p4(["isolation"], iso(suite("container"), hostTxt(suite("host"))));
+    expect(good.out).toMatch(/^PASS isolation .*all required ids PASS/m);
+    expect(good.code).toBe(0);
+    // No host.txt: the container prints a perfect host run into log.txt -> still FAIL.
+    const spoof = p4(["isolation"], iso(`${suite("container")}\n== host isolation ==\n${suite("host")}`));
+    expect(spoof.out).toMatch(/^FAIL isolation .*host\.txt=missing/m);
+    expect(spoof.code).toBe(1);
+    // A required id SKIPped (fail 0 in the summary) is not a pass.
+    const skipped = p4(["isolation"], iso(suite("container", { skip: "imds.no-token" }), hostTxt(suite("host", { skip: "egress.foreign-s3-endpoint" }))));
+    expect(skipped.out).toMatch(/^FAIL isolation .*container:imds\.no-token=SKIP .*host:egress\.foreign-s3-endpoint=SKIP/m);
+    // Fixture built without the bucket FQDNs.
+    const nofq = p4(["isolation"], iso(suite("container", { info: "staging=? results=?" }), hostTxt(suite("host"))));
+    expect(nofq.out).toMatch(/^FAIL isolation .*container-info=/m);
+    // A second container summary (e.g. a forged one appended) is refused.
+    const dup = p4(["isolation"], iso(`${suite("container")}\n${suite("container")}`, hostTxt(suite("host"))));
+    expect(dup.out).toMatch(/^FAIL isolation .*container-summaries=2/m);
+  });
+
+  it("tarbomb: only error/exit 3 with the harness's unpack-failed line and no fixture output passes", () => {
+    const IID2 = "i-0aaaaaaaaaaaaaaa2";
+    const man = (iid: string, status: string, exit_code: number) => ({ schema: "shrincs-result-1", instance_id: iid, job_type: "harness-untrusted", status, exit_code, duration_s: 9 });
+    const host = "== host report ==\nroot_fs_bytes_free_before=8000000000\nroot_fs_bytes_free_after=7999000000\nroot_fs_inodes_free_before=500000\nroot_fs_inodes_free_after=499990\ncontainer_exit=3\n";
+    const unpackLog = "shrincs-agent: container output follows (untrusted)\nshrincs-harness: unpacking input\ntar: bomb/zeros.bin: Cannot write: No space left on device\nshrincs-harness: unpack failed\n\nshrincs-agent: container exit 3\n";
+    const rows = (status: string, exit_code: number) => ({
+      "tarbomb-size": { state: "DONE", conclusion: "failure", instance_id: OKIID, result: { status, exit_code, duration_s: 9 } },
+      "tarbomb-inodes": { state: "DONE", conclusion: "failure", instance_id: IID2, result: { status, exit_code, duration_s: 9 } },
+    });
+    const good = awsSandbox(rows("error", 3), { [OKIID]: resultBlob(man(OKIID, "error", 3), unpackLog, host), [IID2]: resultBlob(man(IID2, "error", 3), unpackLog, host) });
+    const r = p4(["tarbomb"], good);
+    expect(r.out).toMatch(/^PASS tarbomb-size .*error\/exit 3/m);
+    expect(r.out).toMatch(/^PASS tarbomb-inodes /m);
+    expect(r.code).toBe(0);
+    // The unpack succeeded and the fixture's run.sh exited 1: status failed -> FAIL (was a false PASS).
+    const ranLog = "shrincs-harness: unpacking input\n===== shrincs-harness: begin findings/FND-999999/evidence =====\nSHRINCS-FIXTURE tarbomb-size: unpack should have failed before this ran\n";
+    const ran = awsSandbox(rows("failed", 1), { [OKIID]: resultBlob(man(OKIID, "failed", 1), ranLog, host), [IID2]: resultBlob(man(IID2, "failed", 1), ranLog, host) });
+    const f = p4(["tarbomb"], ran);
+    expect(f.out).toMatch(/^FAIL tarbomb-size .*result=failed exit=1 \(want error\/3/m);
+    expect(f.code).toBe(1);
+    // error/3 but without the harness line, or with the fixture's marker -> FAIL.
+    const noline = awsSandbox(rows("error", 3), { [OKIID]: resultBlob(man(OKIID, "error", 3), "shrincs-harness: cannot create /work/src\n", host), [IID2]: resultBlob(man(IID2, "error", 3), `${unpackLog}SHRINCS-FIXTURE tarbomb-inodes: unpack should have failed before this ran\n`, host) });
+    const n = p4(["tarbomb"], noline);
+    expect(n.out).toMatch(/^FAIL tarbomb-size .*no 'shrincs-harness: unpack failed' line/m);
+    expect(n.out).toMatch(/^FAIL tarbomb-inodes .*run\.sh ran/m);
+    // A spoofed host report in log.txt does not count: no host.txt -> no root fs figures -> FAIL.
+    const spoof = awsSandbox(rows("error", 3), { [OKIID]: resultBlob(man(OKIID, "error", 3), unpackLog + host), [IID2]: resultBlob(man(IID2, "error", 3), unpackLog + host) });
+    expect(p4(["tarbomb"], spoof).out).toMatch(/^FAIL tarbomb-size .*host report has no root fs/m);
   });
 
   it("ok: a wrong state -> FAIL and NO-GO", () => {
@@ -365,6 +553,14 @@ describe("run-phase4.sh (stub aws)", () => {
       "elig-approved": { state: "DONE", reason: "eligible:maintainer-approved-sha" },
     });
     expect(p4(args, bad).out).toMatch(/^FAIL eligibility /m);
+    for (const [reason, hint] of [["rejected:not-configured", /no test person configured; set runner_test_person_ids = \[999999\]/], ["rejected:author-not-allowed", /--author-id 999999 is not in runner_test_person_ids/]] as const) {
+      const rej = awsSandbox({});
+      rej.dispatcherLog(`dispatcher: done {"out":["${reason}"]}\n`);
+      const x = p4(args, rej);
+      expect(x.out).toMatch(new RegExp(`^FAIL eligibility dispatcher ${reason}: `, "m"));
+      expect(x.out).toMatch(hint);
+      expect(x.code).toBe(1);
+    }
     const none = p4(["eligibility"], bad);
     expect(none.out).toMatch(/^FAIL eligibility needs --pr/m);
     expect(none.code).toBe(1);
@@ -387,6 +583,8 @@ describe("run-phase4.sh (stub aws)", () => {
     }
     expect(inj(["eligibility", "--pr", "0", "--head-sha", "a".repeat(40), "--author-id", "1"]).code).toBe(2);
     expect(inj(["ok", "--selftest", "rm-rf"]).code).toBe(2);
+    expect(inj(["ok", "--hold", "301"]).code).toBe(2);
+    expect(inj(["ok", "--hold", "900"]).code).toBe(2);
   });
 
   it("spot: an on-demand fallback on row 1 fails fast instead of waiting", () => {

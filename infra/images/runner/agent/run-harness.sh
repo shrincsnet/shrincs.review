@@ -5,7 +5,8 @@
 #   /input/input.tar.gz  raw PR tarball (read-only)       /input/job.json  validated job file (read-only)
 #   /work                bounded ext4 work volume (rw)     /tmp             noexec tmpfs
 #
-# Exit: 0 every run.sh passed, 1 any failed (or an evidence dir was refused), 3 unpack failed, 4 bad job file.
+# Exit: 0 every run.sh passed, 1 any failed (or an evidence dir was refused), 3 unpack failed, 4 bad job file,
+#       5 nothing ran (evidence_dirs non-empty, none refused, but no dir had a run.sh).
 # Everything printed here is untrusted log text; the result-collector sanitises it.
 #
 # SHRINCS_HARNESS_INPUT / SHRINCS_HARNESS_WORK exist for the local tests only (infra/tests/runner-agent.test.ts);
@@ -108,4 +109,9 @@ for d in "${EVIDENCE_DIRS[@]}"; do
 done
 
 echo "shrincs-harness: ran=$RAN failed=$FAILED"
+# A non-empty list where nothing ran is not a pass: the job proved nothing (status error, CONTRACT §6.6).
+if [ "$FAILED" = 0 ] && [ "$RAN" = 0 ] && [ "${#EVIDENCE_DIRS[@]}" -gt 0 ]; then
+  echo "shrincs-harness: nothing ran (no evidence dir had a run.sh)"
+  exit 5
+fi
 exit "$FAILED"

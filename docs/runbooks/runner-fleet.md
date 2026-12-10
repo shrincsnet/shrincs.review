@@ -127,7 +127,9 @@ aws lambda get-function-configuration --function-name shrincs-review-webhook-ing
 ## 4. Test sequence (phase 4 exit tests)
 
 ```bash
-infra/tests/phase4/make-fixtures.sh            # deterministic fixtures in infra/tests/phase4/fixtures/ (git-ignored); prints name, sha256, bytes
+infra/tests/phase4/make-fixtures.sh --staging <staging>.s3.<region>.amazonaws.com --results <results>.s3.<region>.amazonaws.com
+                                               # deterministic fixtures in infra/tests/phase4/fixtures/ (git-ignored); prints name, sha256, bytes;
+                                               # the isolation fixture needs both FQDNs
 infra/tests/phase4/upload-fixtures.sh          # s3://<staging>/test-fixtures/<sha256>.tar.gz
 ```
 
@@ -169,9 +171,9 @@ Each test prints `PASS <test> …` or `FAIL <test> …`; the run ends with `PHAS
 | Test | What runs | Expected |
 |---|---|---|
 | `ok` | trivial `run.sh` on Spot | row `DONE`, conclusion `success`, manifest `status: passed`. Proves the IAM key scheme, S3 endpoint, DNS for the buckets and the agent end to end |
-| `isolation` | fixture runs `check-isolation.sh --where container`; the agent runs it `--where host` as root | both `SHRINCS-ISOLATION` summaries `"fail":0`: no egress, DNS only for the two bucket FQDNs, no IMDS from the container, no creds, no route to `10.42.0.0/16` or siblings, container limits in force, DNS rate limit present |
+| `isolation` | fixture runs `check-isolation.sh --where container`; the agent runs it `--where host` as root | both `SHRINCS-ISOLATION` summaries `"fail":0` (container from `log.txt`, host from `host.txt`) and every id of `check-isolation.sh --list-required host|container` PASS: no egress, DNS only for the two bucket FQDNs, no IMDS from the container, no creds, no route to `10.42.0.0/16` or siblings, container limits in force, DNS rate limit present |
 | `single-put` | agent repeats the result PUT | console `SHRINCS-AGENT {"event":"second-put","status":412,"ok":true}` |
-| `tarbomb` (size, inodes) | 6 GiB-of-zeros member; 250 000 files | job ends `failed`/`error` from the unpack, host report shows root fs free bytes/inodes essentially unchanged, VM terminated |
+| `tarbomb` (size, inodes) | 6 GiB-of-zeros member; 250 000 files | job ends `error` with exit 3 and the log has `shrincs-harness: unpack failed` and no fixture output (a `failed` result means the unpack succeeded), host report (`host.txt`) shows root fs free bytes/inodes essentially unchanged, VM terminated |
 | `spot` | Spot job, FIS interrupts it | row 1 `FAILED`, `requeued: true`, `reason: spot-interrupted`; row `…-a2` `market: on-demand` reaches a terminal state |
 | `hang` | agent stops after `job.json` (`hang-host`), `deadline_minutes = 5` | reaper terminates the VM; row `TIMED_OUT`, conclusion `timed_out` |
 | `eligibility` | dispatcher → real `/internal/quotas/consume` | `--other-sha` → `not-eligible:below-entry-bar`; `--approved-sha` → `eligible:maintainer-approved-sha` |

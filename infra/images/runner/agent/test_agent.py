@@ -385,6 +385,7 @@ class Podman(unittest.TestCase):
         argv = ops.spawned[0]
         self.assertEqual(argv[:6], ["runuser", "-u", "runner", "--", "env", "-i"])
         self.assertIn("XDG_RUNTIME_DIR=/run/user/1001", argv)
+        self.assertIn("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus", argv)
         p = argv[argv.index("podman"):]
         self.assertEqual(p[1], "run")
 
@@ -517,6 +518,9 @@ class Lifecycle(unittest.TestCase):
             ms = tf.getmembers()
         self.assertEqual([(m.name, m.type, m.size, m.mode) for m in ms],
                          [("manifest.json", tarfile.REGTYPE, 8, 0o644), ("log.txt", tarfile.REGTYPE, 700, 0o644)])
+        with tarfile.open(fileobj=io.BytesIO(A.build_tar({"a": 1}, b"x", 5, b"h" * 3))) as tf:
+            self.assertEqual([(m.name, m.size) for m in tf.getmembers()],
+                             [("manifest.json", 8), ("log.txt", 1), ("host.txt", 3)])
 
     def test_no_job_powers_off_without_upload(self):
         ops, outcome = run_agent(have_job=False)
@@ -563,14 +567,27 @@ class Quarantine(unittest.TestCase):
     def test_host_report_isolation_and_hold(self):
         ops, outcome = run_agent(job=with_test(["host-isolation"], hold=120))
         self.assertIn([A.ISOLATION_SUITE, "--where", "host"], ops.runs)
-        log = untar(zstd_d(ops.result()))["log.txt"]
-        self.assertIn(b"== host report ==", log)
-        self.assertIn(b"\nroot_fs_bytes_free_before=", log)
-        self.assertIn(b"\nroot_fs_inodes_free_after=", log)
-        self.assertIn(b"== host isolation ==\nsuite output", log)
+        files = untar(zstd_d(ops.result()))
+        self.assertEqual(sorted(files), ["host.txt", "log.txt", "manifest.json"])
+        log, host = files["log.txt"], files["host.txt"]
+        # Host sections live only in host.txt: nothing the container prints can precede them there.
+        self.assertTrue(host.startswith(b"== host report ==\n"))
+        self.assertIn(b"\nroot_fs_bytes_free_before=", host)
+        self.assertIn(b"\nroot_fs_inodes_free_after=", host)
+        self.assertIn(b"== host isolation ==\nsuite output", host)
+        self.assertNotIn(b"== host report ==", log)
+        self.assertNotIn(b"== host isolation ==", log)
+        self.assertNotIn(b"suite output", log)
         st = next(e for e in ops.events() if e["event"] == "selftest")
         self.assertEqual((st["name"], st["ok"]), ("host-isolation", True))
         self.assertEqual(ops.sleeps[-1], 120)
+        self.assertEqual(ops.powered_off, 1)
+
+    def test_hold_is_clamped(self):
+        ops, _ = run_agent(job=with_test(hold=900))
+        self.assertEqual(ops.sleeps[-1], A.HOLD_MAX_S)
+        self.assertEqual(A.HOLD_MAX_S, 300)
+        self.assertNotIn(900, ops.sleeps)
         self.assertEqual(ops.powered_off, 1)
 
     @unittest.skipUnless(HAVE_ZSTD, "zstd CLI missing")
@@ -584,7 +601,9 @@ class Quarantine(unittest.TestCase):
         self.assertEqual(ops.put_statuses, [200])
         self.assertNotIn([A.ISOLATION_SUITE, "--where", "host"], ops.runs)
         self.assertNotIn(900, ops.sleeps)
-        self.assertNotIn(b"== host report ==", untar(zstd_d(ops.result()))["log.txt"])
+        files = untar(zstd_d(ops.result()))
+        self.assertNotIn("host.txt", files)
+        self.assertNotIn(b"== host report ==", files["log.txt"])
         job_ev = next(e for e in ops.events() if e["event"] == "job")
         self.assertEqual((job_ev["test"], job_ev["test_ignored"]), (None, True))
 
@@ -592,6 +611,8 @@ class Quarantine(unittest.TestCase):
         ops, _ = run_agent()
         self.assertEqual(ops.put_statuses, [200])
         self.assertNotIn([A.ISOLATION_SUITE, "--where", "host"], ops.runs)
+        if HAVE_ZSTD:
+            self.assertEqual(sorted(untar(zstd_d(ops.result()))), ["log.txt", "manifest.json"])
 
 
 if __name__ == "__main__":

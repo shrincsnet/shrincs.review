@@ -126,16 +126,24 @@ results_bucket, result_max_mib, mode, runner_role_id }` — `mode` and `runner_r
    `timeout_minutes` from the **user data**. Memory is `min(memory_gib, MemTotal − 1.5 GiB)` so the host survives.
 6. Inside: `run-harness.sh` unpacks with `tar -xzf … --strip-components=1 --no-same-owner --no-same-permissions`
    into `/work/src`, then runs `sh run.sh` in each `evidence_dirs` entry that has one. Exit 0 all passed, 1 any
-   failed, 3 unpack failed, 4 bad job file.
-7. Result `results/<iid>/result.tar.zst` (ustar `manifest.json` + `log.txt`, zstd, ≤ `result_max_mib`), schema
+   failed (or an entry was refused), 3 unpack failed (`shrincs-harness: unpack failed`), 4 bad job file, 5 nothing
+   ran (`evidence_dirs` non-empty, none refused, none had a `run.sh`; `shrincs-harness: nothing ran …`) → status
+   `error`. An empty `evidence_dirs` exits 0.
+7. Result `results/<iid>/result.tar.zst` (ustar `manifest.json` + `log.txt`, plus `host.txt` in quarantine test
+   jobs only (step 8); zstd, ≤ `result_max_mib`; only `log.txt` is shrunk to fit), schema
    `shrincs-result-1` (see `infra/lambdas/result-collector/result.ts`): status `passed` (exit 0), `failed` (1),
-   `error` (other, timeout = exit −1). One `PUT` with `If-None-Match: *` (SigV4, virtual-host
+   `error` (other, timeout = exit −1). The result-collector accepts `host.txt` as an optional member but never
+   reads it into the published log or the check run. One `PUT` with `If-None-Match: *` (SigV4, virtual-host
    `https://<bucket>.s3.<region>.amazonaws.com`).
-8. Quarantine only (`mode = quarantine` **and** `test` set): the log gets a `== host report ==` section (root fs
-   bytes/inodes free before and after, container exit, the limits podman applied); `host-isolation` runs
-   `/opt/shrincs/tests/check-isolation.sh --where host` as root and appends its output; `second-put` repeats the
-   PUT after success and expects `412`; `hang-host` stops after reading `job.json` (no container, no upload, no
-   power-off) to simulate a hung VM; `hold_seconds` waits before power-off.
+8. Quarantine only (`mode = quarantine` **and** `test` set): the agent writes a separate member `host.txt` (never
+   `log.txt`, whose untrusted container output comes first and could spoof host markers) starting with a
+   `== host report ==` section (flat `key=value` lines: root fs bytes/inodes free before and after, container exit,
+   the limits podman applied); `host-isolation` runs `/opt/shrincs/tests/check-isolation.sh --where host` as root
+   and appends its output to `host.txt` under `== host isolation ==`. Phase 4 (`read-result.ts`) reads host facts
+   only from `host.txt` and container isolation results only from `log.txt`. `second-put` repeats the PUT after
+   success and expects `412`; `hang-host` stops after reading `job.json` (no container, no upload, no power-off) to
+   simulate a hung VM; `hold_seconds` waits before power-off, clamped by the agent to ≤ 300 s (job.json may say up
+   to 900) so a held VM still powers off inside its reaper deadline (default timeout + 10 min).
 9. Power off (`instance_initiated_shutdown_behavior = terminate`).
 
 Console lines (serial console, read with `aws ec2 get-console-output --latest`): one JSON object per line,
@@ -147,3 +155,5 @@ shutdown`. `second-put` carries `{"status": <http status>, "ok": <status == 412>
 `check-isolation.sh [--where host|container|auto] [--staging FQDN] [--results FQDN] [--resolver IP]` prints
 `PASS <id> <text>`, `FAIL <id> <text>` or `SKIP <id> <text>` per check and ends with
 `SHRINCS-ISOLATION {"where":"host","pass":N,"fail":N,"skip":N,"failed":["id",…]}`. Exit 0 iff `fail = 0`.
+`check-isolation.sh --list-required host|container` prints the ids that must be PASS (phase 4 accepts no SKIP for
+them); `--list-optional` the ids that always SKIP there.
