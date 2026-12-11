@@ -948,3 +948,120 @@ optional. Plus the unchanged session-9 list.
   maintainer-scoped (as work packets do).
 - `testing_guide` takes AGENTS.md by its headings (`## 7.` … `## 8.`); the tests catch a renumbering.
 - Open PROPOSED ADRs unchanged; new 0024 ACCEPTED (feature: owner decision; design choices marked).
+
+## Session 11 (2026-12-11, the Implementer role)
+
+Next checkpoint tag: `ckpt-23`. Kickoff: session 11 (Implementer role, owner decision; ADR 0025). Budget $35 / 120
+min. Sits on `ckpt-22`; its own PR after the PRs of sessions 10 and 10b. **Note:** the kickoff says to read "the
+session-10b hand-off", but the repository has none (no 10b log section, commit, tag or kickoff file). The latest
+checkpoint was `ckpt-22` (session 10), and this session builds on it.
+
+| Time (UTC, container clock) | Event |
+|---|---|
+| ~00:59 | Start from `ckpt-22` (d1e1482). Read the conflicts register, controls, audit, snapshot/export/rebuild, synthetic review tasks, follow-ups, templates generator. |
+| ~01:07 | item1 `dc542d9`: `api/src/implementers.ts`, migration v5, roster + checker conflicted set, routes, reservations + private operator audit, `/me` offer, snapshot, rebuild replay, ADR 0025, 15 tests. |
+| ~01:08 | item2 `99c2430`: templates (generator) + `{{implementer_context}}`, schema field, rule `review.implementer-context`, CLI `--implementer-context=`, work packet. Site work handed to a worktree agent. |
+| ~01:10 | item4 `4cecb1e`: GOVERNANCE "Implementers", CONFLICTS, CONTRIBUTING, AGENTS.md 1.4. |
+| ~01:11 | item5 `46bb9ef`: rebuild restores second-look rounds and the IMN counter (found in self-review). |
+| ~01:12 | item6 `8f8d755`: MCP `get` carries the implementer section. |
+| ~01:13 | item7 `2acf6fe`: `governance.implementer-deciding-role`; item8 `1af3b24`: typing fix for item2's test (tsc caught it). |
+| ~01:13 | item3 `32a7bd3` (site, from the worktree agent's `7f81fad`, cherry-picked; title corrected because the account offer was not built). |
+| ~01:20 | `bun run check` green on the working tree: 1215 unit, 186 e2e, validate 0 errors. Checkpoint commit + fresh-clone verify → `ckpt-23`. |
+
+**Process slip:** this session committed directly on `build/2026-12-10` instead of on `integration` and then
+fast-forwarding. Nothing was rewritten, and the checkpoint is still verified in a fresh clone before tagging.
+`integration` is fast-forwarded to the same commit.
+
+## Hand-off (session 11, 2026-12-11)
+
+Latest checkpoint: **ckpt-23** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub.
+`PR-BODY.md` (working tree, not committed) is this session's PR body, opened after the session 10 and 10b PRs. The
+session-10 body is at `/work/PR-BODY-s10.md`.
+
+### Commits (one per item, three trailers each)
+- item1 `dc542d9`: Implementer API (`api/src/implementers.ts`), migration v5 (`implementer_entries`,
+  `implementer_accepted`, `implementer_reservations`, `operator_audit`), `governance/implementers.yaml` + checker
+  validation, conflicted set at the API (`isConflicted`, derive ctx) and checker (`defaultContext`), controls
+  `implementer-reserve` and `verify-fixed`, `GET /api/v1/admin/controls`, `/me` offer + accept/decline, snapshot
+  `implementer`, rebuild replay, ADR 0025, `api/test/implementers.test.ts`.
+- item2 `99c2430`: review templates (via `scripts/seed/generate-templates.ts`) + `{{implementer_context}}`, schema
+  `implementer_context`, rule `review.implementer-context`, CLI `--implementer-context=<file>`, work packet field.
+- item3 `32a7bd3`: site: finding-page Implementer section and fix-status track, people-page role, leads priority
+  proposals, e2e.
+- item4 `4cecb1e`: GOVERNANCE "Implementers", CONFLICTS, CONTRIBUTING, AGENTS.md 1.4.
+- item5 `46bb9ef`: rebuild restores second-look rounds and the IMN counter.
+- item6 `8f8d755`: MCP `get` includes the implementer section.
+- item7 `2acf6fe`: `governance.implementer-deciding-role` (no maintainer or badge holder on the roster).
+- item8 `1af3b24`: typing fix for item2's test.
+
+### Operator: entering reservations after deploy (exact call)
+Reservations are a **maintainer control**, so they need a **fresh maintainer browser session** (role `maintainer` is
+only issued on browser sign-in for an ID in `governance/maintainers.yaml`, and only for 15 minutes after
+`authenticated_at`, `maintainerFreshMinutes`). Steps:
+
+1. In a browser, open `https://shrincs.review/auth/github/login` and approve. The callback page returns JSON with
+   `csrf_token` and sets the `__Host-shrincs_session` cookie (HttpOnly, sent automatically by the browser).
+2. Within 15 minutes, on a `https://shrincs.review` tab, open the developer console and run:
+
+```js
+await (await fetch("/api/v1/admin/control", {
+  method: "POST",
+  credentials: "same-origin",                      // sends __Host-shrincs_session
+  headers: {
+    "Content-Type": "application/json",
+    "X-CSRF-Token": "<csrf_token from step 1>",     // Origin is set by the browser to https://shrincs.review
+    "Idempotency-Key": crypto.randomUUID(),         // required, 8-200 chars
+  },
+  body: JSON.stringify({
+    action: "implementer-reserve",
+    person: 12345678,                               // the person's GitHub numeric ID (not the login)
+    scope: ["bip", "bip-impl"],                     // baseline pin keys: [a-z0-9-], 1-20 entries
+    note: "private note, max 1000 chars",           // stored only in the API DB and operator audit
+    reason: "owner decision",                       // required, >= 3 chars; operator audit only
+  }),
+})).json();
+// → { "action": "implementer-reserve", "person": 12345678, "scope": [...], "note": "...", "reserved": true }
+```
+
+   - Request shape: `POST /api/v1/admin/control`, JSON `{action: "implementer-reserve", person: <int>, scope:
+     <string[]>, note?: <string>, reason: <string>}`. Calling it again replaces the scope and note. To remove one:
+     `{action: "implementer-reserve", person: <int>, unreserve: true, reason: "..."}`.
+   - Auth: maintainer session cookie + `Origin: https://shrincs.review` + `X-CSRF-Token` + `Idempotency-Key`. A bearer
+     token from the device flow has role `contributor` and is refused (`maintainer-role-required`).
+   - Errors: `not-eligible` (not a fresh maintainer), `unauthenticated` (`maintainer-sign-in-stale`, CSRF or origin),
+     `invalid-input` (bad person or scope).
+3. Check: `await (await fetch("/api/v1/admin/controls")).json()` (GET, same session; no CSRF needed) lists
+   `implementer_reservations`, `implementer_roster_pending` and `operator_audit`.
+4. **Nothing is sent to anyone.** Do not paste the ID or note into any issue, PR, log or chat that is committed.
+5. When someone accepts, their role is live and public at once. `implementer_roster_pending` shows them, and the
+   maintainer step is to open a platform PR adding their entry to `governance/implementers.yaml` (id, login, scope,
+   affiliation as they state it, `granted_by`, `granted_at`, `expires`).
+6. Mark a fix verified: `{action: "verify-fixed", finding: "FND-…", link: "<https URL or 40-hex commit>", reason}`
+   on the same route.
+
+### Operator steps
+1. Merge after the session 10 and 10b PRs (`governance/**`, `protocol/templates/**` are CODEOWNERS-gated).
+2. API release + site deploy together. Migration v5 is additive.
+3. CI (drafts on `local/workflow-drafts`): fetch `https://shrincs.review/api/v1/implementer/context-index` to a file
+   and pass `--implementer-context=<file>` to `bun checker/src/cli.ts validate` in `shrincs-gate`. Until then the rule
+   checks only the shape of `implementer_context:`.
+4. Smoke (manual for now): `GET /api/v1/implementer`, `GET /api/v1/implementer/watch?scope=bip-impl&format=rss`.
+
+### For protocol 0.3.1 (protocol.txt not touched)
+- Name the implementer read routes (`/api/v1/implementer*`) as allowed reads in Part 2 (output is data, Part 8).
+- In the review steps (6.x), require the `implementer_context:` acknowledgement the templates already ask for.
+- Optionally say in Part 8 that "Implementer" labelled text is contributor text like any other.
+- Plus the unchanged session 9 and 10 lists.
+
+### Known gaps / judgement calls
+- **Account-page offer not built.** The site is static and makes no client-side API calls, and there is no account
+  page. The offer is in `GET /api/v1/me` (`implementer_offer`) only. A client-side account page needs a way for the
+  browser to get the CSRF token after sign-in (today only the callback JSON returns it). That is a small auth design
+  step, left for a later session.
+- The `verify-fixed` step is a maintainer control **[design]**. A merged review record could carry it later.
+- Second-look reviews are normal review records against `<FND>#second-look` rounds. Whether they change the outcome
+  is decided by the existing derivation rules alone (no new outcome logic). How their reviews are counted beyond
+  that is left to the outcome rules (`quorum-1`). Worth an owner look.
+- Watch-feed scope matches exact pin keys (`PIN-R<n>-<key>`). Findings that cite no pin do not appear.
+- No CloudFront/infra change is needed (`/api/*` already forwards GET/POST uncached).
+- Open PROPOSED ADRs unchanged. The new ADR 0025 is ACCEPTED (owner decision; design choices marked).
