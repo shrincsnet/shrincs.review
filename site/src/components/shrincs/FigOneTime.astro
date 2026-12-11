@@ -9,8 +9,8 @@
 // The second message (0 3 3 0) and the forged one (1 2 2 1) are this page's own example; the checks below keep it honest.
 // Drawn in HTML and CSS, so text keeps its size on a phone. Complete without JavaScript.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-a.css";
-import { activeBaselinePins } from "../../lib/data.ts";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -19,11 +19,6 @@ interface Props {
 }
 const { n, id = "fig-one-time" } = Astro.props;
 
-// Link to a section of the pinned specification, built as pages/shrincs/index.astro builds its links.
-const SPEC = "SHRINCS.md";
-const bip = activeBaselinePins().find((p) => p.data.key === "bip");
-const pinned = !!bip && SPEC in (bip.data.paths ?? {}) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(bip.data.repo)) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(bip.data.commit));
-const spec = (anchor: string) => (pinned ? `https://github.com/${bip!.data.repo}/blob/${bip!.data.commit}/${SPEC}#${anchor}` : "/baseline/");
 
 const TOP = 3; // chains of length four: rows 0 (secret) to 3 (public)
 const A = [3, 1, 0, 2]; // the specification figure's message
@@ -97,12 +92,12 @@ const rows = [3, 2, 1, 0];
 const chains = [0, 1, 2, 3];
 const rowName = (r: number) => (r === TOP ? "public key" : r === 0 ? "secret key" : "");
 ---
-<Figure id={id} n={n} title="A one-time signature from a hash function">
+<Figure id={id} n={n} title="A one-time signature from a hash function" class="sfig">
   <div class="fa">
     <ol class="ots-steps" role="list">
       {steps.map((s, i) => (
         <li class="ots-step">
-          <p class="ots-h"><span class="ots-num" aria-hidden="true">{String(i + 1).padStart(2, "0")}</span>{s.title}</p>
+          <p class="ots-h"><span class="sfig-num" aria-hidden="true">{i + 1}</span>{s.title}</p>
           <p class="ots-t">{s.text}</p>
           <div class="ots-draw" role="img" aria-label={s.alt}>
             {rows.map((r) => (
@@ -151,9 +146,9 @@ const rowName = (r: number) => (r === TOP ? "public key" : r === 0 ? "secret key
   </Fragment>
   <Fragment slot="caption">
     A signature reveals one value from every chain, and anyone can hash a revealed value further up. Two signatures from one
-    key reveal enough to assemble a third, so each key signs once. Redrawn from
-    <a href={spec("informal-description")}>the specification</a>; the second message in step 4 is this page's own example of
-    the rule in <a href={spec("wots-schemes")}>WOTS Schemes</a>, and the digit rule is from <a href={spec("wotsc")}>WOTS+C</a>,
-    with its numbers in <a href={spec("stateful-parameters")}>Stateful Parameters</a> and <a href={spec("stateful-constants")}>Stateful Constants</a>.
+    key reveal enough to assemble a third, so each key signs once. The second message in step 4 is this page's own example.
+    Source: redrawn from the specification's figure in <a href={spec("informal-description")}>Informal Description</a>; the
+    one-signature rule is in <a href={spec("wots-schemes")}>WOTS Schemes</a>, the digit rule in
+    <a href={spec("wotsc")}>WOTS+C</a>, its numbers in <a href={spec("stateful-constants")}>Stateful Constants</a>.
   </Fragment>
 </Figure>

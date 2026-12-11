@@ -1,11 +1,167 @@
-/* Figures for the "What is SHRINCS?" primer: FigKeys, FigTwoPaths, FigSignTx (components/shrincs/).
-   Extends the shared frame in styles/figure.css. Tokens only, so both themes work; no gradients, glows or shadows.
-   Each figure lays itself out from its own width (container queries), not the viewport's, so it works in a narrow
-   column and on a phone. Diagrams are HTML with small fixed-size SVG pieces: text is never scaled down. */
+/* The six figures of the "What is SHRINCS?" primer (components/shrincs/Fig*.astro), inside the shared frame
+   (components/Figure.astro, styles/figure.css). One stylesheet, so the figures read as one set: the same inset, the
+   same text sizes, the same labels and step numbers.
+   Drawings are HTML and CSS with small fixed-size SVG pieces, so text keeps its size on a phone. Tokens only, so dark
+   and light both work; no gradients, glows or shadows. Each figure lays itself out from its own width (container
+   queries), not the viewport's, so it works in a narrow column and on a phone. */
+
+/* Pin Tailwind's layer order: this sheet can load before global.css. */
+@layer theme, base, components, utilities;
+
+/* ==== Shared by all six ==== */
+@layer components {
+  /* The layout keeps paragraphs and lists to the reading width; inside a figure each block sets its own. */
+  .sfig :where(p, ul, ol) { max-width: none; }
+  /* Step number: a small square, drawn like a tree node, in front of a step title. */
+  .sfig-num { box-sizing: border-box; display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border: 1px solid var(--color-graphic);
+    background: var(--color-panel); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1; color: var(--color-ink); }
+  /* Text inside a figure: step and panel titles 16px, running text 14.5px, small labels 13px mono in sentence case.
+     Capitals are kept for the figure header alone. */
+  .sfig .fig-cap code { font-size: 13px; }
+}
+
+/* ==== One-time signature, Merkle tree, timeline ==== */
+@layer components {
+  .fa { container-type: inline-size; padding: 8px 14px 10px; min-width: 0; }
+  .fa p { margin: 0; }
+  .fa ol, .fa ul { list-style: none; margin: 0; padding: 0; }
+
+  /* Square node: the HTML twin of .fg-node in figure.css, same strokes and states. */
+  .fa-node { box-sizing: border-box; display: grid; place-items: center; flex: none; width: 24px; height: 24px; background: var(--color-panel);
+    border: 1.5px solid var(--color-graphic); color: var(--color-ink); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1; }
+  .fa-node--key { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-on-accent); }
+  .fa-node--auth { border: 2px dashed var(--color-accent); }
+  .fa-node--path { background: var(--fig-accent-soft); border: 2px solid var(--color-accent); }
+  .fa-node--spent { background: var(--color-spent); border-color: var(--color-spent); }
+  .fa-node--ok { background: var(--color-good); border-color: var(--color-good); color: var(--color-panel); }
+  .fa-node.is-ring { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+  .fa-sw--ring { outline: 2px solid var(--color-ink); outline-offset: 2px; margin: 0 3px; }
+  .fa-sw-arrow { flex: none; }
+  .fa-nb { white-space: nowrap; }
+  .fa svg .fg-edge--on { stroke-width: 2; }
+
+  /* ---- One-time signature: four steps, each a title, a sentence and a drawing of the same four chains ---- */
+  .ots-steps { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .ots-step { display: grid; grid-template-rows: subgrid; grid-row: span 3; row-gap: 0; min-width: 0; padding: 16px 0 20px; border-top: 1px solid var(--color-line); }
+  .ots-step:first-child { border-top: 0; padding-top: 6px; }
+  .ots-step:last-child { padding-bottom: 6px; }
+  .ots-h { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fa .ots-t { margin: 8px 0 14px; max-width: 34rem; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .ots-draw { display: grid; grid-template-columns: 98px repeat(4, minmax(34px, 1fr)); align-items: center; align-self: start; width: 100%; max-width: 330px;
+    font-family: var(--font-mono); font-size: 13px; line-height: 1.25; color: var(--color-muted); }
+  .ots-rl { display: grid; align-content: center; justify-items: end; align-self: stretch; padding: 0 10px 0 8px; white-space: nowrap; color: var(--color-ink); }
+  .ots-rn { color: var(--color-muted); }
+  .ots-c { display: grid; place-items: center; align-self: stretch; min-height: 36px; }
+  .ots-rl.is-band, .ots-c.is-band { min-height: 44px; background: var(--color-paper); border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
+  .is-band-l { border-left: 1px solid var(--color-line-strong); }
+  .is-band-r { border-right: 1px solid var(--color-line-strong); }
+  .ots-a { display: grid; place-items: center; height: 20px; }
+  .ots-a svg { display: block; overflow: visible; }
+  .ots-dl { padding: 3px 10px 3px 8px; text-align: right; white-space: nowrap; }
+  .ots-d { padding: 3px 0; text-align: center; font-size: 15px; font-weight: 600; color: var(--color-ink); }
+  .ots-dl.is-first, .ots-d.is-first { margin-top: 10px; }
+  .ots-dl.is-forged { color: var(--color-ink); font-weight: 600; }
+  @container (min-width: 560px) {
+    .ots-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ots-step { padding: 16px 0 20px 24px; border-left: 1px solid var(--color-line); }
+    .ots-step:nth-child(odd) { padding-left: 0; padding-right: 24px; border-left: 0; }
+    .ots-step:nth-child(-n + 2) { border-top: 0; padding-top: 6px; }
+    .ots-step:nth-last-child(-n + 2) { padding-bottom: 6px; }
+  }
+  @container (min-width: 1080px) {
+    .ots-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .ots-step, .ots-step:nth-child(odd) { padding: 6px 20px; border-top: 0; border-left: 1px solid var(--color-line); }
+    .ots-step:first-child { padding-left: 0; border-left: 0; }
+    .ots-step:last-child { padding-right: 0; }
+  }
+
+  /* ---- Merkle tree: the drawing, then what it means in words ---- */
+  .mkt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px 40px; align-items: start; padding: 6px 0; }
+  .mkt-draw { width: 100%; max-width: 700px; font-family: var(--font-mono); font-size: 13px; line-height: 1.25; color: var(--color-ink); }
+  .mkt-tree { position: relative; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); grid-auto-rows: 56px; }
+  .mkt-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .mkt-edges line { vector-effect: non-scaling-stroke; }
+  .mkt-n { position: relative; display: grid; place-items: center; }
+  .mkt-l0 { grid-column: span 8; }
+  .mkt-l1 { grid-column: span 4; }
+  .mkt-l2 { grid-column: span 2; }
+  .mkt-root { width: 28px; height: 28px; }
+  /* Beside the root and above its centre line, clear of the edge that runs down to the right. */
+  .mkt-rl { position: absolute; left: calc(50% + 24px); bottom: calc(50% - 3px); display: grid; white-space: nowrap; font-weight: 600; }
+  .mkt-rs { font-weight: 400; color: var(--color-muted); }
+  .mkt-leaves, .mkt-status { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .mkt-leaves { margin-top: -8px; }
+  .mkt-ll { text-align: center; font-weight: 500; }
+  .mkt-status { margin-top: 7px; }
+  .mkt-st { margin: 0 4px; padding-top: 4px; border-top: 1.5px solid var(--color-graphic); text-align: center; white-space: nowrap; color: var(--color-muted); }
+  .mkt-st.is-key { border-top-color: var(--color-accent); color: var(--color-accent-text); font-weight: 600; }
+  .mkt-s1 { grid-column: span 1; } .mkt-s2 { grid-column: span 2; } .mkt-s3 { grid-column: span 3; } .mkt-s4 { grid-column: span 4; }
+  .mkt-s5 { grid-column: span 5; } .mkt-s6 { grid-column: span 6; } .mkt-s7 { grid-column: span 7; }
+  /* A one-column label is narrower than its word on a small phone: let it run over the bracket's side margins. */
+  .mkt-s1 { display: flex; justify-content: center; }
+  .fa .mkt-brace { margin-top: 12px; text-align: center; color: var(--color-muted); }
+  .mkt-notes { min-width: 0; font-size: 14.5px; line-height: 1.5; }
+  .mkt-nh { font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fa .mkt-nh:not(:first-child) { margin-top: 14px; }
+  .fa .mkt-list { margin-top: 4px; }
+  .mkt-list > li { position: relative; padding-left: 22px; margin-top: 3px; }
+  .mkt-list > li::before { content: ""; position: absolute; left: 2px; top: 0.7em; width: 8px; border-top: 1.5px solid var(--color-graphic); }
+  .mkt-steps { counter-reset: mkt; }
+  .mkt-steps > li { counter-increment: mkt; }
+  .mkt-steps > li::before { content: counter(mkt); top: 0.2em; left: 0; width: auto; border: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
+  .mkt-k { display: inline-grid; place-items: center; box-sizing: border-box; width: 22px; height: 22px; margin: 0 1px; border: 2px dashed var(--color-accent); font-family: var(--font-mono);
+    font-size: 13px; font-weight: 600; line-height: 1; vertical-align: -5px; }
+  @container (min-width: 820px) {
+    .mkt { grid-template-columns: minmax(0, 700px) minmax(15rem, 26rem); justify-content: space-between; }
+  }
+
+  /* ---- Timeline: two lanes. Narrow: points run down the page. Wide: points run left to right. ---- */
+  .tln { display: grid; grid-template-columns: minmax(0, 1fr); padding: 10px 0 6px; }
+  .tln-pt { display: grid; grid-template-columns: 22px 26px minmax(0, 1fr); grid-template-rows: auto auto auto; }
+  .tln-head, .tln-gap { display: none; }
+  .tln-cell { position: relative; grid-row: 1 / -1; display: flex; justify-content: center; padding-top: 5px; }
+  .tln-hash { grid-column: 1; }
+  .tln-ec { grid-column: 2; }
+  .tln-cell::before { content: ""; position: absolute; left: calc(50% - 0.625px); top: 0; bottom: 0; border-left: 1.25px solid var(--color-graphic); }
+  .tln-cell.is-off::before { display: none; }
+  .tln-cell.is-start::before { top: 13px; }
+  .tln-mark { position: relative; z-index: 1; width: 16px; height: 16px; }
+  /* The one event on both lanes: a tie between its two markers. */
+  .is-both .tln-hash::after { content: ""; position: absolute; left: 50%; top: 12.4px; width: 24px; border-top: 1.25px solid var(--color-graphic); }
+  .tln-year { grid-column: 3; padding-left: 8px; font-family: var(--font-mono); font-size: 20px; font-weight: 600; line-height: 26px; color: var(--color-ink); }
+  .tln-label { grid-column: 3; padding-left: 8px; font-size: 14.5px; line-height: 1.45; color: var(--color-ink); }
+  .tln-tag { grid-column: 3; padding: 2px 0 20px 8px; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .tln-pt:last-child .tln-tag { padding-bottom: 6px; }
+  .tln-pt:last-child .tln-cell::before { bottom: 6px; }
+  .tln-ln, .tln-gap { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); white-space: nowrap; }
+  @container (min-width: 900px) {
+    .tln { grid-template-columns: max-content repeat(6, minmax(0, 1fr)); grid-template-rows: 34px 34px auto auto; padding: 14px 0 10px; }
+    .tln-pt, .tln-head { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; grid-row: 1 / -1; }
+    .tln-head { padding-right: 20px; }
+    .tln-head .tln-cell { justify-content: flex-start; align-items: center; padding: 0; }
+    .tln-head .tln-cell::before { display: none; }
+    .tln-cell { grid-row: auto; grid-column: 1; justify-content: flex-start; align-items: center; padding: 0; }
+    .tln-hash { grid-row: 1; }
+    .tln-ec { grid-row: 2; }
+    .tln-cell::before { left: 0; right: 0; top: calc(50% - 0.625px); bottom: auto; border-left: 0; border-top: 1.25px solid var(--color-graphic); }
+    .tln-cell.is-start::before { left: 8px; top: calc(50% - 0.625px); }
+    .tln-pt:last-child .tln-cell::before { bottom: auto; }
+    .is-both .tln-hash::after { left: 7.4px; top: 50%; width: 0; height: 34px; border-top: 0; border-left: 1.25px solid var(--color-graphic); }
+    /* How long the upper lane ran alone: a dimension line from the first marker to the lower lane's first marker. */
+    .tln-gap { position: absolute; left: 7.4px; right: -8px; top: 50%; height: 11px; transform: translateY(-50%); display: flex; align-items: center; gap: 8px;
+      border-left: 1.25px solid var(--color-graphic); border-right: 1.25px solid var(--color-graphic); }
+    .tln-gap::before, .tln-gap::after { content: ""; flex: 1; border-top: 1.25px solid var(--color-graphic); }
+    .tln-year { grid-column: 1; grid-row: 3; padding: 10px 20px 0 0; }
+    .tln-label { grid-column: 1; grid-row: 4; padding: 2px 20px 0 0; }
+    .tln-tag { display: none; }
+  }
+}
+
+/* ==== Keys, two paths, signing a transaction ==== */
 @layer components {
   /* ---------- shared ---------- */
   .fb-draw { container: fb / inline-size; padding: 12px 14px 14px; }
-  .fb-label { margin: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+  .fb-label { margin: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
   .fb-name { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
   .fb-size { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
   .fb-range { font-family: var(--font-mono); font-size: 13px; color: var(--color-ink); margin-right: 0.6em; white-space: nowrap; }
@@ -16,7 +172,7 @@
   .fg-node.fb-node--spent-auth { fill: var(--color-spent); stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 4 3; }
   .fb .fig-cap a, .fb .fig-legend a { padding-block: 4px; }
   @container fb (min-width: 640px) {
-    .fb-draw > * { padding: 6px 10px 8px; }
+    .fb-draw > * { padding: 6px 0 8px; }
   }
 
   /* ---------- FigKeys ---------- */
@@ -36,7 +192,7 @@
     background: var(--color-paper); border: 1px solid var(--color-graphic); border-top: 0; }
   .fbk-tree { margin: 2px auto 4px; }
   .fbk-stem { display: none; }
-  .fbk-role { margin: 0 0 2px; font-family: var(--font-mono); font-size: 13px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-accent-text); }
+  .fbk-role { margin: 0 0 2px; font-family: var(--font-mono); font-size: 13px; font-weight: 500; color: var(--color-accent-text); }
   .fbk-note { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
   .fbk-aside { margin: 4px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--color-muted); }
 
@@ -84,14 +240,14 @@
   .fbp-col { display: grid; gap: 12px; align-content: start; min-width: 0; }
   .fbp-col + .fbp-col { border-top: 1px solid var(--color-line); padding-top: 20px; }
   .fbp-head { margin: 0; display: grid; gap: 2px; }
-  .fbp-what { font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fbp-what { font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
   /* The tree drawings are 320px wide; on a phone they may use 8px of the side padding so their text stays full size. */
   .fbp-art { display: flex; justify-content: center; align-items: flex-start; padding: 6px 0 2px; margin-inline: -8px; }
   .fbp-aside { margin: 0; display: flex; align-items: center; gap: 14px; font-size: 14px; line-height: 1.5; color: var(--color-muted); }
   .fbp-mini { flex: none; }
   .fbp-fact { margin: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding-top: 10px; border-top: 1px solid var(--color-line);
-    font-size: 15px; line-height: 1.5; color: var(--color-ink); }
-  .fbp-fact > .fb-label { padding-top: 2px; }
+    font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fbp-fact > .fb-label { padding-top: 1px; }
   .fbp-fact b { font-weight: 600; }
   .fbp-fact sup { font-size: 0.8em; line-height: 0; }
 
@@ -125,16 +281,15 @@
      differ the diagram splits into two lanes. Dashed outlines mark what comes from SHRINCSNET, not the specification. */
   .fbt-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 30px; }
   .fbt-step { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .fbt-text { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 5px 12px; align-content: start; }
-  .fbt-num { grid-column: 1; grid-row: 1; display: grid; place-items: center; width: 30px; height: 30px; box-sizing: border-box;
-    border: 1px solid var(--color-graphic); background: var(--color-panel); font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-ink); }
-  .fbt-title { grid-column: 2; margin: 0; padding-top: 3px; font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
-  .fbt-desc { grid-column: 2; margin: 0; font-size: 15px; line-height: 1.55; color: var(--color-ink); }
+  .fbt-text { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 5px 10px; align-content: start; }
+  .fbt-num { grid-column: 1; grid-row: 1; }
+  .fbt-title { grid-column: 2; margin: 0; padding-top: 2px; font-size: 16px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fbt-desc { grid-column: 2; margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
   .fbt-src { grid-column: 2; margin: 2px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 14px; line-height: 1.4; }
   .fbt-src a { display: inline-block; padding-block: 4px; color: var(--color-accent-text); }
   .fbt-src a:hover { color: var(--color-ink); }
   .fbt-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); border-radius: 2px;
-    font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-ink); white-space: nowrap; }
+    font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--color-ink); white-space: nowrap; }
   .fbt-tag--net { border-style: dashed; }
 
   .fbt-diagram { display: grid; gap: 10px; align-content: start; min-width: 0; }
@@ -168,7 +323,7 @@
   .fbt-f { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 12px; padding: 7px 10px; border-top: 1px solid var(--color-line);
     font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
   .fbt-f:first-child { border-top: 0; }
-  .fbt-f--head { padding-block: 5px; font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-muted); }
+  .fbt-f--head { padding-block: 5px; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
   .fbt-f--total { border-top-color: var(--color-graphic); font-weight: 600; }
   .fbt-f-b { font-family: var(--font-mono); font-size: 13.5px; text-align: right; white-space: nowrap; }
   .fbt-f-s { grid-column: 1 / -1; }
@@ -202,12 +357,6 @@
   @container fb (min-width: 940px) {
     .fbt-steps { gap: 28px; }
     .fbt-step { grid-template-columns: minmax(0, 0.62fr) minmax(0, 1fr); gap: 32px; }
-    .fbt-step:not(:last-child)::before { content: ""; position: absolute; left: 14.5px; top: 30px; bottom: -28px; border-left: 1px solid var(--color-line-strong); }
+    .fbt-step:not(:last-child)::before { content: ""; position: absolute; left: 12.5px; top: 26px; bottom: -28px; border-left: 1px solid var(--color-line-strong); }
   }
-
-  /* ---------- demo page (/shrincs/figs-b/) ---------- */
-  .fb-demo > section { margin-top: 32px; }
-  .fb-demo > section > h2 { margin-bottom: 12px; }
-  .fb-demo-lede { max-width: 72ch; color: var(--color-muted); }
-  .fb-demo-lede a { padding-block: 4px; }
 }

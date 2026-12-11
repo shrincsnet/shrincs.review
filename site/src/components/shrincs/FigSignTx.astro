@@ -33,8 +33,8 @@
 //        shrincs_verify 3320-3330; fxmss_pubkey_from_sig 2492-2507
 //      stateless: FORS public key from the signature, then hypertree_verify against sl_root . slh_dsa_verify 2916-2924
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-b.css";
-import { agents, spec, stateGuide } from "./figs-b-links.ts";
+import "../../styles/shrincs-figs.css";
+import { agents, spec, stateGuide } from "./links.ts";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -63,15 +63,15 @@ const slFields: Field[] = [
 ];
 const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})` : ""}, ${x.bytes.replace("×", "times")} bytes`).join("; ");
 ---
-<Figure id={id} n={n} title="Signing a Bitcoin transaction" class="fb fbt">
+<Figure id={id} n={n} title="Signing a Bitcoin transaction" class="sfig fb fbt">
   <div class="fb-draw">
     <ol class="fbt-steps" role="list">
       <li class="fbt-step">
         <div class="fbt-text">
-          <span class="fbt-num" aria-hidden="true">1</span>
+          <span class="sfig-num fbt-num" aria-hidden="true">1</span>
           <p class="fbt-title">The transaction is reduced to a message</p>
           <p class="fbt-desc">The spend is hashed into one 32-byte signature message, <code>m</code>, by the rule of BIP 342. SHRINCS signs <code>m</code> with an empty context.</p>
-          <p class="fbt-src"><span class="fbt-tag fbt-tag--net">SHRINCSNET prototype</span><a href={A21}>AGENTS.md 2.1 and 2.2</a></p>
+          <p class="fbt-src"><span class="fbt-tag fbt-tag--net">SHRINCSNET prototype</span><a href={A21}>AGENTS.md, sections 2.1 and 2.2</a></p>
         </div>
         <div class="fbt-diagram" role="img" aria-label="Flow: the spending transaction, which spends a Pay-to-Merkle-Root output, is hashed into m, the 32-byte BIP 342 signature message; m is the message passed to shrincs_sign, together with a context, the secret key and the state counter. The first two boxes are drawn dashed: they come from SHRINCSNET, not from the specification.">
           <div class="fbt-well fbt-flow">
@@ -86,7 +86,7 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
 
       <li class="fbt-step">
         <div class="fbt-text">
-          <span class="fbt-num" aria-hidden="true">2</span>
+          <span class="sfig-num fbt-num" aria-hidden="true">2</span>
           <p class="fbt-title">The signer checks its state and picks a path</p>
           <p class="fbt-desc">The signer passes a counter only when it knows the counter is correct. With no counter, or one past the last one-time key, the signature is stateless.</p>
           <p class="fbt-src"><span class="fbt-tag">Specification</span><a href={spec("shrincs_sign")}>shrincs_sign</a><a href={spec("on-managing-state")}>On Managing State</a></p>
@@ -110,7 +110,7 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
 
       <li class="fbt-step">
         <div class="fbt-text">
-          <span class="fbt-num" aria-hidden="true">3</span>
+          <span class="sfig-num fbt-num" aria-hidden="true">3</span>
           <p class="fbt-title">The next counter is stored before the signature is released</p>
           <p class="fbt-desc">Stateful path only. The specification requires the incremented counter to be in persistent storage before the signature is returned. Its state guide is stricter: commit the update before the signing code runs at all.</p>
           <p class="fbt-src"><span class="fbt-tag">Specification</span><a href={spec("on-managing-state")}>On Managing State</a></p>
@@ -138,7 +138,7 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
 
       <li class="fbt-step">
         <div class="fbt-text">
-          <span class="fbt-num" aria-hidden="true">4</span>
+          <span class="sfig-num fbt-num" aria-hidden="true">4</span>
           <p class="fbt-title">The signature says which path made it</p>
           <p class="fbt-desc">Its first byte is the indicator: 255 means stateless, anything lower is the height of the stateful leaf that signed. The rest is hash values.</p>
           <p class="fbt-src"><span class="fbt-tag">Specification</span><a href={spec("shrincs_sign")}>shrincs_sign</a><a href={spec("derived-constants")}>Derived Constants</a></p>
@@ -163,10 +163,10 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
 
       <li class="fbt-step">
         <div class="fbt-text">
-          <span class="fbt-num" aria-hidden="true">5</span>
+          <span class="sfig-num fbt-num" aria-hidden="true">5</span>
           <p class="fbt-title">Signature and public key go into the witness</p>
           <p class="fbt-desc">A Pay-to-Merkle-Root output has no key path. The public key sits in a leaf script; the spend reveals the signature, that script and a control block.</p>
-          <p class="fbt-src"><span class="fbt-tag fbt-tag--net">SHRINCSNET prototype</span><a href={A21}>AGENTS.md 2.1 and 2.2</a></p>
+          <p class="fbt-src"><span class="fbt-tag fbt-tag--net">SHRINCSNET prototype</span><a href={A21}>AGENTS.md, sections 2.1 and 2.2</a></p>
         </div>
         <div class="fbt-diagram" role="img" aria-label="The output being spent is OP_2 followed by a 32-byte Merkle root. The witness of the spending input holds, in order: the signature plus one hash-type byte, 549 to 5,778 bytes; the leaf script, which holds the public key as one type byte and 48 bytes; and the control block, one byte plus 32 bytes for each step up the script tree. All drawn dashed: this is SHRINCSNET, not the specification.">
           <div class="fbt-well fbt-spend">
@@ -188,11 +188,11 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
 
       <li class="fbt-step">
         <div class="fbt-text">
-          <span class="fbt-num" aria-hidden="true">6</span>
+          <span class="sfig-num fbt-num" aria-hidden="true">6</span>
           <p class="fbt-title">Every node recomputes one root and compares</p>
           <p class="fbt-desc">A verifier is given the message, its context, the signature and the 48-byte public key, nothing else. It hashes upward from what the signature reveals and accepts only if the result equals the root in the key.</p>
           <p class="fbt-src"><span class="fbt-tag">Specification</span><a href={spec("shrincs_verify")}>shrincs_verify</a></p>
-          <p class="fbt-src"><span class="fbt-tag fbt-tag--net">SHRINCSNET prototype</span><a href={A21}>AGENTS.md 2.1</a></p>
+          <p class="fbt-src"><span class="fbt-tag fbt-tag--net">SHRINCSNET prototype</span><a href={A21}>AGENTS.md, section 2.1</a></p>
         </div>
         <div class="fbt-diagram" role="img" aria-label="Stateful signature: the verifier rebuilds the one-time public key from the signature and the message, hashes it upward with each sibling hash of the authentication path, and accepts if the result equals sf_root, bytes 32 to 48 of the public key. Stateless signature: the verifier rebuilds the few-time public key from the signature and the message, rebuilds one tree root per hypertree layer, five in all, each being what the layer above signed, and accepts if the top one equals sl_root, bytes 16 to 32 of the public key. In SHRINCSNET the node also recomputes the script tree's root from the leaf script and the control block; it must equal the 32 bytes in the output.">
           <div class="fbt-lanes">
@@ -230,8 +230,9 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
   </Fragment>
   <Fragment slot="caption">
     A stateful signer stores the next counter before a signature leaves it, and every node checks a signature by
-    recomputing one of the two roots in the public key. The specification defines the signature scheme only; the message
+    recomputing one of the two roots in the public key. The specification defines the signature scheme only: the message
     and the witness layout are those of SHRINCSNET, one prototype. Source: the specification's
-    <a href={spec("shrincs_sign")}>shrincs_sign</a> and <a href={spec("shrincs_verify")}>shrincs_verify</a>.
+    <a href={spec("shrincs_sign")}>shrincs_sign</a> and <a href={spec("shrincs_verify")}>shrincs_verify</a>; the prototype
+    as summarised in <a href={A21}>AGENTS.md, sections 2.1 and 2.2</a>.
   </Fragment>
 </Figure>

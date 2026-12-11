@@ -518,16 +518,17 @@ test("people page shows the Implementer role; leads list implementer focus as pr
   await expect(row.locator("[data-state='proposed']")).toHaveCount(1);
 });
 
-test("/shrincs/ orientation: h1, operator-summary note, and a source list of pinned permalinks or internal pages", async ({ page }) => {
+test("/shrincs/ primer: h1, operator status line, error-report line, and a source list of pinned permalinks or internal pages", async ({ page }) => {
   const res = await page.goto("/shrincs/");
   expect(res?.status()).toBe(200);
   const main = page.locator("main#main");
   await expect(main.locator("h1")).toHaveText("What is SHRINCS?");
-  const note = main.locator(".orient-note");
+  // The operator-summary notice is one status line under the answer; the bug-form route is the page's last line.
+  const note = main.locator("[data-primer-status]");
   await expect(note).toHaveCount(1);
-  await expect(note).toContainText("Operator-maintained orientation summary");
+  await expect(note).toContainText("orientation written by the site's operator");
   await expect(note.locator("a[href='/learn/']")).toHaveCount(1);
-  await expect(note.locator("a[href*='/issues/new?template=bug.yml']")).toHaveCount(1);
+  await expect(main.locator("[data-report-error] a[href*='/issues/new?template=bug.yml']")).toHaveCount(1);
   const links = main.locator("[data-source-list] a");
   expect(await links.count()).toBeGreaterThan(0);
   for (const href of await links.evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? ""))) {
