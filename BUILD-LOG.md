@@ -1347,7 +1347,8 @@ result. Not pushed.
 Commits since `cfdb4c5`: the redesign (`2e80e4c` figure frame, `a4b3da4` shell, `c8c8eda` home, `39d5b05` findings,
 `271ea3f` About and operations pages, `d14c83e` board and leaderboard, `848f7f2` primer, `6ee9c4a` unification), the
 review fixes (`85820b6` home, `6f3d74e` primer, `2d2d987` shell and information pages, `d993ea1` findings and
-leaderboard, `398589e` activity table), and the final commit of this section. The merge commits carry no trailers.
+leaderboard, `398589e` activity table), `07832cf` (shared requests), and the commit that carries this section
+(phone targets). The merge commits carry no trailers.
 
 ### What the redesign did
 - **Navigation (owner amendment 6).** Six entries, one page each: Findings, Board, Leaderboard, What is SHRINCS?, Join,
@@ -1381,12 +1382,18 @@ leaderboard, `398589e` activity table), and the final commit of this section. Th
   the grid already sets them. `pages-info.css`: anchored records no longer get the header offset twice. The
   implementer entry's link reads "source link". Unused props and one dead rule removed from the home figure.
   `tests/e2e/shared-fixes.spec.ts` covers these.
+- **Phone targets, last sweep.** A scan of every route at 390px found 18 places where a link or a fold that is not
+  part of a sentence was under 44px tall: every fold's summary (42 to 43px), the finding ids, the notice title and
+  the finder names in the home lists, the pull-request list on the orchestrator page, and on the primer the source
+  links under the steps of "Signing a Bitcoin transaction", the pinned file names, "where next" and "All pinned
+  versions". All are 44px now, without moving the lines around them except in the home lists (7px more a row).
+  `shared-fixes.spec.ts` runs the scan on every route.
 
 ### Results (final commit)
 - lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
 - validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 199 nodes).
 - vitest: 101 files, 1394 tests, all passed (session 17: 1324).
-- e2e: 993 passed, 24 skipped, 0 failed (session 17: 203 passed, 7 skipped). The 24 are tests that need scripts,
+- e2e: 1085 passed, 24 skipped, 0 failed (session 17: 203 passed, 7 skipped). The 24 are tests that need scripts,
   skipped in the no-script project, and two that need scripts off, skipped in the other.
 - Screenshots: 45 routes at 1440x900 and 390x844, dark and light, each with a full-page copy. Every one returned 200
   with no console or CSP errors, no sideways overflow and no text under 13px.
@@ -1415,8 +1422,9 @@ leaderboard, `398589e` activity table), and the final commit of this section. Th
 - **An abbreviation in a pin key.** `impl-appliedpqc`, a baseline pin key, is printed in the licence table of
   `/about/`. It is one of the two named exceptions in the banned-word tests; the owner has not ruled on it.
 - **Phones.** The follow-up and captured-question tables on `/board/` and `/questions/` still scroll sideways inside
-  their box. Links inside running prose are 22 to 23px tall. Where several links share one definition row on a node
-  page, their 44px tap areas overlap.
+  their box. Links inside sentences are not 44px targets: of the 314 on the fixture routes, 55 are 19 to 23px tall
+  (most on `/join/`, twelve in the decision records on `/about/`), 144 are 25 to 27px, and the rest 44px or more.
+  Where several links share one definition row on a node page, their 44px tap areas overlap.
 - **Primer wording, owner's call.** The security target reads "chosen to match BIP 340's approximately 128-bit
   classical security level"; the alternative is the category alone. The status of RFC 8391 and the FIPS 180-2 date
   were taken from the fact sheet, not fetched again.

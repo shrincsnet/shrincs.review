@@ -288,6 +288,14 @@
   .fbt-src { grid-column: 2; margin: 2px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 14px; line-height: 1.4; }
   .fbt-src a { display: inline-block; padding-block: 4px; color: var(--color-accent-text); }
   .fbt-src a:hover { color: var(--color-ink); }
+  /* On a phone each source link is a 44px target: 22px - 0.7em above and below a line 1.4em tall. The negative margin
+     leaves the line where it is; the larger gaps keep two lines of links from sharing any of their tap area. */
+  @media (max-width: 640px) {
+    .fbt-src { row-gap: calc(36px - 1.4em); }
+    .fbt-src + .fbt-src { margin-top: calc(31px - 1.4em); }
+    /* Two classes, to come before the primer's own rule for the links in its text (.primer a). */
+    .fbt-steps .fbt-src a { padding-block: calc(22px - 0.7em); margin-block: calc(0.7em - 18px); }
+  }
   .fbt-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); border-radius: 2px;
     font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--color-ink); white-space: nowrap; }
   .fbt-tag--net { border-style: dashed; }

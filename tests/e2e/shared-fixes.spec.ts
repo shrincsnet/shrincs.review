@@ -1,6 +1,9 @@
 // Fixes that live in shared files (styles/global.css, one shared component) and so belong to no single page family:
 // phone tap targets for links in row-header cells and in definition rows, one header offset for anchored records,
-// one width for blocks narrower than the container, and a link text that says what it links to.
+// one width for blocks narrower than the container, and a link text that says what it links to. The last block is
+// the phone rule itself, checked on every route: a control that is not part of a sentence is a 44px target.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
 
 /** Heights of the visible links that match the selector. */
@@ -80,4 +83,49 @@ test("an implementer entry's link says what it is", async ({ page }) => {
   const link = page.locator("#IMN-000002 [data-entry-link]");
   await expect(link).toHaveText("source link");
   await expect(link).toHaveAttribute("href", /^https:\/\//);
+});
+
+// The rule for phones, on every route: a link, button, fold or select that is not part of a sentence is at least
+// 44px tall. "Part of a sentence" means its block (paragraph, list item, cell, caption) holds other words beside
+// it; a row that lays its parts out side by side (flex or grid) is not a sentence. Links inside sentences keep the
+// line and are checked by the page families' own tests.
+const ROUTES = [...(readFileSync(resolve(process.cwd(), "tests/e2e/site.spec.ts"), "utf8").match(/const ROUTES = \[([\s\S]*?)\];/)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+
+test("the route list of site.spec.ts is found", () => {
+  expect(ROUTES.length).toBeGreaterThan(35);
+});
+
+test.describe("phones: every control outside a sentence is a 44px target", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  for (const route of ROUTES) {
+    test(route, async ({ page }) => {
+      await page.goto(route);
+      const found = await page.evaluate(() => {
+        const shown = (el: Element) => {
+          const s = getComputedStyle(el), r = el.getBoundingClientRect();
+          return s.visibility !== "hidden" && s.display !== "none" && r.width > 0 && r.height > 0 && r.right > 0;
+        };
+        const inSentence = (el: Element) => {
+          const block = el.closest("p, li, dd, dt, td, th, figcaption, summary, div");
+          if (!block || /flex|grid/.test(getComputedStyle(block).display)) return false;
+          let beside = "";
+          const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!el.contains(n) && !n.parentElement?.closest("a, button")) beside += n.textContent ?? "";
+          return beside.replace(/[\s.,;:()·→]+/g, "").length > 8;
+        };
+        const controls = [...document.querySelectorAll("a[href], button, summary, select, input")].filter(shown);
+        const alone = controls.filter((el) => !inSentence(el));
+        return {
+          controls: controls.length,
+          alone: alone.length,
+          small: alone.filter((el) => Math.round(el.getBoundingClientRect().height) < 44)
+            .map((el) => `${Math.round(el.getBoundingClientRect().height)}px "${(el.textContent ?? "").trim().slice(0, 40)}" in ${el.parentElement?.tagName.toLowerCase()}.${el.parentElement?.className}`),
+        };
+      });
+      // The header and the footer alone hold more than a dozen such controls on every page.
+      expect(found.alone).toBeGreaterThan(12);
+      expect(found.small, route).toEqual([]);
+    });
+  }
 });

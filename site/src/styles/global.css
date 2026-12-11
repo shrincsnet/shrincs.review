@@ -141,7 +141,7 @@
     h1 { font-size: 28px; }
     h2 { font-size: 20px; margin-top: 32px; }
     select { min-height: 44px; }
-    details > summary { padding-top: 10px; padding-bottom: 10px; }
+    details > summary { padding-top: 10px; padding-bottom: 10px; min-height: 44px; }
   }
 }
 
@@ -153,7 +153,7 @@
   .wrap { width: 100%; max-width: 1440px; margin-left: auto; margin-right: auto; padding-left: 40px; padding-right: 40px; }
   @media (max-width: 640px) { .wrap { padding-left: 20px; padding-right: 20px; } }
 
-  .skip-link { position: absolute; left: -9999px; top: 0; background: var(--color-primary); color: var(--color-on-accent); font-weight: 600; padding: 8px 16px; z-index: 50; }
+  .skip-link { position: absolute; left: -9999px; top: 0; background: var(--color-primary); color: var(--color-on-accent); font-weight: 600; padding: 8px 16px; min-height: 44px; z-index: 50; }
   .skip-link:focus { left: 8px; top: 8px; }
 
   /* Header: one row. Brand in mono, the six entries of lib/nav.ts, the theme button; a 1px rule under it. */
@@ -367,9 +367,9 @@
     .kv { grid-template-columns: minmax(0, 1fr); }
     .kv dt { padding: 10px 0 0; border-bottom: 0; }
     .kv dd { padding: 2px 0 10px; }
-    /* A link inside a value is a 44px target: vertical padding on an inline box enlarges the target and leaves
-       the line where it is (22px - 0.575em above and below makes 44px for a glyph box 1.15em tall). */
-    .kv dd a { padding-block: calc(22px - 0.575em); }
+    /* A link inside a label or a value is a 44px target: vertical padding on an inline box enlarges the target and
+       leaves the line where it is (22px - 0.575em above and below makes 44px for a glyph box 1.15em tall). */
+    .kv :is(dt, dd) a { padding-block: calc(22px - 0.575em); }
   }
 
   /* ---- Page furniture --------------------------------------------------------------------------------------- */
