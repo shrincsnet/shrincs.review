@@ -1065,3 +1065,43 @@ await (await fetch("/api/v1/admin/control", {
 - Watch-feed scope matches exact pin keys (`PIN-R<n>-<key>`). Findings that cite no pin do not appear.
 - No CloudFront/infra change is needed (`/api/*` already forwards GET/POST uncached).
 - Open PROPOSED ADRs unchanged. The new ADR 0025 is ACCEPTED (owner decision; design choices marked).
+
+## Session 10b (2026-12-11, a full R1 board)
+
+Next checkpoint tag: `ckpt-24`. Kickoff: session 10b (seed the R1 board). Budget $30 / 90 min. Sits on `ckpt-23`
+(session 11, which ran before this one despite the numbering). Inputs: `SHA256SUMS` OK for `r1/` and `seed/`.
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:50 | Start from `ckpt-23`. Found the live ID collision: synthetic TASK-000116..216 vs the session-9 seeds 116..121. |
+| ~01:35 | Out-of-repo generator `/work/tmp-s10b/gen.py` (difflib section map R0→R1, `classify.py`, live progress) wrote the board. Validate 0 errors. |
+| ~01:41 | Eight item commits on `integration` (5ef4946 … d9129a9). |
+
+## Hand-off (session 10b, 2026-12-11)
+
+`PR-BODY.md` (working tree, not committed) has the counts and the operator steps. The session-11 body is at
+`/work/PR-BODY-s11.md`.
+
+### Commits
+- item1 `5ef4946`: 52 re-pins in place; 19 successors; seeds moved to TASK-000301..305; TASK-000121 removed; ADR 0026;
+  tests (`baseline-r1`, `seed`, `mcp`).
+- item2 `53b76b0`: 58 delta tasks (TASK-000306..363).
+- item3 `e9a3750`: 37 as-deployed tasks and 11 drift tasks.
+- item4 `301d451`: 3 differential and 18 negative-vector tasks.
+- item5 `d03d129`: 7 regtest tasks.
+- item6 `3f0ab49`: 20 questions.
+- item7 `aa7c259`: 6 finding re-checks.
+- item8 `d9129a9`: 12 graph-curation tasks.
+
+### Known gaps / judgement calls
+- "Unchanged" is computed by difflib over whitespace-normalised lines. A range counts as unchanged only if every line
+  maps and the range stays contiguous. Whole-file pins (`impl/shrincs.py`, `docs/state.md`) did not decide the
+  outcome; re-pinned tasks say whether those files changed.
+- Delta tasks are grouped by the R1 leaf heading where each hunk starts. The new "Computation Faults" text therefore
+  sits in the "On Signing Fallibility" task, whose range covers it.
+- The node line ranges for the interpreter, validation, policy and RPCs are bands around the P2MR changes, taken from
+  a grep. They are not exact function bounds.
+- Node drift tasks are split by R1 topic. Upstream commit lists were not in the inputs, so they could not be split by
+  commit.
+- No `leads/` files: the questions are tasks (ADR 0026).
+- Open PROPOSED ADRs unchanged; new ADR 0026 is ACCEPTED (owner request; design choices marked).
