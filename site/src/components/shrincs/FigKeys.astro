@@ -151,9 +151,8 @@ const alt = "Byte layout of the 48-byte SHRINCS public key, three 16-byte fields
     <span><span class="fig-sw fb-sw--ghost" aria-hidden="true"></span>More trees below, not drawn</span>
   </Fragment>
   <Fragment slot="caption">
-    A SHRINCS public key is a shared seed and two 16-byte roots, one for each signing path: a verifier recomputes one of
-    the two roots from the signature and compares it with the key. The secret key adds two secret values and the shape of
-    the stateful tree; the state counter is kept apart from it. Source: redrawn from the specification's figure in
-    <a href={spec("shrincs-keys")}>SHRINCS Keys</a>; the counter is in <a href={spec("fxmss")}>FXMSS</a>.
+    A SHRINCS public key is a shared seed and two 16-byte roots, one for each signing path; the secret key adds two secret values and the shape of the
+    stateful tree. Source: redrawn from the figure in <a href={spec("shrincs-keys")}>SHRINCS Keys</a>; the state counter, kept apart from the key, is in
+    <a href={spec("fxmss")}>FXMSS</a>.
   </Fragment>
 </Figure>
