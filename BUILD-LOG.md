@@ -1105,3 +1105,53 @@ Next checkpoint tag: `ckpt-24`. Kickoff: session 10b (seed the R1 board). Budget
   commit.
 - No `leads/` files: the questions are tasks (ADR 0026).
 - Open PROPOSED ADRs unchanged; new ADR 0026 is ACCEPTED (owner request; design choices marked).
+
+## Session 12 (2026-12-11, main green, then custodial protocol signing keys)
+
+Next checkpoint tag: `ckpt-25`. Kickoff: session 12 (budget $15 / 50 min). Sits on `ckpt-24` (session 10b).
+Inputs: `main-latest.bundle` sha256 `6d338f2e…d8d2f` matches `main-latest.sha256`; `main` = `5d81ae3`.
+
+| Time (UTC) | Event |
+|---|---|
+| ~02:05 | Start from `ckpt-24`. Merged `main` (5d81ae3) on `integration` (`f4bf5b6`). 36 conflicts; every conflicted file on `main` equals `ckpt-21`, so ours kept. |
+| ~02:09 | Found the merge re-added TASK-000116..121 (byte-identical to `ckpt-21`); removed (`322b560`). |
+| ~02:10 | A1 `21e663c`, A2 `f63c1dd` + `ba7637e` (renamed variable: github-hygiene bans `github_actions_app_id`). |
+| ~02:25 | Found: protocol 0.3.0 text names key ID C1DA24EE77117EA2 and "The owner signs" (kickoff assumed it did not). Texts left unchanged; guard added to the custodial script. |
+| ~02:35 | B1 `0805bb4` trust roots, B2 `d769355` script + flow, B3 `6398885` notice/ADR 0028. First fresh-clone verify failed (tsc on the test env list; /join e2e wanted the literal `git tag -v` text); both fixed in follow-up commits. |
+
+## Hand-off (session 12, 2026-12-11)
+
+`PR-BODY.md` (working tree, not committed) covers sessions 10, 11, 10b and 12 together. Per-session bodies:
+`/work/PR-BODY-s10.md`, `/work/PR-BODY-s11.md`, `/work/PR-BODY-s10b.md`.
+
+### Commits (on `integration`, then `build/2026-12-10`)
+- `f4bf5b6` Merge main (5d81ae3); `322b560` A0: drop re-added seeds TASK-000116..121.
+- `21e663c` A1: R0 blobs filled (`PIN-R0-bip`, `-csm`, `-libshrincs`, `-bip-snapshot`; corrections recorded in each
+  pin); `seed.test.ts` follows the validator (`unverified` = flag, not failure); audit paging in implementers test.
+- `f63c1dd`, `ba7637e` A2: ADR 0027 (PROPOSED), `require_ci_merge_group` (default false), static test.
+- B1 `0805bb4`: keyring (`protocol/signing-keys.json`, `protocol/retired/`, `protocol/allowed_signers`), checker
+  `minisignVerifyKeyring`, API `minisign_key_id`, `/join` + `/status`, README, config, tests.
+- B2 `d769355`: `scripts/maintainer/sign-protocol-custodial.sh` + stubbed test; `protocol/README.md`, launch.md step 3, ADR 0017.
+- B3 `6398885`: ADR 0028 (ACCEPTED, owner decision), GOVERNANCE.md notice.
+
+### Operator steps
+1. Check the live TASK counter < 301 before merging (10b).
+2. Merge the PR (`PR-BODY.md`). API release + site deploy together.
+3. **Set `MINISIGN_PUBKEY=RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` on the API host** (or unset: the
+   config default is the same). The API now also reads `protocol/signing-keys.json` from the content root.
+4. **Run the custodial sign** only when the owner says "sign <version>":
+   `scripts/maintainer/sign-protocol-custodial.sh <version> --dry-run`, then without. Merge the `.minisig` PR; rebuild
+   the site. **For 0.3.0 the script refuses**: the 0.3.0 text names the retired key. Owner chooses (ADR 0028): sign
+   0.3.0 with the retired offline key (window covers 2026-12-11), release 0.3.1 naming `EB9481D5488883E6`, or
+   `--accept-text-key-mismatch`.
+5. Optional, ADR 0027 accepted: `require_ci_merge_group = true` in the enable_github tfvars; plan shows one extra
+   `required_check` on `M-main`.
+
+### Known gaps / judgement calls
+- Key validity is by the version's `Date:` header (inclusive windows), not by signing time [design choice].
+- `ci_merge_group_integration_id` 15368 (GitHub Actions) is UNVERIFIED.
+- The custodial script was tested with stubs only; first real use: `--dry-run`. If the custodial minisign key has a
+  password, minisign prompts for it.
+- Not done: an IAM policy limiting `ssm:GetParameter` on the two parameters, and a CloudTrail alert on their reads.
+- `sign-protocol` core's CI-refusal message still says "owner's offline key" (cosmetic).
+- Open PROPOSED ADRs: unchanged, plus 0027. New ACCEPTED: 0028.
