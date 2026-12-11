@@ -8,8 +8,8 @@ import { mode, pauses } from "./controls.ts";
 import { all, run, tx } from "./db.ts";
 import { leasePublic, type LeaseRow } from "./leases.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
-import { importRepo, taskPublic, type TaskRow } from "./tasks.ts";
-import { snapshotSection } from "./implementers.ts";
+import { bumpCounter, importRepo, taskPublic, type TaskRow } from "./tasks.ts";
+import { restoreSecondLook, snapshotSection } from "./implementers.ts";
 import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
 /**
@@ -172,6 +172,14 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
       const s = (k: string): string | null => (d[k] === undefined || d[k] === null ? null : String(d[k]));
       switch (e.op) {
         case "task.synthesize":
+          if (String(d.subject ?? "").endsWith("#second-look")) {
+            suppressed.add(db); // the entry itself is being replayed; do not log it again
+            try {
+              restoreSecondLook(ctx, e.object, d);
+            } finally {
+              suppressed.delete(db);
+            }
+          }
           if (d.available_at) run(db, "UPDATE tasks SET available_at = ? WHERE id = ?", s("available_at"), e.object);
           break;
         case "lease.issue":
@@ -234,6 +242,7 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
         case "implementer.verified-fixed":
           run(db, "INSERT OR IGNORE INTO implementer_entries (id, kind, subject, author, version, supersedes, category, body, link, round_task, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             e.object, s("kind"), s("subject"), Number(d.author), Number(d.version ?? 1), s("supersedes"), s("category"), s("body") ?? "", s("link"), s("round_task"), e.at);
+          bumpCounter(ctx, "IMN", parseIdNumber(e.object) ?? 0);
           break;
                 case "person.profile":
           // Older entries also carried employers/funders/author ties; those are ignored (ADR 0019).

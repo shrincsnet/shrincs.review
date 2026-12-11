@@ -3,13 +3,13 @@
 // a quorum, a ledger entry or anyone else's record. There is no edit or delete operation: a new version supersedes
 // an older one and both stay public. Everything they write is public at once (same time, same data) and is served
 // inside the untrusted envelope (protocol Part 8), labelled "Implementer".
-import { activeImplementers, envelope, newBoundary, pinInScope, type Envelope, IMPLEMENTER_SCOPE_RE } from "@shrincs/checker";
+import { activeImplementers, envelope, type FindingFrontMatter, newBoundary, pinInScope, type Envelope, IMPLEMENTER_SCOPE_RE } from "@shrincs/checker";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, run, tx } from "./db.ts";
 import { lintText } from "./lint.ts";
 import { personRow, publicImplementer, requirePerson } from "./people.ts";
-import { ensureSynthetic, liveState, nextId, type TaskRow } from "./tasks.ts";
+import { ensureSynthetic, liveState, nextId, type SynthSpec, type TaskRow } from "./tasks.ts";
 import { ApiError, iso, parseJson } from "./util.ts";
 
 export const IMPLEMENTER_LABEL = "Implementer";
@@ -249,6 +249,25 @@ export function addAddressed(ctx: Ctx, person: number, body: Record<string, unkn
   return tx(ctx.db, () => ({ entry: entryView(ctx, insertEntry(ctx, { kind: "addressed", subject, author: person, supersedes: null, category: null, body: note, link, round_task: null }, requestId)) }));
 }
 
+function secondLookSpec(ctx: Ctx, f: FindingFrontMatter, round: number, restore?: SynthSpec["restore"]): SynthSpec {
+  const q = ctx.policy.quorum;
+  const sev = f.claimed_severity as keyof typeof q.quorum;
+  return {
+    restore, kind: "finding-review", subject: `${f.id}${SECOND_LOOK_SUFFIX}`, round, title: `Second look at ${f.id} (round ${round}, requested by an implementer)`,
+    slots: q.quorum[sev] ?? 2, badgeSlots: 0, minTier: sev === "informational" || sev === "low" ? "T1" : "T2", track: "general",
+    authors: f.authors ?? [], severity: f.claimed_severity ?? null, targets: [f.id], baseline: f.baseline ?? ctx.repo?.baselineCurrent ?? "R1",
+  };
+}
+
+/** Rebuild (REQ-614): second-look rounds are not derivable from the repo, so restore them from their audit entry. */
+export function restoreSecondLook(ctx: Ctx, taskId: string, data: Record<string, unknown>): void {
+  const subject = String(data.subject ?? "");
+  if (!subject.endsWith(SECOND_LOOK_SUFFIX) || get(ctx.db, "SELECT id FROM tasks WHERE id = ?", taskId)) return;
+  const f = ctx.repo?.findings.find((b) => b.finding.data.id === subject.slice(0, -SECOND_LOOK_SUFFIX.length))?.finding.data;
+  if (!f) return;
+  ensureSynthetic(ctx, secondLookSpec(ctx, f, Number(data.round ?? 1), { id: taskId, available_at: String(data.available_at ?? iso(ctx.now())) }), "rebuild", "system:rebuild");
+}
+
 /** Second-look rounds on a finding (synthetic tasks `<FND>#second-look`, round 1, 2, ...). */
 function secondLookTasks(ctx: Ctx, finding: string): TaskRow[] {
   return all<TaskRow>(ctx.db, "SELECT * FROM tasks WHERE synthetic = 1 AND subject = ? ORDER BY subject_round", `${finding}${SECOND_LOOK_SUFFIX}`);
@@ -277,14 +296,7 @@ export function requestSecondLook(ctx: Ctx, person: number, body: Record<string,
       attached = true;
     } else {
       const round = secondLookTasks(ctx, finding).length + 1;
-      const f = b.finding.data;
-      const q = ctx.policy.quorum;
-      const sev = f.claimed_severity as keyof typeof q.quorum;
-      ensureSynthetic(ctx, {
-        kind: "finding-review", subject: `${finding}${SECOND_LOOK_SUFFIX}`, round, title: `Second look at ${finding} (round ${round}, requested by an implementer)`,
-        slots: q.quorum[sev] ?? 2, badgeSlots: 0, minTier: sev === "informational" || sev === "low" ? "T1" : "T2", track: "general",
-        authors: f.authors ?? [], severity: f.claimed_severity ?? null, targets: [finding], baseline: f.baseline ?? ctx.repo?.baselineCurrent ?? "R1",
-      }, requestId, `u${person}`);
+      ensureSynthetic(ctx, secondLookSpec(ctx, b.finding.data, round), requestId, `u${person}`);
       task = (openRound(ctx, finding) as TaskRow).id;
     }
     const e = insertEntry(ctx, { kind: "second-look", subject: finding, author: person, supersedes: null, category: null, body: reason, link: null, round_task: task }, requestId);

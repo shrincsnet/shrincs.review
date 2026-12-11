@@ -338,6 +338,7 @@ describe("private reservations", () => {
     const ta = await env.signIn(RESERVED, "accepter");
     await env.req("POST", "/api/v1/me/implementer/accept", { token: ta });
     await env.req("POST", "/api/v1/implementer/context", { token: ta, body: { subject: "FND-000001", category: "pointers", body: "see docs" } });
+    await env.req("POST", "/api/v1/implementer/second-look", { token: ta, body: { finding: "FND-000001", reason: "Please look again at the restore path." } });
     const entries = env.ctx.db.prepare("SELECT * FROM audit ORDER BY seq").all().map((r: any) => ({ ...r, data: r.data ? JSON.parse(r.data) : null }));
     const fresh = makeCtx({ db: openDb(":memory:"), clock: env.clock, github: env.gh, repoRoot: FIXTURE, config: defaultConfig(), secrets: env.ctx.secrets, policy: POLICY, random: () => 0 });
     rebuildFromAudit(fresh, entries as any);
@@ -345,6 +346,9 @@ describe("private reservations", () => {
     expect(q(fresh.db, "SELECT * FROM implementer_entries ORDER BY id")).toBe(q(env.ctx.db, "SELECT * FROM implementer_entries ORDER BY id"));
     expect(q(fresh.db, "SELECT * FROM implementer_accepted")).toBe(q(env.ctx.db, "SELECT * FROM implementer_accepted"));
     expect(q(fresh.db, "SELECT * FROM implementer_reservations")).toBe("[]");
+    const tcols = "SELECT id, kind, subject, subject_round, slots, min_tier, available_at, subject_authors FROM tasks ORDER BY id";
+    expect(q(fresh.db, tcols)).toBe(q(env.ctx.db, tcols));
+    expect(q(fresh.db, "SELECT * FROM counters ORDER BY prefix")).toBe(q(env.ctx.db, "SELECT * FROM counters ORDER BY prefix"));
     expect(q(fresh.db, "SELECT * FROM operator_audit")).toBe("[]");
   });
 });

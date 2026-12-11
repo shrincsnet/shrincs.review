@@ -73,7 +73,7 @@ export function nextId(ctx: Ctx, prefix: string): string {
   return formatId(prefix, n);
 }
 
-function bumpCounter(ctx: Ctx, prefix: string, used: number): void {
+export function bumpCounter(ctx: Ctx, prefix: string, used: number): void {
   const row = get<{ next: number }>(ctx.db, "SELECT next FROM counters WHERE prefix = ?", prefix);
   if (!row) run(ctx.db, "INSERT INTO counters (prefix, next) VALUES (?, ?)", prefix, used + 1);
   else if (row.next <= used) run(ctx.db, "UPDATE counters SET next = ? WHERE prefix = ?", used + 1, prefix);
@@ -113,6 +113,8 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
 const TRACK_BY_NODE: Record<string, string> = { PRF: "formal-methods", TVS: "engineering", ADP: "engineering", EXP: "writing" };
 
 export interface SynthSpec {
+  /** Rebuild only: restore this exact task ID (and availability) instead of drawing the next one. */
+  restore?: { id: string; available_at: string };
   kind: string;
   subject: string;
   round: number;
@@ -135,8 +137,9 @@ export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, ac
   const [jlo, jhi] = ctx.policy.quorum.review_slot_jitter_minutes;
   const jitter = (jlo + ctx.random() * (jhi - jlo)) * MIN;
   const base = merged ? new Date(merged) : now;
-  const available = iso(addMs(base, jitter));
-  const id = nextId(ctx, "TASK");
+  const available = spec.restore?.available_at ?? iso(addMs(base, jitter));
+  const id = spec.restore?.id ?? nextId(ctx, "TASK");
+  if (spec.restore) bumpCounter(ctx, "TASK", parseIdNumber(id) ?? 0);
   const scope = `Assigned ${spec.kind} of ${spec.subject} (review round ${spec.round}). Follow protocol/templates/${spec.kind}.md.`;
   run(ctx.db,
     `INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,
