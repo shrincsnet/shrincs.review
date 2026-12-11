@@ -1,7 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// The home Merkle hero (session 17): server-rendered SVG, external /js/merkle-hero.js, Pause/Play, reduced motion.
+// Fig. 1 on the home page: server-rendered SVG in the shared figure frame, external /js/merkle-hero.js,
+// Pause/Play, reduced motion. The server's frame is the script's first frame (no flash): counter 3 mid-signing.
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'";
+const STATIC = "AUTH PATH · depth 4 · 4 sibling hashes";
 
 async function withCsp(page: Page) {
   const problems: string[] = [];
@@ -22,52 +24,107 @@ test("the hero SVG renders as a complete static frame", async ({ page }) => {
   const fig = page.locator("[data-merkle-hero]");
   await expect(fig.locator("svg[role='img']")).toBeVisible();
   await expect(fig.locator("[data-node]")).toHaveCount(15);
-  await expect(fig.locator("[data-node='s0']")).toHaveClass(/is-ok/);
-  await expect(fig.locator("[data-node='l0']")).toHaveClass(/is-spent/);
-  await expect(fig.locator("[data-readout-1]")).toHaveText("VERIFY · counter 2 · VALID");
-  await expect(fig).toContainText("sf_root");
-  await expect(fig.locator("figcaption")).toContainText("two signatures from one one-time key leak");
+  await expect(fig.locator("[data-edge]")).toHaveCount(14);
+  await expect(fig.locator("[data-node='l3']")).toHaveClass(/fg-node--key/);
+  await expect(fig.locator("[data-node='s3']")).toHaveClass(/fg-node--path/);
+  await expect(fig.locator("[data-node='s4']")).toHaveClass(/fg-node--auth/);
+  for (const id of ["l0", "l1", "l2"]) await expect(fig.locator(`[data-node='${id}']`)).toHaveClass(/fg-node--spent/);
+  await expect(fig.locator("[data-node='s0']")).not.toHaveClass(/fg-node--ok/);
+  await expect(fig.locator("[data-leaf-text='l2']")).toHaveText("#2 spent");
+  await expect(fig.locator("[data-readout-1]")).toHaveText(STATIC);
+  await expect(fig.locator("[data-readout-2]")).toHaveText("Hashing up from leaf #3 to the root.");
+  await expect(fig).toContainText("root · committed in the 48 B public key");
+  await expect(fig.locator("figcaption")).toContainText("two signatures from one one-time key");
+  await expect(fig.locator(".fig-title")).toHaveText("Fig. 1 · Stateful signing · unbalanced Merkle tree");
 });
 
 test("no JS: static frame and no pause button", async ({ page, javaScriptEnabled }) => {
   test.skip(javaScriptEnabled, "no-JS project only");
   await page.goto("/");
-  await expect(page.locator("[data-merkle-hero] [data-node='s0']")).toHaveClass(/is-ok/);
+  const fig = page.locator("[data-merkle-hero]");
+  await expect(fig.locator("[data-node='l3']")).toHaveClass(/fg-node--key/);
+  await expect(fig.locator("[data-readout-1]")).toHaveText(STATIC);
   await expect(page.locator("[data-merkle-toggle]")).toBeHidden();
 });
 
-test("pause button toggles the animation, with no console errors under the CSP", async ({ page, javaScriptEnabled }) => {
+test("the animation continues from the server's frame, pauses and resumes, with no console errors under the CSP", async ({ page, javaScriptEnabled }) => {
   test.skip(!javaScriptEnabled, "needs JS");
   const problems = await withCsp(page);
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install(); // timers advance only when the test says so
   await page.goto("/");
   const fig = page.locator("[data-merkle-hero]");
   const btn = fig.locator("[data-merkle-toggle]");
+  const r1 = fig.locator("[data-readout-1]");
+  // First frame: what the server rendered, untouched.
   await expect(btn).toBeVisible();
+  await expect(btn).toHaveText("Pause");
+  await expect(btn).toHaveAttribute("aria-label", "Pause the animation");
   await expect(fig).toHaveAttribute("data-playing", "true");
-  await expect(fig.locator("[data-readout-1]")).toContainText("BUILD");
+  await expect(r1).toHaveText(STATIC);
+  await expect(fig.locator("[data-node='s2']")).not.toHaveClass(/fg-node--path/);
+  // One step (500 ms): the path reaches the next node up.
+  await page.clock.runFor(500);
+  await expect(fig.locator("[data-node='s2']")).toHaveClass(/fg-node--path/);
+  await expect(r1).toHaveText(STATIC);
+  // Three more steps: the root is reached and verified.
+  await page.clock.runFor(1500);
+  await expect(r1).toHaveText("VERIFY · counter 3 · VALID");
+  await expect(fig.locator("[data-node='s0']")).toHaveClass(/fg-node--ok/);
   await btn.click();
   await expect(fig).toHaveAttribute("data-playing", "false");
   await expect(btn).toHaveText("Play");
-  await expect(btn).toHaveAttribute("aria-pressed", "true");
-  const frozen = await fig.locator("[data-readout-1]").textContent();
-  await page.waitForTimeout(1600);
-  await expect(fig.locator("[data-readout-1]")).toHaveText(frozen ?? "");
+  await expect(btn).toHaveAttribute("aria-label", "Play the animation");
+  await page.clock.runFor(3000);
+  await expect(r1).toHaveText("VERIFY · counter 3 · VALID");
   await btn.click();
   await expect(fig).toHaveAttribute("data-playing", "true");
   await expect(btn).toHaveText("Pause");
+  // Two more steps: counter 3 is spent and counter 4 signs.
+  await page.clock.runFor(1000);
+  await expect(r1).toHaveText("SIGN · counter 4 · one-time key #4");
+  await expect(fig.locator("[data-leaf-text='l3']")).toHaveText("#3 spent");
+  await expect(fig.locator("[data-node='l4']")).toHaveClass(/fg-node--key/);
   expect(problems).toEqual([]);
 });
 
-test("reduced motion: no animation, only the static frame", async ({ page, javaScriptEnabled }) => {
+test("the sequence ends with every leaf spent, then builds the tree again", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install();
+  await page.goto("/");
+  const fig = page.locator("[data-merkle-hero]");
+  const r1 = fig.locator("[data-readout-1]");
+  await expect(r1).toHaveText(STATIC);
+  // Ticks 34..84 finish counters 3 to 7; tick 84 is the first "all spent" frame of an 87-tick cycle.
+  await page.clock.runFor(500 * (84 - 33));
+  await expect(r1).toHaveText("ALL 8 LEAVES SPENT");
+  await expect(fig.locator("[data-readout-2]")).toContainText("stateless path");
+  await expect(fig.locator(".fg-node--spent")).toHaveCount(8);
+  await page.clock.runFor(500 * 3);
+  await expect(r1).toHaveText("BUILD · level 0 of 7");
+  await expect(fig.locator("[data-node='s1']")).toHaveClass(/fg-hidden/);
+  await expect(fig).toHaveAttribute("data-phase", "build");
+});
+
+test("reduced motion: no autoplay, the static frame, and a Step button", async ({ page, javaScriptEnabled }) => {
   test.skip(!javaScriptEnabled, "needs JS");
   const problems = await withCsp(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   const fig = page.locator("[data-merkle-hero]");
+  const btn = fig.locator("[data-merkle-toggle]");
   await expect(fig).toHaveAttribute("data-motion", "reduced");
-  await expect(fig.locator("[data-merkle-toggle]")).toBeHidden();
+  await expect(fig).toHaveAttribute("data-playing", "false");
+  await expect(btn).toHaveText("Step");
+  await expect(btn).toHaveAttribute("aria-label", "Show the next step");
   await page.waitForTimeout(1500);
-  await expect(fig.locator("[data-readout-1]")).toHaveText("VERIFY · counter 2 · VALID");
+  await expect(fig.locator("[data-readout-1]")).toHaveText(STATIC);
+  await expect(fig.locator("[data-node='s2']")).not.toHaveClass(/fg-node--path/);
+  // One press, one stage; the new readout is announced.
+  await btn.click();
+  await expect(fig.locator("[data-node='s2']")).toHaveClass(/fg-node--path/);
+  await expect(fig.locator("[data-readout]")).toHaveAttribute("aria-live", "polite");
+  await expect(fig.locator("[data-node='s2']")).toHaveCSS("transition-duration", "0s");
   expect(problems).toEqual([]);
 });
