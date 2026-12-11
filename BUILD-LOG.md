@@ -851,3 +851,51 @@ blob comes from `facts.json`; no spec or as-deployed pin has an `unverified` pat
 - The bdk-dev wallet's `25e48a0e…` fingerprint is truncated in the inputs.
 - `content.mainnet-address` / `content.wallet-secrets` lint only record bodies, not `findings/*/evidence/`.
 - Open PROPOSED ADRs unchanged; new ADR 0021 ACCEPTED (owner decision).
+
+## Session 9b (2026-12-11, conformance fixes and the first-party node)
+
+Next checkpoint tag: `ckpt-21`. Kickoff: session 9b (items 1–3). Budget $15 / 45 min. Sits on `ckpt-20`; the operator
+opens sessions 7, 8, 9 and 9b as one squashed `m/` PR (runbook C.1).
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:25 | Start from `ckpt-20` (5f9bcfe). Cause of CI run 48679013039: runner-bake sets `PATH=${bin}:/usr/bin:/bin`; in CI Node/Bun live in the toolcache, so the `env node` stub fails (an `env bun` stub would too). |
+| ~00:29 | item1 `ab59f78`: stub via `/bin/sh` + `process.execPath`; package-lambda handler via `process.execPath`; undici proxy-tunnel assertion Node-only (fails under Bun: Bun's undici ignores the dispatcher). Proof: node removed from PATH (symlink farm of /usr/bin minus node), vitest run by `bun` directly (no bun-node shim), `SHRINCS_TEST_SYSTEM_PATH` pointing at the farm: 79 files, 1169 passed, 1 skipped. |
+| ~00:30 | item2 `e3d0b50`: `platform_brand_assets` (exact paths, caps), m/-branch platform PRs only; runbook C.1; ADR 0022. |
+| ~00:33 | item3: protocol 0.3.0 amended (2.3, A4, A8, A9, F3, F5, F6, 6.7), new hash `534b4710…115f`; ADR 0023; `first_party` pin field + validator; AGENTS/CONTRIBUTING/THIRD_PARTY; `first-party.test.ts`. |
+| ~00:40 | `bun run check` green on the working tree with item 3: 1175 unit, 176 e2e, validate 0 errors. item3 committed `ae73255`. |
+
+## Hand-off (session 9b, 2026-12-11)
+
+Latest checkpoint: **ckpt-21** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub.
+`PR-BODY.md` (working tree, not committed) is now the **combined body for sessions 7, 8, 9 and 9b**, one squashed
+operator PR from an `m/<area>` branch (runbook `docs/runbooks/creating-main.md` C.1). Earlier per-session bodies stay
+in `/work/PR-BODY-session-7.md`, `/work/PR-BODY-s8.md`, `/work/PR-BODY-s9.md`.
+
+### Commits
+- item1 `ab59f78`: tests need no `node` on PATH (runner-bake stub, package-lambda handler, Node-only proxy-tunnel
+  assertion skipped under Bun, `no-node-shebang.test.ts`).
+- item2 `e3d0b50`: `platform_brand_assets` in `policy/paths.yaml` + `size.brand-asset`; runbook C.1; ADR 0022.
+- item3 `ae73255`: first-party `shrincsnet/bitcoin-dev` (protocol 2.3, A4, A8, A9, F3, F5, F6, 6.7); ADR 0023;
+  `first_party` pin field; docs; `first-party.test.ts`.
+
+**Protocol 0.3.0 hash now `534b471090c37b72794ddbe1872438a753a35daa69675cff3d92fd974c15115f`** (still unsigned).
+
+### Operator and owner steps
+See `PR-BODY.md` "Operator and owner steps". Key points: the gate judges by `main`'s policy, so the combined PR still
+shows `size.image-location` on the brand files until merged + hygiene redeployed (owner Ruleset M bypass, then the
+trailer audit); owner re-reads 0.3.0 (new 2.3/A8/A9) before `bun run sign-protocol 0.3.0`.
+
+### Known gaps / judgement calls
+- A9 reads the owner's "building the node from source is fine" as also allowing running the build and its tests on
+  local regtest (ADR 0023 Consequences); the owner may narrow it before signing.
+- F4's text is unchanged as instructed; A8 implies the operator forks `shrincsnet/bitcoin-dev` to their account (same
+  pattern as the shrincs.review fork in A3). If the owner wants that spelled out in F4's "routes" sentence, it is a
+  one-line change and a new hash.
+- Under Bun the undici `ProxyAgent` tunnel assertion is skipped (Bun's undici ignores the dispatcher); it runs only
+  where Node runs the suite. The Lambda runtime is Node, so a Node CI job is the only place it is checked.
+- `bun run check` itself goes through `bun run`, which provides a `node` shim to Bun when Node is missing; the no-node
+  proof ran vitest directly with Bun to avoid that shim.
+- For protocol 0.3.1: unchanged list from session 9 (R0 named in 6.7/10.1, `impl/shrincs.py` limits, as-deployed
+  scope, `*.shrincsnet.com` hosts and signet testing actions).
+- Open PROPOSED ADRs unchanged; new 0022, 0023 ACCEPTED.
