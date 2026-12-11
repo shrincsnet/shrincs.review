@@ -80,7 +80,7 @@ const tp = tpLive
     <div><dt>Expert badge</dt><dd>{badges.length ? badges.map((b, i) => <>{i > 0 && "; "}{`${i === 0 ? "Path" : "path"} ${b.path}, granted `}<Time iso={String(b.date)} /> by {b.granted_by}: {b.reason}{b.revoked && <> (revoked <Time iso={String(b.revoked)} />)</>}</>) : p.badge ? "Yes" : "No"}</dd></div>
     <div><dt>Maintainer</dt><dd>{maint ? <>Since <Time iso={String(maint.since)} />: {maint.reason}</> : p.maintainer ? "Yes" : "No"}</dd></div>
     {p.implementer && (
-      <div><dt>Role</dt><dd data-implementer-role>Implementer: scope {p.implementer.scope.map((s, i) => <>{i > 0 && ", "}<code>{s}</code></>)}; since <Time iso={p.implementer.since.slice(0, 10)} />; expires {p.implementer.expires ? <Time iso={p.implementer.expires.slice(0, 10)} /> : "not set"}{p.implementer.affiliation && <>; affiliation {p.implementer.affiliation}</>}{p.implementer.source === "accepted" && " (accepted; roster entry pending)"}. Context and voice only: never counts toward a quorum (<a href="/about/independence/">independence</a>).</dd></div>
+      <div><dt>Role</dt><dd data-implementer-role>Implementer: scope {p.implementer.scope.map((s, i) => <>{i > 0 && ", "}<code>{s}</code></>)}; since <Time iso={p.implementer.since.slice(0, 10)} />; expires {p.implementer.expires ? <Time iso={p.implementer.expires.slice(0, 10)} /> : "not set"}{p.implementer.affiliation && <>; affiliation {p.implementer.affiliation}</>}{p.implementer.source === "accepted" && " (accepted; roster entry pending)"}. Context and voice only: never counts toward a quorum (<a href="/about/#independence">independence</a>).</dd></div>
     )}
     <div><dt>Throughput profile</dt><dd data-throughput>
       {tp === null ? "None"
