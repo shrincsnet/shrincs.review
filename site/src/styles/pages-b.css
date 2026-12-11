@@ -43,7 +43,7 @@
   .table-scroll > table a[data-person] { white-space: nowrap; }
   /* From tablets up an identifier link gets a taller target. On phones the 44px rule of global.css (.table-scroll td a) applies. */
   @media (min-width: 641px) { .table-scroll > table td > a.mono:first-child, .table-scroll > table td > a.id-wrap { display: inline-block; padding: 8px 0; margin: -8px 0; } }
-  .table-scroll.table-narrow { max-width: 44rem; }
+  .table-scroll.table-narrow { max-width: var(--measure-wide); }
   .table-scroll > table .cell-note { display: block; margin-top: 2px; font-size: 14px; color: var(--color-muted); }
   /* A long generated identifier may break once, at the marked point ("LEAD-auto-" / "FND-000001-1"). */
   .table-scroll td .mono.id-wrap, .id-wrap { white-space: normal; overflow-wrap: normal; }
@@ -110,14 +110,14 @@
   }
 
   /* Body: sections in one column. Prose keeps to 72ch; definition rows and cards stop a little wider. */
-  .record :is(.kv, .review-list, .entry-list, .untrusted-box) { max-width: 60rem; }
+  .record :is(.kv, .review-list, .entry-list, .untrusted-box) { max-width: var(--measure-wide); }
   .record > .note:last-child { margin-top: 28px; }
   .kv dd > .prose-ugc > :first-child { margin-top: 0; }
   .kv dd > .prose-ugc > :last-child { margin-bottom: 0; }
   .fact-json { white-space: pre-wrap; }
   .fact-map { list-style: none; margin: 0; padding: 0; }
   .fact-map > li + li { margin-top: 2px; }
-  .record .callout { max-width: 60rem; margin: 20px 0; }
+  .record .callout { max-width: var(--measure-wide); margin: 20px 0; }
   .record .callout > h2 { font-size: 18px; margin: 0 0 6px; }
   .link-list { list-style: none; margin: 10px 0 0; padding: 0; }
   .link-list > li { padding: 3px 0; overflow-wrap: anywhere; }
@@ -168,7 +168,7 @@
     /* A link inside a line (a header field, a definition row, the meta line of a row or a card): vertical padding on
        an inline box enlarges the target and leaves the line where it is. 22px - 0.575em above and below makes 44px
        for a font whose glyph box is 1.15em tall, and a little more for Plex (1.3em). */
-    .record-fields dd a, .kv dd a, .row-meta a, .entry-subject a, .entry-credit a, .review > h3 a, .review > p a,
+    .record-fields dd a, .row-meta a, .entry-subject a, .entry-credit a, .review > h3 a, .review > p a,
     [data-implementer-entry] > p a { padding-block: calc(22px - 0.575em); }
   }
 }

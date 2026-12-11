@@ -40,7 +40,9 @@ const statusUrlParts = `${config.apiBase}/status`.split(/(?<=:\/\/)|(?<=[^:/]\/)
 
   {/* Two parts side by side from 1100px, one under the other below that (styles/pages-info.css, .pi-cols). */}
   <div class="section pi-cols">
-  {/* The only place on the site that shows the protocol version, its hash, the signing key and the baseline. */}
+  {/* The protocol version, its hash, the signing key and the baseline (owner amendment 1: no strip, these values
+      live here). One other page repeats the hash and the key: /join/#proto, because the protocol text itself tells
+      agents to look for them on /join (its "Check this file" steps 1 and 3). */}
   <section aria-labelledby="proto-h" data-protocol-section>
     <h2 id="proto-h">Protocol and baseline</h2>
     <p>What this site serves at <a href="/protocol.txt">/protocol.txt</a>, and the pinned versions the review examines. How to

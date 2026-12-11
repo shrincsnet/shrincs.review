@@ -20,7 +20,7 @@ export const STATIC_TICK = 33;
 /** The drawing's viewBox. */
 export const VIEW = { w: 540, h: 430 };
 /** Node states, in the order figure.css lets a later one override an earlier one. */
-export const STATES = ["hidden", "spent", "auth", "path", "key", "ok"] as const;
+const STATES = ["hidden", "spent", "auth", "path", "key", "ok"] as const;
 export type NodeState = (typeof STATES)[number];
 
 const spine = (j: number) => ({ x: 402 - j * 48, y: 40 + j * 50 });

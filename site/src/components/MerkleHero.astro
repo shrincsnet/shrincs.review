@@ -1,8 +1,8 @@
 ---
 // Fig. 1: SHRINCS's unbalanced stateful tree, in the shared figure frame. The server renders one complete frame
-// (lib/merkle.ts, STATIC_TICK: counter 3 mid-signing, counters 0 to 2 spent). With `animated`,
-// public/js/merkle-hero.js (external, CSP-safe) continues from that same frame; without JavaScript, or under
-// prefers-reduced-motion, the frame stays as rendered.
+// (lib/merkle.ts, STATIC_TICK: counter 3 mid-signing, counters 0 to 2 spent). public/js/merkle-hero.js
+// (external, CSP-safe) continues from that same frame; without JavaScript, or under prefers-reduced-motion, the
+// frame stays as rendered. The component takes no props: it is used once, on the home page.
 // Sources, linked from the caption: the pinned specification's Overview (a stateful signature is one one-time
 // signature plus the authentication path; it is checked against the stateful root, one of three parts of the
 // 48-byte public key), "WOTS Schemes" (two signatures from one one-time key allow forgeries) and "On Managing
@@ -12,9 +12,6 @@ import Figure from "./Figure.astro";
 import "../styles/merkle.css";
 import { R1_LONGEST, R2_LONGEST, STATIC_TICK, VIEW, frame, nodes } from "../lib/merkle.ts";
 import { agents, spec } from "./shrincs/links.ts";
-
-interface Props { animated?: boolean; caption?: boolean; id?: string; n?: number | string }
-const { animated = true, caption = true, id = "merkle", n = 1 } = Astro.props;
 
 const N = nodes();
 const byId = Object.fromEntries(N.map((nd) => [nd.id, nd]));
@@ -38,8 +35,8 @@ const alt = "An unbalanced Merkle tree with 8 leaves. Each level has one leaf on
   "so later leaves sit deeper. A signature uses one leaf, a one-time key, and the sibling hashes on its path up to the root, " +
   "which is committed in the public key. Used leaves are marked spent. The two lines under the drawing say which step is shown.";
 ---
-<Figure id={id} n={n} title="Stateful signing · unbalanced Merkle tree" class={caption ? "mh" : "mh mh--nocap"} data-merkle-hero data-animated={animated ? "true" : "false"} data-phase={f.phase} data-tick={STATIC_TICK}>
-  {animated && <button slot="controls" type="button" class="fig-btn" data-merkle-toggle aria-label="Pause the animation" hidden>Pause</button>}
+<Figure id="merkle" n={1} title="Stateful signing · unbalanced Merkle tree" class="mh" data-merkle-hero data-animated="true" data-phase={f.phase} data-tick={STATIC_TICK}>
+  <button slot="controls" type="button" class="fig-btn" data-merkle-toggle aria-label="Pause the animation" hidden>Pause</button>
   <svg viewBox={`0 0 ${VIEW.w} ${VIEW.h}`} role="img" aria-label={alt}>
     {N.filter((nd) => nd.parent).map((nd) => { const p = byId[nd.parent!]; return (
       <line data-edge={nd.id} class:list={["fg-edge", { "fg-edge--on": f.edgeOn.includes(nd.id), "fg-hidden": has(nd.id, "hidden") }]} x1={p.x} y1={p.y} x2={nd.x} y2={nd.y} />
@@ -63,11 +60,9 @@ const alt = "An unbalanced Merkle tree with 8 leaves. Each level has one leaf on
     {legend.map(([state, label]) => <span><span class:list={["fig-sw", `fig-sw--${state}`]} aria-hidden="true"></span>{label}</span>)}
   </Fragment>
   <Fragment slot="caption">
-    {caption
-      ? <>Each signature uses one leaf, a one-time key, plus <a href={spec("overview")}>the sibling hashes on its path to the root</a>:
-          <a href={sizes}>548 bytes at counter 0, about 1,563 bytes at depth 64</a>.
-          <a href={spec("on-managing-state")}>A counter is never used twice</a>: two
-          signatures from one one-time key <a href={spec("wots-schemes")}>let anyone forge new ones</a>.</>
-      : <>An unbalanced Merkle tree: one leaf plus the sibling hashes on its path to the root.</>}
+    Each signature uses one leaf, a one-time key, plus <a href={spec("overview")}>the sibling hashes on its path to the root</a>:
+    <a href={sizes}>548 bytes at counter 0, about 1,563 bytes at depth 64</a>.
+    <a href={spec("on-managing-state")}>A counter is never used twice</a>: two
+    signatures from one one-time key <a href={spec("wots-schemes")}>let anyone forge new ones</a>.
   </Fragment>
 </Figure>
