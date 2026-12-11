@@ -1312,3 +1312,28 @@ light palette.
 
 Cost: about $6 of the $10 budget (estimate). Part B was delegated to a parallel agent on `build/preview-stack`; see
 that branch's BUILD-LOG.
+
+## Session 17 (2026-12-11, war-room design pass on `build/warroom`; owner direction "An actual war room. Blunt. Tactical. No frills.")
+
+Commits: `f4312e3` (merge main `508031b`), `84b1e4f` (design system, Merkle hero, `/shrincs/`), `3b4f9a4` (pages-b.css cleanup).
+
+- **Main merge.** The fetch from github.com was refused by the proxy (403). `/work/inputs/main-latest.bundle` (sha256
+  `b4ea1492…`, matches) ends at `508031b` (protocol 0.3.1, session 16). The kickoff's `77c8dd9` / protocol 0.3.2 is
+  **not** in any local input: merge it in a later session. Conflicts: `index.astro` (main whole, then rebuilt),
+  `baseline/index.astro` (R1 notices kept), BUILD-LOG (both). Stephen's `a551853` untouched; no rebase or force.
+- **Visual system.** Owner tokens (dark default, light), IBM Plex (`@fontsource/ibm-plex-sans` 5.3.1,
+  `@fontsource/ibm-plex-mono` 5.3.2, 400/500/600), 17px/1.6; `three`, Chakra Petch, JetBrains Mono, `hero3d/`,
+  `HeroStill`, `spirit.css` removed. `theme.js`: nothing stored = dark; "system" follows the OS.
+  `site/test/contrast.test.ts` enforces 7:1 / 4.5:1 / 3:1 from the shipped CSS, and no violet, rgba or gradient.
+- **Home.** Status strip (from `data.ts`), main's h1, the What-is line and link, main's paragraph, join box, Merkle hero.
+  Session 15's 390x844 fold failure is gone: the fold test checks strip, h1, What-is link, join line and copy button.
+- **Merkle hero.** SSR SVG plus `/js/merkle-hero.js`, Pause/Play, reduced motion = static frame. Root labelled
+  `sf_root` (16 B) and `PK = pk_seed ‖ sl_root ‖ sf_root (48 B)` per `PIN-R1-bip` Overview / "SHRINCS Keys".
+- **`/shrincs/`.** Built by a subagent (claude-opus-5-5) on separate files; reviewed and committed here. In nav, footer,
+  `/learn/` and `/llms.txt` key pages. No sitemap exists in the repo to add it to.
+
+Results (`3b4f9a4`): lint clean; typecheck and `astro check` 0 errors (1 hint); validate ok; vitest 1324/1324;
+build 775 pages; e2e 203 passed, 7 skipped, 0 failed (including a11y and the new `merkle-hero.spec.ts`).
+
+Left: merge main at `77c8dd9`+ (protocol 0.3.2) and bump the PR declaration; sitemap (none exists); AGENTS.md links on
+`/shrincs/` point at `main`, not a pinned commit; owner's visual review of both themes on the preview.
