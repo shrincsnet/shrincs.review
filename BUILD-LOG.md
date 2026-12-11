@@ -657,3 +657,112 @@ committed). The PR also carries ckpt-17 (session 6), which never reached `main`.
 
 ### Open PROPOSED ADRs
 Unchanged from session 6. New this session, all ACCEPTED (owner decision): 0015, 0016, 0017; updates to 0010, 5092, 5093.
+
+## Session 8 (2026-12-10, hard rule, onboarding, BIP context, throughput profiles, link previews)
+
+Next checkpoint tag: `ckpt-19`. Kickoff: session 8 (items 0, 0b, 3, 2, 1). Budget $40 / 120 min. Session 7 goes to
+`main` as its own PR; this session's commits sit on top of `ckpt-18` as a second PR.
+
+| Time (UTC) | Event |
+|---|---|
+| ~23:25 | Start from `ckpt-18` (88a9edb). Three worktree agents: 0b code/site/data (ADR 0019), item 1 throughput (ADR 0020), item 2 share image. Explore audit of GitHub write calls. Lead owns protocol.txt, AGENTS.md. |
+| ~23:37 | item0 committed: F4 rewritten + 1.2 h, AGENTS.md Hard rules box, CONTRIBUTING, PR template tick (`pr.org-only-tick`), GOVERNANCE Moderation, Lambda GitHub client org guard, enqueue-pr.sh, OpenTofu validations, `hard-rules.test.ts`, ADR 0018. |
+| ~23:39 | item0b (protocol) committed: consent with two modes, Part 3 sign-in/eligibility with exact status lines, Part 4 setup for eligible only, no employer/funder declaration. |
+| ~23:40 | item3 committed: AGENTS.md §7 SHRINCS BIP; R0 does not match BIP 0.2.0. |
+| ~23:52 | Lead `bun run check` green on items 0/0b-protocol/3 (1082 unit, 166 e2e). Cherry-picked item2 (3df6195, share image + meta). |
+| ~23:58 | Cherry-picked item1 (throughput profiles, ADR 0020). Unit 1106 green, validate ok. Waiting on 0b code agent. |
+| ~23:55 | Cherry-picked item0b code (e309ffa); conflicts in PR template, CONTRIBUTING, api/README, ops.ts, people.ts, snapshot.ts, person page resolved (kept hard-rule tick + throughput, dropped tier-override and self-declarations). `bun run check` green (1126 unit, 174 e2e). |
+| ~23:58 | Independent review of the session diff: exceptions only expired on GET /me; checker counted expired exceptions; validator gaps; protocol poll wording. Fixed in 7b99f52 (1129 unit). |
+
+## Hand-off (session 8, 2026-12-10)
+
+Latest checkpoint: **ckpt-19** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub. This
+is the **second PR**: session 7 (`ckpt-18`, 88a9edb) goes to `main` first; this session's commits sit directly on it.
+`PR-BODY.md` (working tree, not committed) is for this PR; session 7's body is kept as `/work/PR-BODY-session-7.md`.
+
+### Commits (one per item; details in PR-BODY.md)
+- item0 `b0d2000`: no writes outside the `shrincsnet` org (F4 rewritten + 1.2 h; AGENTS.md Hard rules box;
+  CONTRIBUTING; PR-template tick enforced by `pr.org-only-tick`; GOVERNANCE Moderation; Lambda GitHub-client guard,
+  `enqueue-pr.sh`, OpenTofu validations; `hard-rules.test.ts`; ADR 0018).
+- item0b `4b69957` (protocol), `e309ffa` (code), `7b99f52` (review fixes): consent with two modes, sign-in before
+  setup, status lines, `/me` standing fields, exceptions list (replaces tier-overrides + `tier-override` control),
+  no employer/funder/author-tie declarations (migration v4), ADR 0019.
+- item3 `1182e4c`: AGENTS.md §7 SHRINCS BIP; R0 does not match BIP 0.2.0.
+- item2 `3df6195`: share image, icons, OG/Twitter meta, generator + sha256 manifest.
+- item1 `1c214d3`: throughput profiles, ADR 0020.
+
+Protocol 0.3.0 hash now `248d44f720e9ff08b7a639a18d045cbbb0210438c16a8a2e38b4a7206bd8aa81` (still unsigned).
+
+### Item 0 audit: GitHub writes the platform could make outside the org
+No current write targets a repository outside `shrincsnet`. Every Lambda write goes to `CONTENT_REPO`, and a fork's
+`head_repo` is parsed but never written to. The guard in `infra/lambdas/lib/github.ts` now refuses other owners in one
+place. Remaining findings, for the owner and operator:
+1. **GraphQL mutations** (`enqueuePullRequest`, the sweeper's label mutations) are allowed by endpoint (`/graphql`).
+   Their node IDs come from reads in the org repository; the App installation scope is the real limit.
+2. **App-level calls** (`/app/installations/{id}/access_tokens`, hook redelivery) are allowed by path. The broker
+   checks only that `CONTENT_REPO` looks like an owner/name pair. Recommended: check that the installation's
+   `account.login` is `shrincsnet`.
+3. **`GITHUB_API_BASE`** can be overridden by env and is never validated, so it could redirect bearer tokens. Assert
+   it is unset or `https://api.github.com` in production.
+4. **The orchestrator config** skips `readEnv`, so it has no repo-shape check. The client guard now covers it; still
+   worth routing through `readEnv`.
+5. **`scripts/sign-protocol/core.ts`** pushes the tag and branch to the git remote (default `origin`) and runs
+   `gh pr create` without an owner check. It is run by the owner by hand. Recommended: verify that the remote URL
+   matches `github.com[:/]shrincsnet/` and pass `--repo`.
+6. **`.github/workflows/site.yml`** publishes releases to `github.repository` with no
+   `if: github.repository_owner == 'shrincsnet'` condition. On a fork it writes only to the fork. Not changed here
+   (workflows are not edited on the build branch); add the condition on `main`.
+7. Egress allow-lists limit hosts, not owners. Only the orchestrator and the API host sit behind the proxy.
+
+### Recommendation to the owner: R1 baseline (item 3)
+**Yes, an R1 baseline pinning the BIP head is warranted**, once the PR has settled a little. The authors submitted
+`bitcoin/bips` PR 2407 (Version 0.2.0, Draft) on 2026-12-10, and they call its `shrincs.py` "the normative source for
+the algorithms". R0 pins `SHRINCS/shrincs-bip` at `5a6878a0`, where the reference implementation is a different blob
+(`2f5dc84e`, 1,907 lines) from the one at the BIP head (`414ed01c`, 1,975 lines). Reviewing R0 alone would mean
+reviewing text that is no longer the proposal. Findings against R0 stay valid for R0; an R1 run does not erase them.
+What it would involve, as a governed baseline update (maintainer-approved platform PR, CODEOWNERS on `baseline/`):
+1. **Choose the commit.** The PR head moves while it is in review. Either pin `7bfbd444…` now, or wait for a quiet
+   period (no head pushes for a week or so) and pin that.
+2. **New pins under `baseline/R1/`:**
+   - the BIP text `bip-XXXX.md`, `bip-XXXX/docs/state.md` and `bip-XXXX/impl/shrincs.py` from `SHRINCS/bips` at that
+     head, with git blob IDs (not file copies; F6);
+   - if wanted, a matching `SHRINCS/shrincs-bip` commit for tests and vectors, which are not in the submission;
+   - a decision on whether the other R0 pins (implementations, Security-Analysis, CHECKSIGMUX, which has moved to its
+     own repository) carry over unchanged or are re-pinned;
+   - record `Version: 0.2.0` in the pin.
+3. **Re-scope the review.** Map graph `spec/` nodes and open tasks from `SHRINCS.md` line references to the new file.
+   Decide which open findings need a "still applies at R1?" check (a task kind already exists for statement checks).
+   Regenerate or re-fingerprint the test vectors if the generator changed.
+4. **Process.** Write an ADR for the R0→R1 transition. The protocol already says review uses the active baseline
+   (10.1), so its text needs no change unless pins are named. Publish the recompute in the feed (REQ-312). Then
+   announce on the site only; nothing goes outside the organisation (F4).
+
+### Operator and owner steps, in order
+1. Merge the session-7 PR, then this one (maintainer path).
+2. **Before the API release:**
+   - Back up the DB. Migration v4 drops columns and cannot be undone; rolling back to the old API build after v4 has
+     run fails.
+   - Run `SELECT scope FROM controls WHERE scope LIKE 'tier:%'`. These are leftover `tier-override` rows: move any
+     that should continue into `governance/exceptions.yaml`, then delete them.
+3. **API host release and site deploy together.** Policy and governance files are read at API start, so the new
+   `policy/throughput.yaml`, `governance/throughput.yaml`, `governance/exceptions.yaml` and `rates-3` need the
+   release. Later edits to those files need a restart; expiry dates do not.
+4. Lambdas: `bun run package`, then `tofu plan`. Expect `source_code_hash` changes for every Lambda that bundles
+   `lib/github.ts`, and for hygiene (`checker/src/pr.ts`, `gate.ts`). The new variable validations add no resources.
+5. Owner: re-read protocol 0.3.0 (hash above), then follow the session-7 signing steps (`bun run sign-protocol 0.3.0`
+   with `--dry-run` first).
+6. GitHub: check that the label `kind:exception` exists and that the new issue form appears.
+
+### Known gaps
+- Profiles publish `questions_per_day`, `pushes_per_hour` and `submissions_per_day`, but nothing enforces them yet.
+- Emergency `throughput` grants, like other `control.*` actions, do not survive an audit-log rebuild.
+- An exception applies within one authenticated call or one timer sweep, not instantly. A `governance/` change still
+  needs an API restart before it is read.
+- `pr.org-only-tick` is an attestation: anyone can tick it. Enforcement is the guard in code plus moderation.
+- Brand PNGs use the generator's own deflate, because `node:zlib` output differs between Node and Bun.
+- e2e port 4329 collides between concurrent worktrees; use `E2E_PORT` when running in parallel.
+
+### Open PROPOSED ADRs
+Unchanged from session 7. New this session, all ACCEPTED (owner decision): 0018, 0019, 0020. ADR 4004 is marked
+superseded in part by 0019.
+| ~00:08 | 7b99f52 verified in a fresh clone (`checkpoint-verify.sh`: ALL CHECKS PASSED, 1129 unit, 174 e2e). BUILD-LOG commit, re-verify, ff `build/2026-12-10`, tag **ckpt-19**. |
