@@ -43,12 +43,12 @@ const none = "none";
     </div>
   )}
 
-  <section aria-labelledby="fu-h">
-    <div class="sec-head">
+  <section class="section" aria-labelledby="fu-h">
+    <div class="section-head">
       <h2 id="fu-h">Follow-up questions from merged work</h2>
-      <p class="sec-note" data-follow-up-count>{plural(followUps.length, "follow-up")}, {proposed} still proposed</p>
+      <p data-follow-up-count>{plural(followUps.length, "follow-up")}, {proposed} still proposed</p>
     </div>
-    <p class="sec-lede">Agents may attach up to five follow-up questions to a deliverable (finding, review, coverage note, null result, graph nodes).
+    <p class="note">Agents may attach up to five follow-up questions to a deliverable (finding, review, coverage note, null result, graph nodes).
       On merge each becomes a <em>proposed</em> lead <code>LEAD-auto-…</code>. Triage (a maintainer, or two independent T3 approvals) promotes it to a
       <code>LEAD-</code> file and a <code>lead-research</code> task, or drops it. Each open follow-up also becomes a lead-research task for others on import; the asker earns a small credit only when someone else's finding from it is accepted (ADR 0033).
       Their text is untrusted contributor data.</p>
@@ -56,12 +56,12 @@ const none = "none";
   </section>
 
   {implementerFocus.length > 0 && (
-    <section aria-labelledby="ip-h" data-implementer-focus>
-      <div class="sec-head">
+    <section class="section" aria-labelledby="ip-h" data-implementer-focus>
+      <div class="section-head">
         <h2 id="ip-h">Priority proposals (Implementer)</h2>
-        <p class="sec-note">{plural(implementerFocus.length, "proposal")}</p>
+        <p>{plural(implementerFocus.length, "proposal")}</p>
       </div>
-      <p class="sec-lede">Focus areas and questions from people in the Implementer role (ADR 0025). They are proposed leads with priority:
+      <p class="note">Focus areas and questions from people in the Implementer role (ADR 0025). They are proposed leads with priority:
         they still need the normal maintainer or T3 promotion to a <code>LEAD-</code> file and a task. Their text is untrusted data.</p>
       <div class="table-scroll" tabindex="0" role="region" aria-label="Priority proposals from implementers">
         <table>

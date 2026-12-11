@@ -1,53 +1,24 @@
 /* The Findings section: /findings/ (the one page of the section), the full lists /questions/, /leads/ and
    /graveyard/, the facet pages, and the finding, question, lead and node pages. Builds only on the tokens and shared
-   classes of global.css (.page-head, .lede, .table-scroll, .kv, .panel, .callout, .rule, .tag).
-   The last block keeps a few older class names alive for pages of other sections that still import this file. */
+   classes of global.css (.page-head, .lede, .section, .section-head, .note, .list-count, .more-link, .empty, .fold,
+   .filter-row, .table-scroll, .kv, .callout, .tag); this file adds what only these pages have. */
 /* Pin Tailwind's layer order: this sheet can load before global.css, and a bare @layer here would otherwise
    rank "components" below "base" (preflight) and strip padding site-wide. */
 @layer theme, base, components, utilities;
 
 @layer components {
-  /* ---- Page header extras ----------------------------------------------------------------------------------- */
-
-  /* A second, quieter paragraph under the lede. */
-  .page-note { max-width: 72ch; margin: 12px 0 0; font-size: 15.5px; line-height: 1.55; color: var(--color-muted); }
-  .page-note a { color: var(--color-ink); }
-
-  /* ---- Section heads on a page that holds several lists ------------------------------------------------------ */
-
-  /* Heading on the left, a count on the right; then one sentence, the rows and one "All N ... →" link. */
-  .sec { scroll-margin-top: calc(var(--hdr-h) + 20px); }
-  .sec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; margin: 40px 0 0; }
-  .sec-head > h2 { margin: 0; }
-  .sec > .sec-head:first-child { margin-top: 0; }
-  .sec-note { margin: 0; max-width: none; font-family: var(--font-mono); font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
-  .sec-lede { max-width: 72ch; margin: 8px 0 0; color: var(--color-muted); }
-  .sec-more { margin: 14px 0 0; font-size: 15.5px; }
-  .sec-more a { display: inline-flex; align-items: center; min-height: 32px; color: var(--color-ink); font-weight: 500; }
-  .empty { max-width: none; margin: 16px 0 0; padding: 12px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); color: var(--color-muted); }
-  h2 + .empty, .sec-lede + .empty { margin-top: 14px; }
-  @media (max-width: 640px) { .sec-more a { min-height: 44px; } }
-
   /* ---- Filters of the findings list: rows of plain links ---------------------------------------------------- */
 
+  /* Several filters under each other: the labels share one column, each value list is a shared .filter-row. */
   .filters { margin: 0 0 16px; padding: 8px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); }
   .filter-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 28px; margin: 0; }
   .filter-rows > div { display: contents; }
   .filter-rows dt { font-size: 14.5px; font-weight: 500; line-height: 32px; color: var(--color-muted); white-space: nowrap; }
   .filter-rows dd { min-width: 0; margin: 0; font-size: 15px; line-height: 32px; }
-  .filter-links { display: flex; flex-wrap: wrap; gap: 0 22px; list-style: none; margin: 0; padding: 0; }
-  .filter-links a { display: inline-flex; align-items: center; min-height: 32px; color: var(--color-ink); text-decoration: none; }
-  .filter-v { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: var(--color-line-strong); overflow-wrap: anywhere; }
-  .filter-links a:hover .filter-v { text-decoration-color: currentColor; }
-  .filter-links a[aria-current] .filter-v { font-weight: 600; text-decoration-color: currentColor; text-decoration-thickness: 2px; }
-  .filter-n { margin-left: 6px; font-family: var(--font-mono); font-size: 13px; font-weight: 400; color: var(--color-muted); }
-  /* "More filters" folds the other facets away; a plain plus or minus marks the fold. */
-  .filter-more > summary { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14.5px; font-weight: 500; color: var(--color-muted); list-style: none; }
-  .filter-more > summary::-webkit-details-marker { display: none; }
-  .filter-more > summary::before { content: "+"; width: 1ch; font-family: var(--font-mono); font-size: 15px; color: var(--color-ink); }
-  .filter-more[open] > summary::before { content: "\2212"; }
-  .filter-more > summary:hover { color: var(--color-ink); }
-  .filter-more[open] > summary { color: var(--color-ink); }
+  .filter-rows .filter-row { margin: 0; }
+  .filter-v { overflow-wrap: anywhere; }
+  /* "More filters" folds the other facets away (the shared .fold). */
+  .filter-more > summary { font-size: 14.5px; font-weight: 500; }
   .filter-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 16px; margin: 10px 0 6px; padding-top: 12px; border-top: 1px solid var(--color-line); }
   .filter-form[hidden] { display: none; }
   .filter-form-note { flex: 1 0 100%; max-width: none; margin: 0; font-size: 14.5px; color: var(--color-muted); }
@@ -57,14 +28,10 @@
   @media (max-width: 640px) {
     .filter-rows { grid-template-columns: minmax(0, 1fr); }
     .filter-rows dt { line-height: 1.5; padding-top: 8px; }
-    .filter-links a, .filter-more > summary { min-height: 44px; }
     .filter-form output { line-height: 44px; }
   }
 
-  /* The count line above a list: the number in ink, the definition muted. */
-  .list-count { max-width: none; margin: 0 0 10px; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
-  .list-count > strong:first-child { color: var(--color-ink); }
-  .list-count a { color: var(--color-ink); white-space: nowrap; }
+  .list-count a { white-space: nowrap; }
 
   /* ---- Tables of the section -------------------------------------------------------------------------------- */
 
@@ -74,7 +41,6 @@
   /* The column of long generated identifiers keeps its width while the others give way; it wraps last. */
   .table-scroll > table th.col-id-long { width: 14.5rem; }
   .table-scroll > table a[data-person] { white-space: nowrap; }
-  .table-scroll > table .col-num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
   .table-scroll > table td > a.mono:first-child, .table-scroll > table td > a.id-wrap { display: inline-block; padding: 8px 0; margin: -8px 0; }
   .table-scroll.table-narrow { max-width: 44rem; }
   .table-scroll > table .cell-note { display: block; margin-top: 2px; font-size: 14px; color: var(--color-muted); }
@@ -142,16 +108,15 @@
 
   /* Body: sections in one column. Prose keeps to 72ch; definition rows and cards stop a little wider. */
   .record :is(.kv, .review-list, .entry-list, .untrusted-box) { max-width: 60rem; }
-  .record > .record-note:last-child { margin-top: 28px; }
+  .record > .note:last-child { margin-top: 28px; }
   .kv dd > .prose-ugc > :first-child { margin-top: 0; }
   .kv dd > .prose-ugc > :last-child { margin-bottom: 0; }
   .fact-json { white-space: pre-wrap; }
   .fact-map { list-style: none; margin: 0; padding: 0; }
   .fact-map > li + li { margin-top: 2px; }
   .record h2 { scroll-margin-top: calc(var(--hdr-h) + 20px); }
-  .record :is(.callout, .ugc-block) { max-width: 60rem; margin: 20px 0; }
+  .record .callout { max-width: 60rem; margin: 20px 0; }
   .record .callout > h2 { font-size: 18px; margin: 0 0 6px; }
-  .record-note { max-width: 72ch; font-size: 15px; color: var(--color-muted); }
   .link-list { list-style: none; margin: 10px 0 0; padding: 0; }
   .link-list > li { padding: 3px 0; overflow-wrap: anywhere; }
   .link-list a { display: inline-block; padding: 4px 0; }
@@ -187,49 +152,4 @@
   /* Summary rows above a list ("By kind: null-result 1 ..."): the same rows as the filters, without links. */
   .tally { display: flex; flex-wrap: wrap; gap: 0 22px; list-style: none; margin: 0; padding: 0; }
   .tally > li { white-space: nowrap; }
-}
-
-/* ---- Older class names, kept until the pages of other sections that import this file move to their own sheets
-        (people, leaderboards, activity, audit, orchestrator, learn). Flat, sentence case, tokens only. --------- */
-@layer components {
-  .page-intro { margin: 16px 0 0; }
-  .page-intro h1 { margin-top: 6px; }
-  .page-intro .lede { margin-bottom: 0; }
-  .page-intro + .glow-rule { margin: 28px 0 24px; }
-  .crumb { font-size: 15px; margin: 16px 0 0; }
-  .crumb a { text-decoration-color: var(--color-line-strong); }
-  .count-line { font-size: 15px; color: var(--color-muted); }
-  .count-line > strong:first-child { color: var(--color-ink); margin-right: 2px; }
-  .table-panel { border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); overflow-x: auto; margin: 12px 0 16px; }
-  .table-panel table { margin: 0; }
-  .table-panel tbody tr:last-child td { border-bottom: 0; }
-  .table-panel caption { padding: 10px 14px 6px; }
-  .table-panel time, .nowrap { white-space: nowrap; }
-  .table-panel td.mono, .table-panel td .mono { white-space: nowrap; }
-  .facts { display: grid; grid-template-columns: 1fr; gap: 2px 24px; }
-  @media (min-width: 640px) { .facts { grid-template-columns: max-content 1fr; } }
-  .facts dt { color: var(--color-muted); font-weight: 600; font-size: 15px; padding-top: 8px; }
-  .facts dd { margin: 0; padding: 6px 0; border-bottom: 1px solid var(--color-line); }
-  @media (min-width: 640px) { .facts dt { border-bottom: 1px solid var(--color-line); padding: 7px 0; } .facts dd { padding: 7px 0; } }
-  .facts dt:last-of-type, .facts dd:last-of-type { border-bottom: 0; }
-  .rows { list-style: none; padding: 0; margin: 8px 0 16px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
-  .rows > li { padding: 10px 16px; border-bottom: 1px solid var(--color-line); }
-  .rows > li:last-child { border-bottom: 0; }
-  .card-stack { list-style: none; padding: 0; display: grid; gap: 16px; }
-  .card-stack > .card { scroll-margin-top: calc(var(--hdr-h) + 20px); }
-  .card-meta { margin: 0 0 6px; line-height: 1.9; }
-  .card-label { font-size: 14px; color: var(--color-muted); font-weight: 600; margin: 14px 0 4px; }
-  .section-b > h2:first-child { margin-top: 32px; }
-  .split-2 { display: grid; gap: 16px; }
-  @media (min-width: 768px) { .split-2 { grid-template-columns: 1fr 1fr; } }
-  .spend meter { display: block; width: 100%; max-width: 28rem; height: 0.9rem; margin-top: 10px; }
-  .soon { max-width: 46rem; text-align: left; }
-  .soon .soon-badge { display: inline-block; border: 1px solid var(--color-line-strong); color: var(--color-ink); border-radius: 2px; padding: 2px 12px; font-size: 14px; font-weight: 600; }
-  .soon ul { margin: 8px 0 0; padding-left: 1.25rem; list-style: disc; }
-  .soon-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
-  .spend meter { appearance: none; -webkit-appearance: none; background: var(--color-paper); border: 1px solid var(--color-line); border-radius: 2px; overflow: hidden; }
-  .spend meter::-webkit-meter-bar { background: var(--color-paper); border: 0; border-radius: 2px; height: 0.9rem; }
-  .spend meter::-webkit-meter-optimum-value, .spend meter::-webkit-meter-suboptimum-value, .spend meter::-webkit-meter-even-less-good-value {
-    background: var(--color-accent); border-radius: 2px; }
-  .spend meter::-moz-meter-bar { background: var(--color-accent); border-radius: 2px; }
 }

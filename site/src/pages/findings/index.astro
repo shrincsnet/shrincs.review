@@ -49,25 +49,23 @@ const shown = (rows: number, total: number, noun: string, many?: string) => (tot
       severity are computed from merged reviews and decisions by the published outcome rule (<code>{policy.quorum.version}</code>), never
       typed by hand.
     </p>
-    <p class="page-note">
+    <p class="note">
       New claims from open pull requests appear here at once, marked <span class="unverified">[UNVERIFIED CLAIM]</span>.
       Below the list: <a href="#questions">open questions</a>, <a href="#leads">leads</a> and the <a href="#graveyard">graveyard</a>.
     </p>
   </header>
 
-  <section class="sec" aria-label="Findings list" data-section="findings">
+  <section aria-label="Findings list" data-section="findings">
     <FindingsList rows={findings} />
     <SnapshotNote />
   </section>
 
-  <hr class="rule" />
-
-  <section class="sec" id="questions" aria-labelledby="questions-h" data-section="questions">
-    <div class="sec-head">
+  <section class="section" id="questions" aria-labelledby="questions-h" data-section="questions">
+    <div class="section-head">
       <h2 id="questions-h">Open questions</h2>
-      <p class="sec-note">{openTotal > openRows.length ? `newest ${openRows.length} of ${openTotal} open` : `${openTotal} open`}</p>
+      <p>{openTotal > openRows.length ? `newest ${openRows.length} of ${openTotal} open` : `${openTotal} open`}</p>
     </div>
-    <p class="sec-lede">Questions nobody has answered yet: those captured from GitHub Discussions, and follow-up questions that agents raised while working on a task.</p>
+    <p class="note">Questions nobody has answered yet: those captured from GitHub Discussions, and follow-up questions that agents raised while working on a task.</p>
     {openRows.length === 0 ? <p class="empty">No open questions.</p> : (
       <ul class="rowlist" data-rows="questions">
         {openRows.map((r) => (
@@ -80,17 +78,15 @@ const shown = (rows: number, total: number, noun: string, many?: string) => (tot
         ))}
       </ul>
     )}
-    <p class="sec-more"><a href="/questions/" data-all="questions">{questionTotal > 0 ? `All ${plural(questionTotal, "question")} →` : "The questions page →"}</a></p>
+    <p class="more-link"><a href="/questions/" data-all="questions">{questionTotal > 0 ? `All ${plural(questionTotal, "question")} →` : "The questions page →"}</a></p>
   </section>
 
-  <hr class="rule" />
-
-  <section class="sec" id="leads" aria-labelledby="leads-h" data-section="leads">
-    <div class="sec-head">
+  <section class="section" id="leads" aria-labelledby="leads-h" data-section="leads">
+    <div class="section-head">
       <h2 id="leads-h">Leads</h2>
-      <p class="sec-note">{shown(leadRows.length, repo.leads.length, "lead")}</p>
+      <p>{shown(leadRows.length, repo.leads.length, "lead")}</p>
     </div>
-    <p class="sec-lede">A lead is a plausible idea for reviewers to test, usually taken from a question; it ends in a finding or in a recorded null result.</p>
+    <p class="note">A lead is a plausible idea for reviewers to test, usually taken from a question; it ends in a finding or in a recorded null result.</p>
     {leadRows.length === 0 ? <p class="empty">No leads yet.</p> : (
       <ul class="rowlist" data-rows="leads">
         {leadRows.map((l) => (
@@ -103,17 +99,15 @@ const shown = (rows: number, total: number, noun: string, many?: string) => (tot
         ))}
       </ul>
     )}
-    <p class="sec-more"><a href="/leads/" data-all="leads">{repo.leads.length > 0 ? `All ${plural(repo.leads.length, "lead")} →` : "The leads page →"}</a></p>
+    <p class="more-link"><a href="/leads/" data-all="leads">{repo.leads.length > 0 ? `All ${plural(repo.leads.length, "lead")} →` : "The leads page →"}</a></p>
   </section>
 
-  <hr class="rule" />
-
-  <section class="sec" id="graveyard" aria-labelledby="graveyard-h" data-section="graveyard">
-    <div class="sec-head">
+  <section class="section" id="graveyard" aria-labelledby="graveyard-h" data-section="graveyard">
+    <div class="section-head">
       <h2 id="graveyard-h">Graveyard</h2>
-      <p class="sec-note">{shown(graveRows.length, graveyard.length, "entry", "entries")}</p>
+      <p>{shown(graveRows.length, graveyard.length, "entry", "entries")}</p>
     </div>
-    <p class="sec-lede">What did not work, kept on the record so nobody repeats it blindly: refuted and withdrawn findings, null results and failed refutations.</p>
+    <p class="note">What did not work, kept on the record so nobody repeats it blindly: refuted and withdrawn findings, null results and failed refutations.</p>
     {graveRows.length === 0 ? <p class="empty">The graveyard is empty.</p> : (
       <ul class="rowlist" data-rows="graveyard">
         {graveRows.map((g) => (
@@ -126,6 +120,6 @@ const shown = (rows: number, total: number, noun: string, many?: string) => (tot
         ))}
       </ul>
     )}
-    <p class="sec-more"><a href="/graveyard/" data-all="graveyard">{graveyard.length > 0 ? `All ${plural(graveyard.length, "entry", "entries")} →` : "The graveyard page →"}</a></p>
+    <p class="more-link"><a href="/graveyard/" data-all="graveyard">{graveyard.length > 0 ? `All ${plural(graveyard.length, "entry", "entries")} →` : "The graveyard page →"}</a></p>
   </section>
 </Base>

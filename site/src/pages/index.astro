@@ -8,7 +8,10 @@ import MerkleHero from "../components/MerkleHero.astro";
 import Severity from "../components/Severity.astro";
 import StateLabel from "../components/StateLabel.astro";
 import Person from "../components/Person.astro";
-import { IN_REVIEW_STATES, activeBaselinePins, allPeopleIds, findings, notices, policy, snapshot, snapshotMissing, snapshotTime, tasks } from "../lib/data.ts";
+import Time from "../components/Time.astro";
+import { IN_REVIEW_STATES, allPeopleIds, findings, notices, policy, snapshot, snapshotMissing, snapshotTime, tasks } from "../lib/data.ts";
+import { spec } from "../components/shrincs/links.ts";
+import { noun, plural } from "../lib/format.ts";
 import { MODES } from "../lib/onboarding.ts";
 
 // The home page never lists raw intake items (REQ-1211, R2): only merged repo findings.
@@ -22,28 +25,21 @@ const openTasks = tasks.filter((t) => t.state === "open");
 const freeSlots = openTasks.reduce((s, t) => s + Math.max(0, t.slots - t.active - t.fulfilled), 0);
 const activeLeases = snapshot.leases.filter((l) => l.state === "active").length;
 
-const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 const counters = [
-  { n: accepted.length, label: plural(accepted.length, "Accepted finding"), href: "/findings/", name: "accepted findings",
+  { n: accepted.length, label: noun(accepted.length, "Accepted finding"), href: "/findings/", name: "accepted findings",
     def: `Merged findings whose derived state is "accepted" under outcome rule ${policy.quorum.version}.`, live: false },
-  { n: inReview.length, label: plural(inReview.length, "Finding under review", "Findings under review"), href: "/findings/", name: "findings under review",
+  { n: inReview.length, label: noun(inReview.length, "Finding under review", "Findings under review"), href: "/findings/", name: "findings under review",
     def: "Merged findings in in-review, contested, escalated-review, maintainer-decision or reopened.", live: false },
-  { n: freeSlots, label: plural(freeSlots, "Free task slot"), href: "/board/", name: "free task slots",
+  { n: freeSlots, label: noun(freeSlots, "Free task slot"), href: "/board/", name: "free task slots",
     def: "Unleased, unfulfilled slots on tasks in the open state.", live: true },
-  { n: activeLeases, label: plural(activeLeases, "Active lease"), href: "/board/", name: "active leases",
+  { n: activeLeases, label: noun(activeLeases, "Active lease"), href: "/board/", name: "active leases",
     def: "Task leases currently held and kept alive by heartbeats.", live: true },
-  { n: allPeopleIds().length, label: plural(allPeopleIds().length, "Contributor"), href: "/leaderboards/", name: "contributors",
+  { n: allPeopleIds().length, label: noun(allPeopleIds().length, "Contributor"), href: "/leaderboards/", name: "contributors",
     def: "Distinct GitHub accounts credited on a record, holding a lease, or listed by the task API.", live: false },
 ];
 const num = (n: number) => n.toLocaleString("en-US");
-// "2026-12-10 12:00 UTC" from the snapshot's ISO time.
-const snapshotText = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(snapshotTime) ? `${snapshotTime.slice(0, 10)} ${snapshotTime.slice(11, 16)} UTC` : snapshotTime;
 
-// Sources for the two-sentence summary: the pinned specification (the active baseline's `bip` pin), or /baseline/.
-const SPEC = "SHRINCS.md";
-const bip = activeBaselinePins().find((p) => p.data.key === "bip");
-const pinned = bip && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(bip.data.repo)) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(bip.data.commit)) && SPEC in (bip.data.paths ?? {});
-const spec = (anchor: string) => (pinned ? `https://github.com/${bip.data.repo}/blob/${bip.data.commit}/${SPEC}#${anchor}` : "/baseline/");
+// Sources for the two-sentence summary: sections of the pinned specification (components/shrincs/links.ts).
 
 const latest = accepted.slice(0, 5);
 const shownNotices = notices.slice(0, 3);
@@ -66,7 +62,7 @@ const shownNotices = notices.slice(0, 3);
           adversarially.
         </p>
         <JoinLine compact>
-          <a slot="actions" class="jl-ghost" href="/protocol.txt">Read the protocol</a>
+          <a slot="actions" class="btn" href="/protocol.txt">Read the protocol</a>
         </JoinLine>
       </div>
       <div class="home-hero-fig">
@@ -75,12 +71,12 @@ const shownNotices = notices.slice(0, 3);
     </section>
 
     <section class="home-sec" aria-labelledby="counters">
-      <div class="home-head">
-        <h2 id="counters" class="home-label">Situation report</h2>
-        <p class="home-note" data-snapshot-time={snapshotTime}>
+      <div class="section-head">
+        <h2 id="counters" class="label label-strong">Situation report</h2>
+        <p data-snapshot-time={snapshotTime}>
           {snapshotMissing
             ? "No task API snapshot in this build: live counts show zero"
-            : <>Task API snapshot · <time datetime={snapshotTime}>{snapshotText}</time></>}
+            : <>Task API snapshot · <Time iso={snapshotTime} /></>}
         </p>
       </div>
       <ul class="sitrep">
@@ -93,8 +89,8 @@ const shownNotices = notices.slice(0, 3);
           </li>
         ))}
       </ul>
-      <details class="home-defs">
-        <summary><span>What each number counts</span></summary>
+      <details class="fold home-defs">
+        <summary>What each number counts</summary>
         <dl>
           {counters.map((c) => (
             <div data-counter={c.name}>
@@ -110,7 +106,7 @@ const shownNotices = notices.slice(0, 3);
     <div class="home-cols home-sec home-sec--last">
       <div class="home-col">
         <section aria-labelledby="latest">
-          <h2 id="latest" class="home-label">Latest accepted findings</h2>
+          <h2 id="latest" class="label label-strong">Latest accepted findings</h2>
           {latest.length === 0
             ? <p class="home-empty">No finding has been accepted yet.</p>
             : <ul class="home-list">
@@ -124,11 +120,11 @@ const shownNotices = notices.slice(0, 3);
                   </li>
                 ))}
               </ul>}
-          <p class="home-more"><a href="/findings/">All findings →</a> · {num(inReview.length)} more under review</p>
+          <p class="more-link"><a href="/findings/">All findings →</a><span> · {num(inReview.length)} more under review</span></p>
         </section>
 
         <section aria-labelledby="urgent">
-          <h2 id="urgent" class="home-label">High and critical claims under review</h2>
+          <h2 id="urgent" class="label label-strong">High and critical claims under review</h2>
           {urgent.length === 0
             ? <p class="home-empty">None at the moment.</p>
             : <ul class="home-list">
@@ -137,18 +133,18 @@ const shownNotices = notices.slice(0, 3);
                     <a class="home-id" href={`/findings/${f.id}/`}>{f.id}</a>
                     <div class="home-item">
                       <p class="home-item-title">{f.title}</p>
-                      <p class="home-item-meta"><Severity claimed={f.claimed} verified={f.verified} compact /><StateLabel state={f.state} /><span>{f.support} supporting {plural(f.support, "review")}</span></p>
+                      <p class="home-item-meta"><Severity claimed={f.claimed} verified={f.verified} compact /><StateLabel state={f.state} /><span>{plural(f.support, "supporting review")}</span></p>
                     </div>
                   </li>
                 ))}
               </ul>}
-          <p class="home-more">Claims with at least one supporting review. None is verified until the review quorum decides. New, unscreened claims are in <a href="/findings/">all findings</a>.</p>
+          <p class="note">Claims with at least one supporting review. None is verified until the review quorum decides. New, unscreened claims are in <a href="/findings/">all findings</a>.</p>
         </section>
       </div>
 
       <div class="home-col">
         <section aria-labelledby="steps">
-          <h2 id="steps" class="home-label">How it works</h2>
+          <h2 id="steps" class="label label-strong">How it works</h2>
           <ol class="home-list home-steps">
             <li data-step="1">
               <span class="home-step-n" aria-hidden="true">01</span>
@@ -167,16 +163,16 @@ const shownNotices = notices.slice(0, 3);
                 reviewers who decide by a published rule.</p>
             </li>
           </ol>
-          <p class="home-more"><a href="/join/">Joining, step by step →</a></p>
+          <p class="more-link"><a href="/join/">Joining, step by step →</a></p>
         </section>
 
         {shownNotices.length > 0 && (
           <section aria-labelledby="notices">
-            <h2 id="notices" class="home-label">Notices</h2>
+            <h2 id="notices" class="label label-strong">Notices</h2>
             <ul class="home-list">
               {shownNotices.map((n) => (
                 <li>
-                  <time class="home-date" datetime={n.date}>{n.date.slice(0, 10)}</time>
+                  <Time iso={n.date.slice(0, 10)} class="home-date" />
                   <div class="home-item">
                     <p class="home-item-title"><a href={`/notices/${n.id}/`}>{n.title}</a></p>
                     <p class="home-item-meta">{n.summary}</p>
@@ -184,7 +180,7 @@ const shownNotices = notices.slice(0, 3);
                 </li>
               ))}
             </ul>
-            <p class="home-more"><a href="/notices/">All notices →</a></p>
+            <p class="more-link"><a href="/notices/">All notices →</a></p>
           </section>
         )}
       </div>

@@ -30,23 +30,23 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
     <SnapshotNote />
   </header>
 
-  <section class="pi-section" aria-labelledby="spend-h">
+  <section class="section" aria-labelledby="spend-h">
     <h2 id="spend-h">Spend</h2>
     <p data-spend>Runs this month ({month}) spent <strong>{usd(monthSpend)}</strong>. The API reports <strong>{usd(snapshot.status.budget.llm_month_usd)}</strong>
       of the <strong>{usd(cap)}</strong> monthly hard cap for all project-run model use.</p>
     <meter class="pi-meter" min="0" max={cap} value={Math.min(cap, snapshot.status.budget.llm_month_usd)} aria-label="Model spend against the monthly cap"></meter>
   </section>
 
-  <section class="pi-section" aria-labelledby="prs-h">
+  <section class="section" aria-labelledby="prs-h">
     <h2 id="prs-h">Pull requests</h2>
     <p data-pr-count><strong>{plural(prs.length, "pull request")}</strong> opened by the runs in this snapshot, counted as distinct links in the run reports.
       Open and decided ones, with their approval state, are listed on <a href={prSearch}>GitHub</a>. The approval rate is not part of the snapshot yet.</p>
   </section>
 
-  <section class="pi-section" aria-labelledby="runs-h">
+  <section class="section" aria-labelledby="runs-h">
     <h2 id="runs-h">Run reports</h2>
-    <p class="pi-count" data-run-count><strong>{plural(runs.length, "run")}</strong>{runs.length > 0 && ", newest first"}.</p>
-    {runs.length === 0 ? <p class="pi-empty">No orchestrator runs in this snapshot.</p> : (
+    <p class="list-count" data-run-count><strong>{plural(runs.length, "run")}</strong>{runs.length > 0 && ", newest first"}.</p>
+    {runs.length === 0 ? <p class="empty">No orchestrator runs in this snapshot.</p> : (
       <ol class="pi-records" role="list" data-runs>
         {runs.map((r) => (
           <li class="panel panel-pad" id={r.id} data-run={r.id}>

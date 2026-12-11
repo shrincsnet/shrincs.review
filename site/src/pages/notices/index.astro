@@ -11,6 +11,6 @@ import { plural } from "../../lib/format.ts";
     <p class="lede">Dated notices about rule and baseline changes. Each one also appears in the <a href="/activity/">activity feed</a>.</p>
   </header>
   {notices.length
-    ? <><p class="pi-count" data-notice-count><strong>{plural(notices.length, "notice")}</strong>, newest first.</p><NoticeList /></>
-    : <p class="pi-empty" data-notices-empty>No notices have been published yet.</p>}
+    ? <><p class="list-count" data-notice-count><strong>{plural(notices.length, "notice")}</strong>, newest first.</p><NoticeList /></>
+    : <p class="empty" data-notices-empty>No notices have been published yet.</p>}
 </Base>

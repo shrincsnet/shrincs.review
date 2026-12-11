@@ -25,21 +25,21 @@ const facets: [BoardFacet, readonly string[]][] = [["kind", TASK_KINDS], ["track
   </div>
 
   <section aria-labelledby="tasks-h" data-board-section>
-    <div class="bd-head">
+    <div class="section-head">
       <h2 id="tasks-h">Tasks by state</h2>
       <p data-board-count>{plural(totals.tasks, "task")} · {totals.leased} of {plural(totals.slots, "slot")} leased{totals.fulfilled > 0 && ` · ${totals.fulfilled} fulfilled`}</p>
     </div>
-    <details class="bd-filter" data-board-filter>
+    <details class="fold bd-filter" data-board-filter>
       <summary>Filter by kind, track or state</summary>
       {facets.map(([facet, values]) => (
-        <ul class="bd-facet" aria-label={`Tasks by ${facet}`}>
-          <li class="bd-facet-label">{BOARD_FACETS[facet]}</li>
-          {values.map((v) => <li><a href={facetHref(facet, v)}>{v}</a> <span class="bd-facet-n">{facetRows(tasks, facet, v).length}</span></li>)}
+        <ul class="filter-row" aria-label={`Tasks by ${facet}`}>
+          <li class="filter-label">{BOARD_FACETS[facet]}</li>
+          {values.map((v) => <li><a href={facetHref(facet, v)}><span class="filter-v">{v}</span><span class="filter-n"> {facetRows(tasks, facet, v).length}</span></a></li>)}
         </ul>
       ))}
     </details>
     <BoardView rows={tasks} />
-    <details class="bd-how">
+    <details class="fold bd-how">
       <summary>How these are counted</summary>
       <p>Tasks are the task definitions in <code>tasks/</code> plus tasks known only to the task API. A slot is one concurrent lease that a task allows.
         “Leased” counts active leases; “fulfilled” counts leases whose work was submitted. A column shows its first {plural(columnCap(), "task")} at most; “Show all” opens the full list.</p>
@@ -47,22 +47,22 @@ const facets: [BoardFacet, readonly string[]][] = [["kind", TASK_KINDS], ["track
     <SnapshotNote />
   </section>
 
-  <section aria-labelledby="board-fu-h" class="bd-sec bd-follow-ups" data-follow-ups-section>
-    <div class="bd-head">
+  <section aria-labelledby="board-fu-h" class="section bd-follow-ups" data-follow-ups-section>
+    <div class="section-head">
       <h2 id="board-fu-h">Proposed follow-ups</h2>
       <p>{openFollowUps.length} proposed · not tasks yet</p>
     </div>
-    <p class="bd-note">Follow-up questions from merged work wait here for triage, which turns them into <code>lead-research</code> tasks. They cannot be leased.</p>
+    <p class="note">Follow-up questions from merged work wait here for triage, which turns them into <code>lead-research</code> tasks. They cannot be leased.</p>
     <FollowUpList items={openFollowUps.slice(0, FOLLOW_UPS)} empty="No proposed follow-ups." />
-    <p class="bd-more"><a href="/leads/">All leads →</a></p>
+    <p class="more-link"><a href="/leads/">All leads →</a></p>
   </section>
 
-  <section aria-labelledby="activity-h" class="bd-sec" data-recent-activity>
-    <div class="bd-head">
+  <section aria-labelledby="activity-h" class="section" data-recent-activity>
+    <div class="section-head">
       <h2 id="activity-h">Recent activity</h2>
       <p>{activity.length > RECENT ? `Latest ${RECENT} of ${plural(activity.length, "event")}` : plural(activity.length, "event")}</p>
     </div>
     <ActivityList items={activity} limit={RECENT} label="Recent activity" />
-    <p class="bd-more"><a href="/activity/">All activity →</a></p>
+    <p class="more-link"><a href="/activity/">All activity →</a></p>
   </section>
 </Base>

@@ -10,8 +10,7 @@
 import Figure from "./Figure.astro";
 import "../styles/merkle.css";
 import { R1_LONGEST, R2_LONGEST, STATIC_TICK, VIEW, frame, nodes } from "../lib/merkle.ts";
-import { activeBaselinePins } from "../lib/data.ts";
-import { blobUrl } from "../lib/config.ts";
+import { agents, spec } from "./shrincs/links.ts";
 
 interface Props { animated?: boolean; caption?: boolean; id?: string; n?: number | string }
 const { animated = true, caption = true, id = "merkle", n = 1 } = Astro.props;
@@ -22,12 +21,8 @@ const f = frame(STATIC_TICK);
 const has = (nodeId: string, s: string) => (f.cls[nodeId] as string[]).includes(s);
 const nodeClass = (nodeId: string) => ["fg-node", ...f.cls[nodeId].map((s) => (s === "hidden" ? "fg-hidden" : `fg-node--${s}`))];
 
-// Source links: the pinned specification at the active baseline's `bip` pin, or /baseline/ when the pin is missing.
-const SPEC = "SHRINCS.md";
-const bip = activeBaselinePins().find((p) => p.data.key === "bip");
-const pinned = bip && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(bip.data.repo)) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(bip.data.commit)) && SPEC in (bip.data.paths ?? {});
-const spec = (anchor: string) => (pinned ? `https://github.com/${bip.data.repo}/blob/${bip.data.commit}/${SPEC}#${anchor}` : "/baseline/");
-const sizes = `${blobUrl("AGENTS.md")}#27-shrincs-statefulness-and-signature-sizes`;
+// Source links: the pinned specification (./shrincs/links.ts builds the permalink from the active baseline's pin).
+const sizes = agents("27-shrincs-statefulness-and-signature-sizes");
 
 const root = byId.s0;
 const legend = [

@@ -14,7 +14,7 @@ const Title = standalone ? "h1" : "h2";
 const Sub = standalone ? "h2" : "h3";
 const conflicts = repo.governance.conflicts;
 ---
-<section aria-labelledby="independence" data-about="independence">
+<section class:list={[!standalone && "section"]} aria-labelledby="independence" data-about="independence">
   <Title id="independence">Independence and conflicts</Title>
   <p class="callout" data-sponsorship>shrincs.review is a free, non-commercial public-good resource. No funder or host has editorial control, dispatch priority, or verdict privilege.</p>
   <p>Whoever pays for hosting does not choose tasks, order the queue, review findings, decide outcomes or approve what is published. The code and content live in the <code>shrincsnet</code> GitHub organisation, on GitHub Enterprise Cloud.</p>
@@ -31,8 +31,8 @@ const conflicts = repo.governance.conflicts;
   </div>
 
   <Sub id="conflicts-register">Conflicts register</Sub>
-  <p class="pi-count" data-conflict-count><strong>{plural(conflicts.length, "entry", "entries")}</strong> in <code>governance/conflicts.yaml</code>.</p>
-  {conflicts.length === 0 ? <p class="pi-empty">The conflicts register is empty.</p> : (
+  <p class="list-count" data-conflict-count><strong>{plural(conflicts.length, "entry", "entries")}</strong> in <code>governance/conflicts.yaml</code>.</p>
+  {conflicts.length === 0 ? <p class="empty">The conflicts register is empty.</p> : (
     <div class="table-scroll" tabindex="0" role="region" aria-label="Conflicts register">
       <table data-conflicts>
         <thead><tr><th scope="col">Person</th><th scope="col">Relationship</th><th scope="col">Source</th><th scope="col">Recorded</th></tr></thead>

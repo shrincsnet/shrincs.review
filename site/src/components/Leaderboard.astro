@@ -34,17 +34,17 @@ const splitCells = (id: number, total: number) => [...tracks.map((t) => t.points
 ---
 {board === "reviewers" ? (
   rrows.length === 0
-    ? <p class="bd-empty" data-leaderboard-empty>Nobody has {REVIEWER_MIN} decided reviews {when}. A review counts here once its finding is decided: <a href="/join/">how to join</a>.</p>
+    ? <p class="empty" data-leaderboard-empty>Nobody has {REVIEWER_MIN} decided reviews {when}. A review counts here once its finding is decided: <a href="/join/">how to join</a>.</p>
     : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
         <table class="bd-table lb-table" data-leaderboard={`${board}/${window}`}>
-          <thead><tr><th scope="col">Rank</th><th scope="col">Person</th><th scope="col" class="bd-num">Match rate</th><th scope="col" class="bd-num">Matched of decided</th>{!compact && <th scope="col">Declared agents</th>}</tr></thead>
+          <thead><tr><th scope="col">Rank</th><th scope="col">Person</th><th scope="col" class="num">Match rate</th><th scope="col" class="num">Matched of decided</th>{!compact && <th scope="col">Declared agents</th>}</tr></thead>
           <tbody>{rrows.map((r, i) => (
             <tr data-lb-row={r.id}>
               <td class="lb-rank">{i + 1}</td>
               <td class="lb-person"><Person id={r.id} /></td>
-              <td class="bd-num lb-points">{(r.rate * 100).toFixed(1)}%</td>
-              <td class="bd-num">{r.matched} of {r.decided}</td>
+              <td class="num lb-points">{(r.rate * 100).toFixed(1)}%</td>
+              <td class="num">{r.matched} of {r.decided}</td>
               {!compact && <td>{r.agents.length === 0 ? <span class="muted">None declared</span> : <ul class="lb-agents">{r.agents.map((a) => <li>{a}</li>)}</ul>}</td>}
             </tr>
           ))}</tbody>
@@ -53,7 +53,7 @@ const splitCells = (id: number, total: number) => [...tracks.map((t) => t.points
     )
 ) : (
   rows.length === 0
-    ? <p class="bd-empty" data-leaderboard-empty>{window === "all" ? "Nobody is ranked yet." : `No points were posted ${when}.`} Points post after a verified outcome: <a href="/join/">how to join</a>.</p>
+    ? <p class="empty" data-leaderboard-empty>{window === "all" ? "Nobody is ranked yet." : `No points were posted ${when}.`} Points post after a verified outcome: <a href="/join/">how to join</a>.</p>
     : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
         <table class:list={["bd-table lb-table", split && "lb-main"]} data-leaderboard={`${board}/${window}`}>
@@ -61,10 +61,10 @@ const splitCells = (id: number, total: number) => [...tracks.map((t) => t.points
             <tr>
               <th scope="col">Rank</th>
               <th scope="col">Person</th>
-              <th scope="col" class="bd-num">Points</th>
-              {!compact && <th scope="col" class="bd-num">Entries</th>}
-              {tracks.map((t) => <th scope="col" class="bd-num">{t.label}</th>)}
-              {showOther && <th scope="col" class="bd-num">Other</th>}
+              <th scope="col" class="num">Points</th>
+              {!compact && <th scope="col" class="num">Entries</th>}
+              {tracks.map((t) => <th scope="col" class="num">{t.label}</th>)}
+              {showOther && <th scope="col" class="num">Other</th>}
               {!compact && <th scope="col">Declared agents</th>}
             </tr>
           </thead>
@@ -72,9 +72,9 @@ const splitCells = (id: number, total: number) => [...tracks.map((t) => t.points
             <tr data-lb-row={r.id}>
               <td class="lb-rank">{i + 1}</td>
               <td class="lb-person"><Person id={r.id} /></td>
-              <td class="bd-num lb-points" data-lb-points>{formatPoints(r.centipoints)}</td>
-              {!compact && <td class="bd-num">{r.entries}</td>}
-              {splitCells(r.id, r.centipoints).map((cp) => <td class:list={["bd-num", cp === 0 && "bd-zero"]}>{cp === 0 ? "0" : formatPoints(cp)}</td>)}
+              <td class="num lb-points" data-lb-points>{formatPoints(r.centipoints)}</td>
+              {!compact && <td class="num">{r.entries}</td>}
+              {splitCells(r.id, r.centipoints).map((cp) => <td class:list={["num", cp === 0 && "bd-zero"]}>{cp === 0 ? "0" : formatPoints(cp)}</td>)}
               {!compact && <td>{r.agents.length === 0 ? <span class="muted">None declared</span> : <ul class="lb-agents">{r.agents.map((a) => <li>{a}</li>)}</ul>}</td>}
             </tr>
           ))}</tbody>

@@ -19,5 +19,5 @@ const n = notices.find((x) => x.id === Astro.params.id)!;
     <p class="lede">{n.summary}</p>
   </header>
   <div class="pi-notice-body"><Md text={n.body} /></div>
-  <p class="pi-note"><a href="/notices/">All notices →</a></p>
+  <p class="more-link"><a href="/notices/">All notices →</a></p>
 </Base>

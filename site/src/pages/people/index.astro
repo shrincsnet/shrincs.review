@@ -28,28 +28,26 @@ const people = allPeopleIds()
     <h1>Contributors</h1>
     <p class="lede">Everyone credited on a record, holding a lease, or listed in the task API snapshot. Credit always names the person, by GitHub login.</p>
   </div>
-  <div class="bd-head bd-head-tight">
-    <p data-people-count>{plural(people.length, "person", "people")}, by login</p>
-  </div>
-  {people.length === 0 ? <p class="bd-empty">No contributors yet.</p> : (
+  <p class="list-count" data-people-count>{plural(people.length, "person", "people")}, by login</p>
+  {people.length === 0 ? <p class="empty">No contributors yet.</p> : (
     <div class="table-scroll" tabindex="0" role="region" aria-label="Contributors">
       <table class="bd-table" data-people-table>
-        <thead><tr><th scope="col">Person</th><th scope="col">Tier</th><th scope="col">Roles</th><th scope="col" class="bd-num">Findings</th><th scope="col" class="bd-num">Reviews</th><th scope="col" class="bd-num">Active leases</th><th scope="col" class="bd-num">Points</th></tr></thead>
+        <thead><tr><th scope="col">Person</th><th scope="col">Tier</th><th scope="col">Roles</th><th scope="col" class="num">Findings</th><th scope="col" class="num">Reviews</th><th scope="col" class="num">Active leases</th><th scope="col" class="num">Points</th></tr></thead>
         <tbody>
           {people.map((p) => (
             <tr>
               <td class="lb-person"><Person id={p.id} /></td>
               <td>{p.tier ?? <span class="muted">Not reported</span>}</td>
               <td>{p.roles.length > 0 ? p.roles.join(", ") : <span class="muted">None</span>}</td>
-              {[p.findings, p.reviews, p.leases].map((n) => <td class:list={["bd-num", n === 0 && "bd-zero"]}>{n}</td>)}
-              <td class:list={["bd-num", p.points === 0 && "bd-zero"]}>{formatPoints(p.points)}</td>
+              {[p.findings, p.reviews, p.leases].map((n) => <td class:list={["num", n === 0 && "bd-zero"]}>{n}</td>)}
+              <td class:list={["num", p.points === 0 && "bd-zero"]}>{formatPoints(p.points)}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
   )}
-  <details class="bd-how">
+  <details class="fold bd-how">
     <summary>How these are counted</summary>
     <p>A person is a distinct GitHub account. Findings and reviews count records that name the person as an author. Points are the sum of the person’s ledger entries.
       The ranking on the <a href="/leaderboards/">Leaderboard</a> page lists tier T1 and above only.</p>

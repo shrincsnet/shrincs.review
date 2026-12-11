@@ -19,22 +19,20 @@ const typeLabel = type ? (OBJECT_TYPES[type] ?? type) : null;
   <p class="lede">Every state change, newest first: task API audit entries, new finding pull requests, and records merged into the repo.
     Refutations, withdrawals, expiries and failures are shown exactly like acceptances.</p>
 </div>
-<ul class="bd-facet" aria-label="Filter by object type" data-activity-filter>
-  <li class="bd-facet-label">Show</li>
-  <li><a href="/activity/" aria-current={!type ? "true" : undefined}>Everything</a></li>
-  {types.map(([k, label]) => <li><a href={`/activity/${k}/`} aria-current={type === k ? "true" : undefined}>{label}</a></li>)}
+<ul class="filter-row" aria-label="Filter by object type" data-activity-filter>
+  <li class="filter-label">Show</li>
+  <li><a href="/activity/" aria-current={!type ? "true" : undefined}><span class="filter-v">Everything</span></a></li>
+  {types.map(([k, label]) => <li><a href={`/activity/${k}/`} aria-current={type === k ? "true" : undefined}><span class="filter-v">{label}</span></a></li>)}
 </ul>
-<div class="bd-head bd-head-tight">
-  <p data-activity-count>{plural(items.length, "event")}{items.length > MAX_ROWS && `, newest ${MAX_ROWS} shown`}</p>
-</div>
+<p class="list-count" data-activity-count>{plural(items.length, "event")}{items.length > MAX_ROWS && `, newest ${MAX_ROWS} shown`}</p>
 <ActivityList items={items} limit={MAX_ROWS} label={typeLabel ? `Activity: ${typeLabel}` : "Activity"} empty={typeLabel ? `No ${typeLabel.toLowerCase()} activity yet.` : "No activity yet."} />
-<details class="bd-how">
+<details class="fold bd-how">
   <summary>How these are counted</summary>
   <p>One event per audit entry in the task API snapshot, one per finding in intake, one per record merged into the repo (dated by its created field), and one per notice.</p>
 </details>
 <SnapshotNote />
-<ul class="bd-facet bd-feeds" aria-label="Atom feeds">
-  <li class="bd-facet-label">Atom feeds</li>
-  <li><a href="/activity.xml">Everything</a></li>
-  {types.map(([k, label]) => <li><a href={`/activity/${k}.xml`}>{label}</a></li>)}
+<ul class="filter-row bd-feeds" aria-label="Atom feeds">
+  <li class="filter-label">Atom feeds</li>
+  <li><a href="/activity.xml"><span class="filter-v">Everything</span></a></li>
+  {types.map(([k, label]) => <li><a href={`/activity/${k}.xml`}><span class="filter-v">{label}</span></a></li>)}
 </ul>

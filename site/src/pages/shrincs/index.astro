@@ -123,13 +123,13 @@ const publications = [
           is not finished (<a class="src" href={spec("abstract")}>Abstract</a>). This page is an orientation written by the site's
           operator. The governed explainer will be published at <a href="/learn/">/learn/</a>.</p>
       </div>
-      <nav class="primer-toc primer-toc--side" aria-label="On this page" data-toc="side">
-        <p class="primer-toc-h" id="toc-side-h">On this page</p>
+      <nav class="otp primer-toc--side" aria-label="On this page" data-toc="side">
+        <p class="otp-title" id="toc-side-h">On this page</p>
         <ol aria-labelledby="toc-side-h">{toc.map((t) => <li><a href={`#${t.id}`}>{t.label}</a></li>)}</ol>
       </nav>
     </header>
 
-    <details class="primer-toc primer-toc--top" data-toc="top">
+    <details class="fold otp-fold primer-toc--top" data-toc="top">
       <summary>On this page</summary>
       <nav aria-label="On this page">
         <ol>{toc.map((t) => <li><a href={`#${t.id}`}>{t.label}</a></li>)}</ol>

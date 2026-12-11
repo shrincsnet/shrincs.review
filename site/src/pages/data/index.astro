@@ -18,15 +18,15 @@ const count = (n: number) => n.toLocaleString("en-US");
     <SnapshotNote />
   </header>
 
-  <section class="pi-section" aria-labelledby="files-h">
+  <section class="section" aria-labelledby="files-h">
     <h2 id="files-h">Files</h2>
-    <p class="pi-count" data-file-count><strong>{plural(exportFiles.length, "file")}</strong> in the current set.</p>
-    {exportFiles.length === 0 ? <p class="pi-empty">No export files in this build.</p> : (
+    <p class="list-count" data-file-count><strong>{plural(exportFiles.length, "file")}</strong> in the current set.</p>
+    {exportFiles.length === 0 ? <p class="empty">No export files in this build.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label="Export files">
         <table data-manifest>
-          <thead><tr><th scope="col">Name</th><th scope="col">What it holds</th><th scope="col" class="pi-num">Records</th><th scope="col" class="pi-num">Bytes</th><th scope="col">File, named by its SHA-256</th></tr></thead>
+          <thead><tr><th scope="col">Name</th><th scope="col">What it holds</th><th scope="col" class="num">Records</th><th scope="col" class="num">Bytes</th><th scope="col">File, named by its SHA-256</th></tr></thead>
           <tbody>{exportFiles.map((f) => (
-            <tr data-export={f.name}><th scope="row" class="mono">{f.name}</th><td class="pi-wide">{f.description}</td><td class="pi-num">{count(f.records)}</td><td class="pi-num">{count(f.bytes)}</td><td class="pi-hash"><a href={f.path}><HashText value={f.sha256} /></a></td></tr>
+            <tr data-export={f.name}><th scope="row" class="mono">{f.name}</th><td class="pi-wide">{f.description}</td><td class="num">{count(f.records)}</td><td class="num">{count(f.bytes)}</td><td class="pi-hash"><a href={f.path}><HashText value={f.sha256} /></a></td></tr>
           ))}</tbody>
         </table>
       </div>

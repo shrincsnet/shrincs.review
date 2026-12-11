@@ -29,7 +29,7 @@ test("/findings/ holds four sections in order: the findings list, open questions
   for (const [key, href, noun] of [["questions", "/questions/", "questions?"], ["leads", "/leads/", "leads?"], ["graveyard", "/graveyard/", "entr(y|ies)"]] as const) {
     const sec = page.locator(`section[data-section='${key}']`);
     await expect(sec, key).toHaveAttribute("id", key);
-    await expect(sec.locator(".sec-lede"), key).toHaveCount(1);
+    await expect(sec.locator(".section-head + .note"), key).toHaveCount(1);
     const n = await sec.locator(`[data-rows='${key}'] > li`).count();
     expect(n, key).toBeGreaterThan(0);
     expect(n, key).toBeLessThanOrEqual(10);
@@ -306,12 +306,12 @@ test("timestamps are time elements in the site's one format; no raw ISO text", a
 test("counts use the right plural", async ({ page }) => {
   await page.goto("/findings/");
   await expect(page.locator("a[data-all='leads']")).toHaveText("All 1 lead →");
-  await expect(page.locator("section[data-section='leads'] .sec-note")).toHaveText("1 lead");
-  await expect(page.locator("section[data-section='graveyard'] .sec-note")).toHaveText("4 entries");
+  await expect(page.locator("section[data-section='leads'] .section-head > p")).toHaveText("1 lead");
+  await expect(page.locator("section[data-section='graveyard'] .section-head > p")).toHaveText("4 entries");
   await page.goto("/leads/");
   await expect(page.locator("[data-lead-count]")).toContainText(/^1 lead,/);
   await page.goto("/questions/");
-  await expect(page.locator("main .sec-note").first()).toHaveText("1 question");
+  await expect(page.locator("main .section-head > p").first()).toHaveText("1 question");
   for (const route of FAMILIES) {
     await page.goto(route);
     expect(await page.locator("main").innerText(), route).not.toMatch(/\b1 (findings|questions|leads|entries|follow-ups|proposals|slots|targets)\b/);
