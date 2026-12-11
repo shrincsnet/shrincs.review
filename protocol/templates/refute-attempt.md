@@ -56,7 +56,7 @@ Title: `<FND-id> <type>: <claim summary, max 70 chars>` · Branch: `t/<TASK-id>/
 - title: (states the claim, not the impact)
 - claim: Under conditions X, behaviour Y occurs, contrary to Z.
 - targets: SPC- / COD- / PRF- IDs at pinned commits
-- baseline: R0 (+ PIN- IDs)
+- baseline: the active one named in baseline/CURRENT (R1 since 2026-12-11) (+ PIN- IDs)
 - claimed_severity: informational | low | medium | high | critical
 - severity_argument: (required for low and above; cite the definition row in policy/severity.yaml)
 - assumptions:
