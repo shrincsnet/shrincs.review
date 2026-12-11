@@ -1192,3 +1192,27 @@ Checkpoint **ckpt-26** = `a346e46` (fresh-clone verify passed). This hand-off co
 ### Known gaps
 - Historical log entries and ADR 0028's option list still mention ADR 0024 / the retired-key 0.3.0 text as they were.
 - Session-12 gaps unchanged (IAM/CloudTrail, unverified integration ID, stub-only script tests).
+
+## Session 15 (2026-12-11, war-room home on Stephen DeLorme's #244; branch `build/warroom` from main `88fc0f6`)
+
+Done:
+- `3b496d1` was cherry-picked as `a5518537` with Stephen as author and a rebase paragraph added. All 12 conflicts are
+  resolved (main wins on content, Stephen on presentation; details in the commit and `/work/PR-BODY-warroom.md`).
+- `bun.lock` was regenerated with Bun 1.4.5, and THIRD_PARTY.md reconciled.
+- `3c2494b9`: main's eligibility block and integrity line are back in the home join box, folded in a `<details>`.
+
+Results: lint, typecheck and `astro check`, and validate are clean.
+- vitest: 1243 passed, 1 failed (`api/test/mcp.test.ts` coverage gap; nothing in the diff touches `api/`, and it was not
+  checked on main).
+- e2e: 192 passed, 4 skipped, 2 failed.
+
+Not done:
+- the 390x844 fold (`.wr-reassure` is 1.7 px over);
+- the light-theme assertion in the theme e2e test;
+- the WebGL, static-fallback and reduced-motion check under the CSP. The CSP itself is unchanged.
+
+Owner decision: main's light/dark switcher (#16) against the dark-only war-room palette. Drop the switcher, or design a
+light palette.
+
+Cost: about $6 of the $10 budget (estimate). Part B was delegated to a parallel agent on `build/preview-stack`; see
+that branch's BUILD-LOG.
