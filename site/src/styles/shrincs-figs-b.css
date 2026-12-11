@@ -1,0 +1,213 @@
+/* Figures for the "What is SHRINCS?" primer: FigKeys, FigTwoPaths, FigSignTx (components/shrincs/).
+   Extends the shared frame in styles/figure.css. Tokens only, so both themes work; no gradients, glows or shadows.
+   Each figure lays itself out from its own width (container queries), not the viewport's, so it works in a narrow
+   column and on a phone. Diagrams are HTML with small fixed-size SVG pieces: text is never scaled down. */
+@layer components {
+  /* ---------- shared ---------- */
+  .fb-draw { container: fb / inline-size; padding: 12px 14px 14px; }
+  .fb-label { margin: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+  .fb-name { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
+  .fb-size { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .fb-range { font-family: var(--font-mono); font-size: 13px; color: var(--color-ink); margin-right: 0.6em; white-space: nowrap; }
+  .fb-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+  .fb-ghost { fill: none; stroke: var(--color-graphic); stroke-width: 1.25; stroke-dasharray: 3 2.5; }
+  .fb-sw--ghost { border: 1.5px dashed var(--color-graphic); }
+  .fb-strong { font-weight: 600; }
+  .fg-node.fb-node--spent-auth { fill: var(--color-spent); stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 4 3; }
+  .fb .fig-cap a, .fb .fig-legend a { padding-block: 4px; }
+  @container fb (min-width: 640px) {
+    .fb-draw > * { padding: 6px 10px 8px; }
+  }
+
+  /* ---------- FigKeys ---------- */
+  /* Each key lays itself out from its own width. Narrow: a vertical byte column, offsets in the left gutter.
+     Wide: a horizontal byte bar, offsets on top, with what each field is for hanging underneath. A wide figure puts
+     the secret key in a side column, where it is narrow again. */
+  .fbk-in { display: grid; gap: 28px; max-width: 900px; margin: 0 auto; }
+  .fbk-key { container: fbkey / inline-size; min-width: 0; }
+  .fbk-key-in { display: grid; gap: 10px; }
+  .fbk-bar, .fbk-sbar { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .fbk-field, .fbk-sfield { position: relative; display: grid; grid-template-columns: 30px minmax(0, 1fr); }
+  .fbk-off { grid-column: 1; grid-row: 1; align-self: start; margin-top: -0.55em; font-family: var(--font-mono); font-size: 13px; line-height: 1.1; color: var(--color-muted); }
+  .fbk-off--end { grid-row: 2; align-self: end; margin: 0 0 -0.55em; }
+  .fbk-seg { grid-column: 2; grid-row: 1; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 10px 12px 0;
+    background: var(--color-paper); border: 1px solid var(--color-graphic); border-bottom: 0; }
+  .fbk-body { grid-column: 2; grid-row: 2; min-width: 0; padding: 4px 12px 12px; margin-bottom: -1px;
+    background: var(--color-paper); border: 1px solid var(--color-graphic); border-top: 0; }
+  .fbk-tree { margin: 2px auto 4px; }
+  .fbk-stem { display: none; }
+  .fbk-role { margin: 0 0 2px; font-family: var(--font-mono); font-size: 13px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-accent-text); }
+  .fbk-note { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fbk-aside { margin: 4px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--color-muted); }
+
+  .fbk-sfield .fbk-off--end { grid-row: 1; }
+  .fbk-sseg { grid-column: 2; display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 12px; margin-bottom: -1px;
+    background: var(--color-paper); border: 1px solid var(--color-graphic); }
+  .fbk-sseg > .fb-name { white-space: nowrap; }
+  .fbk-smeta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 12px; text-align: right; }
+
+  @container fbkey (min-width: 640px) {
+    .fbk-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: 22px repeat(4, auto); }
+    .fbk-field { grid-row: 1 / span 5; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; }
+    .fbk-off { align-self: start; justify-self: start; margin: 0; transform: translateX(-50%); }
+    .fbk-field:first-child > .fbk-off:first-child, .fbk-sfield:first-child > .fbk-off:first-child { transform: none; }
+    .fbk-off--end, .fbk-sfield .fbk-off--end { grid-row: 1; align-self: start; justify-self: end; margin: 0; transform: none; }
+    .fbk-seg { grid-column: 1; grid-row: 2; flex-direction: column; align-items: flex-start; gap: 0; padding: 12px 14px 13px; margin-right: -1px; border-bottom: 1px solid var(--color-graphic); }
+    .fbk-body { display: contents; }
+    .fbk-tree { grid-column: 1; grid-row: 3; align-self: start; justify-self: center; margin: 0 0 10px; }
+    .fbk-stem { display: inline; }
+    .fbk-role { grid-column: 1; grid-row: 4; margin: 0 14px 2px; }
+    .fbk-note { grid-column: 1; grid-row: 5; margin: 0 14px; }
+    .fbk-aside { margin-top: 8px; }
+
+    /* The 2-byte field is too narrow for a label: it is drawn 34px wide and labelled underneath, on a leader. */
+    .fbk-sbar { grid-template-columns: repeat(4, minmax(0, 1fr)) 34px minmax(0, 1fr); margin-bottom: 48px; }
+    .fbk-sfield { grid-template-columns: minmax(0, 1fr); grid-template-rows: 22px 1fr; }
+    .fbk-sseg { position: relative; grid-column: 1; grid-row: 2; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 0; padding: 8px 12px 9px; margin: 0 -1px 0 0; min-width: 0; }
+    .fbk-smeta { display: block; text-align: left; }
+    .fbk-sfield:not(.fbk-sfield--st) .fbk-smeta > .fb-size { display: block; }
+    .fbk-sfield--st .fbk-sseg { padding: 0; }
+    .fbk-sfield--st .fbk-sseg::after { content: ""; position: absolute; left: 50%; top: 100%; height: 12px; border-left: 1px solid var(--color-graphic); }
+    .fbk-sfield--st .fb-name, .fbk-sfield--st .fbk-smeta { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; }
+    .fbk-sfield--st .fb-name { top: calc(100% + 14px); }
+    .fbk-sfield--st .fbk-smeta { top: calc(100% + 33px); display: flex; flex-wrap: nowrap; gap: 0 10px; }
+  }
+  @container fb (min-width: 1080px) {
+    .fbk-in--both { max-width: none; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 56px; align-items: start; }
+  }
+
+  /* ---------- FigTwoPaths ---------- */
+  /* Two columns that share their rows (subgrid), so the trees and the State / Size / Budget rows line up across the
+     two paths; one column when the figure is narrow. */
+  .fbp-in { display: grid; gap: 22px; }
+  .fbp-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .fbp-col { display: grid; gap: 12px; align-content: start; min-width: 0; }
+  .fbp-col + .fbp-col { border-top: 1px solid var(--color-line); padding-top: 20px; }
+  .fbp-head { margin: 0; display: grid; gap: 2px; }
+  .fbp-what { font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  /* The tree drawings are 320px wide; on a phone they may use 8px of the side padding so their text stays full size. */
+  .fbp-art { display: flex; justify-content: center; align-items: flex-start; padding: 6px 0 2px; margin-inline: -8px; }
+  .fbp-aside { margin: 0; display: flex; align-items: center; gap: 14px; font-size: 14px; line-height: 1.5; color: var(--color-muted); }
+  .fbp-mini { flex: none; }
+  .fbp-fact { margin: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding-top: 10px; border-top: 1px solid var(--color-line);
+    font-size: 15px; line-height: 1.5; color: var(--color-ink); }
+  .fbp-fact > .fb-label { padding-top: 2px; }
+  .fbp-fact b { font-weight: 600; }
+  .fbp-fact sup { font-size: 0.8em; line-height: 0; }
+
+  .fbp-sizes { display: grid; gap: 12px; padding-top: 18px; border-top: 1px solid var(--color-line); }
+  .fbp-rows { display: grid; gap: 12px; }
+  .fbp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 5px 12px; }
+  .fbp-row-l { font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fbp-row-v { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-ink); text-align: right; white-space: nowrap; }
+  .fbp-bar { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
+  .fbp-bar-track { fill: var(--color-paper); }
+  .fbp-bar--sf > .fbp-bar-fill { fill: var(--color-accent); }
+  .fbp-bar--sl > .fbp-bar-fill { fill: var(--color-graphic); }
+  .fbp-ratio { margin: 0; font-size: 14px; line-height: 1.5; color: var(--color-muted); }
+
+  @container fb (min-width: 760px) {
+    .fbp-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(6, auto); gap: 12px 0; }
+    .fbp-col { grid-row: 1 / span 6; grid-template-rows: subgrid; padding-right: 28px; }
+    .fbp-col + .fbp-col { border-top: 0; border-left: 1px solid var(--color-line); padding: 0 0 0 28px; }
+    .fbp-row { grid-template-columns: minmax(0, 320px) minmax(0, 1fr) 104px; align-items: center; gap: 0 16px; }
+    .fbp-bar { grid-column: 2; grid-row: 1; }
+    .fbp-row-v { grid-column: 3; grid-row: 1; }
+  }
+  /* Room to spare: draw the trees a quarter larger. Strokes keep their weight. */
+  @container fb (min-width: 980px) {
+    .fbp-art > svg { width: 400px; }
+    .fbp-art :is(.fg-edge, .fg-node, .fb-ghost) { vector-effect: non-scaling-stroke; }
+  }
+
+  /* ---------- FigSignTx ---------- */
+  /* A numbered sequence. Each step: what happens (text, with its source) and a small diagram. Where the two paths
+     differ the diagram splits into two lanes. Dashed outlines mark what comes from SHRINCSNET, not the specification. */
+  .fbt-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 30px; }
+  .fbt-step { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .fbt-text { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 5px 12px; align-content: start; }
+  .fbt-num { grid-column: 1; grid-row: 1; display: grid; place-items: center; width: 30px; height: 30px; box-sizing: border-box;
+    border: 1px solid var(--color-graphic); background: var(--color-panel); font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-ink); }
+  .fbt-title { grid-column: 2; margin: 0; padding-top: 3px; font-size: 17px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fbt-desc { grid-column: 2; margin: 0; font-size: 15px; line-height: 1.55; color: var(--color-ink); }
+  .fbt-src { grid-column: 2; margin: 2px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 14px; line-height: 1.4; }
+  .fbt-src a { display: inline-block; padding-block: 4px; color: var(--color-accent-text); }
+  .fbt-src a:hover { color: var(--color-ink); }
+  .fbt-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); border-radius: 2px;
+    font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-ink); white-space: nowrap; }
+  .fbt-tag--net { border-style: dashed; }
+
+  .fbt-diagram { display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .fbt-well { min-width: 0; padding: 12px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-paper); }
+  .fbt-well--net { border: 1px dashed var(--color-graphic); background: transparent; }
+  .fbt-lanes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .fbt-lane { display: grid; gap: 10px; align-content: start; }
+  .fbt-lane--short { align-self: start; }
+  .fbt-p { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fbt-p--quiet { color: var(--color-muted); }
+  .fbt-p b, .fbt-box b, .fbt-link b, .fbt-f b { font-weight: 600; }
+  .fbt-mono { font-family: var(--font-mono); font-size: 0.95em; }
+  .fbt-sub .fbt-mono { font-size: 1em; }
+  .fbt-sub { display: block; font-size: 13.5px; line-height: 1.45; font-weight: 400; color: var(--color-muted); }
+  .fbt-yn { color: var(--color-ink); font-weight: 600; }
+  .fbt-box { display: block; min-width: 0; padding: 8px 10px; border: 1px solid var(--color-graphic); border-radius: 2px; background: var(--color-panel);
+    font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fbt-box--net { border-style: dashed; }
+  .fbt-box--first { border-color: var(--color-accent); background: var(--fig-accent-soft); }
+
+  .fbt-flow { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+  .fbt-arrow { display: block; flex: none; align-self: center; margin: 8px 0; transform: rotate(90deg); }
+  .fbt-ask { text-align: center; }
+
+  .fbt-seq { display: grid; gap: 18px; }
+  .fbt-seq > .fbt-box { position: relative; display: flex; gap: 10px; }
+  .fbt-seq > .fbt-box + .fbt-box::before { content: ""; position: absolute; left: 14px; bottom: 100%; height: 18px; border-left: 1.25px solid var(--color-graphic); margin-bottom: 1px; }
+  .fbt-rule { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 14.5px; color: var(--color-ink); }
+
+  .fbt-fields { display: grid; border: 1px solid var(--color-graphic); border-radius: 2px; background: var(--color-panel); }
+  .fbt-f { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 0 12px; padding: 7px 10px; border-top: 1px solid var(--color-line);
+    font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fbt-f:first-child { border-top: 0; }
+  .fbt-f--head { padding-block: 5px; font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-muted); }
+  .fbt-f--total { border-top-color: var(--color-graphic); font-weight: 600; }
+  .fbt-f-b { font-family: var(--font-mono); font-size: 13.5px; text-align: right; white-space: nowrap; }
+  .fbt-f-s { grid-column: 1 / -1; }
+
+  .fbt-spend { display: grid; gap: 14px; }
+  .fbt-col { display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .fbt-stack { display: grid; }
+  .fbt-stack > .fbt-box + .fbt-box { margin-top: -1px; }
+
+  .fbt-chain { display: grid; gap: 14px; }
+  .fbt-link { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 12px; align-items: start; font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fbt-link > .fig-sw { width: 14px; height: 14px; margin-top: 3px; }
+  .fbt-link:not(:last-child)::after { content: ""; position: absolute; left: 6.5px; top: 17px; bottom: -17px; border-left: 1.25px solid var(--color-graphic); }
+
+  /* The 48-byte public key in miniature; the field the recomputed root must equal is outlined in green. */
+  .fbt-pk { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 4px; }
+  .fbt-pk > span { padding: 5px 4px; margin-right: -1px; border: 1px solid var(--color-graphic); background: var(--color-panel);
+    font-family: var(--font-mono); font-size: 13px; line-height: 1.3; text-align: center; color: var(--color-muted); }
+  .fbt-pk > .fbt-pk-hit { position: relative; border: 2px solid var(--color-good); padding: 4px 3px; font-weight: 600; color: var(--color-ink); }
+
+  @container fb (min-width: 600px) {
+    .fbt-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .fbt-lanes--fork { margin-top: 2px; }
+    .fbt-lanes--fork > .fbt-lane { position: relative; }
+    .fbt-lanes--fork > .fbt-lane::before { content: ""; position: absolute; left: 50%; bottom: 100%; height: 13px; border-left: 1.25px solid var(--color-graphic); }
+    .fbt-flow { flex-direction: row; align-items: stretch; gap: 0; }
+    .fbt-flow > .fbt-box { flex: 1 1 0; }
+    .fbt-arrow { margin: 0 8px; transform: none; }
+    .fbt-spend { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 18px; }
+  }
+  @container fb (min-width: 940px) {
+    .fbt-steps { gap: 28px; }
+    .fbt-step { grid-template-columns: minmax(0, 0.62fr) minmax(0, 1fr); gap: 32px; }
+    .fbt-step:not(:last-child)::before { content: ""; position: absolute; left: 14.5px; top: 30px; bottom: -28px; border-left: 1px solid var(--color-line-strong); }
+  }
+
+  /* ---------- demo page (/shrincs/figs-b/) ---------- */
+  .fb-demo > section { margin-top: 32px; }
+  .fb-demo > section > h2 { margin-bottom: 12px; }
+  .fb-demo-lede { max-width: 72ch; color: var(--color-muted); }
+  .fb-demo-lede a { padding-block: 4px; }
+}

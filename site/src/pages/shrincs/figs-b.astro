@@ -1,0 +1,29 @@
+---
+// Demo page for the figs-b figures, so they can be looked at on their own before the primer places them.
+// Not linked from the navigation and not indexed.
+import Base from "../../layouts/Base.astro";
+import FigKeys from "../../components/shrincs/FigKeys.astro";
+import FigTwoPaths from "../../components/shrincs/FigTwoPaths.astro";
+import FigSignTx from "../../components/shrincs/FigSignTx.astro";
+---
+<Base title="Figures" description="Working page for three figures of the What is SHRINCS? primer." noindex>
+  <div class="fb-demo">
+    <h1>Figures</h1>
+    <p class="fb-demo-lede">Three figures for <a href="/shrincs/">What is SHRINCS?</a>, shown here on their own. The figure numbers B1 to B3 are placeholders; the primer sets its own.</p>
+
+    <section aria-labelledby="demo-keys">
+      <h2 id="demo-keys">Key format</h2>
+      <FigKeys n="B1" />
+    </section>
+
+    <section aria-labelledby="demo-paths">
+      <h2 id="demo-paths">The two signing paths</h2>
+      <FigTwoPaths n="B2" />
+    </section>
+
+    <section aria-labelledby="demo-tx">
+      <h2 id="demo-tx">Signing a transaction</h2>
+      <FigSignTx n="B3" />
+    </section>
+  </div>
+</Base>
