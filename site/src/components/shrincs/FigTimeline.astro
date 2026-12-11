@@ -1,6 +1,6 @@
 ---
-// "Older than elliptic curve cryptography": six dated points on two lanes, hash functions above and elliptic curves
-// below. Horizontal when the figure is wide, vertical when it is narrow (container query in shrincs-figs-a.css).
+// "Older than elliptic curve cryptography": eight dated points on two lanes, hash functions above and elliptic curves
+// below. Horizontal when the figure is wide, vertical when it is narrow (container query in shrincs-figs.css).
 // Every date was checked against a primary source, listed here; the page prints the same list under "Sources",
 // publications by title and year only (no authors: site copy names nobody). Standards are named by number.
 //   1979  "Constructing Digital Signatures from a One Way Function", SRI International technical report CSL-98,
@@ -13,6 +13,9 @@
 //   2009  "Bitcoin v0.1 released", announcement dated 8 January 2009; "Bitcoin: A Peer-to-Peer Electronic Cash
 //         System", section 4, names SHA-256 for the proof of work; key.h at tag v0.1.5 of the project's repository signs
 //         with ECDSA on secp256k1
+//   2018  RFC 8391, "XMSS: eXtended Merkle Signature Scheme", May 2018 (RFC Editor); SHRINCS.md "Overview": the
+//         stateful component "is a variant of XMSS"
+//   2020  BIP 340, "Schnorr Signatures for secp256k1", assigned 2020-01-19 (the BIP's own header)
 //   2024  FIPS 205, published 13 August 2024 (NIST); SHRINCS.md "Relation to SLH-DSA"
 //   2026  SHRINCS.md "Changelog": 0.1.0 on 2026-08-26 (draft published), 0.2.0 on 2026-12-10 (submitted); "Abstract" (the use)
 import Figure from "../Figure.astro";
@@ -36,6 +39,8 @@ const points: Point[] = [
   { year: 1985, lane: "ec", label: "Elliptic curve cryptography is proposed, six years later" },
   { year: 2002, lane: "hash", label: "SHA-256 is standardised, in FIPS\u00a0180-2" },
   { year: 2009, lane: "both", label: "Bitcoin launches: SHA-256 proof of work, elliptic curve signatures" },
+  { year: 2018, lane: "hash", label: "RFC\u00a08391 specifies XMSS; SHRINCS's stateful path is a variant of it" },
+  { year: 2020, lane: "ec", label: "BIP\u00a0340 specifies Schnorr signatures for secp256k1" },
   { year: 2024, lane: "hash", label: "FIPS\u00a0205 standardises SLH-DSA; SHRINCS's stateless path builds on it" },
   { year: 2026, lane: "hash", label: "SHRINCS draft: hash-based signatures proposed for Bitcoin transactions", now: true },
 ];
@@ -79,9 +84,8 @@ const alt = "A timeline, not to scale, with two lanes: hash functions and ellipt
     <span>Even spacing, not to scale</span>
   </Fragment>
   <Fragment slot="caption">
-    Signatures built from nothing but a hash function were in print by 1979, six years before elliptic curve cryptography was
-    proposed. Bitcoin has used SHA-256 for its proof of work from the start, and SHRINCS relies on the security of that hash
-    function alone. Source: the specification's <a href={spec("motivation")}>Motivation</a>,
+    Signatures built from nothing but a hash function were in print by 1979, six years before elliptic curve cryptography was proposed.
+    Source: the specification's <a href={spec("motivation")}>Motivation</a>, <a href={spec("overview")}>Overview</a>,
     <a href={spec("relation-to-slh-dsa")}>Relation to SLH-DSA</a> and <a href={spec("changelog")}>Changelog</a>{sourcesHref
       ? <>; the earlier dates were checked against the <a href={sourcesHref}>publications listed below</a>.</>
       : <>; the earlier dates were checked against the publications named in the source of this page.</>}
