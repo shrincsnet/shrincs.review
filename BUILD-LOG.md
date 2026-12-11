@@ -1192,3 +1192,32 @@ Checkpoint **ckpt-26** = `a346e46` (fresh-clone verify passed). This hand-off co
 ### Known gaps
 - Historical log entries and ADR 0028's option list still mention ADR 0024 / the retired-key 0.3.0 text as they were.
 - Session-12 gaps unchanged (IAM/CloudTrail, unverified integration ID, stub-only script tests).
+
+## Session 13 (2026-12-11, merge main 5069dda; protocol 0.3.1; operator-only controls; R1 notice; CI implementer context)
+
+Next checkpoint tag: `ckpt-27`. Kickoff: session 13 ($15 / 50 min). Inputs: `main-latest.bundle` sha256 `5c2521c5…4cbb`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `5069dda` (#250). All five items done.
+
+### Commits
+- `171622d` Merge main `5069dda` (clean; `protocol/` byte-identical to main).
+- `050be02` Protocol 0.3.1. **Hash `467e6f72faf7b6090d47a685f76112b85d3a58f6616ad916f7ea616bf4654f0a`.** 6.7 and 10.1 name the active
+  baseline; 10.1 tells CHECKSIGMUX 0xc2 apart from the node's P2MR 0xc2/0xc4; A2 adds four `*.shrincsnet.com` read hosts
+  (faucet: info/challenge only). `protocol/protocol.txt.minisig` (0.3.0) removed. content-lint-2 allows the hosts.
+- `1f739fb` `notices/` (platform path) + site loader, `/notices/`, home, `/baseline/`, activity feed; `NTC-2026-12-11-r1`.
+- `7ef1b66` ADR 0030: `hostctl control|controls`, `/usr/local/sbin/shrincs-admin`, `ADMIN_HTTP_CONTROLS` (default off).
+- `8dcf291` ci.yml validate gets `--implementer-context=<file>` (live index; shape-only fallback).
+- `8dcf291` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED). **ckpt-27** = `8dcf291`.
+
+### Operator steps
+See `PR-BODY.md` (working tree): merge → release + deploy → `PROTOCOL_VERSION` unset → SSM check of
+`shrincs-admin controls` and the 404 → `/status` shows 0.3.1 → confirm 0xc2/0xc4 in node source → custodial sign on
+"sign 0.3.1" → post `NOTICE-R1-DISCUSSION.md` by hand.
+
+### Known gaps / judgement calls
+- Node source not read: the build box refused the github fetch. The leaf/control-byte values come from the node's
+  `doc/p2mr-pqc.md` at `d8b7845` (audit inputs). Confirm them before signing.
+- Custodial `--dry-run` not run (no `minisign` on the box). The key-ID guard was checked by hand for 0.3.1.
+- A2 stays read-only: faucet claims, broadcasts and wallet sends still need a later 0.3.x [design choice].
+- The `shrincs-gate` Lambda still validates `implementer_context` for shape only; only hosted CI uses the live index.
+- `verify-fixed` on the operator path needs `maintainer=<id>` [design choice, ADR 0030].
+- Notice point wording: points-1 and quorum are unchanged, so nothing is recomputed into new amounts.
