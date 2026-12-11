@@ -180,6 +180,8 @@
   .pi-records h4 { margin: 14px 0 4px; font-size: 15px; font-weight: 600; color: var(--color-muted); }
   .pi-records ul { list-style: disc; margin: 0; padding-left: 1.3rem; max-width: 72ch; }
   .pi-records li li { margin: 4px 0; }
+  /* A list of nothing but links (a run's pull requests): each one is a 44px target on a phone. */
+  @media (max-width: 640px) { .pi-links a { display: inline-flex; align-items: center; min-height: 44px; } }
   .pi-records p { margin: 4px 0; }
 
   /* Spend against the monthly cap: a flat bar under the sentence. */
