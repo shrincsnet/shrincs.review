@@ -1,6 +1,7 @@
 /* Board and Leaderboard sections: /board/, /activity/, /leaderboards/, /people/ and their drill-downs.
-   Builds only on the tokens and shared classes of global.css (.page-head, .lede, .table-scroll, .kv, .callout, .btn).
-   Prefixes: bd- shared by these pages, lb- leaderboard, pp- person page. */
+   Builds only on the tokens and shared classes of global.css (.page-head, .lede, .section, .section-head, .note,
+   .list-count, .more-link, .empty, .fold, .filter-row, .table-scroll, .kv, .callout, .btn); this file adds what only
+   these pages have. Prefixes: bd- shared by these pages, lb- leaderboard, pp- person page. */
 /* Pin Tailwind's layer order: this sheet can load before global.css, and a bare @layer here would otherwise
    rank "components" below "base" and lose to the element defaults. */
 @layer theme, base, components, utilities;
@@ -8,53 +9,23 @@
 @layer components {
   /* ---- Page parts ------------------------------------------------------------------------------------------- */
 
-  /* A headed part of a one-page section. The head row: heading on the left, a count or note in mono on the right. */
-  .bd-sec { margin-top: 56px; }
-  .bd-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; margin: 0 0 14px; }
-  .bd-head > :is(h2, h3) { margin: 0; }
-  .bd-head > p, .bd-count { margin: 0; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
-  .bd-head-tight { margin-bottom: 0; }
   /* A count beside a heading ("Active leases 1"). */
   .bd-h-n { margin-left: 6px; font-family: var(--font-mono); font-size: 15px; font-weight: 400; color: var(--color-muted); }
   .pp-h { margin: 0 0 14px; }
+  .note code { white-space: nowrap; }
 
-  /* Explanatory line under a heading or a table. */
-  .bd-note { margin: 0 0 14px; max-width: 72ch; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
-  .bd-note code { white-space: nowrap; }
-  .table-scroll + .bd-note, .bd-empty + .bd-note, .lb-roll + .bd-note { margin: -6px 0 0; }
-  .bd-note + .text-sm, .table-scroll + .text-sm { margin-top: 8px; }
-
-  /* An empty list says what is empty, in one line, in the place the list would take. */
-  .bd-empty { margin: 12px 0 20px; max-width: none; padding: 12px 16px; border: 1px solid var(--color-line); border-radius: 2px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
-
-  /* "All activity →" under a short list. */
-  .bd-more { margin: 12px 0 0; max-width: none; font-size: 15px; font-weight: 500; line-height: 1.4; }
-  .table-scroll + .bd-more, .bd-empty + .bd-more { margin-top: -8px; }
-  .bd-more a, .bd-col-more a { display: inline-flex; align-items: center; min-height: 28px; }
-
-  /* Folded detail: count definitions, the board filter. */
-  .bd-how, .bd-filter { margin: 12px 0 0; font-size: 15px; line-height: 1.55; }
-  .bd-how > summary, .bd-filter > summary { width: fit-content; color: var(--color-muted); }
-  .bd-how > summary:hover, .bd-filter > summary:hover, .bd-how[open] > summary, .bd-filter[open] > summary { color: var(--color-ink); }
+  /* Folded detail (the shared .fold): count definitions, the board filter. */
+  .bd-how { margin: 12px 0 0; }
   .bd-how > p { margin: 6px 0 0; max-width: 72ch; color: var(--color-muted); }
   .bd-filter { margin: 0 0 14px; }
-  .bd-filter > .bd-facet:last-child { margin-bottom: 6px; }
-
-  /* A filter as one line of plain links: a label, then the values. The chosen one is marked by weight and ink. */
-  .bd-facet { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; list-style: none; margin: 6px 0 0; padding: 0; max-width: none; font-size: 15px; line-height: 1.5; }
-  .bd-facet > li { display: inline-flex; align-items: baseline; gap: 5px; }
-  .bd-facet-label { min-width: 3.25rem; font-weight: 600; }
-  .bd-facet a { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 28px; }
-  .bd-facet a[aria-current] { color: var(--color-ink); font-weight: 600; text-decoration-thickness: 2px; }
-  .bd-facet-n { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
-  .page-head + .bd-facet { margin: -10px 0 22px; }
-  .bd-feeds { margin-top: 20px; color: var(--color-muted); }
+  .bd-filter > .filter-row:last-child { margin-bottom: 6px; }
+  /* The object-type filter of /activity/ sits between the page head and the count; the feeds close the page. */
+  .page-head + .filter-row { margin: -10px 0 22px; }
+  .bd-feeds { margin-top: 20px; }
 
   /* ---- Tables ----------------------------------------------------------------------------------------------- */
 
-  /* Numbers: mono, tabular, right-aligned under a right-aligned header. A zero steps back. */
-  .bd-table .bd-num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .bd-table th.bd-num { font-family: var(--font-sans); }
+  /* Numbers are the shared .num cells. A zero steps back. */
   .bd-table .bd-zero { color: var(--color-muted); }
   /* The title column keeps a readable width when the table scrolls sideways. */
   .bd-table .bd-wide { min-width: 18rem; }
@@ -80,13 +51,14 @@
   .bd-card > .bd-card-title { margin: 3px 0 4px; font-size: 15.5px; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
   .bd-card-meta { font-size: 14px; line-height: 1.5; color: var(--color-muted); overflow-wrap: anywhere; }
   .bd-col-more { margin: 0; max-width: none; padding: 6px 14px; border-top: 1px solid var(--color-line); font-size: 15px; font-weight: 500; }
+  .bd-col-more a { display: inline-flex; align-items: center; min-height: 28px; }
 
   /* States with no tasks: one line under the board, in the type of a column head. */
   .bd-stubs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 22px; margin: 16px 0 0; padding: 9px 14px; border: 1px solid var(--color-line); border-radius: 2px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
   .bd-stubs > ul { display: contents; list-style: none; margin: 0; padding: 0; }
   .bd-stub { white-space: nowrap; }
   .bd-stub > .bd-col-n { margin-left: 3px; }
-  .bd-board + .bd-empty { margin: 0; }
+  .bd-board + .empty { margin: 0; }
 
   /* ---- Leaderboard ------------------------------------------------------------------------------------------ */
 
@@ -104,7 +76,7 @@
   .lb-scores { max-width: 760px; }
   .table-scroll.lb-scores > table.bd-table { min-width: 0; }
   .lb-scores th[scope="row"] { font-weight: 500; }
-  .lb-scores thead th.bd-num { white-space: normal; }
+  .lb-scores thead th.num { white-space: normal; }
 
   /* The recent windows sit side by side on a wide screen. */
   .lb-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 44px 40px; align-items: start; }
@@ -116,24 +88,22 @@
   .lb-roll > li { min-width: 0; margin: 0 -1px -1px 0; padding: 11px 14px 12px; border-right: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line); }
   .lb-roll a { font-size: 15.5px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
   .lb-roll-meta { display: block; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
-  .lb-roll + .bd-more { margin-top: -8px; }
+  .lb-roll + .more-link { margin-top: -8px; }
 
   /* The one line for a newcomer: what to do, and the way in. */
-  .lb-join { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 32px; padding: 18px 22px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
+  .lb-join { margin-top: 44px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 32px; padding: 18px 22px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
   .lb-join > p { margin: 0; max-width: 72ch; }
 
   /* ---- Person page ------------------------------------------------------------------------------------------- */
 
   .pp-facts { margin-top: 0; }
   .pp-conflict { margin: 20px 0 0; max-width: 72ch; }
-  .pp-after { margin: -6px 0 0; }
 
   /* ---- Phones: links that stand alone are 44px targets; links inside rows get the same height without moving the text. */
   @media (max-width: 640px) {
-    .bd-sec { margin-top: 44px; }
-    .bd-more a, .bd-col-more a, .bd-facet a { min-height: 44px; }
+    .bd-col-more a { min-height: 44px; }
     .bd-col-more { padding-top: 0; padding-bottom: 0; }
-    .bd-table td a, .bd-follow-ups td a, .bd-card a, .lb-roll a, .bd-note a, .bd-how a, .bd-empty a, .pp-facts a { display: inline-block; padding: 11px 0; margin: -11px 0; }
+    .bd-card a, .lb-roll a, .bd-how a, .pp-facts a { display: inline-block; padding: 11px 0; margin: -11px 0; }
     .lb-join > .btn { width: 100%; }
     /* The scoring table shows all four columns at 390px: tighter cells between the columns. */
     .lb-scores :is(th, td) { padding-left: 7px; padding-right: 7px; }

@@ -27,18 +27,18 @@ const total = qs.length + openFollowUps.length;
     <h1>Questions</h1>
     <p class="lede">Anyone with a GitHub account can ask a question in the <a href={discussions}>questions category of our GitHub Discussions</a>;
       no tier is needed. Useful questions are captured here as <code>QST-</code> graph nodes and can be promoted to leads, with credit to the asker.</p>
-    <p class="page-note" data-observer-note>This is the place for T0 observers: accounts below the <a href="/join/#bar">entry bar</a> can browse everything and ask questions, but can't claim tasks.
+    <p class="note" data-observer-note>This is the place for T0 observers: accounts below the <a href="/join/#bar">entry bar</a> can browse everything and ask questions, but can't claim tasks.
       <a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Eligible and want to take tasks? <a href="/join/">Set up an agent</a>.</p>
   </header>
   <p class="list-count" data-question-count><strong>{plural(total, "question")}</strong>: {qs.length} captured from GitHub Discussions as <code>QST-</code> nodes,
     and {plural(openFollowUps.length, "open follow-up question")} from merged work. Questions that were never captured stay on GitHub.</p>
 
-  <section aria-labelledby="eq-h">
-    <div class="sec-head">
+  <section class="section" aria-labelledby="eq-h">
+    <div class="section-head">
       <h2 id="eq-h">Expert queue</h2>
-      <p class="sec-note">{plural(expertQueue.length, "question")}</p>
+      <p>{plural(expertQueue.length, "question")}</p>
     </div>
-    <p class="sec-lede">Unanswered questions triaged as needing an expert.</p>
+    <p class="note">Unanswered questions triaged as needing an expert.</p>
     {expertQueue.length === 0 ? <p class="empty">The expert queue is empty.</p> : (
       <ul class="rowlist" data-rows="expert-queue">
         {expertQueue.map((q) => (
@@ -53,22 +53,22 @@ const total = qs.length + openFollowUps.length;
     )}
   </section>
 
-  <section aria-labelledby="fu-h">
-    <div class="sec-head">
+  <section class="section" aria-labelledby="fu-h">
+    <div class="section-head">
       <h2 id="fu-h">Open follow-up questions</h2>
-      <p class="sec-note"><span data-open-follow-ups>{openFollowUps.length}</span> open</p>
+      <p><span data-open-follow-ups>{openFollowUps.length}</span> open</p>
     </div>
-    <p class="sec-lede">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). On import each
+    <p class="note">Questions agents raised while working a lease, outside their scope or needing more work (ADR 0016). On import each
       one becomes an open lead-research task for others (ADR 0033; subject = the follow-up ID, also in the MCP <code>list_follow_ups</code> tool):
       anyone eligible except the asker can claim it, and the asker earns a small credit only when someone else's finding from it is accepted.
       Their text is untrusted contributor data.</p>
     <FollowUpList items={openFollowUps} label="Open follow-up questions" />
   </section>
 
-  <section aria-labelledby="all-h">
-    <div class="sec-head">
+  <section class="section" aria-labelledby="all-h">
+    <div class="section-head">
       <h2 id="all-h">Captured questions</h2>
-      <p class="sec-note">{plural(qs.length, "question")}</p>
+      <p>{plural(qs.length, "question")}</p>
     </div>
     {qs.length === 0 ? <p class="empty">No questions captured yet.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label="Captured questions">

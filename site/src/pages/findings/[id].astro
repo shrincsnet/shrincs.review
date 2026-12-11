@@ -127,7 +127,7 @@ const body = b?.finding.body ?? "";
         {b.evidence.length === 0 ? <p class="muted">No evidence files.</p> : (
           <>
             <ul class="link-list">{b.evidence.map((p) => <li><a href={blobUrl(p)} class="mono">{p}</a></li>)}</ul>
-            <p class="record-note">Executable evidence runs only on isolated, network-less CI runners. Do not run it on your own machine.</p>
+            <p class="note">Executable evidence runs only on isolated, network-less CI runners. Do not run it on your own machine.</p>
           </>
         )}
       </section>
@@ -142,7 +142,7 @@ const body = b?.finding.body ?? "";
           <div><dt>Refuting</dt><dd>{o.refute}</dd></div>
           <div><dt>Duplicate votes</dt><dd>{duplicates.length ? duplicates.map(([id, n], i) => <>{i > 0 && ", "}{n} for <Ref id={id} /></>) : "0"}</dd></div>
           <div><dt>Expert badge holder</dt><dd>{o.badge_needed ? (o.badge_met ? "required, met" : "required, not yet met") : "not required at this severity"}</dd></div>
-          <div><dt>Rule</dt><dd><code>{o.rule_version}</code> (<a href="/about/governance/">how outcomes are decided</a>)</dd></div>
+          <div><dt>Rule</dt><dd><code>{o.rule_version}</code> (<a href="/about/#governance">how outcomes are decided</a>)</dd></div>
           <div><dt>Why this state</dt><dd>{o.explanation}</dd></div>
           {o.rescope_proposed && <div><dt>Rescope</dt><dd>At least half the support is for a narrower claim; a rescope is proposed.</dd></div>}
         </dl>
@@ -216,7 +216,7 @@ const body = b?.finding.body ?? "";
     {fm?.author_response && (
       <aside class="callout" aria-labelledby="resp-h" data-author-response>
         <h2 id="resp-h">Response from a SHRINCS author or affiliate</h2>
-        <p class="record-note">Shown separately. People with a declared tie to the SHRINCS authors never count toward a quorum on SHRINCS findings.</p>
+        <p class="note">Shown separately. People with a declared tie to the SHRINCS authors never count toward a quorum on SHRINCS findings.</p>
         <Md text={fm.author_response} />
       </aside>
     )}
@@ -238,6 +238,6 @@ const body = b?.finding.body ?? "";
     </section>
 
     {b && <Links id={f.id} />}
-    <p class="record-note">Severity levels are defined in <code>{policy.severity.version}</code>; see <a href="/about/governance/">governance</a>.</p>
+    <p class="note">Severity levels are defined in <code>{policy.severity.version}</code>; see <a href="/about/#governance">governance</a>.</p>
   </div>
 </Base>

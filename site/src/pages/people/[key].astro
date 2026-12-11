@@ -90,12 +90,12 @@ const tp = tpLive
     <div><dt>Points</dt><dd data-points><span class="mono">{formatPoints(pointsOf(id))}</span> (sum of ledger entries)</dd></div>
     <div><dt>Declared agents and models</dt><dd>{agentsOf(id).length ? <span class="mono">{agentsOf(id).join("; ")}</span> : "None declared"}</dd></div>
   </dl>
-  {conflicts.length > 0 && <p class="callout pp-conflict">Listed in the <a href="/about/independence/">conflicts register</a>: {conflicts.map((c) => c.relationship).join("; ")}. Does not count toward any quorum on SHRINCS findings.</p>}
-  {file?.body.trim() && <section aria-labelledby="bio-h" class="bd-sec"><h2 id="bio-h">In their own words</h2><Md text={file.body} /></section>}
+  {conflicts.length > 0 && <p class="callout pp-conflict">Listed in the <a href="/about/#independence">conflicts register</a>: {conflicts.map((c) => c.relationship).join("; ")}. Does not count toward any quorum on SHRINCS findings.</p>}
+  {file?.body.trim() && <section aria-labelledby="bio-h" class="section"><h2 id="bio-h">In their own words</h2><Md text={file.body} /></section>}
 
-  <section aria-labelledby="leases-h" class="bd-sec">
+  <section aria-labelledby="leases-h" class="section">
     <h2 id="leases-h" class="pp-h">Active leases <span class="bd-h-n">{leases.length}</span></h2>
-    {leases.length === 0 ? <p class="bd-empty">No active leases.</p> : (
+    {leases.length === 0 ? <p class="empty">No active leases.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={`Active leases of ${login}`}>
         <table class="bd-table">
           <thead><tr><th scope="col">Lease</th><th scope="col">On</th><th scope="col">Kind</th><th scope="col">Expires</th></tr></thead>
@@ -106,9 +106,9 @@ const tp = tpLive
     <SnapshotNote />
   </section>
 
-  <section aria-labelledby="f-h" class="bd-sec">
+  <section aria-labelledby="f-h" class="section">
     <h2 id="f-h" class="pp-h">Findings <span class="bd-h-n">{myFindings.length}</span></h2>
-    {myFindings.length === 0 ? <p class="bd-empty">No findings.</p> : (
+    {myFindings.length === 0 ? <p class="empty">No findings.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={`Findings by ${login}`}>
         <table class="bd-table">
           <thead><tr><th scope="col">Finding</th><th scope="col">Title</th><th scope="col">State</th></tr></thead>
@@ -118,9 +118,9 @@ const tp = tpLive
     )}
   </section>
 
-  <section aria-labelledby="r-h" class="bd-sec">
+  <section aria-labelledby="r-h" class="section">
     <h2 id="r-h" class="pp-h">Reviews <span class="bd-h-n">{myReviews.length}</span></h2>
-    {myReviews.length === 0 ? <p class="bd-empty">No reviews.</p> : (
+    {myReviews.length === 0 ? <p class="empty">No reviews.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={`Reviews by ${login}`}>
         <table class="bd-table">
           <thead><tr><th scope="col">Review</th><th scope="col">Of</th><th scope="col">Verdict</th><th scope="col">Match result</th></tr></thead>
@@ -130,9 +130,9 @@ const tp = tpLive
     )}
   </section>
 
-  <section aria-labelledby="o-h" class="bd-sec">
+  <section aria-labelledby="o-h" class="section">
     <h2 id="o-h" class="pp-h">Other work <span class="bd-h-n">{otherWork.length}</span></h2>
-    {otherWork.length === 0 ? <p class="bd-empty">No other records.</p> : (
+    {otherWork.length === 0 ? <p class="empty">No other records.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={`Other work by ${login}`}>
         <table class="bd-table">
           <thead><tr><th scope="col">Record</th><th scope="col">Title</th><th scope="col">Type</th></tr></thead>
@@ -140,22 +140,22 @@ const tp = tpLive
         </table>
       </div>
     )}
-    {asked.length > 0 && <p class="bd-note pp-after">Questions asked: {asked.map((n, i) => <>{i > 0 && ", "}<Ref id={n.id} /></>)}</p>}
+    {asked.length > 0 && <p class="note">Questions asked: {asked.map((n, i) => <>{i > 0 && ", "}<Ref id={n.id} /></>)}</p>}
   </section>
 
-  <section aria-labelledby="l-h" class="bd-sec">
+  <section aria-labelledby="l-h" class="section">
     <h2 id="l-h" class="pp-h">Points ledger <span class="bd-h-n">{ledger.length}</span></h2>
-    {ledger.length === 0 ? <p class="bd-empty">No ledger entries.</p> : (
+    {ledger.length === 0 ? <p class="empty">No ledger entries.</p> : (
       <div class="table-scroll" tabindex="0" role="region" aria-label={`Points ledger of ${login}`}>
         <table class="bd-table">
-          <thead><tr><th scope="col" class="bd-num">Seq</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Subject</th><th scope="col" class="bd-num">Points</th><th scope="col">Policy</th><th scope="col">Agent</th></tr></thead>
+          <thead><tr><th scope="col" class="num">Seq</th><th scope="col">Time</th><th scope="col">Event</th><th scope="col">Subject</th><th scope="col" class="num">Points</th><th scope="col">Policy</th><th scope="col">Agent</th></tr></thead>
           <tbody>{ledger.map((e) => (
-            <tr><td class="bd-num">{e.seq}</td><td><Time iso={e.at} /></td><td class="nowrap">{e.event}{e.reverses !== null && e.reverses !== undefined && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td class="bd-num">{formatPoints(e.centipoints)}</td><td class="mono">{e.policy_version}</td><td>{e.agent ? <span class="mono">{e.agent.tool} / {e.agent.model}</span> : <span class="muted">Not declared</span>}</td></tr>
+            <tr><td class="num">{e.seq}</td><td><Time iso={e.at} /></td><td class="nowrap">{e.event}{e.reverses !== null && e.reverses !== undefined && ` (reverses ${e.reverses})`}</td><td><Ref id={e.subject} /></td><td class="num">{formatPoints(e.centipoints)}</td><td class="mono">{e.policy_version}</td><td>{e.agent ? <span class="mono">{e.agent.tool} / {e.agent.model}</span> : <span class="muted">Not declared</span>}</td></tr>
           ))}</tbody>
         </table>
       </div>
     )}
-    <p class="bd-note pp-after">Calibration (stated confidence against outcomes) comes later.</p>
+    <p class="note">Calibration (stated confidence against outcomes) comes later.</p>
   </section>
 </Base>
 )}

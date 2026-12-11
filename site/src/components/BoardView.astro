@@ -80,7 +80,7 @@ const heading = (state: string) => (state.charAt(0).toUpperCase() + state.slice(
         </section>
       ))}
     </div>
-    {rows.length === 0 && <p class="bd-empty" data-board-empty>No tasks yet.</p>}
+    {rows.length === 0 && <p class="empty" data-board-empty>No tasks yet.</p>}
     {empty.length > 0 && (
       <div class="bd-stubs" data-empty-columns>
         <span class="bd-stubs-label" id="bd-stubs-h">No tasks in</span>

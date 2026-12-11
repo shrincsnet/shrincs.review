@@ -57,7 +57,7 @@ const found = lead?.resulting_findings ?? [];
         <div><dt>Suggested task kind</dt><dd><code>{followUp.suggested_kind}</code></dd></div>
         {followUp.severity_guess && <div><dt>Severity guess</dt><dd>{followUp.severity_guess}</dd></div>}
       </dl>
-      <p class="record-note">This is a proposed lead derived from a merged deliverable. It is not a task: triage promotes it (or drops it) with a <code>LEAD-</code> file.
+      <p class="note">This is a proposed lead derived from a merged deliverable. It is not a task: triage promotes it (or drops it) with a <code>LEAD-</code> file.
         Raising it earns nothing; on import it becomes an open lead-research task for others, and the asker earns a small credit only when someone else's finding from it is accepted (ADR 0033).</p>
       <section aria-labelledby="fu-title-h">
         <h2 id="fu-title-h">Title</h2>

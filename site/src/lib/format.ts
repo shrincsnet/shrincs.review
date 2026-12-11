@@ -5,7 +5,12 @@
  * "2 active leases". Give the plural form when adding "s" is wrong: plural(2, "entry", "entries").
  */
 export function plural(n: number, one: string, many?: string): string {
-  return `${n} ${n === 1 ? one : (many ?? `${one}s`)}`;
+  return `${n} ${noun(n, one, many)}`;
+}
+
+/** The noun alone, for a count that is printed apart from it: noun(2, "Active lease") is "Active leases". */
+export function noun(n: number, one: string, many?: string): string {
+  return n === 1 ? one : (many ?? `${one}s`);
 }
 
 export interface UtcTime {

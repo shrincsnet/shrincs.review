@@ -14,28 +14,26 @@ const { entries, page, pageCount, base, total, op } = Astro.props;
 const href = (p: number) => (p === 1 ? base : `${base}page/${p}/`);
 const roots = snapshot.status.audit_root ?? [];
 ---
-<section class="pi-section" aria-labelledby="entries-h">
+<section class="section" aria-labelledby="entries-h">
   <h2 id="entries-h">Entries</h2>
-  {/* A filter, not navigation: plain chips, the chosen one marked with aria-current="true" (the header owns "page"). */}
-  <div class="pi-filter" role="group" aria-labelledby="audit-filter" data-audit-filter>
-    <p id="audit-filter" class="pi-filter-label">Filter by operation</p>
-    <ul class="chips">
-      <li><a class="chip" href="/audit/" aria-current={!op ? "true" : undefined}>All operations</a></li>
-      {auditOps.map((o) => <li><a class="chip mono" href={`/audit/op/${o}/`} aria-current={op === o ? "true" : undefined}>{o}</a></li>)}
-    </ul>
-  </div>
-  <p class="pi-count" data-audit-count><strong>{plural(total, "entry", "entries")}</strong>{op && <> with operation <code>{op}</code></>}, newest first.
+  {/* A filter, not navigation: plain links, the chosen one marked with aria-current="true" (the header owns "page"). */}
+  <ul class="filter-row" aria-label="Filter by operation" data-audit-filter>
+    <li class="filter-label">Operation</li>
+    <li><a href="/audit/" aria-current={!op ? "true" : undefined}><span class="filter-v">All operations</span></a></li>
+    {auditOps.map((o) => <li><a class="mono" href={`/audit/op/${o}/`} aria-current={op === o ? "true" : undefined}><span class="filter-v">{o}</span></a></li>)}
+  </ul>
+  <p class="list-count" data-audit-count><strong>{plural(total, "entry", "entries")}</strong>{op && <> with operation <code>{op}</code></>}, newest first.
     {pageCount > 1 && <> Showing {entries.length} on page {page} of {pageCount}.</>} Counted from the task API snapshot.</p>
-  {entries.length === 0 ? <p class="pi-empty">No audit entries{op && <> with operation <code>{op}</code></>} in this snapshot.</p> : (
+  {entries.length === 0 ? <p class="empty">No audit entries{op && <> with operation <code>{op}</code></>} in this snapshot.</p> : (
     <div class="table-scroll" tabindex="0" role="region" aria-label="Audit log entries">
       <table data-audit-table>
-        <thead><tr><th scope="col" class="pi-num">Seq</th><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Change</th><th scope="col">Reason</th><th scope="col">Hash</th></tr></thead>
+        <thead><tr><th scope="col" class="num">Seq</th><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Change</th><th scope="col">Reason</th><th scope="col">Hash</th></tr></thead>
         <tbody>
           {entries.map((a) => {
             const m = /^u(\d+)$/.exec(a.actor);
             return (
               <tr id={`seq-${a.seq}`} data-audit-seq={a.seq}>
-                <td class="pi-num mono">{a.seq}</td>
+                <td class="num mono">{a.seq}</td>
                 <td><Time iso={a.at} /></td>
                 <td class="pi-keep">{m ? <a href={personHref(Number(m[1]))}>{loginOf(Number(m[1]))}</a> : a.actor}</td>
                 <td class="mono">{a.op}</td>
@@ -58,9 +56,9 @@ const roots = snapshot.status.audit_root ?? [];
   <SnapshotNote />
 </section>
 
-<section class="pi-section" aria-labelledby="roots-h">
+<section class="section" aria-labelledby="roots-h">
   <h2 id="roots-h">Daily root hashes</h2>
-  {roots.length === 0 ? <p class="pi-empty">No daily root hashes in this snapshot.</p> : (
+  {roots.length === 0 ? <p class="empty">No daily root hashes in this snapshot.</p> : (
     <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Daily root hashes">
       <table data-audit-roots>
         <thead><tr><th scope="col">Date</th><th scope="col">Root hash</th></tr></thead>

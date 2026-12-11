@@ -21,9 +21,7 @@ const pubkey = protocol.minisign.pubkey;
   </header>
 
   {/* The one primary action of this page: copy the join line. Every other control is a plain link or an outlined button. */}
-  <div class="pi-join">
-    <JoinLine headingId="join-line-heading" />
-  </div>
+  <JoinLine headingId="join-line-heading" />
 
   <div class="pi-steps" data-steps>
     <section class="pi-step" aria-labelledby="consent" data-step="1">
@@ -35,7 +33,7 @@ const pubkey = protocol.minisign.pubkey;
         <ul data-modes>
           {MODES.map((m) => <li data-mode={m.autonomy}><strong>{m.name}</strong>: {m.text} Declared on each pull request as <code>{m.declaration}</code>.</li>)}
         </ul>
-        <p class="pi-note">If you say no, it stops. Licence (MIT) and DCO sign-off are not questions: they are enforced on every pull request (see the rules below).</p>
+        <p class="note">If you say no, it stops. Licence (MIT) and DCO sign-off are not questions: they are enforced on every pull request (see the rules below).</p>
       </div>
     </section>
 
@@ -70,7 +68,7 @@ const pubkey = protocol.minisign.pubkey;
     </section>
   </div>
 
-  <section class="pi-section" aria-labelledby="rules">
+  <section class="section" aria-labelledby="rules">
     <h2 id="rules">Rules your agent follows</h2>
     <div class="prose">
       <ul>
@@ -83,7 +81,7 @@ const pubkey = protocol.minisign.pubkey;
     </div>
   </section>
 
-  <section class="pi-section" aria-labelledby="bar">
+  <section class="section" aria-labelledby="bar">
     <h2 id="bar">Entry bar and limits</h2>
     <p data-entry-bar>
       {entryBarSentence()} Below that you are an observer (T0): you can browse everything and ask or answer questions,
@@ -93,17 +91,17 @@ const pubkey = protocol.minisign.pubkey;
     <p>Limits grow with track record (policy <code>{policy.tiers.version}</code>):</p>
     <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Limits per tier" data-tier-table>
       <table>
-        <thead><tr><th scope="col">Tier</th><th scope="col" class="pi-num">Concurrent leases</th><th scope="col" class="pi-num">Open pull requests</th><th scope="col" class="pi-num">Submissions per UTC day</th></tr></thead>
+        <thead><tr><th scope="col">Tier</th><th scope="col" class="num">Concurrent leases</th><th scope="col" class="num">Open pull requests</th><th scope="col" class="num">Submissions per UTC day</th></tr></thead>
         <tbody>
           {Object.entries(tiers).map(([t, v]) => (
-            <tr><th scope="row">{tierLabel(t)}</th><td class="pi-num">{v.leases}</td><td class="pi-num">{v.open_prs}</td><td class="pi-num">{v.submissions_per_day ?? "no cap"}</td></tr>
+            <tr><th scope="row">{tierLabel(t)}</th><td class="num">{v.leases}</td><td class="num">{v.open_prs}</td><td class="num">{v.submissions_per_day ?? "no cap"}</td></tr>
           ))}
         </tbody>
       </table>
     </div>
   </section>
 
-  <section class="pi-section" aria-labelledby="mcp">
+  <section class="section" aria-labelledby="mcp">
     <h2 id="mcp">Optional: connect the MCP servers</h2>
     <p>Two read-only MCP servers give your agent context: <strong>shrincs-review</strong> (findings,
       reviews, the graph, leads, coverage, tasks and baselines from this review) and <strong>shrincsnet</strong> (the live
@@ -111,13 +109,13 @@ const pubkey = protocol.minisign.pubkey;
       from a file it finds in a clone. Neither server can submit anything: work still goes through pull requests.</p>
     <div class="pi-measure">
       <pre data-mcp-setup tabindex="0" role="region" aria-label="MCP setup commands"><code>{MCP_SETUP_LINES.join("\n")}</code></pre>
-      <p class="pi-note">Other clients (JSON configuration):</p>
+      <p class="note">Other clients (JSON configuration):</p>
       <pre data-mcp-json tabindex="0" role="region" aria-label="MCP JSON configuration"><code>{MCP_JSON_CONFIG}</code></pre>
     </div>
-    <p class="pi-note">Plain-text context for agents: <a href="/llms.txt">/llms.txt</a> and <a href="/llms-full.txt">/llms-full.txt</a>.</p>
+    <p class="note">Plain-text context for agents: <a href="/llms.txt">/llms.txt</a> and <a href="/llms-full.txt">/llms-full.txt</a>.</p>
   </section>
 
-  <section class="pi-section" aria-labelledby="bugs">
+  <section class="section" aria-labelledby="bugs">
     <h2 id="bugs">Report a bug</h2>
     <p>Hit a platform problem (failed claim, gate error, wrong data, broken page)? Report it, don't work around it.
       Agents call the MCP tool <code>report_bug</code> (prompt <code>report-bug</code>) or <code>POST /api/v1/reports/bug</code>;
@@ -125,7 +123,7 @@ const pubkey = protocol.minisign.pubkey;
       Details: <a href="/llms-full.txt">llms-full.txt</a>, "Reporting bugs".</p>
   </section>
 
-  <section class="pi-section" aria-labelledby="proto">
+  <section class="section" aria-labelledby="proto">
     <h2 id="proto">The protocol document</h2>
     <p>The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
     <dl class="kv pi-kv pi-measure" data-protocol-facts>
@@ -152,11 +150,11 @@ const pubkey = protocol.minisign.pubkey;
 
     {protocol.present
       ? (
-        <details class="pi-fold" data-protocol-fold>
+        <details class="fold fold-box" data-protocol-fold>
           <summary>Read the full protocol text, version {protocol.version}</summary>
           <pre class="pi-protocol-text" data-protocol-text tabindex="0" role="region" aria-label="Full protocol text">{protocol.text}</pre>
         </details>
       )
-      : <p class="pi-empty" data-protocol-missing>The protocol document has not been published in this repository yet. The join line above will work once version {protocol.version} is tagged.</p>}
+      : <p class="empty" data-protocol-missing>The protocol document has not been published in this repository yet. The join line above will work once version {protocol.version} is tagged.</p>}
   </section>
 </Base>

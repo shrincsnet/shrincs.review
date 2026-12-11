@@ -14,7 +14,7 @@ const provenance = [
   { date: "Build phase", role: "Clean-side implementers", side: "Clean", accessed: "Only the neutral functional specification, the SHRINCS baseline document and the infrastructure design", allowed: "Yes: sole authors of all MIT platform code, protocol text, templates and site copy" },
 ];
 ---
-<section aria-labelledby="project" data-about="project">
+<section class="section" aria-labelledby="project" data-about="project">
   <h2 id="project">The project</h2>
 
   <h3 id="is">What it is, and what it is not</h3>
@@ -61,5 +61,5 @@ const provenance = [
       <tbody>{provenance.map((r) => <tr><td class="pi-keep">{r.date}</td><th scope="row">{r.role}</th><td>{r.side}</td><td class="pi-wide">{r.accessed}</td><td class="pi-wide">{r.allowed}</td></tr>)}</tbody>
     </table>
   </div>
-  <p class="pi-note">The repository's <a href={blobUrl("CLEAN-ROOM.md")}>CLEAN-ROOM.md</a> records the same facts.</p>
+  <p class="note">The repository's <a href={blobUrl("CLEAN-ROOM.md")}>CLEAN-ROOM.md</a> records the same facts.</p>
 </section>

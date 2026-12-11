@@ -27,7 +27,7 @@ const isActive = (k: FacetKey, v: string) => active?.facet === k && active.value
         <dt>{FACETS[k].label}</dt>
         <dd>
           {counts(k).length === 0 ? <span class="muted">none yet</span> : (
-            <ul class="filter-links">
+            <ul class="filter-row">
               {counts(k).map((c) => (
                 <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{c.value}</span><span class="filter-n"> {c.n}</span></a></li>
               ))}
@@ -37,7 +37,7 @@ const isActive = (k: FacetKey, v: string) => active?.facet === k && active.value
       </div>
     ))}
   </dl>
-  <details class="filter-more" open={!!active && MORE.includes(active.facet)} data-more-filters>
+  <details class="fold filter-more" open={!!active && MORE.includes(active.facet)} data-more-filters>
     <summary>More filters</summary>
     <dl class="filter-rows">
       {MORE.map((k) => (
@@ -45,7 +45,7 @@ const isActive = (k: FacetKey, v: string) => active?.facet === k && active.value
           <dt>{FACETS[k].label}</dt>
           <dd>
             {counts(k).length === 0 ? <span class="muted">none yet</span> : (
-              <ul class="filter-links">
+              <ul class="filter-row">
                 {counts(k).map((c) => (
                   <li><a href={`/findings/${k}/${encodeURIComponent(c.value)}/`} class:list={[MONO.includes(k) && "mono"]} aria-current={isActive(k, c.value) ? "true" : undefined}><span class="filter-v">{c.value}</span><span class="filter-n"> {c.n}</span></a></li>
                 ))}

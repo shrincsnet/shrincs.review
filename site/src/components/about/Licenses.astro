@@ -29,7 +29,7 @@ const matrix: [string, string, string, string][] = [
   ["Proof toolchains (Rocq, SSProve, MathComp, Mathlib and others)", "As published by each project", "Never; installed at build time", "Listed as tools; CompCert is excluded by default"],
 ];
 ---
-<section aria-labelledby="licenses" data-about="licenses">
+<section class:list={[!standalone && "section"]} aria-labelledby="licenses" data-about="licenses">
   <Title id="licenses">Licences</Title>
   <p>Everything the project and its contributors write is MIT-licensed, including prose: findings, reviews, graph nodes, the explainer and this site. Every commit carries a Developer Certificate of Origin sign-off (<code>Signed-off-by:</code>), checked by CI.</p>
 
@@ -43,7 +43,7 @@ const matrix: [string, string, string, string][] = [
       <li>CC BY 4.0 sources and unlicensed files: at most 50 words per quotation and 150 per finding or node; CC BY 4.0 quotes use template B. CC BY 4.0 Lean code is never pasted; it is referenced by imported identifier.</li>
       <li>Test-vector bytes our own tools generate do not count as prose words.</li>
     </ul>
-    <p class="pi-note">The limits are policy <code>{policy.quotes.version}</code>, checked by CI.</p>
+    <p class="note">The limits are policy <code>{policy.quotes.version}</code>, checked by CI.</p>
   </div>
 
   <Sub id="shipped">Shipped with this site</Sub>
@@ -55,7 +55,7 @@ const matrix: [string, string, string, string][] = [
   </div>
 
   <Sub id="licence-matrix">Licence of each pinned artifact</Sub>
-  <p class="pi-note">Not legal advice. The first column holds the pin keys of the <a href="/baseline/">pinned versions</a>.</p>
+  <p class="note">Not legal advice. The first column holds the pin keys of the <a href="/baseline/">pinned versions</a>.</p>
   <div class="table-scroll" tabindex="0" role="region" aria-label="Licence of each pinned artifact">
     <table data-license-matrix>
       <thead><tr><th scope="col">Artifacts</th><th scope="col">Licence</th><th scope="col">Vendoring</th><th scope="col">Attribution</th></tr></thead>

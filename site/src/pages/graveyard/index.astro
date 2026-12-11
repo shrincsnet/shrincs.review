@@ -35,7 +35,7 @@ const hasGrvPage = (id: string) => repo.graveyard.some((g) => g.data.id === id);
     <h1>Graveyard</h1>
     <p class="lede">What did not work, kept in public so nobody repeats it blindly: refuted and withdrawn findings, abandoned approaches,
       leads that came to nothing, and refutation attempts that failed (which strengthen the finding they targeted).</p>
-    <p class="page-note">Entries are never deleted. Most are derived automatically from findings and leases; null results and failed refutations are submitted as files.</p>
+    <p class="note">Entries are never deleted. Most are derived automatically from findings and leases; null results and failed refutations are submitted as files.</p>
   </header>
 
   <dl class="filters filter-rows" data-graveyard-summary>
@@ -65,17 +65,17 @@ const hasGrvPage = (id: string) => repo.graveyard.some((g) => g.data.id === id);
     )}
   </section>
 
-  <section aria-labelledby="tgt-h">
-    <div class="sec-head">
+  <section class="section" aria-labelledby="tgt-h">
+    <div class="section-head">
       <h2 id="tgt-h">Per target</h2>
-      <p class="sec-note">{plural(perTarget.size, "target")}</p>
+      <p>{plural(perTarget.size, "target")}</p>
     </div>
-    <p class="sec-lede">Releases counts leases released for a reason other than a submission, or expired, on tasks about the target. Refutations counts findings about the target whose derived state is refuted.</p>
+    <p class="note">Releases counts leases released for a reason other than a submission, or expired, on tasks about the target. Refutations counts findings about the target whose derived state is refuted.</p>
     {perTarget.size === 0 ? <p class="empty">Nothing recorded per target yet.</p> : (
       <div class="table-scroll table-narrow" tabindex="0" role="region" aria-label="Releases and refutations per target">
         <table>
-          <thead><tr><th scope="col">Target</th><th scope="col" class="col-num">Releases</th><th scope="col" class="col-num">Refutations</th></tr></thead>
-          <tbody>{[...perTarget.entries()].sort().map(([t, v]) => <tr><td><Ref id={t} withTitle /></td><td class="col-num">{v.releases}</td><td class="col-num">{v.refutations}</td></tr>)}</tbody>
+          <thead><tr><th scope="col">Target</th><th scope="col" class="num">Releases</th><th scope="col" class="num">Refutations</th></tr></thead>
+          <tbody>{[...perTarget.entries()].sort().map(([t, v]) => <tr><td><Ref id={t} withTitle /></td><td class="num">{v.releases}</td><td class="num">{v.refutations}</td></tr>)}</tbody>
         </table>
       </div>
     )}

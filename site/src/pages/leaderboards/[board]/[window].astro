@@ -30,6 +30,6 @@ const others = (Object.keys(WINDOWS) as WindowKey[]).filter((w) => w !== window)
   </div>
   <Leaderboard board={board} window={window} label={`${label}, ${span}`} />
   <SnapshotNote />
-  <p class="bd-note" data-lb-windows>Other time windows of this board: {others.map((w, i) => <>{i > 0 && " · "}<a href={href(w)}>{WINDOWS[w].label}</a></>)}.
+  <p class="note" data-lb-windows>Other time windows of this board: {others.map((w, i) => <>{i > 0 && " · "}<a href={href(w)}>{WINDOWS[w].label}</a></>)}.
     Every board is on the <a href="/leaderboards/">Leaderboard</a> page.</p>
 </Base>

@@ -19,7 +19,7 @@ interface Props {
 const { items, limit, label = "Activity", empty = "No activity yet." } = Astro.props;
 const shown = limit === undefined ? items : items.slice(0, limit);
 ---
-{shown.length === 0 ? <p class="bd-empty" data-activity-empty>{empty}</p> : (
+{shown.length === 0 ? <p class="empty" data-activity-empty>{empty}</p> : (
   <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
     <table class="bd-table" data-activity-table>
       <thead><tr><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Object</th><th scope="col">Detail</th></tr></thead>

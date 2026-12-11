@@ -35,7 +35,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
   </header>
 
   {/* The only place on the site that shows the protocol version, its hash, the signing key and the baseline. */}
-  <section class="pi-section" aria-labelledby="proto-h" data-protocol-section>
+  <section class="section" aria-labelledby="proto-h" data-protocol-section>
     <h2 id="proto-h">Protocol and baseline</h2>
     <p>What this site serves at <a href="/protocol.txt">/protocol.txt</a>, and the pinned versions the review examines. How to
       check the hash and the signature yourself: <a href="/join/#proto">the protocol document</a>.</p>
@@ -50,7 +50,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
     </dl>
 
     <h3 id="api-proto-h">What the task API reports</h3>
-    {snapshotMissing ? <p class="pi-empty" data-api-protocol>This build has no task API snapshot, so there is nothing to compare.</p> : (
+    {snapshotMissing ? <p class="empty" data-api-protocol>This build has no task API snapshot, so there is nothing to compare.</p> : (
       <dl class="kv pi-kv pi-measure" data-api-protocol>
         <div><dt>Protocol version</dt><dd>{apiVersion ?? "not reported"}{versionsDiffer && <> <span class="tag" data-differs="version">differs from this site</span></>}</dd></div>
         <div><dt>SHA-256</dt><dd>{s.protocol.sha256 ? <span class="mono">{s.protocol.sha256}</span> : "not reported"}{hashesDiffer && <> <span class="tag" data-differs="sha256">differs from this site</span></>}</dd></div>
@@ -64,10 +64,10 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
     {hashesDiffer && <p class="callout pi-measure" data-hash-mismatch>The two hashes differ. Trust the tagged original in the repository.</p>}
   </section>
 
-  <section class="pi-section" aria-labelledby="service-h">
+  <section class="section" aria-labelledby="service-h">
     <h2 id="service-h">Service</h2>
     <h3 id="comp-h">Components</h3>
-    {s.components.length === 0 ? <p class="pi-empty">No component reports in this snapshot.</p> : (
+    {s.components.length === 0 ? <p class="empty">No component reports in this snapshot.</p> : (
       <div class="table-scroll pi-measure-narrow" tabindex="0" role="region" aria-label="Components">
         <table data-components>
           <thead><tr><th scope="col">Component</th><th scope="col">State</th></tr></thead>
@@ -76,7 +76,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
       </div>
     )}
     <h3 id="pauses-h">Pauses</h3>
-    {s.pauses.length === 0 ? <p class="pi-empty">No pauses are in effect.</p> : (
+    {s.pauses.length === 0 ? <p class="empty">No pauses are in effect.</p> : (
       <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Pauses in effect">
         <table data-pauses>
           <thead><tr><th scope="col">Scope</th><th scope="col">Since</th><th scope="col">Reason</th></tr></thead>
@@ -85,7 +85,7 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
       </div>
     )}
     <h3 id="inc-h">Incidents</h3>
-    {s.incidents.length === 0 ? <p class="pi-empty">No incidents have been reported.</p> : (
+    {s.incidents.length === 0 ? <p class="empty">No incidents have been reported.</p> : (
       <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Incidents">
         <table data-incidents>
           <thead><tr><th scope="col">Time</th><th scope="col">Summary</th></tr></thead>
@@ -95,34 +95,34 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
     )}
   </section>
 
-  <section class="pi-section" aria-labelledby="lim-h">
+  <section class="section" aria-labelledby="lim-h">
     <h2 id="lim-h">Limits</h2>
-    {limits.tiers === null && limits.groups.length === 0 && <p class="pi-empty">No limits reported in this snapshot.</p>}
+    {limits.tiers === null && limits.groups.length === 0 && <p class="empty">No limits reported in this snapshot.</p>}
     {limits.tiers && (
       <>
         <p>What each tier may hold at once, as the task API reports it. How tiers work: <a href="/join/#bar">entry bar and limits</a>.</p>
         <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Limits per tier" data-tier-limits>
           <table>
-            <thead><tr><th scope="col">Tier</th>{limits.tiers.columns.map((c) => <th scope="col" class="pi-num" data-limit={c.key}>{c.label}</th>)}</tr></thead>
-            <tbody>{limits.tiers.rows.map((r) => <tr data-tier={r.tier}><th scope="row">{r.label}</th>{r.cells.map((c) => <td class="pi-num">{c}</td>)}</tr>)}</tbody>
+            <thead><tr><th scope="col">Tier</th>{limits.tiers.columns.map((c) => <th scope="col" class="num" data-limit={c.key}>{c.label}</th>)}</tr></thead>
+            <tbody>{limits.tiers.rows.map((r) => <tr data-tier={r.tier}><th scope="row">{r.label}</th>{r.cells.map((c) => <td class="num">{c}</td>)}</tr>)}</tbody>
           </table>
         </div>
       </>
     )}
     {limits.groups.map((g) => (
-      <details class="pi-fold pi-measure" data-limit-group={g.key}>
+      <details class="fold fold-box pi-measure" data-limit-group={g.key}>
         <summary>{g.title}: {plural(g.rows.length, "value")}</summary>
         <div class="table-scroll" tabindex="0" role="region" aria-label={g.title}>
           <table>
-            <thead><tr><th scope="col">Policy key</th><th scope="col" class="pi-num">Value</th></tr></thead>
-            <tbody>{g.rows.map((r) => <tr><th scope="row" class="mono">{r.key}</th><td class="pi-num">{r.value}</td></tr>)}</tbody>
+            <thead><tr><th scope="col">Policy key</th><th scope="col" class="num">Value</th></tr></thead>
+            <tbody>{g.rows.map((r) => <tr><th scope="row" class="mono">{r.key}</th><td class="num">{r.value}</td></tr>)}</tbody>
           </table>
         </div>
       </details>
     ))}
   </section>
 
-  <section class="pi-section" aria-labelledby="budget-h">
+  <section class="section" aria-labelledby="budget-h">
     <h2 id="budget-h">Budget and repository</h2>
     <dl class="kv pi-kv pi-measure" data-budget>
       <div><dt>Project model spend this month</dt><dd>{usd(s.budget.llm_month_usd)} of the {usd(s.budget.llm_cap_usd)} hard cap</dd></div>

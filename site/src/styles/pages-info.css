@@ -1,6 +1,7 @@
 /* Join, About and the pages behind them (status, notices, audit log, orchestrator, data export, baseline, the
-   explainer placeholder). Builds only on the tokens and shared classes of global.css; every class here starts
-   with "pi-" so nothing collides with another page family. */
+   explainer placeholder). Builds only on the tokens and shared classes of global.css (.page-head, .lede, .section,
+   .note, .list-count, .more-link, .empty, .fold, .filter-row, .otp, .table-scroll, .kv); this file adds what only
+   these pages have, and every class here starts with "pi-". */
 /* Pin Tailwind's layer order: this sheet can load before global.css, and a bare @layer here would otherwise rank
    "components" below "base". */
 @layer theme, base, components, utilities;
@@ -8,24 +9,9 @@
 @layer components {
   /* ---- Page rhythm -------------------------------------------------------------------------------------- */
 
-  /* A section of an inner page: a 1px rule, air, then its heading. The same gap on every page of the family. */
-  .pi-section { margin-top: 44px; padding-top: 36px; border-top: 1px solid var(--color-line); }
-  .pi-section > :first-child { margin-top: 0; }
-  .pi-section > :last-child { margin-bottom: 0; }
-  .pi-section h3 { margin-top: 30px; }
-  .pi-section h4 { margin-top: 22px; }
-  @media (max-width: 640px) { .pi-section { margin-top: 36px; padding-top: 28px; } }
-
   /* The line under a title that says where the data comes from: a date, a snapshot time, a file name. */
   .pi-meta { margin: 10px 0 0; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); }
   .pi-meta code { font-size: inherit; }
-  /* Smaller supporting text under a table or a list. */
-  .pi-note { font-size: 15px; line-height: 1.55; color: var(--color-muted); }
-  /* The count above a table: the number in ink, the rest quiet. */
-  .pi-count { margin: 16px 0 10px; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
-  .pi-count > strong:first-child { color: var(--color-ink); }
-  /* "Nothing here" in one line. */
-  .pi-empty { margin: 12px 0; max-width: 72ch; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
 
   /* Definition rows and narrow tables keep a readable width inside the 1360px container. */
   /* (Doubled selectors: these must beat .table-scroll's own max-width whichever sheet loads first.) */
@@ -81,22 +67,7 @@
     .pi-step-body { padding-left: 0; }
   }
 
-  /* The join line on its own page keeps a readable width whatever the component sets. It may break after a
-     slash or at a space, never inside a word. */
-  .pi-join { max-width: 760px; margin: 24px 0 0; }
-
   /* ---- Folded detail and long text ---------------------------------------------------------------------- */
-
-  .pi-fold { margin: 16px 0; max-width: 920px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
-  .pi-fold > summary { padding: 11px 16px; font-size: 15px; font-weight: 500; }
-  .pi-fold > summary:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  .pi-fold[open] > summary { border-bottom: 1px solid var(--color-line); }
-  .pi-fold > :not(summary) { margin: 0; }
-  .pi-fold > ul, .pi-fold > p { padding: 12px 16px 14px; max-width: none; }
-  .pi-fold > ul { list-style: none; }
-  .pi-fold > ul > li { padding: 4px 0; overflow-wrap: anywhere; }
-  .pi-fold > .table-scroll { border: 0; }
-  @media (max-width: 640px) { .pi-fold > summary { padding-top: 12px; padding-bottom: 12px; } }
 
   /* The full protocol text: wraps, and scrolls inside its own box. */
   .pi-protocol-text { max-height: 36rem; overflow: auto; margin: 0; border: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
@@ -127,7 +98,6 @@
   .pi-dense th:first-child, .pi-dense td:first-child { padding-left: 14px; }
   /* Row headers that are identifiers: mono, and lighter than a prose row header. */
   .table-scroll tbody th.mono { font-size: 14px; font-weight: 500; white-space: nowrap; }
-  td.pi-num, th.pi-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   /* Cells that hold a sentence get room; cells that hold a word do not wrap. */
   td.pi-wide, th.pi-wide { min-width: 16rem; }
   /* A cell that holds a sentence or two: wide enough that a row stays a few lines tall when the table is scrolled
@@ -138,10 +108,8 @@
   .table-scroll .prose-ugc > :first-child { margin-top: 0; }
   .table-scroll .prose-ugc > :last-child { margin-bottom: 0; }
 
-  /* A filter above a table: a quiet label, then chips. Not navigation. */
-  .pi-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 6px; }
-  .pi-filter-label { margin: 0; font-size: 15px; font-weight: 500; color: var(--color-muted); }
-  .pi-filter .chip.mono { font-size: 13.5px; }
+  /* The operation filter of the audit log (the shared .filter-row): operation names in mono. */
+  .filter-row a.mono { font-size: 14px; }
 
   /* ---- Notices ---------------------------------------------------------------------------------------------- */
 
@@ -164,29 +132,18 @@
 
   .pi-about { display: grid; grid-template-columns: minmax(0, 1fr); }
   .pi-about-main { min-width: 0; }
-  /* Each merged section starts like a page section; anchors clear the pinned header through scroll-padding. */
-  .pi-about-main > section { margin-top: 48px; padding-top: 40px; border-top: 1px solid var(--color-line); }
-  .pi-about-main > section > :first-child { margin-top: 0; }
+  /* Each merged part is a shared .section; anchors clear the pinned header through scroll-padding. */
   .pi-about-main > section h3 { margin-top: 34px; }
-  .pi-about-main > section h4 { margin-top: 22px; }
   /* The same section on its old address (/about/governance/ and the like): the title is the page's h1. */
   .pi-alone > :first-child { margin-top: 16px; }
   .pi-alone h2 { margin-top: 40px; }
 
-  /* The side list: plain links in a column beside the text. Not tabs: no boxes, no row, no selected state. */
+  /* "On this page" (the shared .otp and .otp-fold): beside the text from 1100px, folded under the lede below that. */
   .pi-otp { display: none; }
-  .pi-otp-title { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; line-height: 1.5; color: var(--color-muted); }
-  .pi-otp ul, .pi-otp-fold ul { list-style: none; margin: 0; padding: 0; }
-  .pi-otp a { display: block; padding: 5px 0; font-size: 15px; line-height: 1.4; color: var(--color-muted); text-decoration: none; }
-  .pi-otp a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  /* The same list folded away on narrow screens. */
-  .pi-otp-fold { margin: 0 0 4px; max-width: 72ch; border: 1px solid var(--color-line); border-radius: 2px; }
-  .pi-otp-fold > summary { padding: 10px 14px; font-size: 15px; font-weight: 500; color: var(--color-muted); }
-  .pi-otp-fold > nav { padding: 0 14px 8px; }
-  .pi-otp-fold a { display: flex; align-items: center; min-height: 44px; color: var(--color-ink); text-decoration: none; border-top: 1px solid var(--color-line); }
+  .pi-otp-fold { margin: 0 0 4px; }
   @media (min-width: 1100px) {
     .pi-about { grid-template-columns: minmax(0, 1fr) 216px; column-gap: 64px; align-items: start; }
-    .pi-otp { display: block; position: sticky; top: calc(var(--hdr-h) + 40px); margin-top: 28px; padding-left: 20px; border-left: 1px solid var(--color-line); }
+    .pi-otp { display: block; position: sticky; top: calc(var(--hdr-h) + 40px); margin-top: 28px; }
     .pi-otp-fold { display: none; }
   }
 

@@ -29,7 +29,7 @@ const sections = [
           its own page, credit and adversarial checking, and the work builds a public, linked knowledge graph of SHRINCS and of hash-based
           signatures generally.</p>
       </header>
-      <details class="pi-otp-fold" data-on-this-page="fold">
+      <details class="fold otp-fold pi-otp-fold" data-on-this-page="fold">
         <summary>On this page</summary>
         <nav aria-label="On this page"><ul>{sections.map((s) => <li><a href={`#${s.id}`}>{s.label}</a></li>)}</ul></nav>
       </details>
@@ -39,8 +39,8 @@ const sections = [
       <Licenses />
       <Operations />
     </div>
-    <nav class="pi-otp" aria-labelledby="otp-title" data-on-this-page="side">
-      <p class="pi-otp-title" id="otp-title">On this page</p>
+    <nav class="otp pi-otp" aria-labelledby="otp-title" data-on-this-page="side">
+      <p class="otp-title" id="otp-title">On this page</p>
       <ul>{sections.map((s) => <li><a href={`#${s.id}`}>{s.label}</a></li>)}</ul>
     </nav>
   </div>

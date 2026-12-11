@@ -7,20 +7,29 @@
 
    What is in here, for page authors:
      .wrap            the one container: 1440px at most, 40px side padding (20px on phones)
-     .page-head       standard page header: optional .eyebrow, the h1, one .lede paragraph
+     .page-head       standard page header: optional .eyebrow, the h1, one .lede paragraph, optional .note
+     .section         a headed part of a page: a 1px rule, air, then its heading
+     .section-head    a heading on the left, a count or note in mono on the right
      .label .eyebrow  small caps-mono labels (the only uppercase on the site, with figure headers)
-     .section-head    a .label heading on the left, a note on the right
      .prose           the 72ch reading column, with list and quote styles
+     .note            a quiet explanatory line (15px, muted) under a heading, a table or a lede
+     .list-count      the count above a list: the number in ink, its definition muted
+     .more-link       the one link under a short list ("All 12 questions →")
+     .empty           an empty list, said in one line in the place the list would take
+     .fold            folded detail (details/summary) with a plus or minus; .fold-box puts it in a panel
+     .filter-row      a filter as one line of plain links; the chosen one carries aria-current="true"
+     .otp .otp-fold   "On this page" for a long page: a side list on wide screens, folded on narrow ones
      .panel           flat bordered box; add .panel-pad for the standard inset
      .btn             outlined button, 44px tall; add .btn-primary for the one main action; .btn-row lays them out
      .table-scroll    wrap every data table in it: <div class="table-scroll" tabindex="0" role="region" aria-label="...">
+                      numeric cells take .num (right-aligned, tabular, mono)
      .kv              definition rows (dl): term left, value right, stacked on phones
-     .chips .chip     filter and facet chips; the chosen one carries aria-current="true" or aria-pressed="true"
      .pager           page links under a long list
-     .callout         notice box with a 2px accent rule; .callout-critical for a critical notice
+     .callout         notice box with a 2px accent rule
      .tag             state, severity and kind labels (components StateLabel and Severity)
      .rule            1px section divider
      .muted .mono .nowrap
+     .verbatim        no style: marks text copied from a record (a title, a value) so tests can tell data from site copy
    The header, footer and back link are rendered by layouts/Base.astro from lib/nav.ts; pages add none of their own. */
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
@@ -45,11 +54,6 @@
   --color-primary-hover: #E7B060;  /* primary button fill, hover */
   --color-on-accent: #121417;      /* text on the primary fill */
   /* end tokens:fixed */
-  /* Older names that page styles outside this file still read. Remove each one with its last use. */
-  --font-serif: var(--font-sans);
-  --color-deep: var(--color-paper);
-  --color-panel-2: var(--color-panel);
-  --color-gold: var(--color-accent-text);
   /* The root font size is 17px, so the smallest Tailwind step would land under the 13px floor. */
   --text-xs: 13px;
   --text-xs--line-height: 1.5;
@@ -88,7 +92,7 @@
   :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 0; }
   ::selection { background: var(--color-primary); color: var(--color-on-accent); }
 
-  /* Type scale (mockup): page title 34px, h2 22px, h3 18px, body 17px/1.6. The home title is larger (.hero h1). */
+  /* Type scale (mockup): page title 34px, h2 22px, h3 18px, body 17px/1.6. The home title is larger (styles/home.css). */
   h1 { font-size: 34px; font-weight: 600; line-height: 1.18; letter-spacing: -0.01em; margin: 16px 0 14px; text-wrap: balance; }
   h2 { font-size: 22px; font-weight: 600; line-height: 1.3; margin: 40px 0 12px; }
   h3 { font-size: 18px; font-weight: 600; line-height: 1.35; margin: 26px 0 8px; }
@@ -223,8 +227,6 @@
   .prose blockquote { border-left: 2px solid var(--color-line-strong); padding-left: 16px; color: var(--color-muted); }
   /* Paragraphs and plain lists keep to the column even where a page has not marked its prose. */
   :where(.site-main) :where(p, ul:not([class]), ol:not([class]), blockquote) { max-width: 72ch; }
-  /* A wide block inside a grid or flex cell must shrink, not push the page sideways. */
-  :where(.site-main) :where(.grid, .page-grid, .split-2) > * { min-width: 0; }
 
   /* A flat panel: 1px border, panel background, square corners. Add .panel-pad for the standard inset. */
   .panel { border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
@@ -234,14 +236,14 @@
 
   /* Buttons: .btn is the plain outlined button; .btn-primary makes it the one main action (amber with
      near-black text in both themes). 44px tall. */
-  .btn, .btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; min-height: 44px; padding: 10px 18px;
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; min-height: 44px; padding: 10px 18px;
     border: 1px solid var(--color-line-strong); border-radius: 2px; background: transparent; color: var(--color-ink); font-family: var(--font-sans); font-size: 15px;
     font-weight: 500; line-height: 1.3; text-decoration: none; cursor: pointer; }
-  .btn:hover, .btn-ghost:hover { border-color: var(--color-ink); color: var(--color-ink); text-decoration: none; }
-  .btn[hidden], .btn-ghost[hidden] { display: none; }
+  .btn:hover { border-color: var(--color-ink); color: var(--color-ink); text-decoration: none; }
+  .btn[hidden] { display: none; }
   /* The outline is the darker amber in the light theme, so the button edge keeps 3:1 against a white panel. */
-  .btn-primary, .btn.copy-btn { background: var(--color-primary); border-color: var(--color-accent); color: var(--color-on-accent); font-weight: 600; }
-  .btn-primary:hover, .btn.copy-btn:hover { background: var(--color-primary-hover); border-color: var(--color-accent); color: var(--color-on-accent); }
+  .btn-primary { background: var(--color-primary); border-color: var(--color-accent); color: var(--color-on-accent); font-weight: 600; }
+  .btn-primary:hover { background: var(--color-primary-hover); border-color: var(--color-accent); color: var(--color-on-accent); }
   .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 
   /* A table wider than its column scrolls inside this box, never the page. Give the box tabindex="0",
@@ -254,23 +256,100 @@
   .table-scroll tbody tr:hover > * { background: var(--color-paper); }
   .table-scroll td.mono, .table-scroll td .mono, .table-scroll td code, .table-scroll time, .nowrap { white-space: nowrap; }
   .table-scroll caption { padding: 10px 14px 6px; }
+  /* Numbers: right-aligned under a right-aligned header, tabular, in mono. */
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td.num { font-family: var(--font-mono); }
+  /* Phones: a link in a table cell (an id, a login), in a note or in an empty state is a 44px target; the padding
+     does not move the text. */
+  @media (max-width: 640px) { .table-scroll td a, .note a, .empty a { display: inline-block; padding: 11px 0; margin: -11px 0; } }
   /* Safety net for a data table that is not in a scroll box: four or more columns do not fit a phone, so the table
      scrolls inside itself there instead of squeezing its columns to slivers or widening the page. */
   @media (max-width: 640px) {
-    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table, .table-panel > table) { display: block; position: relative; max-width: 100%; overflow-x: auto; }
-    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table, .table-panel > table) :is(td.mono, td .mono) { white-space: nowrap; }
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table) { display: block; position: relative; max-width: 100%; overflow-x: auto; }
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table) :is(td.mono, td .mono) { white-space: nowrap; }
   }
-  /* Any box that scrolls sideways must hold its absolutely placed descendants (screen-reader-only text). */
-  .table-panel { position: relative; }
 
-  /* Section head: label on the left, a note on the right ("SITUATION REPORT ... snapshot time"). */
-  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin: 0 0 20px; }
-  .section-head > :is(h2, h3, h4, p, span) { margin: 0; }
-  .section-head > .label { font-size: 15px; font-weight: 600; letter-spacing: 0.08em; color: var(--color-ink); }
-  .section-head > :not(.label) { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); max-width: none; }
+  /* A headed part of a page: a 1px rule, air, then its heading. The same gap on every page. */
+  .section { margin-top: 44px; padding-top: 36px; border-top: 1px solid var(--color-line); }
+  /* The first section under the page head needs no rule: the head already sets it apart. */
+  .page-head + .section { margin-top: 0; padding-top: 0; border-top: 0; }
+  .section > :first-child { margin-top: 0; }
+  .section > :last-child { margin-bottom: 0; }
+  @media (max-width: 640px) { .section { margin-top: 36px; padding-top: 28px; } }
+
+  /* Section head: the heading on the left, a count or note in mono on the right ("Leads ... 3 leads",
+     "SITUATION REPORT ... snapshot time"). */
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; margin: 0 0 14px; }
+  .section-head > :is(h2, h3, h4) { margin: 0; }
+  .section-head > :is(p, span) { margin: 0; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  /* A section label as on the home page: the caps-mono label a step larger, in ink. */
+  .label.label-strong { font-size: 15px; font-weight: 600; letter-spacing: 0.08em; color: var(--color-ink); }
 
   /* Section divider. */
-  .rule, .glow-rule { height: 0; border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
+  .rule { height: 0; border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
+
+  /* A quiet explanatory line: under a heading, after a table, under the lede of a page. */
+  .note { max-width: 72ch; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  .section-head + .note { margin: 0 0 14px; }
+  :is(.table-scroll, .empty) + .note { margin: -6px 0 0; }
+  .page-head > .note { margin-top: 12px; }
+
+  /* The count above a list: the number in ink, its definition muted. */
+  .list-count { max-width: none; margin: 16px 0 10px; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  .list-count > strong:first-child { color: var(--color-ink); }
+
+  /* The one link under a short list: "All 12 questions →". */
+  .more-link { margin: 12px 0 0; max-width: none; font-size: 15px; font-weight: 500; line-height: 1.4; }
+  .more-link a { display: inline-flex; align-items: center; min-height: 32px; }
+  :is(.table-scroll, .empty) + .more-link { margin-top: -8px; }
+  @media (max-width: 640px) { .more-link a { min-height: 44px; } }
+
+  /* An empty list says what is empty, in one line, in the place the list would take. */
+  .empty { margin: 12px 0 20px; max-width: none; padding: 12px 16px; border: 1px solid var(--color-line); border-radius: 2px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
+
+  /* Folded detail (details/summary): a plus or minus in mono, then the label. The same on every page. */
+  .fold { font-size: 15px; line-height: 1.55; }
+  .fold > summary { display: block; width: fit-content; padding: 4px 0; color: var(--color-muted); list-style: none;
+    text-decoration: underline; text-decoration-color: var(--color-line-strong); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary::before { content: "+"; display: inline-block; width: 1.2em; font-family: var(--font-mono); text-decoration: none; }
+  .fold[open] > summary::before { content: "\2212"; }
+  .fold > summary:hover, .fold[open] > summary { color: var(--color-ink); text-decoration-color: currentColor; }
+  /* The same fold as a panel, for long content: the protocol text, a list of files. */
+  .fold-box { margin: 16px 0; max-width: 920px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .fold-box > summary { width: auto; padding: 11px 16px; font-weight: 500; }
+  .fold-box[open] > summary { border-bottom: 1px solid var(--color-line); }
+  .fold-box > :not(summary) { margin: 0; }
+  .fold-box > :is(ul, p) { padding: 12px 16px 14px; max-width: none; }
+  .fold-box > ul { list-style: none; }
+  .fold-box > ul > li { padding: 4px 0; overflow-wrap: anywhere; }
+  .fold-box > .table-scroll { border: 0; }
+  @media (max-width: 640px) { .fold > summary { padding-top: 10px; padding-bottom: 10px; } }
+
+  /* A filter as one line of plain links: a label, then the values, each with its count inside the link
+     (<a><span class="filter-v">value</span><span class="filter-n">3</span></a>). Not navigation: the chosen value
+     carries aria-current="true" and is marked by weight and a heavier underline, never by colour alone. */
+  .filter-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 22px; list-style: none; margin: 6px 0 0; padding: 0; max-width: none; font-size: 15px; line-height: 1.5; }
+  .filter-row > .filter-label { min-width: 3.25rem; font-size: 14.5px; font-weight: 500; color: var(--color-muted); }
+  .filter-row a { display: inline-flex; align-items: center; min-height: 32px; color: var(--color-ink); text-decoration: none; }
+  .filter-v { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: var(--color-line-strong); }
+  .filter-row a:hover .filter-v { text-decoration-color: currentColor; }
+  .filter-row a[aria-current] .filter-v { font-weight: 600; text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+  .filter-n { margin-left: 6px; font-family: var(--font-mono); font-size: 13px; font-weight: 400; color: var(--color-muted); }
+  @media (max-width: 640px) { .filter-row a { min-height: 44px; } }
+
+  /* "On this page", for a long single page (About, the primer): a plain list of anchors beside the text on wide
+     screens (.otp), folded away on narrow ones (<details class="fold otp-fold">). Not tabs: no boxes, no row, no
+     selected state. Each page places the two itself. */
+  .otp { padding-left: 20px; border-left: 1px solid var(--color-line); }
+  .otp-title { margin: 0 0 8px; max-width: none; font-size: 13.5px; font-weight: 600; line-height: 1.5; color: var(--color-muted); }
+  :is(.otp, .otp-fold) :is(ul, ol) { list-style: none; margin: 0; padding: 0; max-width: none; }
+  .otp a { display: block; padding: 5px 0; font-size: 15px; line-height: 1.4; color: var(--color-muted); text-decoration: none; }
+  .otp a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .otp-fold { max-width: 72ch; border: 1px solid var(--color-line); border-radius: 2px; }
+  .otp-fold > summary { width: auto; padding: 10px 14px; font-weight: 500; }
+  .otp-fold > nav { padding: 0 14px 8px; }
+  .otp-fold a { display: flex; align-items: center; min-height: 44px; font-size: 15px; line-height: 1.35; color: var(--color-ink); text-decoration: none; border-top: 1px solid var(--color-line); }
 
   /* Definition rows: term on the left, value on the right, a 1px rule under each; stacked on phones. */
   .kv { display: grid; grid-template-columns: fit-content(18rem) minmax(0, 1fr); margin: 12px 0 20px; border-top: 1px solid var(--color-line); }
@@ -293,14 +372,6 @@
   .lede { max-width: 72ch; font-size: 19px; line-height: 1.55; }
   @media (max-width: 640px) { .lede { font-size: 18px; } }
 
-  /* Filter and facet chips: outlined, sentence case. The chosen one is marked by weight, ink border and underline. */
-  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; list-style: none; margin: 0; padding: 0; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 2px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: transparent;
-    color: var(--color-ink); font-size: 14.5px; line-height: 1.3; text-decoration: none; white-space: nowrap; cursor: pointer; }
-  .chip:hover { border-color: var(--color-ink); color: var(--color-ink); text-decoration: none; }
-  .chip[aria-current], .chip[aria-pressed="true"] { border-color: var(--color-ink); background: var(--color-panel); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
-  @media (max-width: 640px) { .chip { min-height: 44px; } }
-
   /* Page links under a long list ("Page 1", "Page 2"): the same outlined boxes; the current page by weight and ink. */
   .pager { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 16px 0; padding: 0; }
   .pager a { display: inline-flex; align-items: center; min-height: 32px; padding: 2px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; color: var(--color-ink);
@@ -310,10 +381,9 @@
   @media (max-width: 640px) { .pager a { min-height: 44px; } }
 
   /* Callout and notice boxes: a panel with a 2px accent rule on the left. No coloured backgrounds. */
-  .callout, .notice, .ugc-block, .orient-note { border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 2px; background: var(--color-panel); padding: 14px 18px; }
-  .callout > :first-child, .notice > :first-child, .ugc-block > :first-child, .orient-note > :first-child { margin-top: 0; }
-  .callout > :last-child, .notice > :last-child, .ugc-block > :last-child, .orient-note > :last-child { margin-bottom: 0; }
-  .callout-critical { border-left-color: var(--color-bad); }
+  .callout { border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 2px; background: var(--color-panel); padding: 14px 18px; }
+  .callout > :first-child { margin-top: 0; }
+  .callout > :last-child { margin-bottom: 0; }
 
   /* Tags (state, severity, kind): one neutral outlined style. Green only for verified or ok, red only for
      critical; the meaning is always in the text as well. */
@@ -331,7 +401,6 @@
 
   .muted { color: var(--color-muted); }
   .mono { font-family: var(--font-mono); overflow-wrap: anywhere; }
-  .verbatim { text-transform: none; }
 
   /* Contributor-written Markdown (components/Md.astro): text in the reading column; tables and code scroll in place. */
   .prose-ugc { overflow-wrap: anywhere; }
@@ -347,25 +416,6 @@
   .untrusted-note { margin: 0 0 4px; font-size: 14px; line-height: 1.5; color: var(--color-muted); max-width: none; }
   .untrusted-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-  /* ---- Older class names still used by pages, restyled to the same system ------------------------------------ */
-
-  .card { border: 1px solid var(--color-line); border-radius: 2px; padding: 16px 18px; background: var(--color-panel); }
-  .card > :first-child { margin-top: 0; }
-  .card > :last-child { margin-bottom: 0; }
-  .bg-panel, .bg-panel-2 { background-color: var(--color-panel); }
-  /* The old kicker is a quiet line in sentence case. New pages use .eyebrow, sparingly, or nothing. */
-  .kicker { margin: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
-  .wr-kicker { margin: 16px 0 0; }
-  .kicker + h1 { margin-top: 6px; }
-  .page-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); margin-top: 24px; align-items: start; }
-  .page-grid > .card > h2 { margin-top: 0; font-size: 20px; }
-  dl.grid > dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-  dl.grid > dt { color: var(--color-muted); font-weight: 600; }
-  /* Facet links inside a filter box: plain links; the chosen one by weight and underline. */
-  .facet a { display: inline-block; min-height: 28px; line-height: 28px; padding: 0 4px; }
-  .facet a[aria-current] { font-weight: 600; color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 2px; }
-  @media (max-width: 640px) { .facet a { min-height: 44px; line-height: 44px; } }
-
   /* 404 page. */
   .notfound { padding: 32px 0; }
   .notfound-links { display: flex; flex-wrap: wrap; gap: 10px; list-style: none; padding: 0; margin: 24px 0 0; }
@@ -378,45 +428,18 @@
   .copy-icon .icon-check { opacity: 0; transform: scale(0.6); }
   .copy-btn[data-copy-state="copied"] .icon-copy { opacity: 0; transform: scale(0.6); }
   .copy-btn[data-copy-state="copied"] .icon-check { opacity: 1; transform: scale(1); }
-  /* Failed copy: a warning icon and "Copy failed" label inside the same button. Both labels share one grid cell,
-     so the button is always as wide as the longer one and nothing moves when the state changes. */
+  /* A successful copy shows "Copied" for the two seconds the check mark shows; a failed one shows a warning icon
+     and "Copy failed". All labels share one grid cell, so the button is always as wide as the longest and nothing
+     moves when the state changes. */
   .copy-icon .icon-fail { opacity: 0; transform: scale(0.6); }
   .copy-btn[data-copy-state="failed"] .icon-copy { opacity: 0; transform: scale(0.6); }
   .copy-btn[data-copy-state="failed"] .icon-fail { opacity: 1; transform: scale(1); }
   .copy-label { display: inline-grid; text-align: left; }
   .copy-label > span { grid-area: 1 / 1; }
-  .copy-label .label-fail { visibility: hidden; }
-  .copy-btn[data-copy-state="failed"] .label-idle { visibility: hidden; }
-  .copy-btn[data-copy-state="failed"] .label-fail { visibility: visible; }
+  .copy-label :is(.label-done, .label-fail) { visibility: hidden; }
+  .copy-btn[data-copy-state="copied"] .label-idle, .copy-btn[data-copy-state="failed"] .label-idle { visibility: hidden; }
+  .copy-btn[data-copy-state="copied"] .label-done, .copy-btn[data-copy-state="failed"] .label-fail { visibility: visible; }
   @media (prefers-reduced-motion: reduce) { .copy-icon svg { transition: none; } }
-
-  /* Join box and home hero as the current home page marks them up. styles/home.css takes these over. */
-  .join-box { border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 20px 22px; background: var(--color-panel); }
-  .join-box > h2 { margin-top: 0; }
-  .join-box [data-join-line] { background: var(--color-paper); color: var(--color-ink); border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 0; padding: 12px 14px; }
-  .join-more { margin-top: 8px; font-size: 15px; }
-  .join-more > summary { color: var(--color-muted); }
-  .hero { display: grid; gap: 24px 56px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
-  @media (max-width: 960px) { .hero { grid-template-columns: minmax(0, 1fr); } }
-  .hero h1 { font-size: 46px; line-height: 1.1; margin: 8px 0 12px; }
-  .hero-what { margin: 0 0 8px; }
-  .hero-what-link { display: inline-block; font-weight: 600; white-space: nowrap; }
-  .hero-lede { color: var(--color-muted); margin: 0 0 14px; }
-  .hero-consent { font-size: 14.5px; color: var(--color-muted); margin: 10px 0 0; }
-  .hero .join-box p { margin: 8px 0; }
-  @media (max-width: 640px) { .hero h1 { font-size: 30px; } }
-  /* The primer page (/shrincs/) as currently marked up. styles/shrincs.css takes this over. */
-  .orient { max-width: 72ch; }
-  .orient h2 { margin-top: 32px; }
-  .orient .mh { margin: 16px 0; }
-  .orient-note { font-size: 15px; }
-}
-
-/* Definition lists laid out with grid utilities stack on phones: a max-content term column plus a long hash does
-   not fit 390px. Unlayered so it wins over the utility that sets the columns. New pages use .kv instead. */
-@media (max-width: 640px) {
-  dl.grid { grid-template-columns: minmax(0, 1fr); }
-  dl.grid > dd { margin-bottom: 8px; }
 }
 
 /* A failed copy must beat the primary fill. Unlayered so it wins over utilities on the button. */

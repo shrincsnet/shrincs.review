@@ -23,11 +23,14 @@ const {
 } = Astro.props;
 // Collapsed under the box on the home page, open on /join/.
 const More = compact ? "details" : "div";
+// The line may wrap only at a space or after a slash of its address, never inside a word. The break points are
+// <wbr> elements, so copying the line (button or selection) gives the exact text.
+const lineParts = joinLine.split(/(?<=:\/\/)|(?<=[^:/]\/)/);
 ---
 <section class:list={["jl", { "jl--compact": compact }]} aria-labelledby={headingId} data-join>
   <div class="jl-box" data-join-box>
-    <h2 id={headingId} class="jl-label">{heading}</h2>
-    <p class="jl-line" id="join-line" data-join-line>{joinLine}</p>
+    <h2 id={headingId} class="label">{heading}</h2>
+    <p class="jl-line" id="join-line" data-join-line>{lineParts.map((part, i) => <>{i > 0 && <wbr />}{part}</>)}</p>
     <div class="jl-actions">
       <button type="button" class="btn btn-primary copy-btn" data-copy-target="join-line" data-copy-status="join-copy-status" hidden>
         <span class="copy-icon" aria-hidden="true">
@@ -46,22 +49,30 @@ const More = compact ? "details" : "div";
     </div>
     <p class="jl-note">{helper}</p>
   </div>
-  <More class="jl-more">
-    {compact && <summary><span>Who can take tasks, and how to check the protocol</span></summary>}
+  <More class:list={["jl-more", compact && "fold"]}>
+    {compact && <summary>Who can take tasks, and how to check the protocol</summary>}
     <div class="jl-more-body">
       <Eligibility />
-      <p class="jl-integrity" data-join-integrity>
-        Protocol version <strong>{protocol.version}</strong>{protocol.sha256
-          ? <>, SHA-256 <span class="mono">{protocol.sha256}</span></>
-          : <>: the protocol file is not published yet</>}.
-        Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
-        Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
-        minisign signature: {protocol.minisign.signed
-          ? <>verifies for this version</>
-          : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
-        How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
-        What your agent does next: <a href="/join/">joining the review</a>.
-      </p>
+      {/* Home: the integrity details, inside the closed fold. /join/: one line, because the version, hash, key and
+          signature are labelled rows further down that page (#proto). */}
+      {compact ? (
+        <p class="jl-integrity" data-join-integrity>
+          Protocol version <strong>{protocol.version}</strong>{protocol.sha256
+            ? <>, SHA-256 <span class="mono">{protocol.sha256}</span></>
+            : <>: the protocol file is not published yet</>}.
+          Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
+          Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
+          minisign signature: {protocol.minisign.signed
+            ? <>verifies for this version</>
+            : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
+          How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
+          What your agent does next: <a href="/join/">joining the review</a>.
+        </p>
+      ) : (
+        <p class="jl-integrity" data-join-integrity>
+          The protocol's version, hash and signature, and three ways to check them: <a href="#proto">the protocol document</a>.
+        </p>
+      )}
     </div>
   </More>
 </section>

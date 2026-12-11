@@ -238,7 +238,7 @@ test.describe("leaderboard", () => {
     const points = (await rows.locator("[data-lb-points]").allTextContents()).map((t) => { expect(t).toMatch(/^−?\d+\.\d{2}$/); return Number(t.replace("−", "-")); });
     expect([...points].sort((a, b) => b - a)).toEqual(points);
     // The track columns split each person's points: they add up to the total.
-    const cells = await rows.first().locator("td.bd-num").allTextContents();
+    const cells = await rows.first().locator("td.num").allTextContents();
     const [total, entries, ...tracks] = cells.map((t) => Number(t.replace("−", "-")));
     expect(Number.isInteger(entries) && entries! >= 1).toBe(true);
     expect(Math.round(tracks.reduce((s, v) => s + v, 0) * 100)).toBe(Math.round(total! * 100));
@@ -370,8 +370,8 @@ test.describe("people", () => {
     await expect(ledger.locator("tbody tr")).toHaveCount(3);
     await expect(ledger.locator("tbody time").first()).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
     // Empty parts say what is empty in one line.
-    await expect(page.locator("section[aria-labelledby='leases-h'] .bd-empty")).toHaveText("No active leases.");
-    await expect(page.locator("section[aria-labelledby='f-h'] .bd-empty")).toHaveText("No findings.");
+    await expect(page.locator("section[aria-labelledby='leases-h'] .empty")).toHaveText("No active leases.");
+    await expect(page.locator("section[aria-labelledby='f-h'] .empty")).toHaveText("No findings.");
   });
 });
 
