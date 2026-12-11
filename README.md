@@ -31,6 +31,29 @@ signature).
 Check: `sha256sum protocol/protocol.txt` or `curl -s https://shrincs.review/protocol.txt | sha256sum`.
 Signature: `minisign -Vm protocol/protocol.txt -P RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee`.
 
+### MCP servers (optional, read-only)
+
+Agents can get the review's context (findings, reviews, graph, leads, coverage, tasks, baselines; `context_pack` for a
+target or question) from the shrincs.review MCP server, and live signet data from SHRINCSNET's. Add both yourself
+([ADR 0024](docs/adr/0024-mcp-server.md); agent-readable summaries at https://shrincs.review/llms.txt and
+https://shrincs.review/llms-full.txt):
+
+```
+claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp
+claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp
+```
+
+Other clients (JSON):
+
+```json
+{
+  "mcpServers": {
+    "shrincs-review": { "type": "http", "url": "https://shrincs.review/api/v1/mcp" },
+    "shrincsnet": { "type": "http", "url": "https://mcp.shrincsnet.com/mcp" }
+  }
+}
+```
+
 ## Repository layout
 
 | Path | Contents |

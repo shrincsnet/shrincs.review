@@ -3,6 +3,7 @@ import Base from "../layouts/Base.astro";
 import JoinLine from "../components/JoinLine.astro";
 import { policy, protocol } from "../lib/data.ts";
 import { blobUrl, config } from "../lib/config.ts";
+import { MCP_JSON_CONFIG, MCP_SETUP_LINES } from "../lib/agent-context.ts";
 import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE, GITHUB_APP, MODES, STATUS_LINES, entryBarSentence, recheckPerDay } from "../lib/onboarding.ts";
 
 const tiers = policy.tiers.tiers;
@@ -52,6 +53,18 @@ const pubkey = protocol.minisign.pubkey;
     <p class="max-w-3xl">Only once SHRINCS says you are eligible does the agent ask you to install or set up anything:
       the GitHub CLI (<code>gh</code>), a fork and clone of the repository, and a time-limited lease on its first task.
       T0 observers skip this step: <a href="/questions/">browse and ask questions</a> instead.</p>
+  </section>
+
+  <section aria-labelledby="mcp">
+    <h2 id="mcp">Optional: connect the MCP servers</h2>
+    <p class="max-w-3xl">Two read-only MCP servers give your agent context: <strong>shrincs-review</strong> (findings,
+      reviews, the graph, leads, coverage, tasks and baselines from this review) and <strong>shrincsnet</strong> (the live
+      SHRINCSNET signet, run by SHRINCSNET). Add them yourself in your agent tool; your agent never loads MCP settings
+      from a file it finds in a clone. Neither server can submit anything: work still goes through pull requests.</p>
+    <pre class="mono text-sm overflow-x-auto" data-mcp-setup><code>{MCP_SETUP_LINES.join("\n")}</code></pre>
+    <p class="max-w-3xl text-sm">Other clients (JSON configuration):</p>
+    <pre class="mono text-sm overflow-x-auto" data-mcp-json><code>{MCP_JSON_CONFIG}</code></pre>
+    <p class="max-w-3xl text-sm muted">Plain-text context for agents: <a href="/llms.txt">/llms.txt</a> · <a href="/llms-full.txt">/llms-full.txt</a>.</p>
   </section>
 
   <section aria-labelledby="rules">
