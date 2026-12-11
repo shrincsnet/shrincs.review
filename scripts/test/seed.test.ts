@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadRepo } from "../../checker/src/loader.ts";
-import { minisignKeyId, minisignVerify } from "../../checker/src/minisign.ts";
+import { minisignKeyId, minisignVerify, minisignVerifyKeyring, parseKeyring, protocolDate } from "../../checker/src/minisign.ts";
 import { TASK_KINDS } from "../../checker/src/model.ts";
 import { pinFile } from "../seed/generate-baseline.ts";
 import { allNodes } from "../seed/generate-graph.ts";
@@ -145,25 +145,28 @@ describe("protocol", () => {
     // Part structure stays stable (other changes merge into named parts).
     expect([...text.matchAll(/^PART (\d+)\./gm)].map((m) => Number(m[1]))).toEqual([...Array(14).keys()]);
   });
-  it("the committed key is the owner's (key ID, README, config)", () => {
+  it("the committed key is the current custodial key (key ID, README, config; ADR 0028)", () => {
     const pub = Buffer.from(pubLine, "base64");
     expect(pub.length).toBe(42);
     expect(pub.subarray(0, 2).toString("latin1")).toBe("Ed");
-    expect(minisignKeyId(pubLine)).toBe("C1DA24EE77117EA2");
+    expect(minisignKeyId(pubLine)).toBe("EB9481D5488883E6");
     // The same key is published in README.md and config/project.json (feeds /api/v1/status and the site).
     expect(readFileSync(join(root, "README.md"), "utf8")).toContain(pubLine);
     expect(JSON.parse(readFileSync(join(root, "config/project.json"), "utf8")).minisignPubkey).toBe(pubLine);
   });
-  it("protocol-v0.2.0's minisign signature verifies against its versioned file with the committed key", () => {
+  const retiredLine = readFileSync(join(root, "protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub"), "utf8").trim().split("\n")[1]!;
+  const keyring = parseKeyring(readFileSync(join(root, "protocol/signing-keys.json"), "utf8"));
+  it("protocol-v0.2.0's minisign signature verifies against its versioned file with the retired key", () => {
     const msg = readFileSync(join(versionsDir, "protocol-v0.2.0.txt"));
     const sig = readFileSync(join(versionsDir, "protocol-v0.2.0.txt.minisig"), "utf8");
-    const r = minisignVerify(msg, sig, pubLine);
+    const r = minisignVerify(msg, sig, retiredLine);
     expect(r).toMatchObject({ ok: true, keyId: "C1DA24EE77117EA2" });
+    expect(minisignVerify(msg, sig, pubLine)).toMatchObject({ ok: false, reason: "key-id-mismatch" }); // not the new key
     expect(r.trustedComment).toContain("file:protocol.txt");
-    expect(minisignVerify(Buffer.concat([msg, Buffer.from("x")]), sig, pubLine)).toMatchObject({ ok: false, reason: "signature-mismatch" });
-    expect(minisignVerify(readFileSync(join(root, "protocol/protocol.txt")), sig, pubLine).ok).toBe(false); // the current bytes differ
+    expect(minisignVerify(Buffer.concat([msg, Buffer.from("x")]), sig, retiredLine)).toMatchObject({ ok: false, reason: "signature-mismatch" });
+    expect(minisignVerify(readFileSync(join(root, "protocol/protocol.txt")), sig, retiredLine).ok).toBe(false); // the current bytes differ
     const lines = sig.split("\n");
-    expect(minisignVerify(msg, [lines[0], lines[1], `${lines[2]}x`, lines[3]].join("\n"), pubLine)).toMatchObject({ ok: false, reason: "trusted-comment-mismatch" });
+    expect(minisignVerify(msg, [lines[0], lines[1], `${lines[2]}x`, lines[3]].join("\n"), retiredLine)).toMatchObject({ ok: false, reason: "trusted-comment-mismatch" });
     expect(minisignVerify(msg, sig, null).ok).toBe(false);
     expect(minisignVerify(msg, sig, "RWfixtureFixtureFixtureFixtureFixtureFixtureFixture").ok).toBe(false);
   });
@@ -172,7 +175,11 @@ describe("protocol", () => {
     const curSig = join(root, "protocol/protocol.txt.minisig");
     if (existsSync(curSig)) pairs.push([join(root, "protocol/protocol.txt"), curSig]);
     expect(pairs.length).toBeGreaterThanOrEqual(1);
-    for (const [file, sig] of pairs) expect(minisignVerify(readFileSync(file), readFileSync(sig, "utf8"), pubLine).ok, sig).toBe(true);
+    // Each against the key valid for its version (ADR 0028).
+    for (const [file, sig] of pairs) {
+      const bytes = readFileSync(file);
+      expect(minisignVerifyKeyring(bytes, readFileSync(sig, "utf8"), keyring, protocolDate(bytes.toString("utf8"))).ok, sig).toBe(true);
+    }
     // The current version's signature, once the owner publishes it, is the same file in both places.
     const cur = join(versionsDir, `protocol-v${VERSION}.txt.minisig`);
     if (existsSync(cur) || existsSync(curSig)) expect(readFileSync(cur).equals(readFileSync(curSig))).toBe(true);

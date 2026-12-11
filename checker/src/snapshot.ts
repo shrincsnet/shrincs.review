@@ -105,9 +105,9 @@ export interface SnapshotStatus {
   components: { name: string; state: "ok" | "degraded" | "down" | "paused" }[];
   mode: "normal" | "paused" | "degraded-no-leases";
   pauses: { scope: string; reason: string; since: string }[];
-  /** minisign_signed: a signature over the current text verifies with minisign_pubkey. last_signed_version: the
+  /** minisign_signed: a signature over the current text verifies with the key valid for it (ADR 0028); minisign_key_id names that key. last_signed_version: the
    *  highest released version whose signature verifies (absent in snapshots from older API releases). */
-  protocol: { version: string; sha256: string; minisign_pubkey: string | null; url: string; minisign_signed?: boolean; last_signed_version?: string | null };
+  protocol: { version: string; sha256: string; minisign_pubkey: string | null; url: string; minisign_signed?: boolean; minisign_key_id?: string | null; last_signed_version?: string | null };
   limits: Record<string, unknown>;
   budget: { github_api: Record<string, number>; llm_month_usd: number; llm_cap_usd: number; job_hours_today: number; job_hours_cap: number };
   repo: { size_mb: number | null; commits_per_day: number | null; open_prs: number | null };

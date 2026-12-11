@@ -103,15 +103,17 @@ const pubkey = protocol.minisign.pubkey;
       <dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd>
       <dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd>
       <dt>Signing key</dt><dd class="mono">{pubkey ? <>{pubkey}{protocol.minisign.keyId && ` (key ID ${protocol.minisign.keyId})`}</> : "minisign public key not published in this build"}</dd>
+      {protocol.minisign.retired.length > 0 && <><dt>Retired keys</dt><dd data-retired-keys>{protocol.minisign.retired.map((k, i) => <>{i > 0 && "; "}<span class="mono">{k.pubkey}</span> (key ID <span class="mono">{k.keyId}</span>, valid {k.validFrom ?? "?"} to {k.validUntil ?? "?"}{k.file && <>, <a href={blobUrl(k.file)}><span class="mono">{k.file}</span></a></>})</>)}. A retired key still verifies the versions dated inside its window, and nothing else.</dd></>}
       <dt>minisign signature</dt><dd data-protocol-signature>{protocol.minisign.signed
-        ? <>verifies for version {protocol.version}: <a href={blobUrl(protocol.minisign.signaturePath ?? "")}><span class="mono">{protocol.minisign.signaturePath}</span></a></>
+        ? <>verifies for version {protocol.version}: <a href={blobUrl(protocol.minisign.signaturePath ?? "")}><span class="mono">{protocol.minisign.signaturePath}</span></a>, signed by key <span class="mono" data-signed-by>{protocol.minisign.signedBy}</span>{protocol.minisign.signedByStatus === "retired" && " (retired key)"}</>
         : <>none that verifies for version {protocol.version} in this build{protocol.minisign.lastSignedVersion && <>; the last signed version is {protocol.minisign.lastSignedVersion} (<a href={blobUrl(`protocol/versions/protocol-v${protocol.minisign.lastSignedVersion}.txt.minisig`)}><span class="mono">protocol-v{protocol.minisign.lastSignedVersion}.txt.minisig</span></a>)</>}</>}</dd>
       <dt>Tagged original</dt><dd><a href={protocol.taggedUrl}>{protocol.taggedUrl}</a> (git tag <span class="mono">protocol-v{protocol.version}</span>)</dd>
       <dt>Copies on this site</dt><dd><a href="/protocol.txt">/protocol.txt</a> · <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>{protocol.versions.map((v) => <> · <a href={`/swarm/protocol-${v.version}.txt`}>{v.version}</a></>)}</dd>
     </dl>
     <p class="text-sm muted">
       Check the hash with <code>sha256sum protocol.txt</code> against <code>protocol/SHA256SUMS</code> in the repository.
-      The owner-signed tag: <code>git tag -v protocol-v{protocol.version}</code>, or "Verified" on the tag on GitHub.
+      The signed tag: <code>git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v{protocol.version}</code>
+      (<a href={blobUrl("protocol/allowed_signers")}><span class="mono">protocol/allowed_signers</span></a>), or "Verified" on the tag on GitHub.
       The minisign signature: <code>minisign -Vm protocol.txt -p shrincs-protocol.pub</code> with the key above
       (<a href={blobUrl("protocol/shrincs-protocol.pub")}><span class="mono">protocol/shrincs-protocol.pub</span></a>).
       The tag and the signature are recommended checks; the hash needs only <code>curl</code>. The tagged copy in

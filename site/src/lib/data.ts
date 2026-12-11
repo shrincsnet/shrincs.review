@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, minisignVerify,
+  deriveFinding, deriveFollowUps, deriveGraveyard, deriveNodeStatus, emptySnapshot, loadPolicy, loadRepo, minisignKeyId, effectiveKeyring, minisignVerifyKeyring, parseKeyring, protocolDate,
   type ApiSnapshot, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type Link, type NodeStatus, type Policy, type RecordFile, type RepoContent,
   type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotTaskLive, type TaskFrontMatter,
@@ -459,7 +459,13 @@ export interface ProtocolInfo {
   /** minisign state derived at build time from the files this build serves (never assumed): `signed` means a
    *  signature over the current bytes verifies with `pubkey`; `lastSignedVersion` is the highest released version
    *  whose `versions/protocol-v<v>.txt.minisig` verifies against its own file. */
-  minisign: { pubkey: string | null; keyId: string | null; signed: boolean; signaturePath: string | null; lastSignedVersion: string | null };
+  minisign: {
+    pubkey: string | null; keyId: string | null; signed: boolean; signaturePath: string | null; lastSignedVersion: string | null;
+    /** Key that signed this version (ADR 0028: the keyring key valid for the version's date), and its status. */
+    signedBy: string | null; signedByStatus: "current" | "retired" | null;
+    /** Retired keys, for the key table on /join. */
+    retired: { keyId: string; pubkey: string; validFrom: string | null; validUntil: string | null; file?: string }[];
+  };
 }
 
 function sha256(s: string | Buffer): string {
@@ -506,15 +512,20 @@ const semverDesc = (a: string, b: string) => {
 function minisignState(root: string, version: string, buf: Buffer, present: boolean): ProtocolInfo["minisign"] {
   const pubkey = snapshot.status.protocol.minisign_pubkey ?? config.minisignPubkey ?? null;
   const read = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null);
+  const ringText = read("protocol/signing-keys.json");
+  const keys = effectiveKeyring(ringText ? parseKeyring(ringText) : [], pubkey);
+  const check = (bytes: Buffer, sig: string) => minisignVerifyKeyring(bytes, sig, keys, protocolDate(bytes.toString("utf8")));
+  let signedBy: string | null = null, signedByStatus: "current" | "retired" | null = null;
   const signaturePath = !present ? null : ["protocol/protocol.txt.minisig", `protocol/versions/protocol-v${version}.txt.minisig`]
-    .find((rel) => { const sig = read(rel); return sig !== null && minisignVerify(buf, sig, pubkey).ok; }) ?? null;
+    .find((rel) => { const sig = read(rel); if (sig === null) return false; const r = check(buf, sig); if (r.ok) { signedBy = r.signedBy; signedByStatus = r.keyStatus; } return r.ok; }) ?? null;
   const dir = join(root, "protocol", "versions");
   const lastSignedVersion = (existsSync(dir) ? readdirSync(dir) : [])
     .map((f) => /^protocol-v(\d+\.\d+\.\d+)\.txt\.minisig$/.exec(f)?.[1])
     .filter((v): v is string => !!v && existsSync(join(dir, `protocol-v${v}.txt`)))
-    .filter((v) => minisignVerify(readFileSync(join(dir, `protocol-v${v}.txt`)), readFileSync(join(dir, `protocol-v${v}.txt.minisig`), "utf8"), pubkey).ok)
+    .filter((v) => check(readFileSync(join(dir, `protocol-v${v}.txt`)), readFileSync(join(dir, `protocol-v${v}.txt.minisig`), "utf8")).ok)
     .sort(semverDesc)[0] ?? null;
-  return { pubkey, keyId: pubkey ? minisignKeyId(pubkey) : null, signed: signaturePath !== null, signaturePath, lastSignedVersion };
+  const retired = keys.filter((k) => k.status === "retired").map(({ keyId, pubkey: pk, validFrom, validUntil, file }) => ({ keyId, pubkey: pk, validFrom, validUntil, ...(file ? { file } : {}) }));
+  return { pubkey, keyId: pubkey ? minisignKeyId(pubkey) : null, signed: signaturePath !== null, signaturePath, lastSignedVersion, signedBy, signedByStatus, retired };
 }
 
 export const protocol: ProtocolInfo = (() => {
