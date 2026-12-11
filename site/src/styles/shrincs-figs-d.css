@@ -1,0 +1,178 @@
+/* Stepped figures for the "What is SHRINCS?" primer: the one-time signature from hash chains and the reuse of a
+   one-time key (components/shrincs/FigChainSteps.astro, FigReuse.astro, both drawn with ChainGrid.astro). Frame,
+   controls and state classes are the step kit's (Stepper.astro, steps.css); the square node and its roles are
+   shrincs-figs-a.css's (.fa-node, .fa-node--key|path|ok). This file holds the chain grid, the rows of numbers under
+   it and the "In SHRINCS" panel.
+   The drawing is one CSS grid whose columns are: row label, four chains, a total, a note. Every row of both figures
+   sits on those columns, so digits line up under their chains. Base styles are the final picture (JavaScript off).
+   Layouts switch on the figure's own width (container queries). Tokens only; no red; green only for "equals the
+   public key". */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .chw { container: chw / inline-size; padding: 12px 14px 14px; min-width: 0; }
+  .fcs { --chw-main: 788px; }
+  .fru { --chw-main: 852px; }
+  .chw p, .chw dl, .chw dd { margin: 0; }
+  .chw-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px 44px; align-items: start; }
+  .chw-main { min-width: 0; }
+  .chw-tag { display: inline-block; margin-right: 8px; padding: 1px 7px; border: 1px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; font-weight: 500;
+    line-height: 1.4; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; color: var(--color-muted); }
+  .chw .chw-toy { margin-top: 14px; max-width: 46rem; font-size: 14px; line-height: 1.6; color: var(--color-muted); }
+
+  /* ---- The grid: label | chain 1-4 | total | note ---- */
+  .chg { --chg-label: 156px; display: grid; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 96px)) 58px minmax(0, 190px); justify-content: start; align-items: center;
+    font-family: var(--font-mono); font-size: 13px; line-height: 1.3; color: var(--color-muted); }
+  .fru .chg { --chg-label: 220px; }
+  .chg-nb { white-space: nowrap; }
+  /* A label starts a row; whatever follows fills the chain columns in order. */
+  .chg-l { grid-column: 1; display: grid; justify-items: end; align-content: center; align-self: stretch; min-width: 0; padding: 0 14px 0 8px; text-align: right; }
+  .chg-lt { display: grid; justify-items: end; }
+  .chg-ln { font-family: var(--font-sans); font-size: 14px; font-weight: 600; color: var(--color-ink); white-space: nowrap; }
+  .chg-lr { white-space: nowrap; }
+  .chg-h, .chg .chg-hl { padding-bottom: 8px; text-align: center; white-space: nowrap; }
+  .chg .chg-hl { text-align: right; }
+  .chg-kl { padding-bottom: 8px; font-family: var(--font-sans); font-size: 14px; line-height: 1.25; color: var(--color-ink); text-wrap: balance; }
+  .chg-k { padding-bottom: 8px; text-align: center; font-size: 16px; font-weight: 600; color: var(--color-accent-text); }
+
+  /* Squares. Each cell stacks its layers in one place; a later layer covers an earlier one. */
+  .chg-c { display: grid; place-items: center; align-self: stretch; min-height: 46px; }
+  .chg-l.is-band, .chg-c.is-band { min-height: 56px; background-color: var(--color-paper); border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
+  .chg .is-band-l { border-left: 1px solid var(--color-line-strong); }
+  .chg .is-band-r { border-right: 1px solid var(--color-line-strong); }
+  .chg-n { position: relative; display: block; width: 34px; height: 34px; }
+  .fa-node.chg-sq { width: 34px; height: 34px; font-size: 14px; }
+  .fa-node.chg-ov { position: absolute; inset: 0; }
+  .fa-node.chg-sq--secret, .chg-sw--secret { background-color: var(--color-ink); border-color: var(--color-ink); }
+  .chg-ring { position: absolute; inset: -5px; border: 2px solid var(--color-ink); }
+  .fru .fa-node.chg-sq { font-size: 13px; letter-spacing: -0.02em; }
+
+  /* Arrows: one hash each, drawn upward. Accent where a verifier computes it; ink where someone else does. */
+  .chg-al { align-self: center; }
+  .chg-a { display: grid; place-items: center; height: 26px; }
+  .chg-a svg { display: block; overflow: visible; }
+  .fg-edge.chg-arrow--lit { stroke: var(--color-accent); stroke-width: 2.25; }
+  .fg-edge.chg-arrow--ink { stroke: var(--color-ink); stroke-width: 2.75; }
+
+  /* Notes beside a row: seventh column here, a line of their own on a narrow figure. */
+  .chg-x { grid-column: 7; min-width: 0; padding-left: 14px; font-family: var(--font-sans); font-size: 14px; line-height: 1.35; color: var(--color-ink); }
+  .chg-x--tip, .chg-x--after { grid-column: 6 / 8; }
+  .chg-eq { font-weight: 600; white-space: nowrap; color: var(--color-good); }
+  .chg-acc { display: inline-block; padding: 3px 9px; border: 2px solid var(--color-ink); }
+  .chg-tag { display: inline-block; padding: 1px 8px; border: 1px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1.5; white-space: nowrap; color: var(--color-ink); }
+  .chg-tag--no { border-color: var(--color-ink); background-color: var(--color-ink); color: var(--color-panel); }
+
+  /* Rows of numbers under the chains. */
+  .chg-gap { grid-column: 1 / -1; height: 16px; }
+  .chg-tl { min-height: 36px; border-top: 1px solid var(--color-line); font-family: var(--font-sans); font-size: 14px; line-height: 1.25; color: var(--color-ink); }
+  .chg-tn { color: var(--color-muted); }
+  .chg-short { display: none; }
+  .chg-v { display: grid; place-items: center; align-self: stretch; min-height: 36px; border-top: 1px solid var(--color-line); font-size: 16px; font-weight: 600; color: var(--color-ink); }
+  .chg-v--bits { font-size: 14px; font-weight: 500; color: var(--color-muted); }
+  .chg-v--aux { font-weight: 500; color: var(--color-muted); }
+  .chg-v--ord { font-size: 13px; }
+  .chg-vt { grid-column: 6; border-top: 0; }
+  .chg-ht { grid-column: 6; }
+  .chg-v--sq { min-height: 48px; }
+  .chg-d { display: inline-grid; place-items: center; min-width: 26px; height: 26px; }
+  .chg-d.is-ring { border: 2px solid var(--color-ink); }
+  .chg-sub { grid-column: 2 / 6; padding: 0 0 8px; text-align: center; font-family: var(--font-sans); font-size: 14px; color: var(--color-ink); }
+  .chg-rule { grid-column: 1 / -1; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--color-line-strong); background-color: var(--color-paper); font-family: var(--font-sans);
+    font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .chg-count { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); white-space: nowrap; }
+
+  /* ---- While a part waits ---- */
+  /* Hashing climbs a chain: within one step, parts higher up arrive a little later. */
+  @media (prefers-reduced-motion: no-preference) {
+    .stp[data-steps-anim] .chg-t1.is-on { transition-delay: 0.07s; }
+    .stp[data-steps-anim] .chg-t2.is-on { transition-delay: 0.14s; }
+    .stp[data-steps-anim] .chg-t3.is-on { transition-delay: 0.21s; }
+    .stp[data-steps-anim] .chg-t4.is-on { transition-delay: 0.28s; }
+    .stp[data-steps-anim] .chg-t5.is-on { transition-delay: 0.35s; }
+  }
+
+  /* ---- Three widths. Widest (above): a note column. Here: no room for it, so a note drops under its row. ---- */
+  @container chw (max-width: 851px) {
+    .chg { grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 96px)) 58px; }
+    .chg-x, .chg-x--tip, .chg-x--after { grid-column: 2 / 6; padding: 2px 0 8px; text-align: center; }
+    /* The public-key band grows by one line to hold its note. */
+    .chg-l.is-tipped { grid-row: span 2; }
+    .chg-c.is-tipped { border-bottom: 0; }
+    .chg-x--tip { align-self: stretch; padding: 0 4px 10px; background-color: var(--color-paper); border-right: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
+  }
+  /* A phone, or a narrow column: short labels, and the chains share the width. */
+  @container chw (max-width: 520px) {
+    .chg, .fru .chg { --chg-label: 84px; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 1fr)) 44px; }
+    .chg-l { padding: 0 8px 0 4px; }
+    .chg-ln, .chg-kl, .chg-tl { font-size: 13px; }
+    .chg-eq, .chg-acc { white-space: normal; }
+    .chg-long { display: none; }
+    .chg-short { display: inline; font-family: var(--font-mono); font-weight: 600; }
+    .chg-hl > .chg-short { font-weight: 400; }
+    .chg-rule { font-size: 14px; }
+  }
+  /* The smallest phones (320px): everything a little tighter, so nothing scrolls sideways. */
+  @container chw (max-width: 300px) {
+    .chg, .fru .chg { --chg-label: 64px; grid-template-columns: var(--chg-label) repeat(4, minmax(36px, 1fr)) 40px; }
+    .chg-l { padding: 0 6px 0 2px; }
+    .chg-ln, .chg-lr { white-space: normal; }
+    .chg-n, .fa-node.chg-sq { width: 30px; height: 30px; }
+    .fru .fa-node.chg-sq { letter-spacing: -0.06em; }
+    .chg-ring { inset: -3px; }
+  }
+  /* A figure with room: larger squares. */
+  @container chw (min-width: 521px) {
+    .chg-c { min-height: 52px; }
+    .chg-l.is-band, .chg-c.is-band { min-height: 62px; }
+    .chg-n, .fa-node.chg-sq { width: 38px; height: 38px; }
+    .fa-node.chg-sq { font-size: 15px; }
+    .fru .fa-node.chg-sq { font-size: 14px; }
+    .chg-v--sq { min-height: 52px; }
+  }
+
+  /* ---- "In SHRINCS": the real parameters beside the small drawing ---- */
+  /* One row per parameter: what is drawn, what SHRINCS has, and the source. Three columns when the panel is wide,
+     the source under the text when it is not, and everything in one column on a phone. */
+  .chp { container: chp / inline-size; min-width: 0; font-size: 14.5px; line-height: 1.5; }
+  .chp-h { font-size: 15px; font-weight: 600; color: var(--color-ink); }
+  .chp-head, .chp-row { display: grid; grid-template-columns: minmax(0, 11.5rem) minmax(0, 1fr); column-gap: 18px; }
+  .chp-head > :last-child, .chp-row > dd { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 10.5rem); column-gap: 18px; align-items: start; }
+  .chp-head { margin-top: 12px; padding: 0 10px 6px; border-bottom: 1px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .chp-row { padding: 7px 10px; border: 1px solid transparent; border-bottom-color: var(--color-line); }
+  .chp-row > dt { font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); }
+  .chp-row > dd { min-width: 0; color: var(--color-ink); }
+  .chp-src { font-size: 13.5px; }
+  .chp-src a { color: var(--color-accent-text); }
+  .chp-src a:hover { color: var(--color-ink); }
+  .chp-src code { font-size: 13px; overflow-wrap: anywhere; }
+  .fru .chp-row > dt { font-family: var(--font-sans); font-size: 14.5px; font-weight: 600; line-height: 1.5; color: var(--color-ink); }
+  @container chp (max-width: 620px) {
+    .chp-head, .chp-row { grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr); column-gap: 14px; }
+    .chp-head > :last-child, .chp-row > dd { grid-template-columns: minmax(0, 1fr); }
+    .chp-head > :last-child > :last-child { display: none; }
+    .chp-src a { display: inline-block; padding-block: 3px; }
+  }
+  /* A phone: what is drawn on one line, what SHRINCS has under it. */
+  @container chp (max-width: 430px) {
+    .chp-head { display: none; }
+    .chp-rows { margin-top: 10px; border-top: 1px solid var(--color-line-strong); }
+    .chp-row { grid-template-columns: minmax(0, 1fr); padding: 8px 6px; }
+  }
+
+  /* Legend pieces. */
+  .fa-node.chg-sw-ord { width: auto; min-width: 30px; height: 20px; padding: 0 3px; font-size: 13px; letter-spacing: -0.02em; }
+  .fig-legend .chg-sw-ord + .chg-sw-ord { margin-left: -4px; }
+
+  /* Wide figure: the panel moves beside the drawing. */
+  @container chw (min-width: 1180px) {
+    .chw-cols { grid-template-columns: var(--chw-main) minmax(0, 1fr); }
+  }
+}
+
+/* Demo page only (pages/shrincs/p2-b.astro). */
+@layer components {
+  .p2b-demo > h2 { margin-top: 2.6rem; }
+  .p2b-demo > p { max-width: 72ch; }
+  .p2b-col8 { max-width: 899px; }
+  .p2b-narrow { max-width: 30rem; }
+}

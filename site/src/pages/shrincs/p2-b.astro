@@ -1,0 +1,42 @@
+---
+// Demo page for the two hash-chain figures of the primer (not linked from anywhere, noindex): FigChainSteps and
+// FigReuse at the full container width, at the width of eight of the page's twelve columns (where the primer places
+// them, beside four columns of prose), and in a narrow column, where the container queries pick the phone layout.
+// The primer page (pages/shrincs/index.astro) is where the figures are published; the composer deletes this page.
+import Base from "../../layouts/Base.astro";
+import FigChainSteps from "../../components/shrincs/FigChainSteps.astro";
+import FigReuse from "../../components/shrincs/FigReuse.astro";
+import "../../styles/shrincs-figs-d.css";
+---
+<Base title="Hash-chain figures" description="Demo of two stepped figures for the What is SHRINCS? page." noindex scripts={["/js/shrincs-steps.js"]}>
+  <div class="p2b-demo">
+    <h1>Hash-chain figures</h1>
+    <p>Two stepped figures for <a href="/shrincs/">What is SHRINCS?</a>: a one-time signature built from hash chains, and what happens when its key signs twice. Each plays once when it comes into view; Back, Next and the arrow keys step by hand.</p>
+
+    <h2 id="chain">A one-time signature, step by step</h2>
+    <FigChainSteps n={3} merkleFig={5} />
+
+    <h2 id="reuse">The same key, used twice</h2>
+    <FigReuse n={4} chainFig={3} stateFig={12} />
+
+    <h2 id="col8">At the width of eight columns</h2>
+    <p>The primer puts each figure beside four columns of prose, in a column about 900 pixels wide.</p>
+    <div class="p2b-col8">
+      <FigChainSteps n={3} id="fig-chain-steps-8" merkleFig={5} />
+    </div>
+    <h2 id="col8-reuse">The second figure at that width</h2>
+    <div class="p2b-col8">
+      <FigReuse n={4} id="fig-reuse-8" chainFig={3} stateFig={12} />
+    </div>
+
+    <h2 id="narrow">In a narrow column</h2>
+    <p>Without figure numbers from a page, the cross-references fall back to words.</p>
+    <div class="p2b-narrow">
+      <FigChainSteps id="fig-chain-steps-narrow" />
+    </div>
+    <h2 id="narrow-reuse">The second figure in a narrow column</h2>
+    <div class="p2b-narrow">
+      <FigReuse id="fig-reuse-narrow" />
+    </div>
+  </div>
+</Base>
