@@ -1,0 +1,55 @@
+/* The worked example of the step kit: components/shrincs/FigMerkleSteps.astro. The tree's geometry and node styles are
+   FigMerkle's (shrincs-figs-a.css); the frame, controls and state classes are the kit's (steps.css). This file holds
+   only what is particular to this figure: how its parts look while they wait, and the verifier's working beside the
+   tree. Base styles are the final picture, so the figure is complete with JavaScript off. Tokens only. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* Nodes the verifier never receives or computes stay faint in every step. */
+  .mks-unseen { opacity: 0.3; }
+  /* A node that is not known yet looks like any other unknown node: an empty square, dimmed by the kit. */
+  .mks .fa-node.is-wait { background-color: var(--color-panel); border: 1.5px solid var(--color-graphic); color: transparent; }
+  /* The recomputed root, and the green cover the last step draws over it. */
+  .mks-root { position: relative; }
+  .mks-ok { position: absolute; inset: -2px; background-color: var(--color-good); }
+  .mks .mks-eq { color: var(--color-good); font-weight: 600; }
+  .mks-signer { color: var(--color-accent-text); font-weight: 600; }
+
+  /* The verifier's working: what it is given, then one line per hash. */
+  .mks-work { min-width: 0; font-size: 14.5px; line-height: 1.5; }
+  .fa .mks-rows { margin-top: 8px; }
+  .mks-row { position: relative; display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr); gap: 2px 12px; align-items: center; min-height: 40px; padding: 6px 10px;
+    border: 1px solid var(--color-line-strong); }
+  .mks-row + .mks-row { margin-top: -1px; }
+  .mks-row.is-on { z-index: 1; }
+  .mks-k { font-weight: 600; color: var(--color-ink); }
+  .mks-v { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; color: var(--color-muted); }
+  .mks .mkt-k, .mks .mks-chip { margin: 0; vertical-align: baseline; }
+  .mks-v code, .mks-rhs code { font-family: var(--font-mono); font-size: 13px; color: var(--color-ink); }
+  .fa .mks-calc { margin-top: 8px; font-family: var(--font-mono); font-size: 13px; line-height: 1.4; color: var(--color-ink); }
+  .mks-line { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); column-gap: 10px; align-items: center; min-height: 34px; padding: 3px 0; border-top: 1px solid var(--color-line); }
+  .mks-line:first-child { border-top: 0; }
+  .mks-lhs { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; white-space: nowrap; }
+  .mks-rhs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; color: var(--color-ink); }
+  .mks-line:first-child .mks-rhs { font-family: var(--font-sans); font-size: 14.5px; color: var(--color-muted); }
+  .mks-chip { display: inline-grid; place-items: center; box-sizing: border-box; flex: none; width: 22px; height: 22px; font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1; }
+  .mks-chip--key { background-color: var(--color-accent); }
+  .mks-chip--path { background-color: var(--fig-accent-soft); border: 2px solid var(--color-accent); }
+  .mks-accept { margin-left: 8px; padding: 2px 8px; background-color: var(--color-good); color: var(--color-panel); font-weight: 600; }
+  @container (max-width: 400px) {
+    .mks-row { grid-template-columns: minmax(0, 1fr); }
+  }
+  /* Beside the tree, the working gets a little more room than FigMerkle's notes. */
+  @container (min-width: 820px) {
+    .mks .mkt { grid-template-columns: minmax(0, 700px) minmax(18rem, 30rem); }
+  }
+}
+
+/* Demo page only (pages/shrincs/p2-kit.astro). */
+@layer components {
+  .kit-demo > h2 { margin-top: 2.4rem; }
+  .kit-demo-narrow { max-width: 44rem; }
+  .kit-row { display: flex; align-items: center; justify-content: center; padding: 22px 14px; }
+  .kit-box { display: grid; place-items: center; flex: none; width: 56px; height: 44px; border: 1.5px solid var(--color-graphic); font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--color-ink); }
+  .kit-link { flex: 0 1 88px; border-top: 1.5px solid var(--color-graphic); }
+}
