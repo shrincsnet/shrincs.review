@@ -9,7 +9,7 @@ const GH = join(ROOT, ".github");
 
 const REQ_701 = [
   "/*", "/.github/**", "/infra/**", "/api/**", "/site/**", "/orchestrator/**", "/checker/**", "/crosstest/harness/**",
-  "/proofs/**/lakefile*", "/proofs/**/lean-toolchain", "/proofs/**/flake.*", "/protocol/**", "/policy/**", "/governance/**", "/baseline/**",
+  "/proofs/**/lakefile*", "/proofs/**/lean-toolchain", "/proofs/**/flake.*", "/protocol/**", "/policy/**", "/governance/**", "/baseline/**", "/ops/**",
 ];
 
 function codeowners(): Map<string, string[]> {

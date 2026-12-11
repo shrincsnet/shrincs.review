@@ -47,7 +47,8 @@ Signature: `minisign -Vm protocol/protocol.txt -P RWSifhF37iTawYJBp2Wcf8ipSbwUiK
 | `governance/` | Maintainer roster, badges, tier overrides, conflicts register, criteria |
 | `checker/` | Shared record model and the local checker (same rules as CI) |
 | `site/`, `api/` | Static site (Astro) and task API (Hono + SQLite) |
-| `scripts/` | Check suite and the seed generators (`scripts/seed/`) |
+| `scripts/` | Check suite, the seed generators (`scripts/seed/`) and operator tools (`scripts/ops/`) |
+| `ops/` | Operator artefacts: the weekly upstream drift report (`bun run drift`, [runbook](docs/runbooks/upstream-drift.md)) |
 | `docs/adr/` | Architecture decision records |
 
 ## Running the checks
