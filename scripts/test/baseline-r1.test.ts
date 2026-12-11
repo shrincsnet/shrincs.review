@@ -74,3 +74,18 @@ describe("baseline R1", () => {
     for (const p of r1.values()) expect(readFileSync(join(root, p.path), "utf8"), p.path).not.toMatch(/(?<![\w/.-])[A-Za-z0-9][\w.-]*\/[\w.-]+#\d+(?!\w)/);
   });
 });
+
+describe("R1 seed tasks from the audit (LEAD-A..E and the re-pin)", () => {
+  const seeds = repo.tasks.filter((t) => t.data.source === "baseline-change");
+  it("are six approval-gated tasks on R1 that cite R1 pins only", () => {
+    expect(seeds.map((t) => t.data.id).sort()).toEqual(["TASK-000116", "TASK-000117", "TASK-000118", "TASK-000119", "TASK-000120", "TASK-000121"]);
+    for (const t of seeds) {
+      expect(t.data.baseline).toBe("R1");
+      for (const p of t.data.pins ?? []) expect(String(p.pin)).toMatch(/^PIN-R1-/);
+    }
+    expect(repo.tasks.find((t) => t.data.id === "TASK-000116")?.data.targets).toContain("PIN-R1-net-node");
+  });
+  it("never put contact with anyone upstream into a task", () => {
+    for (const t of seeds) expect(readFileSync(join(root, t.path), "utf8"), t.path).not.toMatch(/\b(contact|reach out|notify|email|mailing list|comment on)\b/i);
+  });
+});
