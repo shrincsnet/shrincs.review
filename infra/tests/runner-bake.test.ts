@@ -24,8 +24,14 @@ const AGENT_FILES: Record<string, string> = {
 
 const sha256 = (b: Buffer | string): string => createHash("sha256").update(b).digest("hex");
 
+// System directories for the hermetic PATH (no real aws or tofu). Overridable so the suite can be proved on a host
+// whose /usr/bin has a node binary that CI lacks (SHRINCS_TEST_SYSTEM_PATH, see docs/runbooks or BUILD-LOG).
+const SYSTEM_PATH = process.env.SHRINCS_TEST_SYSTEM_PATH ?? "/usr/bin:/bin";
+
 // The stub logs every call as a JSON argv line and answers from canned data. Scenario knobs come from env.
-const AWS_STUB = String.raw`#!/usr/bin/env node
+// It is CommonJS run by the JS runtime that runs this suite (process.execPath: Bun in CI, which has no Node, or Node
+// locally) through a POSIX sh wrapper, so it never looks up `node` on the hermetic PATH below.
+const AWS_STUB_JS = String.raw`
 const fs = require("fs"), path = require("path"), zlib = require("zlib"), crypto = require("crypto");
 const argv = process.argv.slice(2);
 const dir = process.env.STUB_DIR;
@@ -105,6 +111,9 @@ switch (op) {
 }
 `;
 
+const shq = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
+const awsWrapper = (runtime: string, script: string): string => `#!/bin/sh\nexec ${shq(runtime)} ${shq(script)} "$@"\n`;
+
 interface Run {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -141,7 +150,7 @@ function bake(name: string, args: string[], opts: { console?: string; env?: Reco
   writeFileSync(join(d, "console.txt"), opts.console ?? "");
   copyFileSync(join(tmp, "manifest-template.json"), join(d, "manifest-template.json"));
   const env: Record<string, string> = {
-    PATH: `${bin}:/usr/bin:/bin`,
+    PATH: `${bin}:${SYSTEM_PATH}`,
     HOME: tmp,
     TMPDIR: tmp,
     STUB_DIR: d,
@@ -176,7 +185,7 @@ function bake(name: string, args: string[], opts: { console?: string; env?: Reco
 
 function sh(script: string, env: Record<string, string> = {}): { code: number; out: string } {
   const r = spawnSync("bash", ["-c", `set -euo pipefail; source ${join(runnerDir, "provision.sh")}; ${script}`], {
-    env: { PATH: "/usr/bin:/bin", HOME: tmp, CONSOLE: join(tmp, "console.out"), ...env },
+    env: { PATH: SYSTEM_PATH, HOME: tmp, CONSOLE: join(tmp, "console.out"), ...env },
     encoding: "utf8",
   });
   return { code: r.status ?? -1, out: (r.stdout ?? "") + (r.stderr ?? "") };
@@ -218,7 +227,8 @@ beforeAll(() => {
   git("commit", "-q", "-m", "fixture");
 
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "aws"), AWS_STUB);
+  writeFileSync(join(tmp, "aws-stub.cjs"), AWS_STUB_JS);
+  writeFileSync(join(bin, "aws"), awsWrapper(process.execPath, join(tmp, "aws-stub.cjs")));
   chmodSync(join(bin, "aws"), 0o755);
 
   // The console manifest is produced by provision.sh's own write_manifest from a fake state dir.
@@ -247,6 +257,16 @@ beforeAll(() => {
 });
 
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("aws stub runtime", () => {
+  it("runs with an empty PATH (no node, no bun lookup), as in CI where only Bun is installed, off /usr/bin", () => {
+    const d = stubDir("runtime");
+    const r = spawnSync(join(bin, "aws"), ["--version"], { env: { PATH: "/nonexistent", STUB_DIR: d }, encoding: "utf8" });
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("aws-cli/2.");
+    expect(readFileSync(join(bin, "aws"), "utf8")).not.toMatch(/env node/);
+  });
+});
 
 describe("syntax", () => {
   for (const f of ["bake.sh", "provision.sh"]) {
