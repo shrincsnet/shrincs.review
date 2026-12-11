@@ -148,11 +148,37 @@ describe("MCP tools on the real repo", () => {
     expect((await call(env, "context_pack", {})).error?.code).toBe(-32602);
   });
 
+  // Targets are picked from the live corpus, so contributors merging coverage cannot break this (session 16 step 0).
   it("coverage counts earlier-baseline work on the same pin key and reports the current-baseline gap", async () => {
-    const c = (await call(env, "coverage", { target: "PIN-R1-bip-impl:impl/shrincs.py" })).data as { reviewed_total: number; by_task_kind: Record<string, number>; gaps: { what: string }[] };
-    expect(c.reviewed_total).toBeGreaterThan(0);
-    expect(Object.keys(c.by_task_kind).length).toBeGreaterThan(0);
-    expect(c.gaps.map((g) => g.what)).toContain("no-current-baseline-coverage");
+    const c = corpus(env.ctx);
+    const REVIEWED = new Set(["coverage", "finding", "review", "graveyard", "decision"]);
+    const key = (pin: string) => pin.replace(/^PIN-R\d+-/, "");
+    const byPath = new Map<string, { current: boolean; earlier: boolean }>();
+    for (const e of c.entries.values()) {
+      if (!REVIEWED.has(e.kind)) continue;
+      for (const p of e.pins) {
+        if (!p.path) continue;
+        const k = `${key(p.pin)}:${p.path}`;
+        const v = byPath.get(k) ?? { current: false, earlier: false };
+        if (e.baseline === c.baselineCurrent) v.current = true; else v.earlier = true;
+        byPath.set(k, v);
+      }
+    }
+    const pinned = (k: string) => c.entries.has(`PIN-${c.baselineCurrent}-${k.split(":")[0]}`);
+    const gapOnly = [...byPath].find(([k, v]) => v.earlier && !v.current && pinned(k));
+    const covered = [...byPath].find(([k, v]) => v.current && pinned(k));
+    expect(gapOnly ?? covered).toBeDefined();
+    if (gapOnly) {
+      const r = (await call(env, "coverage", { target: `PIN-${c.baselineCurrent}-${gapOnly[0]}` })).data as { reviewed_total: number; by_task_kind: Record<string, number>; gaps: { what: string; detail: string }[] };
+      expect(r.reviewed_total).toBeGreaterThan(0);
+      expect(Object.keys(r.by_task_kind).length).toBeGreaterThan(0);
+      expect(r.gaps.find((g) => g.what === "no-current-baseline-coverage")?.detail).toMatch(/earlier-baseline work exists/);
+    }
+    if (covered) {
+      const r = (await call(env, "coverage", { target: `PIN-${c.baselineCurrent}-${covered[0]}` })).data as { reviewed_total: number; gaps: { what: string }[] };
+      expect(r.reviewed_total).toBeGreaterThan(0);
+      expect(r.gaps.map((g) => g.what)).not.toContain("no-current-baseline-coverage");
+    }
   });
 
   it("pagination, caps and limits", async () => {
