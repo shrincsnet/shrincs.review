@@ -26,8 +26,16 @@ describe("preview root (ADR 5097)", () => {
 
   it("route53 records never overwrite", () => {
     const recs = resources(code, "aws_route53_record");
-    expect(recs.length).toBe(2);
+    expect(recs.length).toBe(3);
     for (const r of recs) expect(r.body, r.name).toMatch(/allow_overwrite\s*=\s*false/);
+  });
+
+  it("CAA: wildcard issuance allowed only at the preview name, Amazon only", () => {
+    const caa = one(code, "aws_route53_record", "caa");
+    expect(caa).toMatch(/name\s*=\s*var\.preview_domain/);
+    expect(caa).toMatch(/type\s*=\s*"CAA"/);
+    expect(caa).toMatch(/0 issuewild \\"amazon\.com\\"/);
+    expect(caa).not.toMatch(/issuewild \\";\\"/);
   });
 
   it("bucket: SSE-S3 and objects expire", () => {
