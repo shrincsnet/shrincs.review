@@ -1221,3 +1221,48 @@ See `PR-BODY.md` (working tree): merge → release + deploy → `PROTOCOL_VERSIO
 - The `shrincs-gate` Lambda still validates `implementer_context` for shape only; only hosted CI uses the live index.
 - `verify-fixed` on the operator path needs `maintainer=<id>` [design choice, ADR 0030].
 - Notice point wording: points-1 and quorum are unchanged, so nothing is recomputed into new amounts.
+
+## Session 14 (2026-12-11, unblock the swarm; ADRs 0031, 0032, 0033; protocol 0.3.1 amended)
+
+Next checkpoint tag: `ckpt-28`. Kickoff: session 14 ($20 / 60 min). Sits on `ckpt-27` + the session-13 log commit.
+All eight items done. Items 1 and 7 were built by two forked sub-agents in parallel. Items 2-6 and 8 were done in the
+main thread.
+
+### Commits
+- `8e6400d` Content sync from main (ADR 0031), launch review/tier policy (ADR 0032), follow-up tasks (ADR 0033),
+  protocol 0.3.1 5.3/5.5/6.12/6.14/6.15/7.1. **New 0.3.1 hash `0c4246b6a9f70c555531e95e44480fd251980609d52367efe1cc6dc67a730e2e`**
+  (replaces `467e6f72…4f0a`). Passed `scripts/checkpoint-verify.sh` in a fresh clone. **ckpt-28** = `8e6400d`.
+
+### Root causes found
+- Content: the push handler re-imported the release tarball, so nothing moved between installs.
+- `review_history.matched` was only set by `review.result`, which nothing sends, so T3 was unreachable. Fixed by
+  `markMatched` on import.
+- The per-author 30-day cap, badge slots on medium statement checks, 2-slot object reviews (a split vote stuck them),
+  the explainer badge, and the 2-15 min jitter.
+
+### Operator steps
+See `PR-BODY.md` (working tree; covers sessions 13 and 14):
+1. tofu allowlist (`codeload.github.com`)
+2. merge
+3. package + install
+4. env check (no `PROTOCOL_VERSION` / `CONTENT_SYNC`)
+5. content-sync journal and `state.json` check
+6. tiers/tasks check
+7. 404 check
+8. `/status` shows hash `0c4246b6…0e2e`
+9. custodial signing on "sign 0.3.1"
+10. post the notice by hand
+
+### Known gaps / judgement calls
+- Content sync tested with a stub fetcher only.
+- No CloudWatch alarm on `ALERT content-sync-failed`.
+- Unauthenticated GitHub API budget (~24 of 60 requests an hour).
+- No pre-merge review synthesis [design choice]: reviews cite the merged subject. With the sync, merge → review task
+  takes ≤ ~3.5 min.
+- PR open → merge time was not measured (no production DB here). The SQL is in `PR-BODY.md`.
+- `follow-up-credit` is not a tier input [design choice].
+- Follow-ups in PR bodies of the 8 kinds without front matter are not auto-imported.
+- The gate's two-T3-approval rule for `tasks/` PRs and the `/internal/approvers` `reviewed-author-twice-in-30d`
+  report are unchanged.
+- The older lease tests run against `LEGACY_POLICY` (pre-0032 numbers) in `api/test/helpers.ts`. The new values are
+  tested in `api/test/launch-policy.test.ts`.
