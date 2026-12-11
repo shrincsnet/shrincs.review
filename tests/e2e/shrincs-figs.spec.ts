@@ -116,7 +116,7 @@ test("the Merkle figure: eight leaves, three sibling hashes, one comparison with
 
 test("the two paths: state, size, limit and first byte for each, the verifier's one check, and four sizes to scale", async ({ page }) => {
   const fig = page.locator("#fig-two-paths");
-  await has(fig, ["548 bytes", "16 or 17 bytes more", "Never more than 4,619", "5,777 bytes", "about 1.1 trillion", "A hard count", "A security bound",
+  await has(fig, ["548 bytes", "16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it", "Never more than 4,619", "5,777 bytes", "about 1.1 trillion", "A hard count", "A security bound",
     "The leaf's height, 0 to 254", "660 bytes at depth 8, 854 at depth 20, computed", "typically 256 (depth 8, the same as the unbalanced tree here) to about 1 million (depth 20)",
     "depth 5, 6 one-time keys", "reads the first byte, recomputes sf_root or sl_root", "about 10.54 times smaller"]);
   expect(await texts(fig.locator(".fbp-fact > .fb-label"))).toEqual(["State", "Size", "Limit", "First byte", "State", "Size", "Limit", "First byte"]);
@@ -200,7 +200,7 @@ test("the two shapes: drawings, four rows of facts beside them, four more in the
   expect(top[5]).toBe(top[4]); // the last two share the deepest level
   expect(left[5]!).toBeLessThan(left[4]!); // and the last counter takes the left one
   expect(await texts(fig.locator(".fsh-rh"))).toEqual(["Stateful signatures per key", "Signature size", "Depth", "In the specification's words"]);
-  await has(fig, ["depth + 1: 32 at depth 31, 256 at depth 255", "256 at depth 8, about 1 million at depth 20", "548 bytes first, then 16 or 17 more each time, up to 4,619 at depth 255",
+  await has(fig, ["depth + 1: 32 at depth 31, 256 at depth 255", "256 at depth 8, about 1 million at depth 20", "548 bytes first, then 16 or 17 more each time except the last, up to 4,619 at depth 255",
     "660 at depth 8, 854 at depth 20 (computed)", "1 to 255; 255 recommended for most uses", "1 to 64; typically 8 to 20", "One verifier for both.", "Flags 2 to 255 are reserved",
     "309,054 at depth 31; 425,982 at depth 255", "547,649,022 at depth 20", "Sign only a few times", "Sign many times"]);
   await expect(fig.locator("details.fx-more .fev-full-row")).toHaveCount(4);

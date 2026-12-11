@@ -63,7 +63,7 @@ const callsAlt = `Two calls of SHA-256 drawn to one byte scale. Proof of work: t
 // Band 3: each verdict is a tag, the thing compared and at most ten words; the full sentence and its source are folded away.
 const verdicts = [
   { tag: 'Same', not: false, what: 'The hash function', few: 'SHA-256, the function Bitcoin already runs.',
-    say: `SHRINCS uses SHA-256, the function Bitcoin already runs for proof of work, identifiers and Merkle roots. <a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>` },
+    say: `SHRINCS uses SHA-256, which is already part of Bitcoin's consensus rules (<a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>). That Bitcoin runs it for proof of work, identifiers and Merkle roots is from the Bitcoin paper and the developer reference, under <a href="#publications">Publications</a>.` },
   { tag: 'Same', not: false, what: 'Code and hardware', few: 'Existing code and acceleration can be reused.',
     say: `Existing SHA-256 code and hardware acceleration can be reused. <a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>` },
   { tag: 'Same', not: false, what: 'No new family of assumptions', few: "Bitcoin's signatures today already rely on SHA-256.",

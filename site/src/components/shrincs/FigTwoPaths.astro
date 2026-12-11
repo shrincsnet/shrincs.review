@@ -22,6 +22,7 @@
 //   sizes: 548 (min), 4,619 (max, FXMSS_HEIGHT levels), 5,777 (stateless) ..... Overview table, 84-85; constants 434-436, 455
 //   "548 bytes at counter 0 ... about 1,563 bytes at depth 64 in an unbalanced tree" . AGENTS.md section 2.7 (lines 319-320)
 //   smallest stateful is about 10.54 times smaller than a stateless signature . Why combine ...?, 295
+//   The caption names every one of these sections; the Size line states the growth rule with its exception.
 //   stateless is used when state is unavailable: lost, uncertain or reset ..... Overview, 51; On Managing State, 2999;
 //     and when the counter is past the last leaf ......... shrincs_sf_leaf_select, 3113-3114; On Managing State, 2989
 import Figure from "../Figure.astro";
@@ -140,7 +141,7 @@ const slAlt = "A hypertree, a tree of trees, drawn small with 3 layers of 4-leaf
             <span>The specification also allows a balanced tree: every signature the same size (660 bytes at depth 8, 854 at depth 20, computed) and a budget that doubles with each level, typically 256 (depth 8, the same as the unbalanced tree here) to about 1 million (depth 20).</span>
           </p>
           <p class="fbp-fact"><span class="fb-label">State</span><span>A counter of the signatures made. It is stored durably and never reused: signing two messages with one counter lets an observer forge.</span></p>
-          <p class="fbp-fact"><span class="fb-label">Size</span><span><b>548 bytes</b> at counter 0, then 16 or 17 bytes more for each signature in this shape. Never more than 4,619.</span></p>
+          <p class="fbp-fact"><span class="fb-label">Size</span><span><b>548 bytes</b> at counter 0, then 16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it. Never more than 4,619.</span></p>
           <p class="fbp-fact"><span class="fb-label">Limit</span><span>A hard count, one signature per leaf: <b>256</b> for an unbalanced tree of the recommended depth, 255. Then this path is used up.</span></p>
           <p class="fbp-fact"><span class="fb-label">First byte</span><span>The leaf's height, <b>0 to 254</b>.</span></p>
         </div>
@@ -216,8 +217,13 @@ const slAlt = "A hypertree, a tree of trees, drawn small with 3 layers of 4-leaf
   </Fragment>
   <Fragment slot="caption">
     The stateful path buys small signatures with a duty, a counter that is never reused; the stateless path needs no state and costs 5,777 bytes every time.
-    Source: trees redrawn from the specification's <a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a> and
-    <a href={spec("hypertree-signing")}>Hypertree Signing</a>; numbers from its <a href={spec("overview")}>Overview</a>; the first byte from
+    Source: trees redrawn from the specification's <a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a>,
+    <a href={spec("hypertree-signing")}>Hypertree Signing</a> and <a href={spec("slh-dsa")}>SLH-DSA</a>; numbers from those sections and from its
+    <a href={spec("overview")}>Overview</a>, <a href={spec("stateless-parameters")}>Stateless Parameters</a>,
+    <a href={spec("fxmss_shape_balanced")}><code>FXMSS_SHAPE_BALANCED</code></a>,
+    <a href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a> and
+    <a href={spec("why-not-use-a-standardized-slh-dsa-parameter-set")}>Why not use a standardized SLH-DSA parameter set?</a>;
+    the counter rule from <a href={spec("on-managing-state")}>On Managing State</a>; the first byte from
     <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>; computed sizes from <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
   </Fragment>
 </Figure>
