@@ -68,7 +68,8 @@ describe("preview root (ADR 5097)", () => {
     const t = /data "aws_iam_policy_document" "deployer_trust" \{([\s\S]*?)\n\}/.exec(code)?.[1] ?? "";
     expect(t).toMatch(/sts:AssumeRoleWithWebIdentity/);
     expect(t).toMatch(/test\s*=\s*"StringEquals"\s*\n\s*variable\s*=\s*"\$\{local\.oidc_host\}:aud"\s*\n\s*values\s*=\s*\["sts\.amazonaws\.com"\]/);
-    expect(t).toMatch(/test\s*=\s*"StringLike"\s*\n\s*variable\s*=\s*"\$\{local\.oidc_host\}:sub"\s*\n\s*values\s*=\s*\["repo:\$\{var\.github_repository\}:ref:refs\/heads\/preview\/\*"\]/);
+    expect(t).toMatch(/test\s*=\s*"StringLike"\s*\n\s*variable\s*=\s*"\$\{local\.oidc_host\}:sub"\s*\n\s*values\s*=\s*\["repo:\$\{var\.github_oidc_subject_repo\}:ref:refs\/heads\/preview\/\*"\]/);
+    expect(read(join(DIR, "variables.tf"))).toMatch(/variable "github_oidc_subject_repo"[\s\S]*?default\s*=\s*"shrincsnet@366761564\/shrincs\.review@1490990366"/);
     expect([...t.matchAll(/values\s*=/g)].length).toBe(2);
     expect(read(join(DIR, "variables.tf"))).toMatch(/default\s*=\s*"shrincsnet\/shrincs\.review"/);
   });

@@ -34,6 +34,15 @@ variable "github_repository" {
   default     = "shrincsnet/shrincs.review"
 }
 
+# This repository uses GitHub's immutable OIDC subject (GET /repos/{repo}/actions/oidc/customization/sub:
+# use_immutable_subject = true), so tokens carry `repo:<owner>@<owner_id>/<name>@<repo_id>:ref:...`, not
+# `repo:<owner>/<name>:ref:...`. The numeric IDs survive renames and cannot be claimed by a recreated repository.
+variable "github_oidc_subject_repo" {
+  description = "The repo part of the OIDC sub claim as GitHub emits it for github_repository (immutable form)."
+  type        = string
+  default     = "shrincsnet@366761564/shrincs.review@1490990366"
+}
+
 variable "object_expiry_days" {
   description = "Preview objects are deleted this many days after upload; a branch pushed again is re-uploaded."
   type        = number

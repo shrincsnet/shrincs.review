@@ -294,7 +294,7 @@ data "aws_iam_policy_document" "deployer_trust" {
     condition {
       test     = "StringLike"
       variable = "${local.oidc_host}:sub"
-      values   = ["repo:${var.github_repository}:ref:refs/heads/preview/*"]
+      values   = ["repo:${var.github_oidc_subject_repo}:ref:refs/heads/preview/*"]
     }
   }
 }
