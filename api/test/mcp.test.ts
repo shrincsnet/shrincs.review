@@ -6,6 +6,7 @@ import { isEnvelope } from "@shrincs/checker";
 import { all, run } from "../src/db.ts";
 import { corpus } from "../src/mcp/corpus.ts";
 import { TOOLS } from "../src/mcp/tools.ts";
+import { mcpChecks } from "../../scripts/smoke/checks.ts";
 import { FIXTURE, REAL_ROOT, makeEnv, type TestEnv } from "./helpers.ts";
 
 const H = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-06-18" };
@@ -141,7 +142,7 @@ describe("MCP tools on the real repo", () => {
     const p = (await call(env, "context_pack", { target: "PIN-R1-net-node" })).data as { as_deployed: { pin: string; spec_commit: string; commits_behind_canonical: number }[] };
     expect(p.as_deployed[0]).toMatchObject({ pin: "PIN-R1-net-node", commits_behind_canonical: 77 });
     const q = (await call(env, "context_pack", { question: "seed shared stateless key budget FXMSS structures", per_section: 3 })).data as Record<string, { total: number; items: { id: string }[] }> & { coverage_gaps: unknown[]; notes: string[] };
-    expect(q.prior_findings.items.map((x) => x.id)).toContain("FND-000004");
+    expect(q.prior_findings?.items.map((x) => x.id)).toContain("FND-000004");
     for (const k of ["spec_and_code", "prior_findings", "prior_reviews", "null_results", "open_leads", "open_follow_ups", "open_tasks"]) expect((q[k] as { items: unknown[] }).items.length).toBeLessThanOrEqual(3);
     expect(q.notes.join(" ")).toMatch(/duplicate_check/);
     expect((await call(env, "context_pack", {})).error?.code).toBe(-32602);
@@ -301,5 +302,15 @@ describe("MCP serves public data only", () => {
 describe("tool registry", () => {
   it("every tool's schema rejects unknown arguments", () => {
     for (const t of TOOLS) expect(t.inputSchema.additionalProperties).toBe(false);
+  });
+});
+
+describe("post-deploy smoke against the real app", () => {
+  it("scripts/smoke mcpChecks pass against the API's MCP route", async () => {
+    const env = makeEnv({ root: REAL_ROOT });
+    const f = ((url: string, init?: RequestInit) => env.app.request(new URL(url).pathname, init)) as unknown as typeof fetch;
+    const r = await mcpChecks({ base: "https://shrincs.review", fetch: f });
+    expect(r.filter((c) => !c.ok)).toEqual([]);
+    expect(r.map((c) => c.name)).toEqual(["MCP initialize", "MCP tools/call status", "GET /api/v1/mcp"]);
   });
 });

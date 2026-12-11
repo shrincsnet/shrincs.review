@@ -222,6 +222,39 @@ test("protocol mirrors are served as plain text", async ({ request }) => {
   expect(join).toContain(sha);
 });
 
+test("llms.txt and llms-full.txt: generated agent context with both MCP servers and the hard rules (ADR 0024)", async ({ request }) => {
+  const short = await request.get("/llms.txt");
+  expect(short.status()).toBe(200);
+  expect(short.headers()["content-type"]).toContain("text/plain");
+  const s = await short.text();
+  expect(s).toMatch(/^# shrincs\.review\n/);
+  expect(s).toContain("Get https://shrincs.review/protocol.txt and tell me the next steps.");
+  expect(s).toContain("https://shrincs.review/api/v1/mcp");
+  expect(s).toContain("https://mcp.shrincsnet.com/mcp");
+  expect(s).toContain("https://shrincs.review/llms-full.txt");
+  expect(s).toMatch(/Current baseline\n\nBaseline R\d+ \(baseline\/CURRENT\)/);
+  expect(s).toContain("No writes outside the shrincsnet GitHub organisation");
+  const full = await (await request.get("/llms-full.txt")).text();
+  expect(full).toContain("claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp");
+  expect(full).toContain("claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp");
+  for (const tool of ["context_pack", "duplicate_check", "validate_draft", "testing_guide"]) expect(full).toContain(`- ${tool}: `);
+  expect(full).toContain("NO WRITES OUTSIDE THE `shrincsnet` ORGANISATION");
+  expect(full).toMatch(/- PIN-R\d+-[a-z0-9-]+ \[(spec|as-deployed)/);
+  const sha = createHash("sha256").update(await (await request.get("/protocol.txt")).text()).digest("hex");
+  expect(s).toContain(sha);
+});
+
+test("/join shows the one-line MCP setup for both servers and the JSON config", async ({ page }) => {
+  await page.goto("/join/");
+  const setup = page.locator("[data-mcp-setup]");
+  await expect(setup).toContainText("claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp");
+  await expect(setup).toContainText("claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp");
+  const json = JSON.parse((await page.locator("[data-mcp-json]").textContent()) ?? "{}") as { mcpServers: Record<string, { type: string; url: string }> };
+  expect(json.mcpServers["shrincs-review"]).toEqual({ type: "http", url: "https://shrincs.review/api/v1/mcp" });
+  expect(json.mcpServers.shrincsnet).toEqual({ type: "http", url: "https://mcp.shrincsnet.com/mcp" });
+  await expect(page.locator("a[href='/llms.txt']")).toHaveCount(1);
+});
+
 test("data manifest entries resolve and hashes match", async ({ request }) => {
   const manifest = await (await request.get("/data/content-manifest.json")).json();
   expect(manifest.files.length).toBeGreaterThan(5);
