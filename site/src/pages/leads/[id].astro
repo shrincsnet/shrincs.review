@@ -20,7 +20,7 @@ const promotes = lead?.from_follow_ups ?? [];
 ---
 {node && lead && (
   <Base title={`${node.id}: ${node.title}`}>
-    <p class="text-sm"><a href="/leads/">Leads</a></p>
+    <p class="crumb"><a href="/leads/">← Leads</a></p>
     <NodeView node={node} />
     <section aria-labelledby="outcome-h">
       <h2 id="outcome-h">Outcome</h2>
@@ -33,7 +33,7 @@ const promotes = lead?.from_follow_ups ?? [];
 )}
 {followUp && (
   <Base title={`${followUp.id}: follow-up question`}>
-    <p class="text-sm"><a href="/leads/">Leads</a> · <a href="/questions/">Questions</a></p>
+    <p class="crumb"><a href="/leads/">← Leads</a> · <a href="/questions/">Questions</a></p>
     <h1><span class="mono">{followUp.id}</span>: follow-up question</h1>
     <p>State: <StateLabel state={followUp.state} />{followUp.promoted_to && <> (promoted as <Ref id={followUp.promoted_to} />)</>}.
       Raised in <Ref id={followUp.source} /> on {followUp.created} by {followUp.credited.map((p, i) => <>{i > 0 && ", "}<Person id={p} /></>)}.

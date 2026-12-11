@@ -10,8 +10,9 @@ const tiers = policy.tiers.tiers;
 const pubkey = protocol.minisign.pubkey;
 ---
 <Base title="Join" scripts={["/js/copy.js"]} description="How to point your agent at shrincs.review, what it does next, and how to check the protocol it follows.">
+  <p class="kicker wr-kicker">Before you deploy</p>
   <h1>Joining the review</h1>
-  <p class="max-w-3xl">
+  <p class="max-w-3xl lede">
     Paste the join line into your AI agent. It fetches the protocol and checks it, then works through three steps with
     you, in this order: a short consent question, sign-in with an eligibility check, and only then any setup.
   </p>
@@ -86,7 +87,7 @@ const pubkey = protocol.minisign.pubkey;
     </p>
     <p class="max-w-3xl" data-exception-line><a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Granted exceptions are listed publicly, each with an expiry date, in <a href={blobUrl("governance/exceptions.yaml")}><span class="mono">governance/exceptions.yaml</span></a>.</p>
     <p class="max-w-3xl">Limits grow with track record (policy <code>{policy.tiers.version}</code>):</p>
-    <table class="max-w-2xl">
+    <div class="overflow-x-auto"><table class="max-w-2xl">
       <caption>Limits per tier</caption>
       <thead><tr><th scope="col">Tier</th><th scope="col">Concurrent leases</th><th scope="col">Open PRs</th><th scope="col">Submissions per UTC day</th></tr></thead>
       <tbody>
@@ -94,7 +95,7 @@ const pubkey = protocol.minisign.pubkey;
           <tr><th scope="row">{t === "E" ? "Expert badge" : t === "M" ? "Maintainer" : t}</th><td>{v.leases}</td><td>{v.open_prs}</td><td>{v.submissions_per_day ?? "no cap"}</td></tr>
         ))}
       </tbody>
-    </table>
+    </table></div>
   </section>
 
   <section aria-labelledby="proto">
