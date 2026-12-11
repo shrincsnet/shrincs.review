@@ -17,6 +17,7 @@ import {
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
 import { personRow, syncException, throughput } from "./people.ts";
+import { handleMcp } from "./mcp/server.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
@@ -249,6 +250,39 @@ export function createApp(deps: Deps): App {
   app.get("/api/v1/snapshot", (c) => cached(c, () => ({ status: 200, body: buildSnapshot(ctx) })));
   // ADR 0016: open follow-up questions (derived proposed leads), contributor text enveloped.
   app.get("/api/v1/follow-ups", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), follow_ups: followUpItems(ctx) } })));
+
+  // ---- MCP (ADR 0024): read-only, unauthenticated, Streamable HTTP, stateless, JSON responses -------------
+  const rpcError = (c: Context<Env>, status: number, code: number, message: string, data?: Record<string, unknown>) =>
+    c.body(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message, ...(data ? { data } : {}) } }), status as 400, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  app.post("/api/v1/mcp", async (c) => {
+    let text: string;
+    try {
+      // The shared public-read bucket and a dedicated per-address MCP bucket (policy/rates.yaml mcp_*).
+      publicRead(c);
+      const perMin = rates.mcp_calls_per_minute_per_address ?? 60;
+      limiter.take(`mcp:${addrKey(c)}`, rates.mcp_burst ?? 20, perMin / 60_000, nowMs(), "mcp-calls-per-address");
+      text = await readBody(c, rates.mcp_body_limit_bytes ?? 131_072);
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      if (e.retryAfter !== undefined) c.header("Retry-After", String(e.retryAfter));
+      return rpcError(c, e.httpStatus, -32000, e.message, e.retryAfter !== undefined ? { retry_after: e.retryAfter } : undefined);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return rpcError(c, 400, -32700, "parse error: body must be JSON");
+    }
+    const res = await handleMcp(ctx, c.req.raw, parsed);
+    const out = new Response(res.body, res);
+    out.headers.set("Cache-Control", "no-store");
+    return out;
+  });
+  // Stateless server: no SSE stream (GET) and no sessions to delete (DELETE). 405 per the Streamable HTTP transport.
+  app.on(["GET", "DELETE", "PUT", "PATCH"], "/api/v1/mcp", (c) => {
+    c.header("Allow", "POST");
+    return rpcError(c, 405, -32000, "method not allowed: POST JSON-RPC messages to this endpoint");
+  });
 
   // ---- auth --------------------------------------------------------------------------------------
   app.post("/api/v1/auth/device/start", async (c) => {
