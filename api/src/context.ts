@@ -2,6 +2,7 @@ import type { MinisignKey } from "@shrincs/checker";
 import { loadGovernance, loadPolicy, type GovernanceRoster, type Policy, type RepoContent } from "@shrincs/checker";
 import type { Db } from "./db.ts";
 import type { GitHubClient } from "./github.ts";
+import type { IssueFiler } from "./bugreport.ts";
 import type { Clock } from "./util.ts";
 
 export interface ApiConfig {
@@ -20,6 +21,9 @@ export interface ApiConfig {
   minisignPubkey: string | null;
   /** Protocol signing keys from protocol/signing-keys.json (ADR 0028); minisignPubkey is added if missing. */
   minisignKeys: MinisignKey[];
+  /** Serve POST /api/v1/admin/control and GET /api/v1/admin/controls over HTTP (ADR 0030). Default off: the operator
+   *  uses `hostctl control` / `hostctl controls` on the API host (over AWS SSM). Env ADMIN_HTTP_CONTROLS=1 enables. */
+  adminHttpControls: boolean;
 }
 
 export interface ApiSecrets {
@@ -42,6 +46,8 @@ export interface Deps {
   random?: () => number;
   /** Override policy (tests). Defaults to loadPolicy(repoRoot). */
   policy?: Policy;
+  /** GitHub App issue filer for bug reports (broker path); absent -> manual-filing fallback. */
+  issueFiler?: IssueFiler;
 }
 
 export interface Ctx extends Deps {
@@ -51,6 +57,8 @@ export interface Ctx extends Deps {
   repo: RepoContent | null;
   random: () => number;
   now(): Date;
+  /** Content sync from main (ADR 0031), set by server.ts on the API host; absent in tests and dev. */
+  contentSync?: { trigger(sha?: string): { scheduled: true; sha: string | null } };
 }
 
 export function makeCtx(deps: Deps): Ctx {
@@ -70,7 +78,8 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
   return {
     siteOrigin: "https://shrincs.review",
     apiBase: "https://shrincs.review/api/v1",
-    protocolVersion: "0.3.0",
+    protocolVersion: "0.3.1",
+    adminHttpControls: false,
     contentRepo: "shrincsnet/shrincs.review",
     exceptionTemplate: "eligibility-exception.yml",
     jobQuotaPerDay: 5, // 03 §2.3 B, Q-I4: 5 isolated-runner jobs per identity per UTC day (ADR 4005)

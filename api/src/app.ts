@@ -12,20 +12,21 @@ import {
   attention, claimTask, extend, heartbeat, leasePublic, leaseRow, linkSubmission, nextTask, postNote, release, reserveIds, sweep, type LeaseRow,
 } from "./leases.ts";
 import {
-  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, handleEvent, me, myLedger, reassign, recordDelivery, report, revoke, updateProfile,
+  acceptAnswer, approveRunner, confirmHuman, consumeQuota, control, listControls, handleEvent, me, myLedger, reassign, recordDelivery, report, revoke, updateProfile,
   verifyHmac, verifyLease,
 } from "./ops.ts";
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
 import { personRow, syncException, throughput } from "./people.ts";
 import { handleMcp } from "./mcp/server.ts";
 import {
-  addAddressed, addAnswer, addContext, allEntries, contextIndex, operatorAuditEntries, parseScope, pendingRoster, proposeFocus, readIndex,
-  requestSecondLook, reservations, respond, snapshotSection, subjectView, watchItems, watchRss,
+  addAddressed, addAnswer, addContext, allEntries, contextIndex, parseScope, proposeFocus, readIndex,
+  requestSecondLook, respond, snapshotSection, subjectView, watchItems, watchRss,
 } from "./implementers.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
 import { all } from "./db.ts";
+import { fileBug } from "./bugreport.ts";
 import { ApiError, MIN, hmacHex, iso, randomToken, sha256 } from "./util.ts";
 
 export const PUBLIC_BODY_LIMIT = 64 * 1024;
@@ -295,7 +296,13 @@ export function createApp(deps: Deps): App {
     } catch {
       return rpcError(c, 400, -32700, "parse error: body must be JSON");
     }
-    const res = await handleMcp(ctx, c.req.raw, parsed);
+    // report_bug files only with a bearer (agent session); cookies are not accepted here (no CSRF path). ADR 0029.
+    const mcpAuth = authenticate(ctx, c.req.header("authorization"), undefined);
+    const res = await handleMcp(ctx, c.req.raw, parsed, {
+      person: mcpAuth && mcpAuth.session.role !== "orchestrator" ? mcpAuth.person : null,
+      requestId: c.get("requestId"),
+      takeWrite: () => { if (mcpAuth) limiter.take(`mut:${mcpAuth.person}`, rates.contributor_mutations_per_minute ?? 30, (rates.contributor_mutations_per_minute ?? 30) / 60_000, nowMs(), "contributor-mutations"); },
+    });
     const out = new Response(res.body, res);
     out.headers.set("Cache-Control", "no-store");
     return out;
@@ -416,24 +423,24 @@ export function createApp(deps: Deps): App {
     return acceptAnswer(ctx, a.person, n, b, c.get("requestId"));
   }));
   app.post("/api/v1/reports/prior-work", (c) => mutate(c, (a, b) => report(ctx, a.person, "prior-work", b, c.get("requestId"))));
+  app.post("/api/v1/reports/bug", (c) => mutate(c, (a, b) => fileBug(ctx, a.person, b, c.get("requestId"), ctx.issueFiler)));
   app.post("/api/v1/reports/content-concern", (c) => mutate(c, (a, b) => report(ctx, a.person, "content-concern", b, c.get("requestId"))));
 
   // ---- admin -----------------------------------------------------------------------------------------
   app.post("/api/v1/admin/leases/:id/reassign", (c) => mutate(c, (a, b) => reassign(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true, orchestratorOk: true }));
   app.post("/api/v1/admin/leases/:id/revoke", (c) => mutate(c, (a, b) => revoke(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true }));
   app.post("/api/v1/admin/prs/:pr/approve-runner", (c) => mutate(c, (a, b) => approveRunner(ctx, a.person, Number(c.req.param("pr")), b, c.get("requestId")), { maintainer: true }));
-  app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
-  // The maintainer's own controls listing: the only response that contains implementer reservations (ADR 0025).
-  app.get("/api/v1/admin/controls", (c) => {
-    const a = requireAuth(c);
-    checkMaintainerFresh(ctx, a);
-    return c.json({
-      controls: all<{ scope: string; value: string; reason: string; by: string; at: string }>(ctx.db, "SELECT * FROM controls ORDER BY scope"),
-      implementer_reservations: reservations(ctx),
-      implementer_roster_pending: pendingRoster(ctx),
-      operator_audit: operatorAuditEntries(ctx),
-    }, 200, { "Cache-Control": "no-store" });
-  });
+  // Control routes are off unless ADMIN_HTTP_CONTROLS=1 (ADR 0030): not registered, so they answer the normal 404
+  // route-not-found. The operator path is `hostctl control` / `hostctl controls` on the API host.
+  if (ctx.config.adminHttpControls) {
+    app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
+    // The maintainer's own controls listing: the only response that contains implementer reservations (ADR 0025).
+    app.get("/api/v1/admin/controls", (c) => {
+      const a = requireAuth(c);
+      checkMaintainerFresh(ctx, a);
+      return c.json(listControls(ctx), 200, { "Cache-Control": "no-store" });
+    });
+  }
 
   // ---- internal (HMAC) -------------------------------------------------------------------------------
   // Rate-limit before any body read or signature check, so unsigned floods cost one map lookup each.
