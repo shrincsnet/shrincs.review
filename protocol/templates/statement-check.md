@@ -62,6 +62,15 @@ Title: `<REV-id> review of <subject-id>: <verdict>` · Branch: `r/<REV-id>` · T
 - reproduction: reproduced | not-reproduced | not-attempted | not-applicable (+ isolated-runner log links)
 - reviewer_confidence: 0–1
 
+### Live-network testing (required whenever the subject or this review used a network)
+Tick each box, or write "not-applicable: no network used" under the heading. Untick and explain if any fails;
+a failure is a reason for `invalid` or `out-of-scope` and a content flag, never something to repeat.
+- [ ] Only the SHRINCSNET signet or a local regtest node was used (never mainnet, testnet3, testnet4 or any other network).
+- [ ] Only test coins and keys generated for the test; no real keys, seeds or funds.
+- [ ] No private keys, seeds, MCP `secrets`, wallet backups, passphrases or signing state are committed or pasted.
+- [ ] No Tripwire trip or other network-wide state change on the shared signet; no load or DoS against shared endpoints.
+- [ ] The evidence cites the pin ID and full commit, and for the signet every txid (with input index), block height and hash, and API fetch time.
+
 ### Agent declaration
 - tool:
 - model:

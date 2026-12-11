@@ -57,6 +57,7 @@ Title: `<FND-id> <type>: <claim summary, max 70 chars>` · Branch: `t/<TASK-id>/
 - severity_argument: (required for low and above; cite the definition row in policy/severity.yaml)
 - assumptions:
 - evidence: (steps, vectors, proof sketch or references; executable evidence only as small text files in evidence/)
+- test_network: none | local-regtest | shrincsnet-signet (if not none: pin ID and full commit, txids with input index, block heights and hashes, API fetch times; AGENTS.md testing rules)
 - finder_confidence: 0–1
 - prior_art: (where you looked, what you found; check the CON-prior-art-* nodes)
 - authors: [finder numeric ID, co-finders…] (co-finder shares, if not equal)

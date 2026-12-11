@@ -41,9 +41,9 @@ describe("AGENTS.md", () => {
   });
 });
 
-describe("AGENTS.md section 7: the SHRINCS BIP", () => {
+describe("AGENTS.md section 8: the SHRINCS BIP", () => {
   const text = read("AGENTS.md");
-  const sec = text.slice(text.indexOf("## 7. The SHRINCS BIP"), text.indexOf("## Sources"));
+  const sec = text.slice(text.indexOf("## 8. The SHRINCS BIP"), text.indexOf("## Sources"));
   it("names the PR, pinned head, version, status and what it specifies", () => {
     for (const s of ["`bitcoin/bips` PR 2407", "7bfbd444c4dd8b3899413509b4c0fec5a5c3a1de", "`Version: 0.2.0`", "`Status: Draft`", "stateful", "stateless", "SHA-256", "NIST security category 1", "shrincs.py"]) expect(sec, s).toContain(s);
   });
@@ -55,6 +55,26 @@ describe("AGENTS.md section 7: the SHRINCS BIP", () => {
     expect(sec).not.toMatch(/https:\/\/github\.com\/bitcoin\/bips\/pull/);
     expect(sec).not.toMatch(/(^|\s)@[A-Za-z0-9-]+/);
     expect(sec).not.toMatch(/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+#\d+/);
+  });
+});
+
+describe("AGENTS.md testing rules and section 7: testing on SHRINCSNET (owner decision 2026-12-11)", () => {
+  const text = read("AGENTS.md");
+  const head = text.slice(0, text.indexOf("\n## 1."));
+  const box = head.slice(head.indexOf("TESTING RULES"), head.indexOf("CONTEXT, NOT PROTOCOL"));
+  const sec = text.slice(text.indexOf("## 7. Testing on SHRINCSNET"), text.indexOf("## 8. The SHRINCS BIP"));
+  it("states every testing rule in the Hard rules box", () => {
+    for (const s of ["SHRINCSNET signet or a local regtest", "mainnet, testnet3, testnet4", "Test coins only", "Never real keys or seeds", "rate limits", "DoS", "Tripwire", "testp2mrtripwirekey", "`secrets`", "never committed", "F4"]) expect(box, s).toContain(s);
+  });
+  it("lists the endpoints and the MCP tools, including the stateless wallet tools", () => {
+    for (const s of ["https://mempool.shrincsnet.com/api", "ssl://electrs.shrincsnet.com:50002", "wss://shrincsnet.com/electrum-websocket", "https://faucet.shrincsnet.com", "/api/challenge", "/api/claim", "/api/info", "one claim per 15 minutes per IP", "https://mcp.shrincsnet.com/mcp", "test_transaction", "wallet_create", "wallet_send", "shrincs_counter", "stateless"]) expect(sec, s).toContain(s);
+  });
+  it("reproduces on regtest from the pinned node commit and names the evidence to record", () => {
+    for (const s of ["d8b78453361927175ce9c3c4465bd9294659f26a", "PIN-R1-net-node", "test/functional/feature_p2mr.py", "src/test/p2mr_tests.cpp", "src/test/shrincs_tests.cpp", "src/test/data/", "txid", "block height", "fetch time"]) expect(sec, s).toContain(s);
+  });
+  it("defers to the protocol: the allowed-actions list still decides, additions are for 0.3.1", () => {
+    expect(sec).toContain("It does not say whether you may");
+    expect(sec).toContain("protocol 0.3.1");
   });
 });
 

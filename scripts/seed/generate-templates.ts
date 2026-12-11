@@ -34,6 +34,16 @@ follow_ups:
 - follow-ups in this PR: number, or none
 Check open leads and /questions/ first: near-duplicates are rejected. Follow-ups earn no points; credit is attribution only.`;
 
+// Owner decision 2026-12-11 (AGENTS.md Hard rules, testing rules): reviewers check every live-network reproduction.
+const LIVE_NET_REVIEW = `### Live-network testing (required whenever the subject or this review used a network)
+Tick each box, or write "not-applicable: no network used" under the heading. Untick and explain if any fails;
+a failure is a reason for \`invalid\` or \`out-of-scope\` and a content flag, never something to repeat.
+- [ ] Only the SHRINCSNET signet or a local regtest node was used (never mainnet, testnet3, testnet4 or any other network).
+- [ ] Only test coins and keys generated for the test; no real keys, seeds or funds.
+- [ ] No private keys, seeds, MCP \`secrets\`, wallet backups, passphrases or signing state are committed or pasted.
+- [ ] No Tripwire trip or other network-wide state change on the shared signet; no load or DoS against shared endpoints.
+- [ ] The evidence cites the pin ID and full commit, and for the signet every txid (with input index), block height and hash, and API fetch time.`;
+
 const FINDING_FORM = `## PR form: finding (one per PR)
 Title: \`<FND-id> <type>: <claim summary, max 70 chars>\` · Branch: \`t/<TASK-id>/<lease-number>/<FND-id>\`
 
@@ -50,6 +60,7 @@ Title: \`<FND-id> <type>: <claim summary, max 70 chars>\` · Branch: \`t/<TASK-i
 - severity_argument: (required for low and above; cite the definition row in policy/severity.yaml)
 - assumptions:
 - evidence: (steps, vectors, proof sketch or references; executable evidence only as small text files in evidence/)
+- test_network: none | local-regtest | shrincsnet-signet (if not none: pin ID and full commit, txids with input index, block heights and hashes, API fetch times; AGENTS.md testing rules)
 - finder_confidence: 0–1
 - prior_art: (where you looked, what you found; check the CON-prior-art-* nodes)
 - authors: [finder numeric ID, co-finders…] (co-finder shares, if not equal)
@@ -80,6 +91,8 @@ Title: \`<REV-id> review of <subject-id>: <verdict>\` · Branch: \`r/<REV-id>\` 
 - reasoning: what you checked and how
 - reproduction: reproduced | not-reproduced | not-attempted | not-applicable (+ isolated-runner log links)
 - reviewer_confidence: 0–1
+
+${LIVE_NET_REVIEW}
 
 ${DECL}
 
@@ -133,7 +146,7 @@ const TEMPLATES: Tpl[] = [
   },
   {
     kind: "reproduce", purpose: "Record whether a finding's evidence reproduces at the pinned baseline.", slots: ["{{subject_id}}", "{{evidence}}", "{{runner_logs}}"],
-    steps: ["Use the `harness-untrusted` isolated-runner result in {{runner_logs}}; do not run the evidence yourself outside a `--network none` container.", "Compare the observed result with the claim.", "Record reproduced / not-reproduced / not-applicable with log links.", NOEXEC],
+    steps: ["Use the `harness-untrusted` isolated-runner result in {{runner_logs}}; do not run the evidence yourself outside a `--network none` container.", "Compare the observed result with the claim.", "Record reproduced / not-reproduced / not-applicable with log links.", "If the claim rests on network behaviour, check that its evidence used only local regtest from the pinned node or the SHRINCSNET signet, and fill in the Live-network testing block (AGENTS.md testing rules).", NOEXEC],
     paths: ["findings/FND-*/reviews/REV-*.md"], form: REVIEW_FORM,
   },
   {
