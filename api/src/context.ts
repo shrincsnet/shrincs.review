@@ -54,6 +54,8 @@ export interface Ctx extends Deps {
   repo: RepoContent | null;
   random: () => number;
   now(): Date;
+  /** Content sync from main (ADR 0031), set by server.ts on the API host; absent in tests and dev. */
+  contentSync?: { trigger(sha?: string): { scheduled: true; sha: string | null } };
 }
 
 export function makeCtx(deps: Deps): Ctx {

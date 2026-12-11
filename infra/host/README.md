@@ -76,6 +76,7 @@ Plain `KEY=VALUE` lines, no quotes, no secret values (install.sh refuses the fou
 | `DB_PATH` | yes | `/var/lib/shrincs/api.sqlite` (must be `/var/lib/shrincs/<name>.sqlite`) |
 | `GITHUB_CLIENT_ID` | yes | `shrincs-review-login` client ID (not secret) |
 | `CONTENT_ROOT` | no | Default `/opt/shrincs/current/content` (the content snapshot in the release) |
+| `CONTENT_STATE_DIR`, `CONTENT_SYNC_INTERVAL_SECONDS`, `CONTENT_SYNC` | no | Content sync from main (ADR 0031); defaults in the unit / code, see below |
 | `ADMIN_HTTP_CONTROLS` | no | `1` serves `POST /api/v1/admin/control` and `GET /api/v1/admin/controls` over HTTP; default off (ADR 0030) |
 | `PROTOCOL_VERSION`, `MINISIGN_PUBKEY`, `JOB_QUOTA_PER_DAY` (5), `SNAPSHOT_LOCK_DAYS` (30), `SECRETS_FETCH_ATTEMPTS` (8; backoff 2, 4, 8, 16, 30 s ...) | no | Overrides |
 
@@ -91,7 +92,29 @@ Plain `KEY=VALUE` lines, no quotes, no secret values (install.sh refuses the fou
 
 - Restore test (phase 1 exit): `litestream restore -config /etc/shrincs/litestream.yml -o /tmp/r.sqlite /var/lib/shrincs/api.sqlite`; snapshot: download one object, `zstd -d`, `sqlite3 r.sqlite 'PRAGMA integrity_check'`.
 - Logs: `journalctl -u shrincs-api -u litestream -u shrincs-snapshot -u shrincs-export`.
-- Content refresh: the content in a release is fixed at packaging time; a new merge to `main` needs a new release (see ADR 5010 for the planned sync).
+- Content refresh: see "Content sync from main" below (ADR 0031). A release is no longer needed for new merges.
+
+## Content sync from main (ADR 0031)
+
+The API keeps its content current between releases. On every `push` to `main` (webhook, `after` SHA) and every
+`CONTENT_SYNC_INTERVAL_SECONDS` (default 150) it fetches the public repo at that commit through the egress proxy
+(`api.github.com` → `codeload.github.com`), unpacks it into `/var/lib/shrincs/content/<sha>/`, verifies it (top
+directory names the SHA; the checker's `loadPolicy`/`loadRepo` accept it), imports it, and only then points
+`/var/lib/shrincs/content/current` at it and rewrites `state.json`. A failed fetch, verify or import keeps the last good
+content.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CONTENT_STATE_DIR` | `/var/lib/shrincs/content` | Versioned content, `current` symlink, `state.json` |
+| `CONTENT_SYNC_INTERVAL_SECONDS` | `150` | Fallback timer (minimum 30) |
+| `CONTENT_SYNC` | on | `0` disables the sync (the API then serves the release content only) |
+
+- Which commit is live: `cat /var/lib/shrincs/content/state.json`; `readlink /var/lib/shrincs/content/current`.
+- Failures: `journalctl -u shrincs-api | grep 'ALERT content-sync-failed'`; audit op `content.sync` (state `failed`).
+- Boot: the newer of the release content (`release.json` `git_commit_date`) and the synced content; then an
+  immediate sync to the latest main. `shrincs-admin` and the export use the same choice.
+- Force a sync now: send a `push` event, or restart the API (`systemctl restart shrincs-api`).
+- Roll back to the release content: set `CONTENT_SYNC=0` in `/etc/shrincs/api.env` and restart.
 
 ## Operator admin controls (ADR 0030)
 

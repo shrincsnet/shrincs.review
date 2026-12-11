@@ -16,6 +16,7 @@ import { exportData, type ManifestFile } from "../../../api/src/snapshot.ts";
 import { listControls, operatorControl, OPERATOR_ACTOR_RE } from "../../../api/src/ops.ts";
 import { randomUUID } from "node:crypto";
 import { systemClock } from "../../../api/src/util.ts";
+import { bootContentRoot } from "../../../api/src/contentsync.ts";
 import { getCredentials, getSecretValue, realFetch, s3Put, type AwsCtx, type Fetch } from "./aws.ts";
 import { REQUIRED_SECRETS, parseSecretArns, renderSecretsEnv } from "./envfile.ts";
 
@@ -132,7 +133,8 @@ export function planUploads(files: ManifestFile[], uploaded: Set<string>): Manif
 }
 
 export function exportCtx(env: Env) {
-  const contentRoot = req(env, "CONTENT_ROOT");
+  // The newer of the release content and the content synced from main (ADR 0031), as the API itself boots.
+  const contentRoot = env.CONTENT_SYNC === "0" ? req(env, "CONTENT_ROOT") : bootContentRoot(req(env, "CONTENT_ROOT"), env.CONTENT_STATE_DIR ?? "/var/lib/shrincs/content").root;
   const project = JSON.parse(readFileSync(join(contentRoot, "config", "project.json"), "utf8")) as { siteOrigin: string; apiBase: string; protocolVersion: string; contentRepo: string; minisignPubkey?: string | null };
   const siteOrigin = env.SITE_ORIGIN ?? project.siteOrigin;
   const config = defaultConfig({

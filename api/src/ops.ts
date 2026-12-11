@@ -455,6 +455,9 @@ export function handleEvent(ctx: Ctx, ev: Record<string, unknown>, requestId: st
     }
     case "push": {
       if (ev.ref !== "refs/heads/main") return { ignored: true };
+      // ADR 0031: fetch the pushed commit of main, verify, import, swap. Without a sync (tests, dev) re-import in place.
+      const after = typeof ev.after === "string" && /^[0-9a-f]{40}$/.test(ev.after) ? ev.after : undefined;
+      if (ctx.contentSync) return { sync: ctx.contentSync.trigger(after) };
       return { reimported: importRepo(ctx, requestId, "internal:push") };
     }
     case "ledger.post": {
