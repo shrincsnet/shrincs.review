@@ -1,0 +1,132 @@
+# Preview sites (ADR 5097). Pushing `preview/<name>` builds the fixture site (as scripts/e2e-build.sh does for e2e)
+# and serves it at https://<slug>.preview.shrincs.review/; deleting the branch removes its prefix. Runbook:
+# docs/runbooks/preview.md. Every `uses:` is a reviewed full commit SHA (T-24, scripts/test/workflows.test.ts).
+#
+# AWS credentials: GitHub OIDC -> `aws sts assume-role-with-web-identity` (no aws-actions action is on the reviewed
+# pin list). The role trusts only refs/heads/preview/* of this repository and can only put/delete/list objects in
+# the preview bucket. Credentials live only inside the upload step's shell; repo code (the build) runs before it.
+name: preview
+
+on:
+  push:
+    branches: ["preview/**"]
+  delete:
+
+permissions:
+  contents: read
+
+env:
+  PREVIEW_BUCKET: shrincs-review-preview-097610387654
+  PREVIEW_DOMAIN: preview.shrincs.review
+
+jobs:
+  deploy:
+    if: github.event_name == 'push' && github.event.deleted != true && startsWith(github.ref, 'refs/heads/preview/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      statuses: write
+    concurrency:
+      group: preview-${{ github.ref_name }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: Slug
+        id: slug
+        run: |
+          slug="$(bun scripts/preview/slug.ts "$GITHUB_REF")"
+          echo "slug=$slug" >> "$GITHUB_OUTPUT"
+          echo "url=https://$slug.$PREVIEW_DOMAIN/" >> "$GITHUB_OUTPUT"
+      - name: Status pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.slug.outputs.url }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=pending -f context=preview -f description="Building preview" -f target_url="$URL" >/dev/null
+      - name: Install
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build fixture site (scripts/e2e-build.sh)
+        env:
+          SITE_ORIGIN: https://${{ steps.slug.outputs.slug }}.preview.shrincs.review
+        run: bash scripts/e2e-build.sh
+      - name: Upload to s3://<bucket>/<slug>/
+        env:
+          ROLE_ARN: ${{ vars.PREVIEW_ROLE_ARN }}
+          SLUG: ${{ steps.slug.outputs.slug }}
+        run: |
+          set -euo pipefail
+          test -n "$ROLE_ARN" || { echo "::error::repository variable PREVIEW_ROLE_ARN is not set"; exit 1; }
+          token="$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
+          echo "::add-mask::$token"
+          creds="$(aws sts assume-role-with-web-identity --role-arn "$ROLE_ARN" --role-session-name "preview-$GITHUB_RUN_ID" --web-identity-token "$token" --duration-seconds 900 --query Credentials --output json)"
+          AWS_ACCESS_KEY_ID="$(jq -r .AccessKeyId <<<"$creds")"
+          AWS_SECRET_ACCESS_KEY="$(jq -r .SecretAccessKey <<<"$creds")"
+          AWS_SESSION_TOKEN="$(jq -r .SessionToken <<<"$creds")"
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+          echo "::add-mask::$AWS_SESSION_TOKEN"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_REGION=us-east-1
+          unset creds token
+          bun scripts/preview/sync.ts site/dist-e2e "$PREVIEW_BUCKET" "$SLUG"
+      - name: Status
+        if: always() && steps.slug.outputs.slug != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.slug.outputs.url }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ "$JOB_STATUS" = "success" ]; then state=success; desc="Preview deployed"; else state=failure; desc="Preview failed"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state="$state" -f context=preview -f description="$desc" -f target_url="$URL" >/dev/null
+
+  # Branch deleted: remove its prefix. `delete` runs the workflow from the default branch, so this needs preview.yml
+  # on main. NOTE (ADR 5097): on `delete`, the OIDC subject is the default branch's ref, which the role's trust
+  # (refs/heads/preview/* only) does not accept; until the owner decides how deletes get credentials, this job warns
+  # and leaves the prefix to the bucket's 30-day expiry.
+  delete:
+    if: github.event_name == 'delete' && github.event.ref_type == 'branch' && startsWith(github.event.ref, 'preview/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: preview-${{ github.event.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+      - name: Remove s3://<bucket>/<slug>/
+        env:
+          DELETED_REF: ${{ github.event.ref }}
+          ROLE_ARN: ${{ vars.PREVIEW_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          case "$DELETED_REF" in preview/*) ;; *) echo "::error::not a preview branch: $DELETED_REF"; exit 1 ;; esac
+          slug="$(bun scripts/preview/slug.ts "$DELETED_REF")"
+          test -n "$ROLE_ARN" || { echo "::error::repository variable PREVIEW_ROLE_ARN is not set"; exit 1; }
+          token="$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)"
+          echo "::add-mask::$token"
+          if ! creds="$(aws sts assume-role-with-web-identity --role-arn "$ROLE_ARN" --role-session-name "preview-delete-$GITHUB_RUN_ID" --web-identity-token "$token" --duration-seconds 900 --query Credentials --output json)"; then
+            echo "::warning::could not assume the preview role from $GITHUB_REF (trust is refs/heads/preview/* only); s3://$PREVIEW_BUCKET/$slug/ expires within 30 days"
+            exit 0
+          fi
+          AWS_ACCESS_KEY_ID="$(jq -r .AccessKeyId <<<"$creds")"
+          AWS_SECRET_ACCESS_KEY="$(jq -r .SecretAccessKey <<<"$creds")"
+          AWS_SESSION_TOKEN="$(jq -r .SessionToken <<<"$creds")"
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+          echo "::add-mask::$AWS_SESSION_TOKEN"
+          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_DEFAULT_REGION=us-east-1
+          unset creds token
+          aws s3 rm "s3://$PREVIEW_BUCKET/$slug/" --recursive --only-show-errors
