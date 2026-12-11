@@ -6,7 +6,7 @@ import {
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, run, tx } from "./db.ts";
-import { isBadge } from "./people.ts";
+import { isBadge, isConflicted, isImplementerId, personRow } from "./people.ts";
 import { MIN, addMs, formatId, iso, parseIdNumber, parseJson } from "./util.ts";
 
 export interface TaskRow {
@@ -102,7 +102,8 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
     now: ctx.now(),
     people: (id: number) => {
       const p = get<{ tier: string }>(ctx.db, "SELECT tier FROM people WHERE id = ?", id);
-      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id) };
+      const row = personRow(ctx, id);
+      return { tier: (p?.tier ?? "T1") as Tier, badge: isBadge(ctx, id), conflicted: row ? isConflicted(ctx, row) : isImplementerId(ctx, id) };
     },
     activeReviewLeases: (fid: string) =>
       get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE t.subject = ? AND l.state = 'active'", fid)?.n ?? 0,
@@ -111,7 +112,7 @@ export function deriveCtx(ctx: Ctx): DeriveContext {
 
 const TRACK_BY_NODE: Record<string, string> = { PRF: "formal-methods", TVS: "engineering", ADP: "engineering", EXP: "writing" };
 
-interface SynthSpec {
+export interface SynthSpec {
   kind: string;
   subject: string;
   round: number;
@@ -126,7 +127,7 @@ interface SynthSpec {
   baseline: string;
 }
 
-function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
+export function ensureSynthetic(ctx: Ctx, spec: SynthSpec, requestId: string, actor: string): boolean {
   const existing = get<{ id: string }>(ctx.db, "SELECT id FROM tasks WHERE synthetic = 1 AND kind = ? AND subject = ? AND subject_round = ?", spec.kind, spec.subject, spec.round);
   if (existing) return false;
   const now = ctx.now();

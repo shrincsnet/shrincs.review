@@ -18,6 +18,10 @@ import {
 import { approverInvolvement, queueSnapshot, reassignableLeases } from "./internal.ts";
 import { personRow, syncException, throughput } from "./people.ts";
 import { handleMcp } from "./mcp/server.ts";
+import {
+  addAddressed, addAnswer, addContext, allEntries, contextIndex, operatorAuditEntries, parseScope, pendingRoster, proposeFocus, readIndex,
+  requestSecondLook, reservations, respond, snapshotSection, subjectView, watchItems, watchRss,
+} from "./implementers.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { INTAKE_CSP, buildSnapshot, followUpItems, protocolInfo, renderIntake, snapshotLeases, statusObject } from "./snapshot.ts";
 import { importRepo, taskPublic, taskRow, type TaskRow } from "./tasks.ts";
@@ -249,7 +253,25 @@ export function createApp(deps: Deps): App {
   app.get("/api/v1/audit/verify", (c) => cached(c, () => ({ status: 200, body: verifyDbChain(ctx.db) })));
   app.get("/api/v1/snapshot", (c) => cached(c, () => ({ status: 200, body: buildSnapshot(ctx) })));
   // ADR 0016: open follow-up questions (derived proposed leads), contributor text enveloped.
-  app.get("/api/v1/follow-ups", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), follow_ups: followUpItems(ctx) } })));
+  app.get("/api/v1/follow-ups", (c) => cached(c, () => ({ status: 200, body: {
+    generated_at: iso(ctx.now()), follow_ups: followUpItems(ctx),
+    // Implementer focus areas and questions: priority proposed leads; promotion still needs maintainer or T3 (ADR 0025).
+    priority_proposals: allEntries(ctx, "kind = 'focus'").map((e) => ({ ...e, state: "proposed", priority: true })),
+  } })));
+  // Implementer reads (ADR 0025). Public, the same for everyone, at the same time: richer views over public data.
+  app.get("/api/v1/implementer", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), ...snapshotSection(ctx), reads: readIndex() } })));
+  app.get("/api/v1/implementer/subjects/:id", (c) => cached(c, () => ({ status: 200, body: subjectView(ctx, c.req.param("id")) })));
+  app.get("/api/v1/implementer/focus", (c) => cached(c, () => ({ status: 200, body: { proposals: allEntries(ctx, "kind = 'focus'") } })));
+  app.get("/api/v1/implementer/context-index", (c) => cached(c, () => ({ status: 200, body: { generated_at: iso(ctx.now()), context: contextIndex(ctx) } })));
+  app.get("/api/v1/implementer/watch", (c) => {
+    publicRead(c);
+    const scope = parseScope(c.req.query("scope"));
+    const items = watchItems(ctx, scope);
+    if (c.req.query("format") === "rss") {
+      return c.body(watchRss(ctx.config.siteOrigin, scope, items), 200, { "Content-Type": "application/rss+xml; charset=utf-8", "Cache-Control": "public, max-age=60" });
+    }
+    return c.json({ generated_at: iso(ctx.now()), scope, items }, 200, { "Cache-Control": "public, max-age=60" });
+  });
 
   // ---- MCP (ADR 0024): read-only, unauthenticated, Streamable HTTP, stateless, JSON responses -------------
   const rpcError = (c: Context<Env>, status: number, code: number, message: string, data?: Record<string, unknown>) =>
@@ -344,6 +366,15 @@ export function createApp(deps: Deps): App {
   app.put("/api/v1/me/profile", (c) => mutate(c, (a, b) => updateProfile(ctx, a.person, b, c.get("requestId"))));
   app.get("/api/v1/me/attention", (c) => c.json(attention(ctx, requireAuth(c).person)));
   app.get("/api/v1/me/ledger", (c) => c.json(myLedger(ctx, requireAuth(c).person)));
+  app.post("/api/v1/me/implementer/accept", (c) => mutate(c, (a) => respond(ctx, a.person, true, c.get("requestId"))));
+  app.post("/api/v1/me/implementer/decline", (c) => mutate(c, (a) => respond(ctx, a.person, false, c.get("requestId"))));
+
+  // ---- implementers (ADR 0025): add-only writes, no edit or delete route exists ----------------------------
+  app.post("/api/v1/implementer/context", (c) => mutate(c, (a, b) => addContext(ctx, a.person, b, c.get("requestId"))));
+  app.post("/api/v1/implementer/addressed", (c) => mutate(c, (a, b) => addAddressed(ctx, a.person, b, c.get("requestId"))));
+  app.post("/api/v1/implementer/second-look", (c) => mutate(c, (a, b) => requestSecondLook(ctx, a.person, b, c.get("requestId"))));
+  app.post("/api/v1/implementer/focus", (c) => mutate(c, (a, b) => proposeFocus(ctx, a.person, b, c.get("requestId"))));
+  app.post("/api/v1/implementer/answers", (c) => mutate(c, (a, b) => addAnswer(ctx, a.person, b, c.get("requestId"))));
 
   // ---- leasing -------------------------------------------------------------------------------------
   app.post("/api/v1/leases/next", (c) => mutate(c, (a, b) => {
@@ -392,6 +423,17 @@ export function createApp(deps: Deps): App {
   app.post("/api/v1/admin/leases/:id/revoke", (c) => mutate(c, (a, b) => revoke(ctx, actor(a), c.req.param("id"), b, c.get("requestId")), { maintainer: true }));
   app.post("/api/v1/admin/prs/:pr/approve-runner", (c) => mutate(c, (a, b) => approveRunner(ctx, a.person, Number(c.req.param("pr")), b, c.get("requestId")), { maintainer: true }));
   app.post("/api/v1/admin/control", (c) => mutate(c, (a, b) => control(ctx, a.person, b, c.get("requestId")), { maintainer: true }));
+  // The maintainer's own controls listing: the only response that contains implementer reservations (ADR 0025).
+  app.get("/api/v1/admin/controls", (c) => {
+    const a = requireAuth(c);
+    checkMaintainerFresh(ctx, a);
+    return c.json({
+      controls: all<{ scope: string; value: string; reason: string; by: string; at: string }>(ctx.db, "SELECT * FROM controls ORDER BY scope"),
+      implementer_reservations: reservations(ctx),
+      implementer_roster_pending: pendingRoster(ctx),
+      operator_audit: operatorAuditEntries(ctx),
+    }, 200, { "Cache-Control": "no-store" });
+  });
 
   // ---- internal (HMAC) -------------------------------------------------------------------------------
   // Rate-limit before any body read or signature check, so unsigned floods cost one map lookup each.

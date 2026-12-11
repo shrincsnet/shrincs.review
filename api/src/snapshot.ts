@@ -9,6 +9,7 @@ import { all, run, tx } from "./db.ts";
 import { leasePublic, type LeaseRow } from "./leases.ts";
 import { publicPerson, type PersonRow } from "./people.ts";
 import { importRepo, taskPublic, type TaskRow } from "./tasks.ts";
+import { snapshotSection } from "./implementers.ts";
 import { canonical, iso, parseIdNumber, parseJson, sha256 } from "./util.ts";
 
 /**
@@ -105,6 +106,7 @@ export function buildSnapshot(ctx: Ctx, auditTailSize = 500): ApiSnapshot {
     intake: intakeItems(ctx),
     orchestrator_runs: all<{ data: string }>(ctx.db, "SELECT data FROM orchestrator_runs ORDER BY at").map((r) => JSON.parse(r.data) as ApiSnapshot["orchestrator_runs"][number]),
     follow_ups: followUpItems(ctx),
+    implementer: snapshotSection(ctx) as unknown as ApiSnapshot["implementer"],
   };
 }
 
@@ -221,7 +223,19 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
           if (d.login) run(db, "UPDATE people SET login = ? WHERE id = ?", s("login"), id);
           break;
         }
-        case "person.profile":
+        case "implementer.accept":
+          run(db, "INSERT OR REPLACE INTO implementer_accepted (person, scope, at) VALUES (?,?,?)", Number(e.object.slice(1)), JSON.stringify(d.scope ?? []), e.at);
+          break;
+        case "implementer.context":
+        case "implementer.addressed":
+        case "implementer.second-look":
+        case "implementer.focus":
+        case "implementer.answer":
+        case "implementer.verified-fixed":
+          run(db, "INSERT OR IGNORE INTO implementer_entries (id, kind, subject, author, version, supersedes, category, body, link, round_task, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            e.object, s("kind"), s("subject"), Number(d.author), Number(d.version ?? 1), s("supersedes"), s("category"), s("body") ?? "", s("link"), s("round_task"), e.at);
+          break;
+                case "person.profile":
           // Older entries also carried employers/funders/author ties; those are ignored (ADR 0019).
           run(db, "UPDATE people SET capability = ? WHERE id = ?", JSON.stringify(d.capability ?? {}), Number(e.object.slice(1)));
           break;

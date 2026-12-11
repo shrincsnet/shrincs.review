@@ -1,5 +1,6 @@
 // The live-state snapshot the task API exports (REQ-604, REQ-612, REQ-1303) and the site renders.
 // Contract between api/ (producer: GET /api/v1/snapshot and data/api-manifest.json) and site/ (consumer at build time).
+import type { Envelope } from "./envelope.ts";
 import type { FollowUpView } from "./follow-ups.ts";
 import type { AgentDeclaration, FindingState, Severity, Tier, TaskState } from "./model.ts";
 
@@ -74,6 +75,8 @@ export interface SnapshotPerson {
   tier_source?: "computed" | "exception" | "maintainer";
   /** The exception in force, when tier_source is "exception". */
   exception?: { tier: Tier; issue: number; expires: string } | null;
+  /** The public Implementer role (ADR 0025); null or absent when none. */
+  implementer?: { scope: string[]; source: "roster" | "accepted"; since: string; expires: string | null; affiliation: string | null } | null;
 }
 
 export interface SnapshotThroughput {
@@ -141,6 +144,31 @@ export interface ApiSnapshot {
   orchestrator_runs: SnapshotOrchestratorRun[];
   /** Derived follow-up leads from the last imported main (ADR 0016). Additive; absent in older snapshots. */
   follow_ups?: SnapshotFollowUp[];
+  /** Implementer roster and add-only entries (ADR 0025). Public; additive; absent in older snapshots. */
+  implementer?: SnapshotImplementer;
+}
+
+/** Public implementer data. Reservations are never in a snapshot (ADR 0025). */
+export interface SnapshotImplementer {
+  roster: { id: number; login: string | null; label: string; scope: string[]; source: "roster" | "accepted"; since: string; expires: string | null; affiliation: string | null }[];
+  entries: SnapshotImplementerEntry[];
+}
+
+export interface SnapshotImplementerEntry {
+  id: string;
+  label: string;
+  kind: "context" | "addressed" | "second-look" | "focus" | "answer" | "verified-fixed";
+  subject: string;
+  author: number;
+  author_login: string | null;
+  version: number;
+  supersedes: string | null;
+  superseded_by: string | null;
+  category: string | null;
+  link: string | null;
+  round_task: string | null;
+  at: string;
+  body: Envelope;
 }
 
 export function emptySnapshot(now = new Date().toISOString()): ApiSnapshot {

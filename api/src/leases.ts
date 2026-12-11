@@ -115,6 +115,13 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
   if (isReviewKind(ctx, t.kind)) {
     const authors = parseJson<number[]>(t.subject_authors, []);
     if (authors.includes(p.id)) return { ok: false, reason: "independence:own-work" };
+    // A second look needs new reviewers (ADR 0025): nobody who already reviewed this finding, in any round.
+    if (t.subject?.endsWith("#second-look")) {
+      const fid = t.subject.slice(0, -"#second-look".length);
+      const before = get<{ n: number }>(ctx.db, "SELECT COUNT(*) AS n FROM review_history WHERE reviewer = ? AND (subject = ? OR subject LIKE ?)", p.id, fid, `${fid}#%`)?.n ?? 0;
+      const inRepo = ctx.repo?.findings.find((b) => b.finding.data.id === fid)?.reviews.some((r) => r.data.authors?.[0] === p.id) ?? false;
+      if (before > 0 || inRepo) return { ok: false, reason: "independence:reviewed-before" };
+    }
     const since = iso(new Date(ctx.now().getTime() - 30 * DAY));
     for (const a of authors) {
       const n = get<{ n: number }>(ctx.db, "SELECT COUNT(DISTINCT subject) AS n FROM review_history WHERE reviewer = ? AND author = ? AND at >= ?", p.id, a, since)?.n ?? 0;
