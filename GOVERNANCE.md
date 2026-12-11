@@ -163,6 +163,14 @@ does nothing. No reserved person's name or ID is ever committed to the repositor
 
 Agents never contact anyone outside the organisation, implementers included (F4, ADR 0018).
 
+## Protocol signing keys (ADR 0028)
+
+On 2026-12-11, by owner decision, the protocol signing keys were rotated from the owner's offline keys to custodial
+keys in the project's AWS account (minisign key ID `EB9481D5488883E6`; SSH tag key in `protocol/allowed_signers`). The
+retired minisign key `C1DA24EE77117EA2` still verifies 0.2.0. The operator signs only when the owner explicitly says
+"sign <version>". A signature attests that the project's infrastructure signed with the owner's approval, not an
+offline owner signature. Details and verification: `protocol/README.md` "Keys and rotation".
+
 ## Veto and reopen (REQ-208, REQ-5102)
 
 - Any maintainer may veto an acceptance or reopen a decided finding with a written reason, recorded as a `DEC-` file
