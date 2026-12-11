@@ -366,7 +366,10 @@ function entryView(ctx: Ctx, r: EntryRow, b = newBoundary()): EntryView {
   };
 }
 export function allEntries(ctx: Ctx, where = "1 = 1", ...params: (string | number)[]): EntryView[] {
-  const boundary = newBoundary(); // one boundary per response
+  return entriesWith(ctx, newBoundary(), where, ...params); // one boundary per response
+}
+
+export function entriesWith(ctx: Ctx, boundary: string, where = "1 = 1", ...params: (string | number)[]): EntryView[] {
   return all<EntryRow>(ctx.db, `SELECT * FROM implementer_entries WHERE ${where} ORDER BY at, id`, ...params).map((r) => entryView(ctx, r, boundary));
 }
 
@@ -379,8 +382,8 @@ export function fixStatus(entries: EntryView[]): "reported" | "implementer-conte
 }
 
 /** Everything implementer-related on one subject (finding or review): the labelled section of the finding page. */
-export function subjectView(ctx: Ctx, subject: string): Record<string, unknown> {
-  const entries = allEntries(ctx, "subject = ?", subject);
+export function subjectView(ctx: Ctx, subject: string, boundary = newBoundary()): Record<string, unknown> {
+  const entries = entriesWith(ctx, boundary, "subject = ?", subject);
   const rounds = secondLookTasks(ctx, subject).map((t) => ({ task: t.id, round: t.subject_round, state: liveState(ctx, t), opened_at: t.imported_at }));
   return {
     subject, label: IMPLEMENTER_LABEL, fix_status: fixStatus(entries), outcome_unchanged: true,

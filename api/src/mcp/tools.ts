@@ -1,5 +1,6 @@
 // MCP tools for shrincs.review (ADR 0024). Read-only: no tool writes anything, anywhere. Input is validated strictly
 // against each tool's JSON schema (unknown properties rejected); output is JSON text, size-capped and paginated.
+import { subjectView } from "../implementers.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -604,7 +605,16 @@ export const TOOLS: ToolDef[] = [
       body_offset: { type: "integer", description: "Start of the body slice (characters).", minimum: 0, maximum: 10_000_000 },
       body_max: { type: "integer", description: `Body slice length (default 12000, at most ${BODY_MAX_LIMIT}).`, minimum: 1, maximum: BODY_MAX_LIMIT },
     }, ["id"]),
-    run: get,
+    // ADR 0025: findings and reviews carry their labelled implementer section (same data as the public API).
+    run: (ctx, args, boundary) => {
+      const r = get(ctx, args, boundary) as Record<string, unknown>;
+      const id = String(args.id ?? "");
+      if (/^(FND|REV)-\d{6}$/.test(id) && r && !("error" in r)) {
+        const v = subjectView(ctx, id, boundary);
+        if ((v.context as unknown[]).length || (v.addressed as unknown[]).length || (v.second_looks as { requests: unknown[] }).requests.length) r.implementer = v;
+      }
+      return r;
+    },
   },
   {
     name: "graph_neighbors", title: "Graph neighbourhood",

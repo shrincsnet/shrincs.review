@@ -358,3 +358,22 @@ it("no reserved person's identity is committed: tests use synthetic IDs only", (
   expect(src.match(/\b\d{7,9}\b/g)?.every((n) => n.startsWith("7000") || /^0+$/.test(n) || n.length > 9) ?? true).toBe(true);
   expect(AGENT.tool).toBe("test-agent");
 });
+
+describe("MCP get carries the implementer section", () => {
+  it("one boundary per response, labelled, only when entries exist", async () => {
+    const env = makeEnv({ root: REAL_ROOT });
+    roster(env);
+    const t = await env.signIn(IMPL, `impl${IMPL}`);
+    const H = { accept: "application/json, text/event-stream", "content-type": "application/json", "mcp-protocol-version": "2025-06-18", "x-forwarded-for": "198.51.100.40" };
+    const call = async (id: string) => {
+      const r = await env.req("POST", "/api/v1/mcp", { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get", arguments: { id } } }, key: null, headers: H });
+      return JSON.parse(((await r.json()) as any).result.content[0].text);
+    };
+    expect((await call("FND-000004")).implementer).toBeUndefined();
+    await env.req("POST", "/api/v1/implementer/context", { token: t, body: { subject: "FND-000004", category: "intended-behaviour", body: "Keys share the stateless part by design." } });
+    const r = await call("FND-000004");
+    expect(r.implementer.context[0]).toMatchObject({ label: "Implementer", category: "intended-behaviour" });
+    const boundaries = new Set((JSON.stringify(r).match(/UNTRUSTED_([0-9a-f]{32})/g) ?? []).map((m) => m.slice(10)));
+    expect(boundaries.size).toBe(1);
+  });
+});
