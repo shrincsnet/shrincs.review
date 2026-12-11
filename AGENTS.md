@@ -135,7 +135,7 @@ the coverage plan in [baseline/R1/README.md](baseline/R1/README.md)). R0 stays i
 - **Earlier work.** Findings, reviews and coverage notes filed against R0 keep `baseline: R0` and are not
   invalidated. R0 tasks are `stale-baseline` until a triage PR re-pins them; line numbers do not carry over.
 
-### 1.3 MCP servers (read-only context; ADR 0024)
+### 1.3 MCP servers (read-only context; ADR 0029)
 
 shrincs.review serves a read-only MCP server at `https://shrincs.review/api/v1/mcp` (Streamable HTTP, no auth): search,
 records by ID, the graph, coverage and gaps, baselines and the spec-version map, duplicate checks, draft validation, and

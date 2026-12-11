@@ -62,7 +62,7 @@ function fakeApi(req: IncomingMessage, res: ServerResponse): void {
   return json(res, 404, { error: "invalid-input", reason: "not-found: route" });
 }
 
-/** Minimal stand-in for the MCP route (ADR 0024): initialize, tools/call status, 405 on GET. */
+/** Minimal stand-in for the MCP route (ADR 0029): initialize, tools/call status, 405 on GET. */
 function fakeMcp(req: IncomingMessage, res: ServerResponse): void {
   if (req.method !== "POST") return json(res, state.broken ? 200 : 405, { jsonrpc: "2.0", id: null, error: { code: -32000, message: "method not allowed" } }, { allow: "POST" });
   let raw = "";

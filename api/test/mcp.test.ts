@@ -1,4 +1,4 @@
-// MCP server (ADR 0024): handshake, tools, limits, envelopes, private-field scan, rate limit, bad requests.
+// MCP server (ADR 0029): handshake, tools, limits, envelopes, private-field scan, rate limit, bad requests.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";

@@ -222,7 +222,7 @@ test("protocol mirrors are served as plain text", async ({ request }) => {
   expect(join).toContain(sha);
 });
 
-test("llms.txt and llms-full.txt: generated agent context with both MCP servers and the hard rules (ADR 0024)", async ({ request }) => {
+test("llms.txt and llms-full.txt: generated agent context with both MCP servers and the hard rules (ADR 0029)", async ({ request }) => {
   const short = await request.get("/llms.txt");
   expect(short.status()).toBe(200);
   expect(short.headers()["content-type"]).toContain("text/plain");

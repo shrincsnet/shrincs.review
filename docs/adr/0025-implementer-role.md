@@ -5,7 +5,7 @@ choices marked **[design]** are the build agent's and open to change)
 Date: 2026-12-11
 Spec references: REQ-204 (conflicts register), REQ-611/612/614 (audit log, export, rebuild), protocol 0.3.0 Part 8
 (untrusted envelopes), F4; ADR 0016 (follow-ups and proposed leads), ADR 0018 (no writes outside the organisation),
-ADR 0019 (no self-declarations; the maintainer-curated register remains), ADR 0024 (MCP server)
+ADR 0019 (no self-declarations; the maintainer-curated register remains), ADR 0029 (MCP server, numbered 0024 until session 12b)
 
 ## Context
 The review exists to help the people who write SHRINCS and its implementations (BIP authors; implementers in

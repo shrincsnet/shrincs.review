@@ -1155,3 +1155,9 @@ Inputs: `main-latest.bundle` sha256 `6d338f2e…d8d2f` matches `main-latest.sha2
 - Not done: an IAM policy limiting `ssm:GetParameter` on the two parameters, and a CloudTrail alert on their reads.
 - `sign-protocol` core's CI-refusal message still says "owner's offline key" (cosmetic).
 - Open PROPOSED ADRs: unchanged, plus 0027. New ACCEPTED: 0028.
+## Agent subagents (2026-12-10, `m/agent-subagents`, ADR 0024)
+
+Protocol 0.3.0 amended in place again, still unsigned and untagged (ADR 0023 precedent): 6.5 adds the optional
+`agent.subagents` list. **New 0.3.0 hash `f05c066b281688a14855c29f9f74217044356991ccbfe442c63fd641d84d7ad3`**
+(replaces `534b4710…115f` above). The owner signs 0.3.0 only after this lands; once 0.3.0 is signed, any further
+change goes to 0.3.1.

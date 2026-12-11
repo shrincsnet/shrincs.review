@@ -1,7 +1,7 @@
 // Public views of corpus entries for MCP responses. Every contributor-written string is wrapped in the protocol
 // Part 8 untrusted envelope with one boundary per response (REQ-572); maintainer-gated text (pins, maintainer-scoped
 // task scopes) is returned as is. Views only ever read Entry fields, so nothing outside the repo import and the
-// public task rows can reach a response (ADR 0024).
+// public task rows can reach a response (ADR 0029).
 import { envelope, type Envelope } from "@shrincs/checker";
 import type { Ctx } from "../context.ts";
 import type { Entry } from "./corpus.ts";

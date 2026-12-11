@@ -1,4 +1,4 @@
-// MCP tools for shrincs.review (ADR 0024). Read-only: no tool writes anything, anywhere. Input is validated strictly
+// MCP tools for shrincs.review (ADR 0029). Read-only: no tool writes anything, anywhere. Input is validated strictly
 // against each tool's JSON schema (unknown properties rejected); output is JSON text, size-capped and paginated.
 import { subjectView } from "../implementers.ts";
 import { existsSync, readFileSync } from "node:fs";

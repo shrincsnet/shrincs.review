@@ -1,8 +1,9 @@
-# 0024 — A read-only shrincs.review MCP server and agent-readable site context
+# 0029 — A read-only shrincs.review MCP server and agent-readable site context
 
 Status: ACCEPTED (owner decision for the feature, 2026-12-11; design choices marked **[design]** are the build
 agent's and open to change)
 Date: 2026-12-11
+Renumbered: filed as ADR 0024 in session 10; renumbered to 0029 in session 12b because main's ADR 0024 (agent subagents, PR #243) holds that number.
 Spec references: protocol 0.3.0 Part 2 (closed allowed-actions list), 4.4, 6.8, 6.12-6.16, 7.1-7.5, Part 8
 (untrusted envelopes), F4; ADR 0003 (static site from repo + API snapshot), ADR 0016 (follow-ups, dedupe rule),
 ADR 0018 (no writes outside the organisation), ADR 0021 (baseline R1, as-deployed lane), AGENTS.md section 7

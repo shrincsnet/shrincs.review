@@ -1,4 +1,4 @@
-// Read-only index over the API's last import of main (ctx.repo) for the MCP server (ADR 0024).
+// Read-only index over the API's last import of main (ctx.repo) for the MCP server (ADR 0029).
 // No second data path: records come from the same RepoContent the API imported at start/after each merge, and tasks
 // from the same DB rows the public /tasks route serves. Built once per imported repo object and cached.
 import { existsSync, readFileSync, readdirSync } from "node:fs";

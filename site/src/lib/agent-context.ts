@@ -1,4 +1,4 @@
-// Agent-readable site context (ADR 0024): /llms.txt, /llms-full.txt and the MCP setup lines on /join. Generated at
+// Agent-readable site context (ADR 0029): /llms.txt, /llms-full.txt and the MCP setup lines on /join. Generated at
 // build time from repo data (baseline, pins, spec-version map, protocol, AGENTS.md hard rules); nothing hand-copied.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

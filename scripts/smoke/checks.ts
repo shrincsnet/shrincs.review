@@ -6,7 +6,7 @@ export const EXPECTED_CSP = "default-src 'none'; script-src 'self'; style-src 's
 /** 01 §6.3 error categories. */
 export const ERROR_CATEGORIES = ["unauthenticated", "not-eligible", "no-work", "slot-taken", "task-not-open", "limit-reached", "attention-required", "paused", "invalid-input", "idempotency-conflict", "rate-limited", "unavailable"];
 export const KEY_PAGES = ["/join", "/findings", "/board", "/status", "/protocol.txt", "/swarm/protocol.txt", "/llms.txt"];
-/** MCP endpoint (ADR 0024) and the headers a Streamable HTTP client sends. */
+/** MCP endpoint (ADR 0029) and the headers a Streamable HTTP client sends. */
 export const MCP_PATH = "/api/v1/mcp";
 const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18", "user-agent": "shrincs-smoke/1" };
 
@@ -144,7 +144,7 @@ export async function apiChecks(o: SmokeOptions, get = getter(o)): Promise<Check
   return out;
 }
 
-/** ADR 0024: the read-only MCP server answers initialize and one tools/call, and refuses GET (stateless, no SSE). */
+/** ADR 0029: the read-only MCP server answers initialize and one tools/call, and refuses GET (stateless, no SSE). */
 export async function mcpChecks(o: SmokeOptions, get = getter(o)): Promise<CheckResult[]> {
   const out: CheckResult[] = [];
   const rpc = (id: number, method: string, params: unknown) => get(MCP_PATH, { method: "POST", headers: MCP_HEADERS, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });

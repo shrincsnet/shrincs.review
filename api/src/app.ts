@@ -273,7 +273,7 @@ export function createApp(deps: Deps): App {
     return c.json({ generated_at: iso(ctx.now()), scope, items }, 200, { "Cache-Control": "public, max-age=60" });
   });
 
-  // ---- MCP (ADR 0024): read-only, unauthenticated, Streamable HTTP, stateless, JSON responses -------------
+  // ---- MCP (ADR 0029): read-only, unauthenticated, Streamable HTTP, stateless, JSON responses -------------
   const rpcError = (c: Context<Env>, status: number, code: number, message: string, data?: Record<string, unknown>) =>
     c.body(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message, ...(data ? { data } : {}) } }), status as 400, { "Content-Type": "application/json", "Cache-Control": "no-store" });
   app.post("/api/v1/mcp", async (c) => {

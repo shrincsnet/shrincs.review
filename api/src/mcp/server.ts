@@ -1,4 +1,4 @@
-// shrincs.review MCP server (ADR 0024): Streamable HTTP, stateless, JSON responses, read-only. Built on the official
+// shrincs.review MCP server (ADR 0029): Streamable HTTP, stateless, JSON responses, read-only. Built on the official
 // TypeScript SDK's low-level Server and web-standard transport; one Server + transport per HTTP request (no sessions).
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
