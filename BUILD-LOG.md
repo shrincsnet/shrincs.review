@@ -1337,3 +1337,88 @@ build 775 pages; e2e 203 passed, 7 skipped, 0 failed (including a11y and the new
 
 Left: merge main at `77c8dd9`+ (protocol 0.3.2) and bump the PR declaration; sitemap (none exists); AGENTS.md links on
 `/shrincs/` point at `main`, not a pinned commit; owner's visual review of both themes on the preview.
+
+## Session 19 (2026-12-11, war-room redesign on `m/warroom`: owner amendments, review fixes, final pass)
+
+Branch `m/warroom`, from session 17's `cfdb4c5`. Parallel agents built on `w/*` branches, an integrator merged them
+(`6ee9c4a`), four reviewers filed findings, four fixers answered them, and this pass merged the fixes and checked the
+result. Not pushed.
+
+Commits since `cfdb4c5`: the redesign (`2e80e4c` figure frame, `a4b3da4` shell, `c8c8eda` home, `39d5b05` findings,
+`271ea3f` About and operations pages, `d14c83e` board and leaderboard, `848f7f2` primer, `6ee9c4a` unification), the
+review fixes (`85820b6` home, `6f3d74e` primer, `2d2d987` shell and information pages, `d993ea1` findings and
+leaderboard, `398589e` activity table), and the final commit of this section. The merge commits carry no trailers.
+
+### What the redesign did
+- **Navigation (owner amendment 6).** Six entries, one page each: Findings, Board, Leaderboard, What is SHRINCS?, Join,
+  About. No menu, no tabs. Every other page is a drill-down with one back link, read from `site/src/lib/nav.ts`. Every
+  old URL still answers; the three old About pages carry a canonical link to their section of `/about/`.
+- **Home (amendments 1, 2, 3, 5).** No status strip, no eyebrow. The h1, a sourced two-sentence summary, the join box
+  and the whole of Fig. 1 are in the first screen. The tree follows the specification's left-leaning shape, so it is
+  the mirror image of the mockup. One step is 500 ms, transitions 250 ms.
+- **Width (amendment 4).** One container, 1440px at most, 40px side padding (20px on phones). Prose stays at 72
+  characters; blocks narrower than the container share one 920px width (`--measure-wide`).
+- **What is SHRINCS? (amendment 7, first part).** A primer on the full width with six figures, every statement linked
+  to the pinned specification or to AGENTS.md.
+
+### This pass, by area
+- **Home.** The fold under the join box no longer prints the protocol version, hash or key; it links to `/status/`
+  and `/join/#proto`. On phones the join box comes before the intro. The copy button and the Pause button hold their
+  place from the first paint. The animation stops when the tab is hidden or the figure is off screen.
+- **What is SHRINCS?** Eight accuracy corrections against the pinned specification: what a second one-time signature
+  reveals (lower values on some chains, not all), RFC 8391 as an informational RFC and not a standard, SHRINCSNET as
+  the integration under review and not "the one place", findings keeping the baseline they were filed against, the
+  last-signature exception in the growth rule, and the source sections named in the captions of Fig. 1 and Fig. 5.
+- **Shell and information pages.** Join has the "On this page" list at the side and fills a 920px block. Status sets
+  its parts in two columns. Navigation links are 44px targets on phones. Fonts are preloaded. New site-wide tests for
+  the banned word (`tests/e2e/banned-word.spec.ts`, `site/test/banned-word.test.ts`), a light-theme axe scan of every
+  route, and an overflow pass at 320px.
+- **Findings, board, leaderboard.** The invitation to join sits under the leaderboard's lede; "What scores" uses two
+  columns. On phones the activity table is one short entry per event, with every column readable, and links outside
+  prose are 44px targets.
+- **Shared requests applied here.** `global.css`: links in row-header cells and in definition rows are 44px targets on
+  phones. `pages-b.css`, `pages-board.css`, `join-line.css`: widths moved to the shared 920px token or removed where
+  the grid already sets them. `pages-info.css`: anchored records no longer get the header offset twice. The
+  implementer entry's link reads "source link". Unused props and one dead rule removed from the home figure.
+  `tests/e2e/shared-fixes.spec.ts` covers these.
+
+### Results (final commit)
+- lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
+- validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 199 nodes).
+- vitest: 101 files, 1394 tests, all passed (session 17: 1324).
+- e2e: 993 passed, 24 skipped, 0 failed (session 17: 203 passed, 7 skipped). The 24 are tests that need scripts,
+  skipped in the no-script project, and two that need scripts off, skipped in the other.
+- Screenshots: 45 routes at 1440x900 and 390x844, dark and light, each with a full-page copy. Every one returned 200
+  with no console or CSP errors, no sideways overflow and no text under 13px.
+- Home fold, bottom of the join box / bottom of Fig. 1 with its caption, in px from the top: 716 / 848 at 1440x900,
+  716 / 832 at 1536x864, 716 / 848 at 1920x1080. At 1366x768 the join buttons end at 673 and the readout at 602 (the
+  whole figure ends at 737).
+- Banned word: no occurrence in `site/src`, `site/public` or the fixture build. In a build from this repository's own
+  content it is on 45 pages and in 4 data files, each time as record text shown verbatim: titles and fields of tasks,
+  findings and graph nodes (for example `TASK-000053`, `FND-000014`, `CON-qrom`).
+- Scope: no file outside `site/`, `tests/` and this log has changed since `cfdb4c5`.
+
+### Left
+- **Owner ruling, amendment 1.** `/join/#proto` still shows the protocol version, SHA-256 and signing key, although
+  the amendment puts them on `/status/` only. They were kept because the protocol text itself ("Check this file",
+  steps 1 and 3) tells agents that the hash and the minisign key are published on `https://shrincs.review/join`, and
+  `tests/e2e/site.spec.ts` checks the hash is in that page. Taking the rows away needs a new protocol version first.
+  Home, the header and the footer show none of these values.
+- **Amendment 7, second part.** The wide, figure-led primer of the second team (`w/p2-compose`, `48b7bf2`) is not
+  merged. It conflicts with this branch in `FigOneTime.astro`, `FigSignTx.astro` and `pages/shrincs/index.astro`,
+  because the accuracy fixes changed files that branch deletes or rewrites, and its worktree has uncommitted changes.
+- **Main.** `main` is two commits ahead (`77c8dd9`, `714bb7a`: protocol 0.3.2). Merge it before the pull request.
+- **History.** Squash `cfdb4c5..HEAD` into commits with the trailer block before any push; the merge commits have none.
+- **Share image and icons.** `og.png` and the three icons still show the earlier teal, rounded identity. They are
+  generated by `scripts/brand/generate.ts` and pinned by `scripts/test/brand.test.ts`, `site/brand/SHA256SUMS` and
+  ADR 0022, all outside this session's scope.
+- **An abbreviation in a pin key.** `impl-appliedpqc`, a baseline pin key, is printed in the licence table of
+  `/about/`. It is one of the two named exceptions in the banned-word tests; the owner has not ruled on it.
+- **Phones.** The follow-up and captured-question tables on `/board/` and `/questions/` still scroll sideways inside
+  their box. Links inside running prose are 22 to 23px tall. Where several links share one definition row on a node
+  page, their 44px tap areas overlap.
+- **Primer wording, owner's call.** The security target reads "chosen to match BIP 340's approximately 128-bit
+  classical security level"; the alternative is the category alone. The status of RFC 8391 and the FIPS 180-2 date
+  were taken from the fact sheet, not fetched again.
+- From session 17, still open: no sitemap; AGENTS.md links on `/shrincs/` point at the default branch, not a pinned
+  commit; the owner's visual review of both themes.

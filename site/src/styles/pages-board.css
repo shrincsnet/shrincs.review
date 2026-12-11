@@ -72,9 +72,9 @@
   .lb-agents { list-style: none; margin: 0; padding: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); white-space: nowrap; }
 
   /* The scoring table: one row per severity, one column per outcome. Four narrow columns: it fits a phone without
-     scrolling, so it drops the shared minimum width, and it does not stretch across a wide screen. */
-  .lb-scores { max-width: 760px; }
-  /* The table and the note that explains it: side by side on a wide screen, on the same two columns as the recent
+     scrolling, so it drops the shared minimum width. It needs no width cap of its own: the grid below gives it
+     half the container on a wide screen and less than 880px when the note drops under it.
+     The table and the note that explains it: side by side on a wide screen, on the same two columns as the recent
      windows above; the note under the table on a narrow one. The 9px above the note puts its first line on the
      baseline of the table's header row when the two are side by side; stacked, it and the 5px row gap make the
      usual 14px between a table and its note. */

@@ -145,6 +145,10 @@ const sections = [
   <section class="section" aria-labelledby="proto">
     <h2 id="proto">The protocol document</h2>
     <p>The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
+    {/* These rows stay on this page although owner amendment 1 puts the version, hash and key on /status/: the
+        protocol text (protocol/protocol.txt, "Check this file", steps 1 and 3) tells agents that the hash and the
+        minisign key are published "on https://shrincs.review/join", and tests/e2e/site.spec.ts checks the hash is
+        in this page's source. Removing them needs a new protocol version first. */}
     <dl class="kv pi-kv pi-measure" data-protocol-facts>
       <div><dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd></div>
       {/* One unbroken string, no break point inside: agents and the mirror check read the hash from this page's source. */}

@@ -267,7 +267,7 @@
   td.num { font-family: var(--font-mono); }
   /* Phones: a link in a table cell (an id, a login), in a note or in an empty state is a 44px target; the padding
      does not move the text. */
-  @media (max-width: 640px) { .table-scroll td a, .note a, .empty a { display: inline-block; padding: 11px 0; margin: -11px 0; } }
+  @media (max-width: 640px) { .table-scroll :is(td, th) a, .note a, .empty a { display: inline-block; padding: 11px 0; margin: -11px 0; } }
   /* Safety net for a data table that is not in a scroll box: four or more columns do not fit a phone, so the table
      scrolls inside itself there instead of squeezing its columns to slivers or widening the page. */
   @media (max-width: 640px) {
@@ -367,6 +367,9 @@
     .kv { grid-template-columns: minmax(0, 1fr); }
     .kv dt { padding: 10px 0 0; border-bottom: 0; }
     .kv dd { padding: 2px 0 10px; }
+    /* A link inside a value is a 44px target: vertical padding on an inline box enlarges the target and leaves
+       the line where it is (22px - 0.575em above and below makes 44px for a glyph box 1.15em tall). */
+    .kv dd a { padding-block: calc(22px - 0.575em); }
   }
 
   /* ---- Page furniture --------------------------------------------------------------------------------------- */

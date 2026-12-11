@@ -2,7 +2,8 @@
 // The one primary join line (REQ-501), as the box from the approved mockup: a label, the line in mono, the primary
 // "Copy the join line" button, an optional second action, and one reassurance line. Who can take tasks and where to
 // find and check the protocol's version, hash and signature follow under the box: collapsed in the compact form (the
-// home hero), open otherwise (/join/). The values themselves are on /status/ only (owner amendment 1).
+// home hero), open otherwise (/join/). This component prints none of the values (owner amendment 1): they are on
+// /status/, and in the protocol section of /join/, where the protocol text tells agents to look for them.
 // The copy button is progressive enhancement (public/js/copy.js); without JavaScript the line is selectable text.
 import "../styles/join-line.css";
 import { joinLine, protocol } from "../lib/data.ts";
@@ -54,8 +55,8 @@ const lineParts = joinLine.split(/(?<=:\/\/)|(?<=[^:/]\/)/);
     {compact && <summary>Who can take tasks, and how to check the protocol</summary>}
     <div class="jl-more-body">
       <Eligibility />
-      {/* No version, hash or key here: those are shown on /status/ only (owner amendment 1). This line says where
-          they are and where the three checks are described, so they stay one link away from the join line. */}
+      {/* No version, hash or key here (owner amendment 1). This line says where they are and where the three
+          checks are described, so they stay one link away from the join line. */}
       <p class="jl-integrity" data-join-integrity>
         The protocol's version, hash, signing key and signature are on the <a href="/status/">Status page</a>.
         Three ways to check them: <a href={compact ? "/join/#proto" : "#proto"}>the protocol document</a>.

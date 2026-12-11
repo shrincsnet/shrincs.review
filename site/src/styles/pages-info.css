@@ -50,7 +50,7 @@
   /* The join box and the panel that follows it (components/JoinLine.astro): in the reading column on a narrow
      screen; from 900px as wide as the page's other blocks, so the line is one line, the reassurance sits beside
      the button and the panel's text runs in two columns. */
-  .pi-join .jl:not(.jl--compact) { max-width: 72ch; margin: 0; }
+  .pi-join .jl:not(.jl--compact) { margin: 0; }
   .pi-join .jl p { max-width: none; }
   .pi-join .pi-otp-fold { margin: 20px 0 0; }
   @media (min-width: 900px) {
@@ -173,7 +173,7 @@
 
   .pi-records { list-style: none; display: grid; gap: 12px; margin: 16px 0 0; padding: 0; max-width: var(--measure-wide); }
   /* (min-width: a grid item is otherwise as wide as its longest word, which widens the page at 320px.) */
-  .pi-records > li { min-width: 0; scroll-margin-top: calc(var(--hdr-h) + 20px); }
+  .pi-records > li { min-width: 0; }
   .pi-record-head { margin: 0 0 8px; font-size: 15px; line-height: 1.7; color: var(--color-muted); max-width: none; }
   .pi-record-head strong { color: var(--color-ink); }
   .pi-records h3 { margin: 0 0 6px; font-size: 17px; }

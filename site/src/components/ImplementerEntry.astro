@@ -24,7 +24,7 @@ const link = e.link && e.link.startsWith("https://") ? e.link : null;
     <span class="mono">{e.id}</span>, version {e.version}{e.supersedes && <> (replaces <a href={`#${e.supersedes}`} class="mono">{e.supersedes}</a>)</>}
     {chain.length > 0 && <> <strong data-superseded-by>superseded by {chain.map((c, i) => <>{i > 0 && " → "}<a href={`#${c}`} class="mono">{c}</a></>)}</strong></>}
     · by <Person id={e.author} /> · <Time iso={e.at} />
-    {link && <> · <a href={link} rel="ugc nofollow noopener" data-entry-link>link</a></>}
+    {link && <> · <a href={link} rel="ugc nofollow noopener" data-entry-link>source link</a></>}
     {!link && e.link && <> · <span class="mono">{e.link}</span></>}
   </p>
   {text === null
