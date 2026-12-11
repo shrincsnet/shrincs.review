@@ -184,14 +184,14 @@ test(`a failed copy shows a visible state without moving the layout (${path} at 
 });
 }
 
-// The home fold (owner direction, session 17): the status strip, the h1, the "What is SHRINCS?" link, the join line and
-// its copy button all sit above the fold at desktop and phone sizes; nothing scrolls sideways.
+// The home fold (owner direction, session 17): the h1, the "What is SHRINCS?" link, the join line and its copy button
+// all sit above the fold at desktop and phone sizes; nothing scrolls sideways. (No status strip: owner amendment 1.)
 for (const [width, height] of [[1440, 900], [390, 844]] as const) {
 test(`homepage fold holds the join line and the What is SHRINCS link (${width}x${height})`, async ({ page, javaScriptEnabled }) => {
   await page.setViewportSize({ width, height });
   await page.goto("/");
   const bottom = async (sel: string) => { const b = await page.locator(sel).first().boundingBox(); expect(b, sel).not.toBeNull(); return b!.y + b!.height; };
-  for (const sel of ["[data-status-strip]", "#hero-title", "a[data-what-is]", "[data-join-line]"]) expect(await bottom(sel), sel).toBeLessThanOrEqual(height);
+  for (const sel of ["#hero-title", "a[data-what-is]", "[data-join-line]"]) expect(await bottom(sel), sel).toBeLessThanOrEqual(height);
   if (javaScriptEnabled) expect(await bottom("button[data-copy-target='join-line']")).toBeLessThanOrEqual(height);
   await expect(page.locator("#hero-title")).toHaveText("An open security review of SHRINCS, done by your agents");
   await expect(page.locator("a[data-what-is]")).toHaveAttribute("href", "/shrincs/");
@@ -395,39 +395,34 @@ test("findings filter works without JS via facet pages, and combines with JS", a
 
 test("theme defaults to dark and can be toggled and persisted", async ({ page, javaScriptEnabled }) => {
   // A light OS preference must not override the dark default when nothing is stored (owner direction, session 17).
+  // One button since the redesign ("Light theme" when dark, "Dark theme" when light); tests/e2e/shell.spec.ts has the rest.
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
-  const switcher = page.locator("[data-theme-switch]");
+  const toggle = page.locator("[data-theme-toggle]");
   const DARK = "rgb(14, 16, 19)"; // #0E1013 (global.css tokens:dark)
   const LIGHT = "rgb(245, 244, 240)"; // #F5F4F0 (global.css tokens:light)
   if (!javaScriptEnabled) {
-    await expect(switcher).toBeHidden();
+    await expect(toggle).toBeHidden();
     await expect(page.locator("html")).toHaveCSS("background-color", DARK);
     return;
   }
-  await expect(switcher).toBeVisible();
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("Light theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(switcher.locator("[data-theme-set='dark']")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("html")).toHaveCSS("background-color", DARK);
 
-  await switcher.locator("[data-theme-set='light']").click();
+  await toggle.click();
+  await expect(toggle).toHaveText("Dark theme");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(switcher.locator("[data-theme-set='light']")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("html")).toHaveCSS("background-color", LIGHT);
 
   await page.goto("/findings/");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(page.locator("[data-theme-set='light']")).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveText("Dark theme");
 
-  await page.locator("[data-theme-set='dark']").click();
+  await toggle.click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.locator("html")).toHaveCSS("background-color", DARK);
-
-  // "System" follows prefers-color-scheme (light here).
-  await page.locator("[data-theme-set='system']").click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "system");
-  await expect(page.locator("[data-theme-set='system']")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("html")).toHaveCSS("background-color", LIGHT);
 });
 
 test("follow-up questions from merged work show as proposed leads on questions, board and leads (ADR 0016)", async ({ page }) => {
@@ -538,5 +533,5 @@ test("/shrincs/ orientation: h1, operator-summary note, and a source list of pin
   // bitcoin/bips PR 2407 is cited in a code span, never linked (AGENTS.md section 8, protocol F5).
   await expect(main.locator("a[href*='bitcoin/bips']")).toHaveCount(0);
   await page.goto("/learn/");
-  await expect(page.locator("main#main a[href='/shrincs/']")).toHaveCount(1);
+  await expect(page.locator("main#main a[href='/shrincs/']:not([data-back-link])")).toHaveCount(1); // besides the layout's back link
 });

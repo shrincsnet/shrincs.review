@@ -1,14 +1,30 @@
 @import "tailwindcss";
 
-/* shrincs.review: the war room. Blunt, tactical, no frills (owner direction, session 17).
+/* shrincs.review: the war room. Blunt, tactical, no frills; read for hours (owner direction).
    Dark by default, with a light theme. Amber (--color-accent) is for actions and focus only.
-   Colors never carry meaning alone; every state and severity is also written out as text.
+   Colours never carry meaning alone; every state and severity is also written out as text.
    Contrast thresholds are enforced from this file by site/test/contrast.test.ts.
-   Token names are kept from the original theme so pages and components restyle without markup changes. */
+
+   What is in here, for page authors:
+     .wrap            the one container: 1440px at most, 40px side padding (20px on phones)
+     .page-head       standard page header: optional .eyebrow, the h1, one .lede paragraph
+     .label .eyebrow  small caps-mono labels (the only uppercase on the site, with figure headers)
+     .section-head    a .label heading on the left, a note on the right
+     .prose           the 72ch reading column, with list and quote styles
+     .panel           flat bordered box; add .panel-pad for the standard inset
+     .btn             outlined button, 44px tall; add .btn-primary for the one main action; .btn-row lays them out
+     .table-scroll    wrap every data table in it: <div class="table-scroll" tabindex="0" role="region" aria-label="...">
+     .kv              definition rows (dl): term left, value right, stacked on phones
+     .chips .chip     filter and facet chips; the chosen one carries aria-current="true" or aria-pressed="true"
+     .pager           page links under a long list
+     .callout         notice box with a 2px accent rule; .callout-critical for a critical notice
+     .tag             state, severity and kind labels (components StateLabel and Severity)
+     .rule            1px section divider
+     .muted .mono .nowrap
+   The header, footer and back link are rendered by layouts/Base.astro from lib/nav.ts; pages add none of their own. */
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --font-serif: var(--font-sans);
   /* tokens:dark */
   --color-paper: #0E1013;        /* bg */
   --color-panel: #14171B;        /* panel */
@@ -23,26 +39,23 @@
   --color-bad: #E5574F;          /* critical */
   --color-graphic: #7A8189;      /* figure strokes (>= 3:1) */
   /* end tokens:dark */
-  --color-night: var(--color-paper);
+  /* The primary button is the same in both themes. */
+  /* tokens:fixed */
+  --color-primary: #E0A33A;        /* primary button fill */
+  --color-primary-hover: #E7B060;  /* primary button fill, hover */
+  --color-on-accent: #121417;      /* text on the primary fill */
+  /* end tokens:fixed */
+  /* Older names that page styles outside this file still read. Remove each one with its last use. */
+  --font-serif: var(--font-sans);
   --color-deep: var(--color-paper);
   --color-panel-2: var(--color-panel);
-  --color-surface: var(--color-panel);
-  --color-surface-subtle: var(--color-paper);
   --color-gold: var(--color-accent-text);
-  --color-gold-2: var(--color-accent);
-  --color-violet: var(--color-muted);
-  --color-accent-soft: var(--color-panel);
-  --color-accent-hover: var(--color-ink);
-  --color-on-accent: #121417;
-  --color-focus: var(--color-accent);
-  --color-warn: var(--color-accent-text);
-  --color-warn-soft: var(--color-panel);
-  --color-bad-soft: var(--color-panel);
-  --color-good-soft: var(--color-panel);
-  --color-alert: var(--color-bad);
+  /* The root font size is 17px, so the smallest Tailwind step would land under the 13px floor. */
+  --text-xs: 13px;
+  --text-xs--line-height: 1.5;
 }
 
-/* Light theme: chosen explicitly, or "system" with a light OS preference. No stored choice means dark (theme.js). */
+/* Light theme: only when the reader chose it (public/js/theme.js). Nothing stored means dark. */
 @layer theme {
   :root[data-theme="light"] {
     color-scheme: light;
@@ -61,104 +74,305 @@
     --color-graphic: #7D7870;
     /* end tokens:light */
   }
-  @media (prefers-color-scheme: light) {
-    :root[data-theme="system"] {
-      color-scheme: light;
-      --color-paper: #F5F4F0;
-      --color-panel: #FFFFFF;
-      --color-line: #DEDBD3;
-      --color-line-strong: #BDB8AD;
-      --color-ink: #15171A;
-      --color-muted: #53585E;
-      --color-accent: #B8700F;
-      --color-accent-text: #8A5000;
-      --color-good: #2E7D4A;
-      --color-spent: #A9A59C;
-      --color-bad: #B3261E;
-      --color-graphic: #7D7870;
-    }
-  }
 }
 
 @layer base {
-  html { color: var(--color-ink); background: var(--color-paper); font-family: var(--font-sans); font-size: 17px; line-height: 1.6; color-scheme: dark; }
+  /* --hdr-h is the height of the pinned header; anchors clear it. On small screens the header is not pinned. */
+  :root { --hdr-h: 65px; scroll-padding-top: calc(var(--hdr-h) + 20px); }
+  html { color: var(--color-ink); background: var(--color-paper); font-family: var(--font-sans); font-size: 17px; line-height: 1.6;
+    color-scheme: dark; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   :root[data-theme="light"] { color-scheme: light; }
-  body { background: var(--color-paper); }
+  body { background: var(--color-paper); overflow-wrap: break-word; }
   a { color: var(--color-accent-text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   a:hover { color: var(--color-ink); text-decoration-thickness: 2px; }
-  :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: 0; }
-  ::selection { background: var(--color-accent); color: #121417; }
-  h1 { font-size: clamp(1.75rem, 3.4vw, 2.35rem); font-weight: 600; line-height: 1.18; letter-spacing: -0.01em; margin: 1rem 0 0.9rem; }
-  h2 { font-size: 1.3rem; font-weight: 600; line-height: 1.3; margin: 2.2rem 0 0.7rem; }
-  h3 { font-size: 1.05rem; font-weight: 600; margin: 1.4rem 0 0.5rem; }
-  h4 { font-weight: 600; }
-  p { margin: 0.6rem 0; }
-  strong { font-weight: 600; }
-  code, pre, kbd { font-family: var(--font-mono); font-size: 0.9em; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 0; }
+  ::selection { background: var(--color-primary); color: var(--color-on-accent); }
+
+  /* Type scale (mockup): page title 34px, h2 22px, h3 18px, body 17px/1.6. The home title is larger (.hero h1). */
+  h1 { font-size: 34px; font-weight: 600; line-height: 1.18; letter-spacing: -0.01em; margin: 16px 0 14px; text-wrap: balance; }
+  h2 { font-size: 22px; font-weight: 600; line-height: 1.3; margin: 40px 0 12px; }
+  h3 { font-size: 18px; font-weight: 600; line-height: 1.35; margin: 26px 0 8px; }
+  h4 { font-size: 17px; font-weight: 600; line-height: 1.4; margin: 20px 0 6px; }
+  p { margin: 11px 0; }
+  strong, b { font-weight: 600; }
+  small { font-size: 14px; }
+
+  /* Mono is for hashes, IDs, counters and data. Long ones wrap instead of pushing the page sideways. */
+  code, pre, kbd, samp { font-family: var(--font-mono); font-size: max(0.92em, 13px); }
+  code, kbd, samp { overflow-wrap: anywhere; }
   :not(pre) > code { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 2px; padding: 0 0.3em; }
-  hr { border: 0; border-top: 1px solid var(--color-line); margin: 2rem 0; }
-  table { border-collapse: collapse; width: 100%; font-size: 0.94rem; }
-  th, td { border-bottom: 1px solid var(--color-line); padding: 0.45rem 0.65rem; text-align: left; vertical-align: top; }
-  th { font-weight: 600; background: var(--color-panel); font-size: 0.85rem; }
-  tbody tr:hover td { background: var(--color-panel); }
-  caption { text-align: left; font-weight: 600; padding: 0.4rem 0; color: var(--color-muted); }
+  /* Code blocks scroll inside their own box. (position: a box that scrolls must also hold its absolutely placed
+     descendants, such as screen-reader-only text; otherwise they widen the page.) */
+  pre { position: relative; max-width: 100%; overflow-x: auto; margin: 14px 0; padding: 14px 16px; background: var(--color-panel); border: 1px solid var(--color-line);
+    border-radius: 2px; font-size: 14.5px; line-height: 1.55; tab-size: 2; }
+  pre code { overflow-wrap: normal; font-size: inherit; }
+  hr { border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
+
+  /* Tables: sentence-case header cells in Plex Sans, 1px row rules, room to read. */
+  table { border-collapse: collapse; width: 100%; font-size: 15px; line-height: 1.5; }
+  th, td { border-bottom: 1px solid var(--color-line); padding: 10px 14px; text-align: left; vertical-align: top; }
+  th { font-family: var(--font-sans); font-weight: 600; }
+  thead th { font-size: 13.5px; color: var(--color-muted); white-space: nowrap; vertical-align: bottom; border-bottom-color: var(--color-line-strong); }
+  tbody tr:hover > * { background: var(--color-panel); }
+  caption { caption-side: top; text-align: left; font-size: 14px; font-weight: 500; color: var(--color-muted); padding: 0 0 8px; }
+
   dt { font-weight: 600; }
+  dd { overflow-wrap: anywhere; }
   ul.plain { list-style: none; padding: 0; }
   input, select, textarea { background: var(--color-panel); color: var(--color-ink); border: 1px solid var(--color-line-strong); border-radius: 2px; }
   input::placeholder, textarea::placeholder { color: var(--color-muted); }
+  select { min-height: 36px; padding: 4px 8px; }
   button { color: inherit; }
   details > summary { cursor: pointer; }
   meter { vertical-align: middle; height: 0.65rem; background: var(--color-paper); border: 1px solid var(--color-line-strong); border-radius: 0; overflow: hidden; }
   meter::-webkit-meter-bar { background: var(--color-paper); border: 0; border-radius: 0; }
   meter::-webkit-meter-optimum-value { background: var(--color-accent); border-radius: 0; }
   meter::-moz-meter-bar { background: var(--color-accent); border-radius: 0; }
+
+  @media (max-width: 640px) {
+    h1 { font-size: 28px; }
+    h2 { font-size: 20px; margin-top: 32px; }
+    select { min-height: 44px; }
+    details > summary { padding-top: 10px; padding-bottom: 10px; }
+  }
 }
 
 @layer components {
-  .skip-link { position: absolute; left: -9999px; top: 0; background: var(--color-accent); color: #121417; font-weight: 600; padding: 0.5rem 1rem; z-index: 50; }
-  .skip-link:focus { left: 0.5rem; top: 0.5rem; }
-  .wrap { max-width: 76rem; margin: 0 auto; padding: 0 1.25rem; }
-  .prose-ugc { overflow-wrap: anywhere; }
-  .prose-ugc ul { list-style: disc; padding-left: 1.5rem; }
-  .prose-ugc ol { list-style: decimal; padding-left: 1.5rem; }
-  .prose-ugc pre { background: var(--color-panel); border: 1px solid var(--color-line); padding: 0.85rem 1rem; overflow-x: auto; border-radius: 2px; }
-  .prose-ugc blockquote { border-left: 3px solid var(--color-line-strong); padding-left: 0.75rem; color: var(--color-muted); }
-  .prose-ugc table { margin: 0.5rem 0; }
-  .card { border: 1px solid var(--color-line); border-radius: 2px; padding: 1rem 1.1rem; background: var(--color-panel); }
-  .card > :first-child { margin-top: 0; }
+  /* ---- The shell ------------------------------------------------------------------------------------------ */
+
+  /* The one container: 1440px at most with 40px side padding, so 1360px of content (20px padding on phones).
+     Prose stays in the 72ch column inside it; tables, the board, figures and the home hero use the width. */
+  .wrap { width: 100%; max-width: 1440px; margin-left: auto; margin-right: auto; padding-left: 40px; padding-right: 40px; }
+  @media (max-width: 640px) { .wrap { padding-left: 20px; padding-right: 20px; } }
+
+  .skip-link { position: absolute; left: -9999px; top: 0; background: var(--color-primary); color: var(--color-on-accent); font-weight: 600; padding: 8px 16px; z-index: 50; }
+  .skip-link:focus { left: 8px; top: 8px; }
+
+  /* Header: one row. Brand in mono, the six entries of lib/nav.ts, the theme button; a 1px rule under it. */
+  .site-header { position: sticky; top: 0; z-index: 30; background: var(--color-paper); border-bottom: 1px solid var(--color-line); }
+  .site-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 32px; min-height: 64px; }
+  .brand { display: inline-flex; align-items: center; min-height: 44px; font-family: var(--font-mono); font-weight: 600; font-size: 16px; letter-spacing: 0.02em;
+    color: var(--color-ink); text-decoration: none; white-space: nowrap; }
+  .brand:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 6px; }
+  .site-nav { flex: 1 1 auto; min-width: 0; }
+  .site-nav ul { display: flex; flex-wrap: wrap; gap: 0 24px; list-style: none; margin: 0; padding: 0; }
+  .site-nav a { display: inline-flex; flex-direction: column; justify-content: center; align-items: center; min-height: 44px; font-size: 15px; line-height: 1.3; color: var(--color-muted);
+    text-decoration: none; white-space: nowrap; }
+  /* Each link reserves the width of its bold form, so the row does not shift from page to page. */
+  .site-nav a::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: 600; pointer-events: none; user-select: none; }
+  .site-nav a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 7px; }
+  /* The section you are in: weight, ink and a 2px underline, never colour alone. */
+  .site-nav a[aria-current] { color: var(--color-ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 7px; }
+  .theme-btn { display: inline-flex; align-items: center; min-height: 36px; margin-left: auto; padding: 6px 14px; background: transparent; color: var(--color-ink);
+    border: 1px solid var(--color-line-strong); border-radius: 2px; font-family: var(--font-mono); font-size: 13px; line-height: 1.3; white-space: nowrap; cursor: pointer; }
+  .theme-btn:hover { border-color: var(--color-ink); }
+  .theme-btn[hidden] { display: none; }
+  /* Narrow windows: brand and theme button on the first row, the six entries below. The header scrolls away. */
+  @media (max-width: 959px) {
+    :root { --hdr-h: 0px; }
+    .site-header { position: static; }
+    .site-bar { gap: 0 16px; padding-top: 6px; padding-bottom: 6px; }
+    .brand { order: 1; flex: 1 1 auto; }
+    .theme-btn { order: 2; min-height: 44px; }
+    .site-nav { order: 3; flex: 1 0 100%; }
+  }
+  /* Phones: two tidy rows of three, in columns. */
+  @media (max-width: 599px) {
+    .site-nav ul { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 12px; }
+    .site-nav a { display: flex; align-items: flex-start; }
+  }
+  @media (max-width: 359px) { .site-nav ul { grid-template-columns: repeat(2, auto); } }
+
+  /* Main column and the back link of drill-down pages (components/BackLink.astro). */
+  .site-main { padding-top: 24px; padding-bottom: 72px; }
+  .back-link { margin: -10px 0 0; font-size: 15px; line-height: 1.3; }
+  .back-link a { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-muted); text-decoration: none; }
+  .back-link a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; }
+  .back-link + *, .back-link + * > :first-child, .back-link + * > :first-child > :first-child { margin-top: 0; }
+
+  /* Footer: the same six entries, then the licence line, the Atom feed and the protocol text. */
+  .site-footer { border-top: 1px solid var(--color-line); padding: 12px 0 20px; }
+  .footer-nav ul { display: flex; flex-wrap: wrap; gap: 0 24px; list-style: none; margin: 0; padding: 0; }
+  .footer-nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: 15px; color: var(--color-muted); text-decoration: none; }
+  .footer-nav a:hover, .footer-meta a:hover { color: var(--color-ink); text-decoration: underline; }
+  .footer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 28px; list-style: none; margin: 0; padding: 0; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .footer-meta a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 4px; }
+  @media (max-width: 599px) {
+    .footer-nav ul { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 12px; }
+    .footer-meta > li:first-child { padding: 8px 0 4px; }
+  }
+  @media (max-width: 359px) { .footer-nav ul { grid-template-columns: repeat(2, auto); } }
+
+  /* ---- Shared classes --------------------------------------------------------------------------------------- */
+
+  /* Small caps-mono labels. Only for eyebrows on inner pages (sparingly), figure headers and home section labels.
+     Page titles, prose headings, navigation, buttons and table headers are sentence case in Plex Sans. */
+  .label, .eyebrow { margin: 0; font-family: var(--font-mono); font-size: 13px; font-weight: 400; line-height: 1.5; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+  .eyebrow { letter-spacing: 0.08em; color: var(--color-accent-text); }
+  .eyebrow + h1, .label + h1 { margin-top: 8px; }
+
+  /* The reading column: about 72 characters per line. */
+  .prose { max-width: 72ch; }
+  .prose > :first-child { margin-top: 0; }
+  .prose > :last-child { margin-bottom: 0; }
+  .prose p, .prose ul, .prose ol, .prose blockquote { margin: 0 0 16px; }
+  .prose ul { list-style: disc; padding-left: 1.4rem; }
+  .prose ol { list-style: decimal; padding-left: 1.4rem; }
+  .prose li { margin: 6px 0; }
+  .prose li > ul, .prose li > ol { margin: 6px 0 0; }
+  .prose blockquote { border-left: 2px solid var(--color-line-strong); padding-left: 16px; color: var(--color-muted); }
+  /* Paragraphs and plain lists keep to the column even where a page has not marked its prose. */
+  :where(.site-main) :where(p, ul:not([class]), ol:not([class]), blockquote) { max-width: 72ch; }
+  /* A wide block inside a grid or flex cell must shrink, not push the page sideways. */
+  :where(.site-main) :where(.grid, .page-grid, .split-2) > * { min-width: 0; }
+
+  /* A flat panel: 1px border, panel background, square corners. Add .panel-pad for the standard inset. */
   .panel { border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
-  .bg-panel { background-color: var(--color-panel); }
-  .bg-panel-2 { background-color: var(--color-panel); }
-  .kicker { font-family: var(--font-mono); font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-muted); font-weight: 500; margin: 0; }
-  .wr-kicker { margin: 1.5rem 0 0; }
-  .wr-kicker + h1 { margin-top: 0.35rem; }
-  .lede { font-size: 1.06rem; max-width: 46rem; }
-  .glow-rule { height: 0; border: 0; border-top: 1px solid var(--color-line); margin: 2rem 0; }
+  .panel-pad { padding: 20px 22px; }
+  .panel-pad > :first-child { margin-top: 0; }
+  .panel-pad > :last-child { margin-bottom: 0; }
+
+  /* Buttons: .btn is the plain outlined button; .btn-primary makes it the one main action (amber with
+     near-black text in both themes). 44px tall. */
+  .btn, .btn-ghost { display: inline-flex; align-items: center; justify-content: center; gap: 8px; box-sizing: border-box; min-height: 44px; padding: 10px 18px;
+    border: 1px solid var(--color-line-strong); border-radius: 2px; background: transparent; color: var(--color-ink); font-family: var(--font-sans); font-size: 15px;
+    font-weight: 500; line-height: 1.3; text-decoration: none; cursor: pointer; }
+  .btn:hover, .btn-ghost:hover { border-color: var(--color-ink); color: var(--color-ink); text-decoration: none; }
+  .btn[hidden], .btn-ghost[hidden] { display: none; }
+  /* The outline is the darker amber in the light theme, so the button edge keeps 3:1 against a white panel. */
+  .btn-primary, .btn.copy-btn { background: var(--color-primary); border-color: var(--color-accent); color: var(--color-on-accent); font-weight: 600; }
+  .btn-primary:hover, .btn.copy-btn:hover { background: var(--color-primary-hover); border-color: var(--color-accent); color: var(--color-on-accent); }
+  .btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+  /* A table wider than its column scrolls inside this box, never the page. Give the box tabindex="0",
+     role="region" and an aria-label so keyboard users can scroll it. */
+  .table-scroll { position: relative; max-width: 100%; overflow-x: auto; margin: 12px 0 20px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .table-scroll > table { margin: 0; }
+  .table-scroll > table:has(thead th:nth-child(4)) { min-width: 640px; }
+  .table-scroll > table:has(thead th:nth-child(6)) { min-width: 820px; }
+  .table-scroll tbody tr:last-child > * { border-bottom: 0; }
+  .table-scroll tbody tr:hover > * { background: var(--color-paper); }
+  .table-scroll td.mono, .table-scroll td .mono, .table-scroll td code, .table-scroll time, .nowrap { white-space: nowrap; }
+  .table-scroll caption { padding: 10px 14px 6px; }
+  /* Safety net for a data table that is not in a scroll box: four or more columns do not fit a phone, so the table
+     scrolls inside itself there instead of squeezing its columns to slivers or widening the page. */
+  @media (max-width: 640px) {
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table, .table-panel > table) { display: block; position: relative; max-width: 100%; overflow-x: auto; }
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table, .table-panel > table) :is(td.mono, td .mono) { white-space: nowrap; }
+  }
+  /* Any box that scrolls sideways must hold its absolutely placed descendants (screen-reader-only text). */
+  .table-panel { position: relative; }
+
+  /* Section head: label on the left, a note on the right ("SITUATION REPORT ... snapshot time"). */
+  .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin: 0 0 20px; }
+  .section-head > :is(h2, h3, h4, p, span) { margin: 0; }
+  .section-head > .label { font-size: 15px; font-weight: 600; letter-spacing: 0.08em; color: var(--color-ink); }
+  .section-head > :not(.label) { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); max-width: none; }
+
+  /* Section divider. */
+  .rule, .glow-rule { height: 0; border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
+
+  /* Definition rows: term on the left, value on the right, a 1px rule under each; stacked on phones. */
+  .kv { display: grid; grid-template-columns: fit-content(18rem) minmax(0, 1fr); margin: 12px 0 20px; border-top: 1px solid var(--color-line); }
+  .kv > div { display: contents; }
+  .kv dt { padding: 10px 24px 10px 0; border-bottom: 1px solid var(--color-line); font-size: 15px; font-weight: 500; color: var(--color-muted); }
+  .kv dd { min-width: 0; margin: 0; padding: 10px 0; border-bottom: 1px solid var(--color-line); overflow-wrap: anywhere; }
+  @media (max-width: 640px) {
+    .kv { grid-template-columns: minmax(0, 1fr); }
+    .kv dt { padding: 10px 0 0; border-bottom: 0; }
+    .kv dd { padding: 2px 0 10px; }
+  }
+
+  /* ---- Page furniture --------------------------------------------------------------------------------------- */
+
+  /* Standard page header: optional eyebrow, the h1, one lede paragraph in the reading column. */
+  .page-head { margin: 16px 0 28px; }
+  .page-head > :first-child { margin-top: 0; }
+  .page-head > h1 { margin-bottom: 12px; }
+  .page-head > :last-child { margin-bottom: 0; }
+  .lede { max-width: 72ch; font-size: 19px; line-height: 1.55; }
+  @media (max-width: 640px) { .lede { font-size: 18px; } }
+
+  /* Filter and facet chips: outlined, sentence case. The chosen one is marked by weight, ink border and underline. */
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; list-style: none; margin: 0; padding: 0; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 2px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: transparent;
+    color: var(--color-ink); font-size: 14.5px; line-height: 1.3; text-decoration: none; white-space: nowrap; cursor: pointer; }
+  .chip:hover { border-color: var(--color-ink); color: var(--color-ink); text-decoration: none; }
+  .chip[aria-current], .chip[aria-pressed="true"] { border-color: var(--color-ink); background: var(--color-panel); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+  @media (max-width: 640px) { .chip { min-height: 44px; } }
+
+  /* Page links under a long list ("Page 1", "Page 2"): the same outlined boxes; the current page by weight and ink. */
+  .pager { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 16px 0; padding: 0; }
+  .pager a { display: inline-flex; align-items: center; min-height: 32px; padding: 2px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; color: var(--color-ink);
+    font-size: 14.5px; text-decoration: none; }
+  .pager a:hover { border-color: var(--color-ink); }
+  .pager a[aria-current] { border-color: var(--color-ink); background: var(--color-panel); font-weight: 600; }
+  @media (max-width: 640px) { .pager a { min-height: 44px; } }
+
+  /* Callout and notice boxes: a panel with a 2px accent rule on the left. No coloured backgrounds. */
+  .callout, .notice, .ugc-block, .orient-note { border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 2px; background: var(--color-panel); padding: 14px 18px; }
+  .callout > :first-child, .notice > :first-child, .ugc-block > :first-child, .orient-note > :first-child { margin-top: 0; }
+  .callout > :last-child, .notice > :last-child, .ugc-block > :last-child, .orient-note > :last-child { margin-bottom: 0; }
+  .callout-critical { border-left-color: var(--color-bad); }
+
+  /* Tags (state, severity, kind): one neutral outlined style. Green only for verified or ok, red only for
+     critical; the meaning is always in the text as well. */
+  .tag { position: relative; display: inline-block; border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 1px 7px; background: transparent; color: var(--color-ink);
+    font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; white-space: nowrap; }
+  .tag-state, .tag-warn { color: var(--color-ink); }
+  .tag-good { color: var(--color-good); border-color: currentColor; }
+  .tag-bad { color: var(--color-bad); border-color: currentColor; }
+  /* Claimed severity: dashed outline. Verified severity: solid outline, heavier text. Distinct without colour. */
+  .sev-claimed { border-style: dashed; }
+  .sev-verified { border-style: solid; border-color: var(--color-ink); font-weight: 600; }
+  .sev-none { border-style: dotted; color: var(--color-muted); }
+  .sev-critical { color: var(--color-bad); border-color: currentColor; }
+  .unverified { font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--color-ink); white-space: nowrap; }
+
   .muted { color: var(--color-muted); }
   .mono { font-family: var(--font-mono); overflow-wrap: anywhere; }
   .verbatim { text-transform: none; }
-  .tag { display: inline-block; border: 1px solid currentColor; border-radius: 2px; padding: 0 0.35rem; font-family: var(--font-mono); font-size: 0.78rem; font-weight: 500; line-height: 1.5; white-space: nowrap; }
-  .tag-state { color: var(--color-ink); border-color: var(--color-line-strong); }
-  .tag-good { color: var(--color-good); }
-  .tag-bad { color: var(--color-bad); }
-  .tag-warn { color: var(--color-warn); }
-  /* Claimed severity: dashed outline, unfilled. Verified severity: solid, filled. Distinct without colour. */
-  .sev-claimed { border-style: dashed; color: var(--color-warn); background: transparent; }
-  .sev-verified { border-style: solid; color: #121417; background: #E0A33A; border-color: #E0A33A; }
-  .sev-none { border-style: dotted; color: var(--color-muted); background: transparent; }
-  .unverified { font-weight: 600; color: var(--color-bad); }
-  .join-box { border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 1.1rem 1.2rem; background: var(--color-panel); }
-  .join-box > h2 { margin-top: 0; }
-  .join-box [data-join-line] { background: var(--color-paper); color: var(--color-ink); border: 1px solid var(--color-line); border-left: 3px solid var(--color-accent); border-radius: 0; padding: 0.8rem 0.9rem; }
-  .join-more { margin-top: 0.5rem; font-size: 0.92rem; }
-  .join-more > summary { color: var(--color-muted); }
-  /* Primary action: amber with near-black text in both themes. */
-  .btn, .sp-btn { display: inline-block; border: 1px solid #E0A33A; border-radius: 2px; padding: 0.5rem 1.1rem; font-weight: 600; cursor: pointer; color: #121417; background: #E0A33A; text-decoration: none; }
-  .btn:hover, .sp-btn:hover { color: #121417; background: #E7B060; border-color: #E7B060; }
-  .btn-ghost, .sp-ghost { display: inline-block; border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 0.5rem 1.1rem; font-weight: 500; color: var(--color-ink); text-decoration: none; background: transparent; }
-  .btn-ghost:hover, .sp-ghost:hover { border-color: var(--color-ink); color: var(--color-ink); }
-  /* Copy button: icon swaps copy → check inside the button for ~2 s; the status text is for screen readers only. */
-  .copy-btn { display: inline-flex; align-items: center; gap: 0.5rem; }
+
+  /* Contributor-written Markdown (components/Md.astro): text in the reading column; tables and code scroll in place. */
+  .prose-ugc { overflow-wrap: anywhere; }
+  .prose-ugc > :where(p, ul, ol, blockquote, h1, h2, h3, h4, h5, h6) { max-width: 72ch; }
+  .prose-ugc ul { list-style: disc; padding-left: 1.5rem; }
+  .prose-ugc ol { list-style: decimal; padding-left: 1.5rem; }
+  .prose-ugc blockquote { border-left: 2px solid var(--color-line-strong); padding-left: 0.75rem; color: var(--color-muted); }
+  .prose-ugc table { position: relative; display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: 8px 0; }
+  .prose-ugc :is(h1, h2, h3, h4, h5, h6) { text-transform: none; letter-spacing: normal; }
+  /* The untrusted envelope (components/UntrustedText.astro): a dashed box with a one-line note above the text. */
+  .untrusted { position: relative; }
+  .untrusted-box { margin: 8px 0; padding: 10px 14px; border: 1px dashed var(--color-line-strong); border-radius: 2px; }
+  .untrusted-note { margin: 0 0 4px; font-size: 14px; line-height: 1.5; color: var(--color-muted); max-width: none; }
+  .untrusted-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  /* ---- Older class names still used by pages, restyled to the same system ------------------------------------ */
+
+  .card { border: 1px solid var(--color-line); border-radius: 2px; padding: 16px 18px; background: var(--color-panel); }
+  .card > :first-child { margin-top: 0; }
+  .card > :last-child { margin-bottom: 0; }
+  .bg-panel, .bg-panel-2 { background-color: var(--color-panel); }
+  /* The old kicker is a quiet line in sentence case. New pages use .eyebrow, sparingly, or nothing. */
+  .kicker { margin: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  .wr-kicker { margin: 16px 0 0; }
+  .kicker + h1 { margin-top: 6px; }
+  .page-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); margin-top: 24px; align-items: start; }
+  .page-grid > .card > h2 { margin-top: 0; font-size: 20px; }
+  dl.grid > dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  dl.grid > dt { color: var(--color-muted); font-weight: 600; }
+  /* Facet links inside a filter box: plain links; the chosen one by weight and underline. */
+  .facet a { display: inline-block; min-height: 28px; line-height: 28px; padding: 0 4px; }
+  .facet a[aria-current] { font-weight: 600; color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 2px; }
+  @media (max-width: 640px) { .facet a { min-height: 44px; line-height: 44px; } }
+
+  /* 404 page. */
+  .notfound { padding: 32px 0; }
+  .notfound-links { display: flex; flex-wrap: wrap; gap: 10px; list-style: none; padding: 0; margin: 24px 0 0; }
+
+  /* Copy button (public/js/copy.js): the icon swaps copy -> check inside the button for about 2 s; the status
+     text is for screen readers only. */
+  .copy-btn { display: inline-flex; align-items: center; gap: 8px; }
   .copy-icon { display: inline-grid; width: 18px; height: 18px; }
   .copy-icon svg { grid-area: 1 / 1; transition: opacity 0.18s ease, transform 0.18s ease; }
   .copy-icon .icon-check { opacity: 0; transform: scale(0.6); }
@@ -175,99 +389,46 @@
   .copy-btn[data-copy-state="failed"] .label-idle { visibility: hidden; }
   .copy-btn[data-copy-state="failed"] .label-fail { visibility: visible; }
   @media (prefers-reduced-motion: reduce) { .copy-icon svg { transition: none; } }
-  /* Header: inline nav on wide screens, a <details> disclosure menu below 768px. It stays pinned to the top while
-     scrolling (sticky, so it keeps its place in the flow), and its content spans the .wrap edge to edge so the
-     inset is the same on both sides. --hdr-h is the bar height; anchors clear it via scroll-padding-top. */
-  :root { --hdr-h: 3.25rem; scroll-padding-top: calc(var(--hdr-h) + 1.25rem); }
-  body > header { position: sticky; top: 0; z-index: 30; }
-  .site-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; column-gap: 1.5rem; row-gap: 0.25rem;
-    position: relative; min-height: var(--hdr-h); padding-top: 0.35rem; padding-bottom: 0.35rem; }
-  .nav-menu { display: none; }
-  @media (max-width: 767px) {
-    :root { --hdr-h: 4.125rem; }
-    .nav-inline { display: none; }
-    .nav-menu { display: block; }
-    .nav-menu > summary { list-style: none; display: inline-flex; align-items: center; gap: 0.5rem; cursor: pointer; font-weight: 600; font-size: 0.95rem;
-      padding: 0.4rem 0.75rem; border: 1px solid var(--color-line-strong); border-radius: 2px; user-select: none; }
-    .nav-menu > summary::-webkit-details-marker { display: none; }
-    .nav-menu-icon { display: inline-grid; gap: 4px; width: 18px; }
-    .nav-menu-icon span { display: block; height: 2px; border-radius: 1px; background: currentColor; transition: transform 0.2s ease, opacity 0.2s ease; }
-    .nav-menu[open] .nav-menu-icon span:nth-child(1) { transform: translateY(6px) rotate(45deg); }
-    .nav-menu[open] .nav-menu-icon span:nth-child(2) { opacity: 0; }
-    .nav-menu[open] .nav-menu-icon span:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
-    .nav-menu-panel { position: absolute; left: 0; right: 0; top: 100%; z-index: 20; background: var(--color-paper); border-bottom: 1px solid var(--color-line); }
-    .nav-menu-panel ul { list-style: none; margin: 0; padding: 0.5rem 1rem 0.75rem; }
-    .nav-menu-panel a { display: block; padding: 0.6rem 0.25rem; font-size: 1.05rem; text-decoration: none; color: var(--color-muted); border-bottom: 1px solid var(--color-line); }
-    .nav-menu-panel li:last-child a { border-bottom: 0; }
-    .nav-menu-panel a[aria-current="page"] { font-weight: 700; color: var(--color-ink); }
-  }
-  @media (prefers-reduced-motion: reduce) { .nav-menu-icon span { transition: none; } }
-  /* Page layouts used by the inner pages. */
-  .page-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); margin-top: 1.5rem; align-items: start; }
-  .page-grid > .card > h2 { margin-top: 0; font-size: 1.2rem; }
-  dl.grid > dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-  @media (max-width: 640px) { dl.grid { grid-template-columns: minmax(0, 1fr); } dl.grid > dd { margin-bottom: 0.45rem; } }
-  dl.grid > dt { color: var(--color-muted); font-weight: 600; }
-  .notfound { padding: 3rem 0; }
-  .notfound-orb { display: none; }
-  .notfound-links { list-style: none; padding: 0; margin-top: 1.5rem; display: flex; gap: 0.75rem; flex-wrap: wrap; }
-  .facet a { display: inline-block; min-height: 1.6rem; line-height: 1.6rem; padding: 0 0.5rem; border-radius: 2px; margin: 0.1rem 0; font-family: var(--font-mono); font-size: 0.85rem; }
-  .facet a[aria-current="page"] { font-weight: 600; text-decoration: none; color: #121417; background: #E0A33A; }
-  .ugc-block { border-left: 3px solid var(--color-warn); background: var(--color-panel); padding: 0.75rem 1rem; border-radius: 0; }
 
-  .theme-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-paper); }
-  .theme-switch[hidden] { display: none; }
-  .theme-switch button { display: inline-flex; align-items: center; justify-content: center; width: 1.85rem; height: 1.85rem; padding: 0; border: 1px solid transparent; border-radius: 2px; background: transparent; color: var(--color-muted); cursor: pointer; }
-  .theme-switch button:hover { color: var(--color-ink); }
-  .theme-switch button[aria-pressed="true"] { background: #E0A33A; color: #121417; border-color: #E0A33A; }
-  .theme-switch svg { width: 0.95rem; height: 0.95rem; flex-shrink: 0; }
-
-  /* Status strip under the nav: protocol, hash, key ID, baseline (from the site's data). */
-  .status-strip { border-bottom: 1px solid var(--color-line); background: var(--color-panel); font-family: var(--font-mono); font-size: 0.8rem; color: var(--color-muted); }
-  .status-strip ul { list-style: none; margin: 0; padding: 0.3rem 0; display: flex; flex-wrap: wrap; gap: 0.1rem 1.6rem; }
-  .status-strip b { font-weight: 500; color: var(--color-ink); }
+  /* Join box and home hero as the current home page marks them up. styles/home.css takes these over. */
+  .join-box { border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 20px 22px; background: var(--color-panel); }
+  .join-box > h2 { margin-top: 0; }
+  .join-box [data-join-line] { background: var(--color-paper); color: var(--color-ink); border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 0; padding: 12px 14px; }
+  .join-more { margin-top: 8px; font-size: 15px; }
+  .join-more > summary { color: var(--color-muted); }
+  .hero { display: grid; gap: 24px 56px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  @media (max-width: 960px) { .hero { grid-template-columns: minmax(0, 1fr); } }
+  .hero h1 { font-size: 46px; line-height: 1.1; margin: 8px 0 12px; }
+  .hero-what { margin: 0 0 8px; }
+  .hero-what-link { display: inline-block; font-weight: 600; white-space: nowrap; }
+  .hero-lede { color: var(--color-muted); margin: 0 0 14px; }
+  .hero-consent { font-size: 14.5px; color: var(--color-muted); margin: 10px 0 0; }
+  .hero .join-box p { margin: 8px 0; }
+  @media (max-width: 640px) { .hero h1 { font-size: 30px; } }
+  /* The primer page (/shrincs/) as currently marked up. styles/shrincs.css takes this over. */
+  .orient { max-width: 72ch; }
+  .orient h2 { margin-top: 32px; }
+  .orient .mh { margin: 16px 0; }
+  .orient-note { font-size: 15px; }
 }
 
-@media (forced-colors: active) {
-  .theme-switch button[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: Highlight; forced-color-adjust: none; }
+/* Definition lists laid out with grid utilities stack on phones: a max-content term column plus a long hash does
+   not fit 390px. Unlayered so it wins over the utility that sets the columns. New pages use .kv instead. */
+@media (max-width: 640px) {
+  dl.grid { grid-template-columns: minmax(0, 1fr); }
+  dl.grid > dd { margin-bottom: 8px; }
 }
+
+/* A failed copy must beat the primary fill. Unlayered so it wins over utilities on the button. */
+.copy-btn[data-copy-state="failed"], .copy-btn[data-copy-state="failed"]:hover {
+  background: var(--color-panel); color: var(--color-bad); border-color: var(--color-bad); box-shadow: none; }
 
 @media print {
   :root, :root[data-theme] {
     color-scheme: light;
-    --color-ink: #15171A; --color-muted: #53585E; --color-line: #DEDBD3; --color-paper: #FFFFFF; --color-panel: #FFFFFF;
-    --color-accent-text: #8A5000; --color-good: #2E7D4A; --color-bad: #B3261E;
+    --color-ink: #15171A; --color-muted: #53585E; --color-line: #DEDBD3; --color-line-strong: #BDB8AD; --color-paper: #FFFFFF; --color-panel: #FFFFFF;
+    --color-accent: #B8700F; --color-accent-text: #8A5000; --color-good: #2E7D4A; --color-bad: #B3261E;
   }
-  .theme-switch, .status-strip { display: none; }
-}
-
-/* Site chrome (header and footer live in layouts/Base.astro). Unlayered so it wins over their utilities. */
-body > header { background: var(--color-paper); border-color: var(--color-line); }
-body > header a.text-ink { color: var(--color-ink); font-family: var(--font-mono); font-weight: 600; font-size: 1rem; }
-body > header nav a { color: var(--color-muted); text-decoration: none; font-size: 0.9rem; }
-body > header nav a[aria-current="page"], body > header nav a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-color: var(--color-accent); text-decoration-thickness: 2px; text-underline-offset: 6px; }
-body > header .nav-menu[open] > summary { border-color: var(--color-ink); }
-body > footer { background: var(--color-paper); border-color: var(--color-line); }
-.copy-btn[data-copy-state="failed"], .copy-btn[data-copy-state="failed"]:hover {
-  background: var(--color-panel); color: var(--color-bad); border-color: var(--color-bad); box-shadow: none; }
-.prose-ugc :is(h1, h2, h3, h4, h5, h6) { text-transform: none; letter-spacing: normal; }
-
-/* Home hero: text and join box on the left, the Merkle figure on the right; stacks on phones (figure below). */
-@layer components {
-  .hero { display: grid; gap: 1.5rem 2.5rem; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); align-items: start; margin-top: 0.5rem; }
-  @media (max-width: 960px) { .hero { grid-template-columns: minmax(0, 1fr); } }
-  .hero h1 { margin: 0.4rem 0 0.6rem; }
-  .hero-what { margin: 0 0 0.5rem; }
-  .hero-what-link { display: inline-block; font-weight: 600; white-space: nowrap; }
-  .hero-lede { color: var(--color-muted); margin: 0 0 0.9rem; }
-  .hero-consent { font-size: 0.9rem; color: var(--color-muted); margin: 0.6rem 0 0; }
-  .hero .join-box p { margin: 0.45rem 0; }
-  @media (max-width: 640px) {
-    .hero h1 { font-size: 1.6rem; }
-  }
-  /* The orientation page (/shrincs/): plain prose at 70ch. */
-  .orient { max-width: 70ch; }
-  .orient h2 { margin-top: 2rem; }
-  .orient .mh { margin: 1rem 0; }
-  .orient-note { border: 1px solid var(--color-line-strong); border-left: 3px solid var(--color-accent); background: var(--color-panel); padding: 0.7rem 0.9rem; font-size: 0.94rem; }
+  .site-header { position: static; }
+  .theme-btn, .skip-link, .site-nav, .footer-nav, .back-link { display: none; }
 }
