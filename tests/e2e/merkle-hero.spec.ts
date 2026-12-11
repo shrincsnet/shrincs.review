@@ -107,6 +107,92 @@ test("the sequence ends with every leaf spent, then builds the tree again", asyn
   await expect(fig).toHaveAttribute("data-phase", "build");
 });
 
+// The fake clock keeps real time between runFor calls, so these tests compare ticks instead of naming them.
+const tickOf = async (page: Page) => Number(await page.locator("[data-merkle-hero]").getAttribute("data-tick"));
+
+test("the timer stops while the tab is hidden and picks up where it stopped; Pause still wins", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install();
+  await page.goto("/");
+  const fig = page.locator("[data-merkle-hero]");
+  const btn = fig.locator("[data-merkle-toggle]");
+  // What the browser does when the tab goes to the background or comes back.
+  const setHidden = (hidden: boolean) => page.evaluate((h) => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => h });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (h ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await page.clock.runFor(1000);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(35);
+
+  await setHidden(true);
+  await expect(fig).toHaveAttribute("data-running", "false");
+  const frozen = await tickOf(page);
+  await page.clock.runFor(5000);
+  expect(await tickOf(page)).toBe(frozen);
+  // The reader did not pause it: the button and its state are left alone.
+  await expect(btn).toHaveText("Pause");
+  await expect(fig).toHaveAttribute("data-playing", "true");
+
+  await setHidden(false);
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await page.clock.runFor(1000);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(frozen + 2);
+
+  // Paused by the reader, then hidden and shown again: it stays paused.
+  await btn.click();
+  const paused = await tickOf(page);
+  await setHidden(true);
+  await setHidden(false);
+  await expect(btn).toHaveText("Play");
+  await expect(fig).toHaveAttribute("data-running", "false");
+  await page.clock.runFor(3000);
+  expect(await tickOf(page)).toBe(paused);
+});
+
+test("the timer stops while the figure is scrolled out of view", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.install();
+  await page.goto("/");
+  const fig = page.locator("[data-merkle-hero]");
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await page.clock.runFor(500);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(34);
+  await page.locator("footer").last().scrollIntoViewIfNeeded();
+  await expect(fig).not.toBeInViewport();
+  await expect(fig).toHaveAttribute("data-running", "false");
+  const frozen = await tickOf(page);
+  await page.clock.runFor(5000);
+  expect(await tickOf(page)).toBe(frozen);
+  await expect(fig.locator("[data-merkle-toggle]")).toHaveText("Pause");
+  await fig.scrollIntoViewIfNeeded();
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await page.clock.runFor(500);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(frozen + 1);
+});
+
+test("on a phone the figure starts below the fold: the animation waits until it is scrolled to", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await page.goto("/");
+  const fig = page.locator("[data-merkle-hero]");
+  await expect(fig).not.toBeInViewport();
+  await expect(fig).toHaveAttribute("data-running", "false");
+  await page.clock.runFor(3000);
+  expect(await tickOf(page)).toBe(33);
+  await expect(fig.locator("[data-readout-1]")).toHaveText(STATIC);
+  await fig.scrollIntoViewIfNeeded();
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await page.clock.runFor(500);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(34);
+});
+
 test("reduced motion: no autoplay, the static frame, and a Step button", async ({ page, javaScriptEnabled }) => {
   test.skip(!javaScriptEnabled, "needs JS");
   const problems = await withCsp(page);

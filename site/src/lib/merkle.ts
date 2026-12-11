@@ -60,9 +60,12 @@ export interface Frame {
 const signTicks = (k: number) => 4 + path(k).length;
 export function cycleLength() { let c = BUILD; for (let k = 0; k < LEAVES; k++) c += signTicks(k); return c + 3; }
 
+// The second readout line, one per stage. "sign" states the signer's rule from the pinned specification, "On
+// Managing State": the incremented counter is in persistent storage before the signature is returned to the caller.
+// (Storing the counter being used, instead of the next one, is the reuse mistake that rule prevents.)
 export const R2 = {
   build: "Each level adds one leaf, so later counters sit deeper.",
-  sign: "Next unused leaf. Its counter is stored first, then it signs.",
+  sign: "The next counter is stored before the signature is released.",
   auth: (k: number) => `Hashing up from leaf #${k} to the root.`,
   verify: (k: number) => `Recomputed root matches the committed root. Counter ${k} is spent.`,
   done: "Only the stateless path is left: 5,777 bytes per signature.",

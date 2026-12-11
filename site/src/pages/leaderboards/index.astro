@@ -1,7 +1,7 @@
 ---
-// The Leaderboard section, on one page (owner amendment 6): the overall ranking first, then the recent windows,
-// the leader of each track, everyone who has taken part, and one line that sends a newcomer to /join/.
-// The other boards and windows are plain links to their own pages; there is no switcher.
+// The Leaderboard section, on one page (owner amendment 6): the rules and the one line that sends a newcomer to
+// /join/ at the top, then the overall ranking, the recent windows, the leader of each track, what scores, and
+// everyone who has taken part. The other boards and windows are plain links to their own pages; there is no switcher.
 import "../../styles/pages-board.css";
 import Base from "../../layouts/Base.astro";
 import Leaderboard from "../../components/Leaderboard.astro";
@@ -43,6 +43,11 @@ const sentence = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
     <h1>Leaderboard</h1>
     <p class="lede" data-lb-rules>Credit goes to people, never to agents. Points are posted only after a verified outcome, and refuted findings cost points.
       Points are not money and carry no prize.</p>
+    {/* The invitation sits with the rules, on the first screen: the page is in the navigation to make contributing a visible game. */}
+    <div class="lb-join" data-lb-join>
+      <p>Not on the board yet? Take a task: you are listed from your first lease, and points post after a verified outcome.</p>
+      <a class="btn btn-primary" href="/join/">How to join →</a>
+    </div>
   </div>
 
   <section aria-labelledby="ranking-h" data-ranking>
@@ -105,22 +110,25 @@ const sentence = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
         <h2 id="scores-h">What scores</h2>
         <p>Points policy {policy.points.version}</p>
       </div>
-      <div class="table-scroll lb-scores" tabindex="0" role="region" aria-label="Points for findings and reviews, by severity">
-        <table class="bd-table">
-          <thead><tr><th scope="col">Severity</th>{scoring.map((r) => <th scope="col" class="num">{r.label}</th>)}</tr></thead>
-          <tbody>
-            {levels.map((l) => (
-              <tr data-score-level={l}>
-                <th scope="row">{sentence(l)}</th>
-                {scoring.map((r) => <td class="num" data-score={r.key}>{formatPoints(r.row[l] ?? 0)}</td>)}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {/* Two columns on a wide screen: the table, and what its numbers mean beside it. */}
+      <div class="lb-scoring">
+        <div class="table-scroll lb-scores" tabindex="0" role="region" aria-label="Points for findings and reviews, by severity">
+          <table class="bd-table">
+            <thead><tr><th scope="col">Severity</th>{scoring.map((r) => <th scope="col" class="num">{r.label}</th>)}</tr></thead>
+            <tbody>
+              {levels.map((l) => (
+                <tr data-score-level={l}>
+                  <th scope="row">{sentence(l)}</th>
+                  {scoring.map((r) => <td class="num" data-score={r.key}>{formatPoints(r.row[l] ?? 0)}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="note">In points. An accepted finding scores by its verified severity and a refuted one by the severity it claimed; a finding’s points are split between its finders.
+          A matching review is a counted review that agreed with an accepted finding. Proofs, test vectors, explainer modules, graph nodes and answers score too, and caps apply.
+          The numbers are read from <a href={blobUrl("policy/points.yaml")}><span class="mono">policy/points.yaml</span></a>.</p>
       </div>
-      <p class="note">In points. An accepted finding scores by its verified severity and a refuted one by the severity it claimed; a finding’s points are split between its finders.
-        A matching review is a counted review that agreed with an accepted finding. Proofs, test vectors, explainer modules, graph nodes and answers score too, and caps apply.
-        The numbers are read from <a href={blobUrl("policy/points.yaml")}><span class="mono">policy/points.yaml</span></a>.</p>
     </section>
   )}
 
@@ -142,9 +150,4 @@ const sentence = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
     )}
     <p class="more-link"><a href="/people/">All contributors →</a></p>
   </section>
-
-  <div class="lb-join" data-lb-join>
-    <p>Not on the board yet? Take a task: you are listed from your first lease, and points post after a verified outcome.</p>
-    <a class="btn btn-primary" href="/join/">How to join →</a>
-  </div>
 </Base>

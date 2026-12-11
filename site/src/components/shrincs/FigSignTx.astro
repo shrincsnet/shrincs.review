@@ -140,7 +140,7 @@ const fieldsAlt = (f: Field[]) => f.map((x) => `${x.name}${x.sub ? ` (${x.sub})`
         <div class="fbt-text">
           <span class="sfig-num fbt-num" aria-hidden="true">4</span>
           <p class="fbt-title">The signature says which path made it</p>
-          <p class="fbt-desc">Its first byte is the indicator: 255 means stateless, anything lower is the height of the stateful leaf that signed. The rest is hash values.</p>
+          <p class="fbt-desc">Its first byte is the indicator: 255 means stateless, anything lower is the height of the stateful leaf that signed. Almost all of the rest is hash values.</p>
           <p class="fbt-src"><span class="fbt-tag">Specification</span><a href={spec("shrincs_sign")}>shrincs_sign</a><a href={spec("derived-constants")}>Derived Constants</a></p>
         </div>
         <div class="fbt-diagram" role="img" aria-label={`Byte layout of the two signatures, fields not to scale. Stateful signature, 548 to 4,619 bytes: ${fieldsAlt(sfFields)}. Stateless signature, 5,777 bytes: ${fieldsAlt(slFields)}.`}>

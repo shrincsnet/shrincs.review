@@ -32,8 +32,12 @@
   .fig-cap { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
   .fig-cap a { color: var(--color-accent-text); }
   .fig-cap a:hover { color: var(--color-ink); }
-  /* Phones: the control is a full-size tap target. */
-  @media (max-width: 640px), (pointer: coarse) { .fig-btn { min-height: 44px; min-width: 72px; } }
+  /* Phones and touch screens: the control is a full-size tap target. A header that holds a control has its final
+     height (44px button, 18px padding, 1px rule) before the script shows the button, so the figure never grows. */
+  @media (max-width: 640px), (pointer: coarse) {
+    .fig-btn { min-height: 44px; min-width: 72px; }
+    .fig-head:has(.fig-btn) { min-height: 63px; }
+  }
 
   /* Drawing classes for SVG inside a figure. A node can carry several states; a later rule overrides an earlier one
      (a spent leaf used as a sibling hash keeps its fill and takes the dashed accent outline). */

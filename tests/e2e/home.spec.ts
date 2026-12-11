@@ -48,6 +48,76 @@ test("1366x768: everything down to the join box buttons and the figure's readout
   expect(await bottom(page, "main figure [data-readout]")).toBeLessThanOrEqual(768);
 });
 
+test("a phone's first screen with the browser's toolbars showing (390x664) holds the join line and its button", async ({ page, javaScriptEnabled }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await page.goto("/");
+  expect(await bottom(page, "a[data-what-is]")).toBeLessThanOrEqual(664);
+  expect(await bottom(page, "[data-join-line]")).toBeLessThanOrEqual(664);
+  // With scripts the first button is "Copy the join line"; without them it is "Read the protocol".
+  expect(await bottom(page, javaScriptEnabled ? "[data-join-box] button[data-copy-target]" : "[data-join-box] a.btn")).toBeLessThanOrEqual(664);
+});
+
+test("the home page shows no protocol version, hash or signing key: those are on the Status page only", async ({ page }) => {
+  await page.goto("/");
+  const pointer = page.locator("[data-join-integrity]");
+  expect(await pointer.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")))).toEqual([
+    "/status/", "/join/#proto", "https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt", "/join/",
+  ]);
+  // textContent, so the closed fold under the join box is read too.
+  const text = (await page.locator("body").textContent()) ?? "";
+  expect(text).not.toMatch(/[0-9a-f]{64}/);
+  expect(text).not.toMatch(/protocol(?: version|-v)? ?\d+\.\d+\.\d+/i);
+  expect(text).not.toMatch(/key ID|RW[0-9A-Za-z+/]{20,}/);
+  await expect(page.locator("[data-protocol-facts], [data-protocol-sha], [data-protocol-version]")).toHaveCount(0);
+});
+
+// What a reader sees before the scripts arrive must be laid out as it is after them: the copy button and the
+// figure's Pause button are shown by scripts, and neither may push anything when it appears.
+for (const [name, ctx] of [
+  ["phone, 390x844", { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
+  ["touch screen, 1440x900", { viewport: { width: 1440, height: 900 }, hasTouch: true }],
+  ["mouse, 1440x900", { viewport: { width: 1440, height: 900 } }],
+] as const) {
+  test(`nothing moves when the scripts arrive (${name})`, async ({ browser, baseURL, javaScriptEnabled }) => {
+    test.skip(!javaScriptEnabled, "needs JS");
+    const measure = async (route: string, held: boolean) => {
+      const context = await browser.newContext({ ...ctx, baseURL, reducedMotion: "no-preference" });
+      const page = await context.newPage();
+      // Held back: the page as it is painted before its scripts have run.
+      if (held) await page.route(/\/js\/(copy|merkle-hero)\.js$/, (r) => r.abort());
+      await page.goto(route);
+      if (!held) await expect(page.locator("[data-join-box] button[data-copy-target]")).toBeVisible();
+      const boxes = await page.evaluate(() => Object.fromEntries(
+        ["[data-join-box]", "[data-join-box] button[data-copy-target]", "[data-join-box] a.btn", ".jl-more", ".fig-head", "main figure", "#counters", "#consent"]
+          .map((sel) => { const el = document.querySelector(sel); const r = el?.getBoundingClientRect(); return [sel, r ? [r.x, r.y + window.scrollY, r.width, r.height].map(Math.round) : null]; }),
+      ));
+      const shown = await page.locator("[data-join-box] button[data-copy-target]").isVisible();
+      await context.close();
+      return { boxes, shown };
+    };
+    for (const route of ["/", "/join/"]) {
+      const before = await measure(route, true);
+      const after = await measure(route, false);
+      expect(before.shown, route).toBe(false);
+      expect(after.shown, route).toBe(true);
+      expect(before.boxes["[data-join-box]"], route).not.toBeNull();
+      expect(before.boxes, route).toEqual(after.boxes);
+    }
+  });
+}
+
+test("without scripts the copy button takes no room", async ({ page, javaScriptEnabled }) => {
+  test.skip(javaScriptEnabled, "no-JS project only");
+  await page.goto("/");
+  const btn = page.locator("[data-join-box] button[data-copy-target]");
+  await expect(btn).toBeHidden();
+  expect(await btn.evaluate((el) => getComputedStyle(el).display)).toBe("none");
+  // "Read the protocol" is the first thing in the row.
+  const row = await page.locator("[data-join-box] .jl-actions").boundingBox();
+  const read = await page.locator("[data-join-box] a.btn").boundingBox();
+  expect(Math.abs(read!.x - row!.x)).toBeLessThan(1);
+});
+
 test("the join line wraps only at a space or after a slash, and copies as the exact text", async ({ page }) => {
   for (const route of ["/", "/join/"]) {
     for (const width of [390, 360, 320]) {
@@ -188,12 +258,17 @@ test("the readout keeps one height through the sequence, so the panel never jump
     await page.clock.install();
     await page.goto("/");
     const fig = page.locator("[data-merkle-hero]");
+    // The animation only runs while the figure is on screen (on a phone it starts below the fold).
+    await fig.scrollIntoViewIfNeeded();
+    await expect(fig).toHaveAttribute("data-running", "true");
+    const first = Number(await fig.getAttribute("data-tick"));
     const start = await fig.boundingBox();
     for (let i = 0; i < 12; i++) {
       await page.clock.runFor(2500); // five steps at a time, through verify, all-spent and build
       const now = await fig.boundingBox();
       expect(now!.height, `${width}px, step ${i}`).toBe(start!.height);
     }
+    expect(Number(await fig.getAttribute("data-tick")), `${width}px`).toBeGreaterThanOrEqual(first + 60);
   }
 });
 
@@ -240,9 +315,9 @@ test("390px: one column in reading order, readable figure labels, a clean counte
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   expect(await sideways(page)).toBe(0);
-  // Order: h1, summary with the link, intro, join box, then the figure.
+  // Order on a phone: h1, summary with the link, the join box, the intro, then the figure.
   const ys = [];
-  for (const sel of ["#hero-title", "[data-shrincs-summary]", ".home-lede", "[data-join-box]", "main figure"]) ys.push((await page.locator(sel).first().boundingBox())!.y);
+  for (const sel of ["#hero-title", "[data-shrincs-summary]", "[data-join-box]", ".home-lede", "main figure"]) ys.push((await page.locator(sel).first().boundingBox())!.y);
   expect(ys).toEqual([...ys].sort((a, b) => a - b));
   // Text inside the drawing is at least 11px on screen (the SVG is scaled down, so its labels are larger in SVG units).
   const sizes = await page.locator("[data-merkle-hero] svg").evaluate((svg) => {

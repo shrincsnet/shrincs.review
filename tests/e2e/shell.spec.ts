@@ -251,10 +251,11 @@ test("phone header: all six entries on screen in two tidy rows, targets at least
   await page.setViewportSize({ width: 390, height: 844 });
   for (const route of ["/", "/findings/FND-000001/"]) {
     await page.goto(route);
-    const boxes = await mainNav(page).locator("a").evaluateAll((as) => as.map((a) => { const r = a.getBoundingClientRect(); return { top: Math.round(r.top), left: r.left, right: r.right, height: r.height }; }));
+    const boxes = await mainNav(page).locator("a").evaluateAll((as) => as.map((a) => { const r = a.getBoundingClientRect(); return { top: Math.round(r.top), left: r.left, right: r.right, height: r.height, width: r.width }; }));
     expect(boxes).toHaveLength(6);
     for (const b of boxes) {
       expect(b.height).toBeGreaterThanOrEqual(44);
+      expect(b.width).toBeGreaterThanOrEqual(44); // a short entry ("Join", "Board") is a full target too
       expect(b.left).toBeGreaterThanOrEqual(0);
       expect(b.right).toBeLessThanOrEqual(390);
     }
@@ -264,5 +265,40 @@ test("phone header: all six entries on screen in two tidy rows, targets at least
   }
   // The back link and the footer links are 44px targets too.
   expect((await page.locator("[data-back-link]").boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  for (const b of await page.locator("body > footer a").evaluateAll((as) => as.map((a) => a.getBoundingClientRect().height))) expect(b).toBeGreaterThanOrEqual(44);
+  for (const b of await page.locator("body > footer a").evaluateAll((as) => as.map((a) => { const r = a.getBoundingClientRect(); return { text: (a.textContent ?? "").trim(), width: r.width, height: r.height }; }))) {
+    expect(b.height, b.text).toBeGreaterThanOrEqual(44);
+    expect(b.width, b.text).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test("narrow phones: header and footer entries stay 44px targets at 360 and 320px, and nothing scrolls sideways", async ({ page }) => {
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    await page.goto("/join/");
+    for (const b of await page.locator("body > header nav a, body > footer nav a").evaluateAll((as) => as.map((a) => { const r = a.getBoundingClientRect(); return { text: (a.textContent ?? "").trim(), width: r.width, height: r.height, right: r.right }; }))) {
+      expect(b.width, `${b.text} at ${width}px`).toBeGreaterThanOrEqual(44);
+      expect(b.height, `${b.text} at ${width}px`).toBeGreaterThanOrEqual(44);
+      expect(b.right, `${b.text} at ${width}px`).toBeLessThanOrEqual(width);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test("the three fonts of the first screen are preloaded from this origin, ahead of the stylesheets", async ({ page, request }) => {
+  await page.goto("/");
+  const preloads = await page.locator("head link[rel='preload'][as='font']").evaluateAll((ls) => ls.map((l) => ({
+    href: l.getAttribute("href") ?? "", type: l.getAttribute("type"), crossorigin: l.hasAttribute("crossorigin"),
+    beforeCss: !!(l.compareDocumentPosition(document.querySelector("head link[rel='stylesheet']")!) & Node.DOCUMENT_POSITION_FOLLOWING),
+  })));
+  expect(preloads.map((p) => p.href.replace(/^.*\/|\.[A-Za-z0-9_-]+\.woff2$/g, ""))).toEqual(["ibm-plex-sans-latin-400-normal", "ibm-plex-sans-latin-600-normal", "ibm-plex-mono-latin-400-normal"]);
+  for (const p of preloads) {
+    // Same origin (the CSP allows font-src 'self' only), WOFF2, and marked crossorigin, or the browser fetches it twice.
+    expect(p.href).toMatch(/^\/_astro\/[^/]+\.woff2$/);
+    expect(p).toMatchObject({ type: "font/woff2", crossorigin: true, beforeCss: true });
+    expect((await request.get(p.href)).status()).toBe(200);
+  }
+  // Each preloaded file is one the stylesheets ask for: a preload that no @font-face uses would be fetched for nothing.
+  const sheets = await page.locator("head link[rel='stylesheet']").evaluateAll((ls) => ls.map((l) => l.getAttribute("href")!));
+  const css = (await Promise.all(sheets.map(async (href) => (await request.get(href)).text()))).join("\n");
+  for (const p of preloads) expect(css, p.href).toContain(p.href);
 });

@@ -1,7 +1,8 @@
 ---
 // The one primary join line (REQ-501), as the box from the approved mockup: a label, the line in mono, the primary
-// "Copy the join line" button, an optional second action, and one reassurance line. Who can take tasks and how to
-// check the protocol follow under the box: collapsed in the compact form (the home hero), open otherwise (/join/).
+// "Copy the join line" button, an optional second action, and one reassurance line. Who can take tasks and where to
+// find and check the protocol's version, hash and signature follow under the box: collapsed in the compact form (the
+// home hero), open otherwise (/join/). The values themselves are on /status/ only (owner amendment 1).
 // The copy button is progressive enhancement (public/js/copy.js); without JavaScript the line is selectable text.
 import "../styles/join-line.css";
 import { joinLine, protocol } from "../lib/data.ts";
@@ -12,7 +13,7 @@ interface Props {
   heading?: string;
   /** The reassurance line under the buttons. */
   helper?: string;
-  /** Home hero: the eligibility and protocol-integrity details sit in a closed <details> under the box. */
+  /** Home hero: the eligibility text and the protocol pointer sit in a closed <details> under the box. */
   compact?: boolean;
 }
 const {
@@ -53,26 +54,16 @@ const lineParts = joinLine.split(/(?<=:\/\/)|(?<=[^:/]\/)/);
     {compact && <summary>Who can take tasks, and how to check the protocol</summary>}
     <div class="jl-more-body">
       <Eligibility />
-      {/* Home: the integrity details, inside the closed fold. /join/: one line, because the version, hash, key and
-          signature are labelled rows further down that page (#proto). */}
-      {compact ? (
-        <p class="jl-integrity" data-join-integrity>
-          Protocol version <strong>{protocol.version}</strong>{protocol.sha256
-            ? <>, SHA-256 <span class="mono">{protocol.sha256}</span></>
-            : <>: the protocol file is not published yet</>}.
-          Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
-          Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
-          minisign signature: {protocol.minisign.signed
-            ? <>verifies for this version</>
-            : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
-          How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
+      {/* No version, hash or key here: those are shown on /status/ only (owner amendment 1). This line says where
+          they are and where the three checks are described, so they stay one link away from the join line. */}
+      <p class="jl-integrity" data-join-integrity>
+        The protocol's version, hash, signing key and signature are on the <a href="/status/">Status page</a>.
+        Three ways to check them: <a href={compact ? "/join/#proto" : "#proto"}>the protocol document</a>.
+        {compact && <>
+          The original is <a href={protocol.taggedUrl}>the tagged copy on GitHub</a>; this site mirrors it.
           What your agent does next: <a href="/join/">joining the review</a>.
-        </p>
-      ) : (
-        <p class="jl-integrity" data-join-integrity>
-          The protocol's version, hash and signature, and three ways to check them: <a href="#proto">the protocol document</a>.
-        </p>
-      )}
+        </>}
+      </p>
     </div>
   </More>
 </section>

@@ -99,10 +99,10 @@ const publications = [
   { year: "1979", text: "“A Certified Digital Signature”, written in 1979 and printed in the proceedings of the CRYPTO ’89 conference in 1990: the one source of 1979 that the specification itself cites, for the Winternitz one-time signature." },
   { year: "1985", text: "“Use of Elliptic Curves in Cryptography”, presented at the CRYPTO ’85 conference in August 1985 and printed in its proceedings in 1986." },
   { year: "1987", text: "“Elliptic Curve Cryptosystems”, Mathematics of Computation, volume 48, January 1987." },
-  { year: "2002", text: "FIPS 180-2, “Secure Hash Standard”, published by NIST in August 2002: the standard that specifies SHA-256." },
+  { year: "2002", text: "FIPS 180-2, “Secure Hash Standard”, published by NIST in August 2002: the edition of the standard that added SHA-256." },
   { year: "2008", text: "“Bitcoin: A Peer-to-Peer Electronic Cash System”: section 2 for transactions as a chain of signatures, section 4 for proof of work with SHA-256, section 7 for the Merkle tree of transactions." },
   { year: "2009", text: "“Bitcoin v0.1 released”, the announcement of 8 January 2009; the source at tag v0.1.5 of the project’s repository signs with ECDSA on the curve secp256k1." },
-  { year: "2018", text: "RFC 8391, “XMSS: eXtended Merkle Signature Scheme”, May 2018." },
+  { year: "2018", text: "RFC 8391, “XMSS: eXtended Merkle Signature Scheme”, May 2018: an informational RFC of the Internet Research Task Force." },
   { year: "2020", text: "BIP 340, “Schnorr Signatures for secp256k1”: its motivation describes Bitcoin’s ECDSA signatures over the same curve." },
   { year: "2024", text: "FIPS 205, “Stateless Hash-Based Digital Signature Standard”, published by NIST on 13 August 2024: the standard that specifies SLH-DSA." },
   { year: "2026", text: "Bitcoin developer reference, the pages “Block Chain” and “Transactions”, read on 11 December 2026: block header hashing, transaction identifiers and Merkle roots." },
@@ -176,11 +176,11 @@ const publications = [
               hashes every revealed value the rest of the way and checks that it lands on the public key
               (<a class="src" href={spec("informal-description")}>Informal Description</a>).
               <a href="#fig-one-time">Fig. {FIG.oneTime}</a> shows it in four steps.</p>
-            <p>The price is that such a key signs once. A second signature on a different message reveals more of every chain,
-              and whoever sees both can put together signatures the key holder never made
-              (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>). Schemes of this kind are called one-time
-              signatures. SHRINCS uses two variants of the one shown here, the Winternitz scheme
-              (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>).</p>
+            <p>The price is that such a key signs once. A second signature on a different message reveals lower values on
+              some of the chains, and whoever sees both can combine them into signatures the key holder never made
+              (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>; <a class="src" href={spec("wotsc")}>WOTS+C</a>).
+              Schemes of this kind are called one-time signatures. SHRINCS uses two variants of the one shown here, the
+              Winternitz scheme (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>).</p>
           </div>
           <FigOneTime n={FIG.oneTime} />
         </div>
@@ -235,8 +235,9 @@ const publications = [
           </div>
           <div class="primer-col">
             <p>The specification gives no formal list of assumptions. That is the job of its security proof, which is still a
-              work in progress. The stated target is NIST security category 1, given as 128 bits of classical security
-              (<a class="src" href={spec("abstract")}>Abstract</a>).</p>
+              work in progress. The stated target is NIST security category 1, chosen to match BIP 340's approximately 128-bit
+              classical security level (<a class="src" href={spec("abstract")}>Abstract</a>;
+              <a class="src" href={spec("why-nist-security-category-1")}>Why NIST security category 1?</a>).</p>
             <p>Part of the security rests on the signer, not on the hash function:</p>
             <ul>
               <li>No one-time key signs twice: a counter value is never reused
@@ -256,8 +257,9 @@ const publications = [
               Bitcoin developer reference, <cite>Block Chain</cite>). The same function names every block and every transaction,
               and builds the Merkle root in each block header (Bitcoin developer reference, <cite>Block Chain</cite> and
               <cite>Transactions</cite>).</p>
-            <p>The specification gives this as its reason for the choice. SHA-256 is already part of Bitcoin's consensus rules,
-              so no second hash function enters consensus validation, and existing code and hardware acceleration can be reused
+            <p>The specification's own reason for the choice does not mention proof of work: SHA-256 is already part of
+              Bitcoin's consensus rules, so no second hash function enters consensus validation, and existing code and
+              hardware acceleration can be reused
               (<a class="src" href={spec("why-sha-256-and-not-some-newer-hash-function")}>Why SHA-256 and not some newer hash function?</a>).</p>
             <p>What the two share is the function, not the job.</p>
           </div>
@@ -287,8 +289,9 @@ const publications = [
         <div class="primer-cols">
           <div class="primer-col">
             <p>Signatures built only from a hash function are not a recent idea. Two reports of 1979 hold the ingredients of the
-              last two sections: a one-time signature made from a one-way function, now known as the Lamport signature, and a
-              tree that authenticates many one-time keys under one public value, now known as the Merkle tree
+              sections on <a href="#one-time">one-time signatures</a> and on <a href="#merkle">trees</a> above: a one-time
+              signature made from a one-way function, now known as the Lamport signature, and a tree that authenticates many
+              one-time keys under one public value, now known as the Merkle tree
               (<cite>Constructing Digital Signatures from a One Way Function</cite>, 1979;
               <cite>Secrecy, Authentication, and Public Key Systems</cite>, 1979).</p>
             <p>Elliptic curve cryptography was proposed in 1985, six years later (<cite>Use of Elliptic Curves in
@@ -298,9 +301,10 @@ const publications = [
           <div class="primer-col">
             <p>SHRINCS descends from that early work: for its one-time signatures the specification cites a manuscript of 1979
               (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>; <a class="src" href={spec("footnotes")}>Footnotes</a>).
-              The newer parts are standards built on the same ideas. SHA-256 was standardised in 2002 (FIPS 180-2), the stateful
-              tree scheme XMSS in 2018 (RFC 8391), and the stateless scheme SLH-DSA in 2024 (FIPS 205). SHRINCS's stateful path
-              is a variant of XMSS, and its stateless path uses the SLH-DSA algorithms
+              The newer parts build on later published versions of the same ideas. SHA-256 was standardised in 2002
+              (FIPS 180-2). The stateful tree scheme XMSS was specified in RFC 8391 in 2018, and the stateless scheme SLH-DSA
+              was standardised in 2024 (FIPS 205). SHRINCS's stateful path is a variant of XMSS, and its stateless path uses
+              the SLH-DSA algorithms with a parameter set that is not one of the standardised ones
               (<a class="src" href={spec("overview")}>Overview</a>;
               <a class="src" href={spec("relation-to-slh-dsa")}>Relation to SLH-DSA</a>).</p>
           </div>
@@ -336,8 +340,10 @@ const publications = [
               calls FXMSS (<a class="src" href={spec("overview")}>Overview</a>). Its signatures start at 548 bytes, and the
               signer keeps one number: a counter of the one-time keys already used
               (<a class="src" href={spec("on-managing-state")}>On Managing State</a>). The signer picks the shape of the tree
-              when the key is made. An unbalanced tree gives the smallest first signatures, each later one 16 or 17 bytes
-              larger. A balanced tree gives every signature the same, larger size and room for more of them
+              when the key is made. An unbalanced tree gives the smallest first signatures: each later one is 16 or 17 bytes
+              larger, except the last, which is the same size as the one before it
+              (<a class="src" href={spec("fxmss_shape_unbalanced")}>FXMSS_SHAPE_UNBALANCED</a>). A balanced tree gives every
+              signature the same, larger size and room for more of them
               (<a class="src" href={spec("tree-shapes")}>Tree Shapes</a>).</p>
           </div>
           <div class="primer-col">
@@ -380,7 +386,7 @@ const publications = [
                 </thead>
                 <tbody role="rowgroup">
                   <tr role="row"><th role="rowheader" scope="row">Stateful, unbalanced tree</th>
-                    <td role="cell" data-th="Signature size">548 bytes for the first, then 16 or 17 bytes more for each one after. At most 4,619.</td>
+                    <td role="cell" data-th="Signature size">548 bytes for the first, then 16 or 17 bytes more for each one after, except the last, which is the same size as the one before it. At most 4,619.</td>
                     <td role="cell" data-th="Signatures per key">Depth + 1: 256 at the recommended depth of 255.</td>
                     <td role="cell" data-th="State to keep">A counter</td></tr>
                   <tr role="row"><th role="rowheader" scope="row">Stateful, balanced tree</th>
@@ -395,6 +401,7 @@ const publications = [
               </table>
             </div>
             <p class="primer-note">The public key is 48 bytes on every path. Sources: <a class="src" href={spec("overview")}>Overview</a>;
+              <a class="src" href={spec("why-not-use-a-standardized-slh-dsa-parameter-set")}>Why not use a standardized SLH-DSA parameter set?</a>;
               <a class="src" href={spec("fxmss_shape_unbalanced")}>FXMSS_SHAPE_UNBALANCED</a>;
               <a class="src" href={spec("fxmss_shape_balanced")}>FXMSS_SHAPE_BALANCED</a>.</p>
           </div>
@@ -406,9 +413,9 @@ const publications = [
         <div class="primer-cols">
           <div class="primer-col">
             <p>The specification stops at the signature scheme: key generation, signing and verification
-              (<a class="src" href={spec("abstract")}>Abstract</a>). It defines no transaction format. The one place a SHRINCS
-              signature travels in a transaction today is SHRINCSNET, a test network that runs a prototype whose own
-              specification says nobody has reviewed it (<a class="src" href={agents("2-what-shrincsnet-is")}>AGENTS.md, section 2</a>).
+              (<a class="src" href={spec("abstract")}>Abstract</a>). It defines no transaction format. The integration this
+              review looks at is SHRINCSNET, a test network that runs a prototype whose own specification says nobody has
+              reviewed it (<a class="src" href={agents("2-what-shrincsnet-is")}>AGENTS.md, section 2</a>).
               {nodeVersion && (
                 <span data-node-draft>The prototype implements an earlier draft, commit <span class="mono">{short(nodeVersion.commit)}</span>{typeof nodeVersion.commits_behind_r1 === "number" && nodeVersion.commits_behind_r1 > 0 && <>, {nodeVersion.commits_behind_r1} commits before the one this review pins</>}
                   (<a class="src" href="/baseline/#sv-h">spec-version map</a>).</span>
@@ -451,7 +458,7 @@ const publications = [
               durable storage before the signing code runs at all (<a class="src" href={stateGuide("store-then-sign")}>Store-then-Sign</a>).
               It also names the easiest way for a wallet to avoid reusing state: do not reuse addresses, and give each address a
               key of its own (<a class="src" href={stateGuide("fresh-addresses")}>Fresh Addresses</a>).</p>
-            <p>Two details. Signing the same message again with the same counter is not reuse: the stateful path is
+            <p>Two details. Signing the same message and context again with the same counter is not reuse: the stateful path is
               deterministic and returns the identical signature (<a class="src" href={spec("prf_msg_sf")}>PRF_msg_sf</a>). And
               the reference implementation enforces none of these rules: it takes the counter as an argument and does nothing
               to stop a repeat (<a class="src" href={spec("reference-implementation")}>Reference Implementation</a>).</p>
@@ -499,7 +506,8 @@ const publications = [
           <div class="primer-col">
             <p data-under-review>Review work is against a fixed set of versions, the active baseline
               <span class="mono">{baseline}</span>: {count(pins.length, "pinned revision", "pinned revisions")}, each a repository
-              at a full commit hash. Findings cite these versions and no others.</p>
+              at a full commit hash. Findings filed against an earlier baseline keep that baseline and are not invalidated
+              (<a class="src" href={agents("12-the-active-baseline-r1-and-the-as-deployed-lane")}>AGENTS.md, section 1.2</a>).</p>
             {pins.length === 0 ? <p data-pins-empty>No pins are recorded for {baseline} in this build.</p> : (
               <dl class="kv primer-pins" data-pins>
                 {namedRows.map((r) => (

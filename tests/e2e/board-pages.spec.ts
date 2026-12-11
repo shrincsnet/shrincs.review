@@ -287,7 +287,35 @@ test.describe("leaderboard", () => {
     await expect(scoring.locator("a[href$='/policy/points.yaml']")).toHaveCount(1);
   });
 
-  test("/leaderboards/ has the contributors section and one line with the link to /join/", async ({ page }) => {
+  test("/leaderboards/ lays 'What scores' out in two columns on a wide screen: the table, and its note beside it", async ({ page }) => {
+    const boxes = () => page.locator("section[data-scoring]").evaluate((sec) => {
+      const r = (sel: string) => { const b = sec.querySelector(sel)!.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; };
+      return { table: r(".table-scroll"), note: r(".note"), week: document.querySelector("section[data-window='7d']")!.getBoundingClientRect().left };
+    });
+    for (const width of [1440, 1000]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/leaderboards/");
+      const b = await boxes();
+      // The block is as wide as the page: the table from the left edge, the note up to the right edge at most.
+      expect(b.table.left, `${width}`).toBe(40);
+      expect(b.note.left, `${width}`).toBeGreaterThan(b.table.right);
+      expect(b.note.right, `${width}`).toBeLessThanOrEqual(width - 40);
+      expect(b.note.top, `${width}`).toBe(b.table.top);
+      // The same two columns as the recent windows above it.
+      expect(b.note.left, `${width}`).toBe(b.week);
+    }
+    // Narrow: the note goes back under the table.
+    for (const width of [820, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto("/leaderboards/");
+      const b = await boxes();
+      expect(b.note.left, `${width}`).toBe(b.table.left);
+      expect(b.note.top - b.table.bottom, `${width}`).toBeGreaterThan(0);
+      expect(b.note.top - b.table.bottom, `${width}`).toBeLessThanOrEqual(16);
+    }
+  });
+
+  test("/leaderboards/ has the contributors section, and one line with the link to /join/ on the first screen", async ({ page }) => {
     await page.goto("/leaderboards/");
     const people = page.locator("section[data-contributors]");
     await expect(people.locator("h2")).toHaveText("Contributors");
@@ -300,14 +328,26 @@ test.describe("leaderboard", () => {
     const all = people.locator("a[href='/people/']");
     await expect(all).toHaveText("All contributors →");
     const join = page.locator("[data-lb-join]");
+    await expect(page.locator("main a[href='/join/']")).toHaveCount(1);
     await expect(join.locator("p")).toHaveCount(1);
-    await expect(join.locator("a[href='/join/']")).toHaveCount(1);
-    await expect(join.locator("a[href='/join/']")).toBeVisible();
-    // Order: ranking, contributors, the join line.
+    await expect(join.locator("p")).toHaveText("Not on the board yet? Take a task: you are listed from your first lease, and points post after a verified outcome.");
+    await expect(join.locator("a[href='/join/']")).toHaveText("How to join →");
+    // Order: the rules, the join line, the ranking, the contributors.
     expect(await page.evaluate(() => {
       const after = (a: string, b: string) => !!(document.querySelector(a)!.compareDocumentPosition(document.querySelector(b)!) & Node.DOCUMENT_POSITION_FOLLOWING);
-      return after("[data-ranking]", "[data-contributors]") && after("[data-contributors]", "[data-lb-join]");
+      return after("[data-lb-rules]", "[data-lb-join]") && after("[data-lb-join]", "[data-ranking]") && after("[data-ranking]", "[data-contributors]");
     })).toBe(true);
+    // The invitation is on the first screen, on a desktop and on a phone, and the ranking starts on it too.
+    for (const [width, height] of [[1440, 900], [1366, 768], [390, 844]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/leaderboards/");
+      const box = (await join.boundingBox())!;
+      expect(box.y + box.height, `${width}x${height}`).toBeLessThanOrEqual(height);
+      expect((await page.locator("section[data-ranking] tbody tr").first().boundingBox())!.y, `${width}x${height}`).toBeLessThan(height);
+      expect((await join.locator("a[href='/join/']").boundingBox())!.height, `${width}x${height}`).toBeGreaterThanOrEqual(44);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/leaderboards/");
     await all.click();
     await expect(page).toHaveURL(/\/people\/$/);
     await expect(page.locator("h1")).toHaveText("Contributors");
@@ -398,6 +438,21 @@ test.describe("across the Board and Leaderboard pages", () => {
       expect(m.own).toBe(0);
     });
   }
+
+  test("on a phone a link outside prose is a 44px target: cards, table cells, name grids, fact rows", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    let seen = 0;
+    for (const route of FAMILIES) {
+      await page.goto(route);
+      // An inline link that wraps has one box per line; the smallest box is the one that counts.
+      const links = await page.locator("main").evaluate((m) => [...m.querySelectorAll<HTMLElement>(".table-scroll td a, .bd-card a, .bd-col-more a, .lb-roll a, .lb-join a, .pp-facts a, .more-link a, .filter-row a")]
+        .filter((a) => a.getClientRects().length > 0)
+        .map((a) => ({ text: a.innerText.trim().slice(0, 32), height: Math.min(...[...a.getClientRects()].map((r) => r.height)) })));
+      seen += links.length;
+      expect(links.filter((l) => l.height < 44), route).toEqual([]);
+    }
+    expect(seen).toBeGreaterThan(100);
+  });
 
   test("timestamps are time elements with a machine-readable value, never raw ISO text", async ({ page }) => {
     let seen = 0;
