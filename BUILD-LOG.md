@@ -1289,6 +1289,149 @@ matches `main-latest.sha256`; `refs/remotes/origin/main` = `b88e7c1`. `build/war
   status/route log, and rejected requests leave no row.
 - Dedupe is token-overlap ≥ 0.8 on titles within the same component label; it lists open bug issues one page only (in the adapter).
 - Protocol A1/Part 13 do not list the route; the draft is in `docs/drafts/`, and 0.3.1 is unchanged.
+
+## Session 18 (2026-12-11, report_bug files real issues; protocol 0.3.2)
+
+Next checkpoint tag: `ckpt-31`. Kickoff: session 18 ($8 / 30 min). Inputs: `main-latest.bundle` sha256 `b4ea1492…64e1`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `508031b`. Other `build/*` branches untouched.
+
+### Commits
+- `425ec72` Merge main `508031b` (clean).
+- `4714418` `broker-reporter` ({issues: write}, API host role only), `BrokerIssueFiler` on `ctx.issueFiler`
+  (`ISSUE_FILER=0` off; needs `BROKER_REPORTER_FUNCTION_NAME`), manual fallback on broker/GitHub failure, labels in
+  `policy/labels.yaml` (`labels-2`: `component` namespace, `plain:` for `bug`, `reported-via-api`), tests.
+- `71897b4` Protocol 0.3.2, unsigned, sha256 `775abb89…73f0` (A10, Part 13); 0.3.0/0.3.1 byte-identical.
+- Checkpoint `ckpt-30`.
+
+### Known gaps / judgement calls
+- `api.env` on the running API host does not pick up `BROKER_REPORTER_FUNCTION_NAME` from user data (ignored); operator
+  step 4 adds it by hand. Without it the API keeps the manual fallback.
+- The Lambda endpoint is now always in the API host's egress list: no change while `enable_prelaunch_brokers = true`,
+  a proxy rebuild once it is false.
+- New `plain:` section in labels policy: only the issue-form label test reads it; no label setter enforces it yet.
+- Duplicate search still reads one page (100 open `bug` issues).
+- AGENTS.md 1.5 names A10; section 7's "since 0.3.1, A2 …" wording left as is (still true).
+- The protocol bump was done by a forked sub-agent and checked here (hashes, old files, full check).
+
+## Session 20 (2026-12-11, report_bug filing works in prod: proxy + deadline)
+
+Next checkpoint tag: `ckpt-32`. Kickoff: session 20 ($6 / 25 min). Inputs: `main-latest.bundle` sha256 `ea0df514…4a94555`
+matches `main-latest.sha256`; `refs/remotes/origin/main` = `714bb7a`. Other `build/*` branches untouched.
+
+### Commits
+- `358b13c` Merge main `714bb7a`: one modify/delete conflict on `protocol/protocol.txt.minisig`; took main's (the
+  v0.3.2 signature, trusted comment sha256 `775abb89…73f0` = `protocol/protocol.txt`).
+- `1eecf0e` Issue filer fix (ADR 0034): `awsRequestHandler` (FetchHttpHandler + `customFetch` with the explicit Bun
+  `proxy` from `proxyFor(url, env)`), `maxAttempts: 1`; `ISSUE_FILING_BUDGET_MS` 8 s over the whole path;
+  reasons `issue-filer-disabled` / `-unconfigured` / `-unavailable`; `ctx.issueFilerAbsence`, `ctx.issueFilingBudgetMs`.
+  `@smithy/fetch-http-handler` 5.8.1 declared in `api/package.json` (was already in the lockfile via client-lambda).
+- Checkpoint `ckpt-31`.
+
+### Verified
+- `bun run check` green (1290 unit, 186 e2e).
+- Under Bun, `lambdaInvoker({HTTPS_PROXY: http://127.0.0.1:39128})` against a local fake proxy: the proxy saw
+  `CONNECT lambda.us-east-1.amazonaws.com:443`, and the 403 came back as an error in 13 ms (no hang). Script in /tmp, not committed.
+
+### Known gaps / judgement calls
+- The `proxy` fetch option is Bun-only. Under Node (vitest) it is ignored, so the tests cover only selection and
+  handler type; the tunnel itself was checked only by hand under Bun.
+- If GitHub creates the issue after the 8 s deadline, the issue exists but the row says `manual`. The next
+  duplicate search finds it.
+- Not checked on the real host: whether the instance-role credential lookup (IMDS, 169.254.169.254) needs
+  `NO_PROXY`. Credential providers do not use this handler, and IMDS already worked (the broker test from the
+  role succeeded).
+
+## Session 21 (2026-12-11, automatic review pipeline, partial)
+
+Next checkpoint tag: `ckpt-33`. Inputs: `main-latest.bundle` sha256 `72839a43…81d0` matches; `origin/main` = `7b3ca0a`.
+
+### Commits
+- `f8b0a5d` Merge main `7b3ca0a` (clean).
+- `26b9208` Auto-review designation (checker, API, MCP, snapshot, hostctl, Lambda), stuck leases and F10 refusal
+  (forked sub-agent, checked here), protocol 0.3.3 draft, ADR 0027 ACCEPTED. Checkpoint `ckpt-32`.
+
+### State
+- `bun run check`: 1 failure (`lambda-env.test.ts`: `auto-reviewer` has no OpenTofu module). 1302 passed, 1 todo.
+
+### Next session, in order
+1. `infra/modules/auto-reviewer` (outside the VPC, 600 s, IAM scoped to the inference profile and its FM ARNs), API-host
+   `lambda:InvokeFunction`, alarms on the two ALERT markers. This makes check green.
+2. ADR 0035; overturn test (fixture with a refuting quorum); site finding/node pages show `designations`.
+3. Item 4 (reviews before new work; review points ≥ area-review points).
+
+### Judgement calls
+- The API holds the day and month budget (SQLite, reserved per item before dispatch). The Lambda checks each call
+  against the item's $2. There is no DynamoDB ledger.
+- Overturn: counted reviews created by `designation.at + appeal_window_days` that reach a decided tally win.
+- Stuck leases: the timing is measured from when a lease becomes stuck (a blocked note, or 60 min with no progress).
+  Attention comes 30 min after that and release 90 min after it, so a silent lease is released about 150 min after
+  its last progress. Re-check against the owner's intent.
+- `governance/org-admins.yaml` lists Rob1Ham as owner; verify it.
+- Rebuild into a DB whose content has decided findings collides on `ledger.seq` (existing behaviour, seen in the
+  test; the test uses the plain fixture).
+
+## Session 22 (2026-12-11, automatic review pipeline finished: OpenTofu, prover rule, overturn, site)
+
+Checkpoint tag: `ckpt-34` (`ckpt-33` already existed: session 21 tagged its hand-off commit `6657462` with it). Sits on `ckpt-33`. `origin/main` = `7b3ca0a` (unchanged).
+
+### Done
+- `infra/modules/auto-reviewer` and prod wiring behind `enable_auto_reviewer` (default `false`):
+  - Lambda `<prefix>-auto-reviewer`: outside the VPC, 600 s, arm64, reserved concurrency 2, async retries 0.
+  - Role: `bedrock:InvokeModel` on `inference-profile/us.anthropic.claude-opus-5-5` and its FM ARNs, the HMAC secret, its log group.
+  - Metric filters (API host log group and Lambda log group) and alarms for `ALERT auto-review-failed` and
+    `ALERT auto-review-budget-exhausted`, plus a Lambda `Errors` alarm.
+  - A separate `aws_iam_role_policy` `auto-reviewer-invoke` on the API host role.
+  - Enabling it only adds resources: `web-host` gains an output (`role_name`) and nothing else.
+  - Tests: `infra/tests/policy/auto-reviewer.test.ts`; `lambda-env.test.ts` and `structure.test.ts` cover it.
+- Prover rule (owner decision 2026-12-11):
+  - Detection: `isProofRelated` (PRF- targets or links, `PIN-*-sa-lean-*`, `PIN-*-libshrincs` at proof paths), plus the model's `proof_related` flag.
+  - The designation is advisory until `shrincs-admin auto-review prover-verified FND-… --evidence "…"`.
+  - DB migration v8; audit op `auto-review.prover-verified`, replayed on rebuild.
+  - Covered by tests and a draft paragraph (7.8a).
+- Overturn test: counted reviews inside the appeal window overturn a refuted designation, the ledger re-settles, and late reviews do not.
+- ADR 0035 written. Site finding and node pages show the designation (forked sub-agent; e2e covers it, including
+  hostile text as text only).
+- Prices: kept at 5 / 25 / 0.5 / 6.25, now labelled upper bounds against the Opus 5.5 list price (4 / 20 / 0.20). A test checks
+  they equal the policy and are at or above list.
+- Item 4, done by a forked sub-agent and checked here:
+  - `api/src/release.ts`: the release is read from `RELEASE_VERSION`, then `RELEASE_FILE` (set in the unit), then `<CONTENT_ROOT>/../release.json`.
+  - `DELETE /api/v1/auth/sessions/current`, plus `/auth/sessions…` aliases, documented in llms.txt.
+  - F10 refusal is behind `refuse_org_admin_claims` (default false) in `policy/leases.yaml`.
+
+### Judgement calls
+- The API host learns `AUTO_REVIEW_FUNCTION_NAME` by hand (api.env), not user data, so the instance is not replaced.
+- After a prover verification, high and critical still need `confirm`.
+- The 404 on session revoke was not reproduced; the likely cause was a path without `/api/v1`, now an alias.
+- No real `tofu plan` was run (no AWS here). "Adds only" rests on the structure: a new module plus one output, checked by the policy test.
+
+### Checkpoint and state
+- `beafb76` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED: 1326 unit, 190 e2e,
+  validate 0 errors). **ckpt-34** = `beafb76`. This hand-off commit sits after the tag (log only).
+- PR body for sessions 21 + 22: `/work/PR-BODY.md` (not committed), with the operator steps and the exact tfvars line.
+
+### Next session, in order
+1. Operator: run `tofu plan` with `enable_auto_reviewer = true` and check that it only adds resources. Confirm the FM ARNs, then follow PR-BODY steps 1-8.
+2. Proof CI containers (issues #305, #306); then prover verification could be recorded from CI evidence, not only by hand.
+3. Item 4 left over from session 21's kickoff list: reviews before new work; review points at least area-review points.
+
+## Session 23 (2026-12-11, auto-reviewer production fixes)
+
+Checkpoint tag: `ckpt-35` = `4c3ad27`. Sits on `ckpt-34`. Merged `origin/main` = `3f51605` (squash of sessions 21-22; bundle sha256 `a89c775d…`).
+
+### Done
+- Production 06:50Z: 15 of 16 backfill jobs failed with "`temperature` is deprecated for this model" and booked $4.79 for calls that were never run.
+- `BedrockProvider` sends `inferenceConfig: { maxTokens }` only (no sampling, tools, thinking or prefill; a test pins the request shape).
+- `rejectedBeforeInference` (4xx client fault): the Lambda and `ModelGateway` book zero; 5xx/timeouts keep the worst case.
+- `auto-review status` reads the configuration from the environment; adds `function_name`.
+- `auto-review retry [--object] [--dry-run]`: requeue, reset legacy no-usage spend, audit `auto-review.retry`; `actual_micros` accumulates across attempts.
+
+### Checkpoint and state
+- `4c3ad27` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED, 190 e2e). PR body: `/work/PR-BODY.md` (not committed).
+
+### Next session, in order
+1. Operator: deploy, `retry --dry-run`, switch back on, `retry` (PR-BODY steps 1-7).
+2. Carried over: proof CI containers (#305, #306); item 4 from session 21.
+
 ## Session 15 (2026-12-11, war-room home on Stephen DeLorme's #244; branch `build/warroom` from main `88fc0f6`)
 
 Done:

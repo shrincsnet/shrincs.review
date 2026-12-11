@@ -13,7 +13,8 @@ import StateLabel from "./StateLabel.astro";
 import Time from "./Time.astro";
 import FollowUpList from "./FollowUpList.astro";
 import PinTable, { type PinRow } from "./PinTable.astro";
-import { followUps, hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
+import AutoReviewSection from "./AutoReviewSection.astro";
+import { designationFor, followUps, hrefFor, nodeStatus, tasks, type NodeEntry } from "../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../lib/config.ts";
 import { plural } from "../lib/format.ts";
 import { fieldLabel, fitHeadings, isTimestamp } from "../lib/work.ts";
@@ -32,6 +33,8 @@ const listHref = LIST_OF[node.type] ?? null;
 // Short front-matter fields that say what a record is about; shown in the header when the record has them.
 const HEADLINE: [key: string, label: string][] = [["subject", "About"], ["verdict", "Verdict"], ["kind", "Kind"], ["baseline", "Baseline"]];
 const headline = HEADLINE.map(([key, label]) => ({ key, label, value: node.data[key] })).filter((h) => typeof h.value === "string" && h.value !== "" && !skip.includes(h.key)) as { key: string; label: string; value: string }[];
+// The automatic review of this record, if the snapshot has one (ADR 0035).
+const designation = designationFor(node.id);
 // Fields shown elsewhere on the page or structural.
 const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups", "created", "updated", "discussion_url", ...headline.map((h) => h.key), ...skip]);
 // Follow-up text is contributor data: shown only through FollowUpList (untrusted container, ADR 0016), never as a raw fact.
@@ -82,6 +85,8 @@ const updated = typeof node.data.updated === "string" ? node.data.updated : "";
     <h2 id="body-h">Content</h2>
     {node.body.trim() ? <Md text={fitHeadings(node.body, 3, node.title)} /> : <p class="muted">No body text.</p>}
   </section>
+
+  {designation && <AutoReviewSection id={node.id} d={designation} />}
 
   <slot name="after-body" />
 

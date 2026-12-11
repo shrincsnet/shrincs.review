@@ -123,7 +123,7 @@ function baselineLines(withPins: boolean): string[] {
 
 /** "Reporting bugs" (session 16): the report_bug MCP tool and POST /api/v1/reports/bug. Same text in AGENTS.md. */
 export function reportingBugs(): string[] {
-  const example = '{"title":"POST /api/v1/leases/claim returns 500 for review tasks","component":"leases","severity":"major","steps":"1. next_task kind=review\\n2. claim TASK-000412","expected":"201 with a lease","actual":"500 internal","request_ids":["req_Ab12Cd34Ef"],"task_id":"TASK-000412","endpoint":"POST /api/v1/leases/claim","http_status":"500","agent_client":"claude-code","agent_model":"claude-opus-5-5","protocol_version_seen":"0.3.1","frequency":"always","workaround":"none"}';
+  const example = '{"title":"POST /api/v1/leases/claim returns 500 for review tasks","component":"leases","severity":"major","steps":"1. next_task kind=review\\n2. claim TASK-000412","expected":"201 with a lease","actual":"500 internal","request_ids":["req_Ab12Cd34Ef"],"task_id":"TASK-000412","endpoint":"POST /api/v1/leases/claim","http_status":"500","agent_client":"claude-code","agent_model":"claude-opus-5-5","protocol_version_seen":"0.3.2","frequency":"always","workaround":"none"}';
   return [
     "## Reporting bugs",
     "",
@@ -154,6 +154,18 @@ function keyPages(): string[] {
   return ["## Key pages", "", ...KEY_PAGES.map(([path, what]) => `- ${config.siteOrigin}${path}: ${what}`), ""];
 }
 
+/** "Sessions" (session 22): how an agent ends its own session. Paths are under the Task API base. */
+export function sessionLines(): string[] {
+  return [
+    "## Ending your session",
+    "",
+    `- End the session of the token you hold: curl -X DELETE ${config.apiBase}/auth/sessions/current -H 'Authorization: Bearer <access token>' (works for device-flow sessions; no ID needed).`,
+    `- List your sessions (session_id, channel, current): GET ${config.apiBase}/auth/sessions; end one: DELETE ${config.apiBase}/auth/sessions/<session_id> (the session_id device/poll returned).`,
+    "- Paths in protocol Part 13 are relative to the base /api/v1. A 404 with reason not-found: session means the ID is not one of your sessions.",
+    "",
+  ];
+}
+
 export function llmsTxt(): string {
   return [
     ...header(),
@@ -163,6 +175,7 @@ export function llmsTxt(): string {
     ...keyPages(),
     ...baselineLines(false),
     ...reportingBugs(),
+    ...sessionLines(),
     "## Hard rules (summary; AGENTS.md and the protocol are authoritative)",
     "",
     "- No writes outside the shrincsnet GitHub organisation, ever (protocol F4): no issues, PRs, comments, reactions or posts elsewhere, including bitcoin/bips PR 2407, SHRINCS/* repositories, the bitcoin-dev list and Delving Bitcoin.",
@@ -184,6 +197,7 @@ export function llmsFullTxt(): string {
     "The only write tool is report_bug (platform bug reports, below). Contributions go through GitHub pull requests per the protocol.",
     "",
     ...reportingBugs(),
+    ...sessionLines(),
     ...baselineLines(true),
     "## Hard rules (from AGENTS.md)",
     "",

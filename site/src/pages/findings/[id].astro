@@ -16,7 +16,8 @@ import Time from "../../components/Time.astro";
 import SnapshotNote from "../../components/SnapshotNote.astro";
 import ImplementerSection from "../../components/ImplementerSection.astro";
 import PinTable, { type PinRow } from "../../components/PinTable.astro";
-import { NOINDEX_STATES, findings, graveyard, implementerEntriesFor, nodeIndex, personInfo, policy, reviewMatch, type FindingRow } from "../../lib/data.ts";
+import AutoReviewSection from "../../components/AutoReviewSection.astro";
+import { NOINDEX_STATES, designationFor, findings, graveyard, implementerEntriesFor, nodeIndex, personInfo, policy, reviewMatch, type FindingRow } from "../../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../../lib/config.ts";
 import { fitHeadings } from "../../lib/work.ts";
 
@@ -47,6 +48,8 @@ const KICKER: Record<FindingRow["state"], string> = {
 };
 const targets = fm?.targets ?? [];
 const body = b?.finding.body ?? "";
+// The automatic review of this finding, if the snapshot has one (ADR 0035).
+const designation = designationFor(f.id);
 ---
 <Base title={`${f.verified ? "" : "[UNVERIFIED CLAIM] "}${f.id}: ${f.title}`} noindex={noindex}>
   <div class="record" data-record={f.id}>
@@ -148,6 +151,8 @@ const body = b?.finding.body ?? "";
         </dl>
       </section>
     )}
+
+    {designation && <AutoReviewSection id={f.id} d={designation} overturned={o?.designation?.overturned === true} />}
 
     {implEntries.length + implReviewEntries.length > 0 && <ImplementerSection finding={f.id} entries={implEntries} reviewEntries={implReviewEntries} />}
 
