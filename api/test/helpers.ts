@@ -89,7 +89,8 @@ export function makeEnv(opts: { root?: string; dbPath?: string; random?: () => n
     clock,
     github: gh,
     repoRoot: opts.root ?? FIXTURE,
-    config: defaultConfig(opts.config),
+    // Tests exercise the HTTP control routes; production default is off (ADR 0030, operator-controls.test.ts).
+    config: defaultConfig({ adminHttpControls: true, ...opts.config }),
     secrets: { internalHmacKey: hmacKey, addressHashKey: randomBytes(16).toString("hex"), botRequestKey: randomBytes(16).toString("hex") },
     random: opts.random ?? (() => 0),
     policy: POLICY,

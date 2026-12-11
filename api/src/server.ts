@@ -26,6 +26,7 @@ const config = defaultConfig({
   ...(project.exceptionTemplate ? { exceptionTemplate: project.exceptionTemplate } : {}),
   jobQuotaPerDay: Number(process.env.JOB_QUOTA_PER_DAY ?? 5),
   minisignPubkey: process.env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
+  adminHttpControls: process.env.ADMIN_HTTP_CONTROLS === "1",
   minisignKeys: existsSync(join(repoRoot, "protocol", "signing-keys.json")) ? parseKeyring(readFileSync(join(repoRoot, "protocol", "signing-keys.json"), "utf8")) : [],
 });
 

@@ -20,6 +20,9 @@ export interface ApiConfig {
   minisignPubkey: string | null;
   /** Protocol signing keys from protocol/signing-keys.json (ADR 0028); minisignPubkey is added if missing. */
   minisignKeys: MinisignKey[];
+  /** Serve POST /api/v1/admin/control and GET /api/v1/admin/controls over HTTP (ADR 0030). Default off: the operator
+   *  uses `hostctl control` / `hostctl controls` on the API host (over AWS SSM). Env ADMIN_HTTP_CONTROLS=1 enables. */
+  adminHttpControls: boolean;
 }
 
 export interface ApiSecrets {
@@ -71,6 +74,7 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
     siteOrigin: "https://shrincs.review",
     apiBase: "https://shrincs.review/api/v1",
     protocolVersion: "0.3.1",
+    adminHttpControls: false,
     contentRepo: "shrincsnet/shrincs.review",
     exceptionTemplate: "eligibility-exception.yml",
     jobQuotaPerDay: 5, // 03 §2.3 B, Q-I4: 5 isolated-runner jobs per identity per UTC day (ADR 4005)

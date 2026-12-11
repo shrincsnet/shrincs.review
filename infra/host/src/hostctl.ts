@@ -2,6 +2,8 @@
 //   hostctl fetch-secrets --out /run/shrincs/api-secrets.env   (shrincs-api.service ExecStartPre)
 //   hostctl snapshot                                          (shrincs-snapshot.service, every 15 min)
 //   hostctl export                                            (shrincs-export.service, every 15 min)
+//   hostctl control <action> --reason <text> [key=value ...]  operator controls over AWS SSM (ADR 0030)
+//   hostctl controls                                          the controls listing (private; prints JSON)
 // Configuration comes from /etc/shrincs/api.env (see infra/host/README.md).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +13,8 @@ import { defaultConfig, makeCtx } from "../../../api/src/context.ts";
 import type { GitHubClient } from "../../../api/src/github.ts";
 import { openDb } from "../../../api/src/db.ts";
 import { exportData, type ManifestFile } from "../../../api/src/snapshot.ts";
+import { listControls, operatorControl, OPERATOR_ACTOR_RE } from "../../../api/src/ops.ts";
+import { randomUUID } from "node:crypto";
 import { systemClock } from "../../../api/src/util.ts";
 import { getCredentials, getSecretValue, realFetch, s3Put, type AwsCtx, type Fetch } from "./aws.ts";
 import { REQUIRED_SECRETS, parseSecretArns, renderSecretsEnv } from "./envfile.ts";
@@ -139,7 +143,7 @@ export function exportCtx(env: Env) {
     jobQuotaPerDay: Number(env.JOB_QUOTA_PER_DAY ?? 5),
     minisignPubkey: env.MINISIGN_PUBKEY ?? project.minisignPubkey ?? null,
   });
-  // Export only reads; GitHub and secrets are never used on this path.
+  // Export and the operator controls never use GitHub or the API secrets.
   const unused = "export-does-not-use-secrets";
   return makeCtx({
     db: openDb(req(env, "DB_PATH")), clock: systemClock, github: {} as GitHubClient, repoRoot: contentRoot, config,
@@ -174,6 +178,69 @@ export async function exportAndUpload(env: Env, f: Fetch): Promise<{ uploaded: n
   return { uploaded: todo.length, manifest: `s3://${bucket}/data/api-manifest.json` };
 }
 
+// ---- operator controls (ADR 0030) ----------------------------------------------------------------------
+
+/**
+ * Parse `control <action> --reason <text> [--operator <name>] [--body <json>] [key=value ...]` into the same body as
+ * POST /api/v1/admin/control. A value that parses as JSON (numbers, arrays, true/false) is used as such; anything else
+ * is a string. `--body` gives the whole body as JSON; flags and pairs override its fields.
+ */
+export function parseControlArgs(args: string[]): { actor: string; body: Record<string, unknown> } {
+  let body: Record<string, unknown> = {};
+  let actor = "operator:ssm";
+  const pairs: [string, unknown][] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const next = () => {
+      const v = args[++i];
+      if (v === undefined) throw new Error(`${a} needs a value`);
+      return v;
+    };
+    if (a === "--reason") pairs.push(["reason", next()]);
+    else if (a === "--operator") actor = `operator:${next()}`;
+    else if (a === "--body") {
+      const parsed = JSON.parse(next()) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("--body must be a JSON object");
+      body = parsed as Record<string, unknown>;
+    } else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
+    else if (a.includes("=")) {
+      const k = a.slice(0, a.indexOf("="));
+      const raw = a.slice(a.indexOf("=") + 1);
+      if (!/^[a-z_]+$/.test(k)) throw new Error(`bad key ${k}`);
+      let v: unknown = raw;
+      try {
+        v = JSON.parse(raw);
+      } catch {
+        // a plain string
+      }
+      pairs.push([k, v]);
+    } else if (body.action === undefined && !pairs.some(([k]) => k === "action")) pairs.push(["action", a]);
+    else throw new Error(`unexpected argument ${a}`);
+  }
+  for (const [k, v] of pairs) body[k] = v;
+  if (!OPERATOR_ACTOR_RE.test(actor)) throw new Error("--operator: lower-case letters, digits and dashes");
+  return { actor, body };
+}
+
+export function runControl(env: Env, args: string[]): Record<string, unknown> {
+  const { actor, body } = parseControlArgs(args);
+  const ctx = exportCtx(env);
+  try {
+    return operatorControl(ctx, actor, body, `op-${randomUUID()}`);
+  } finally {
+    ctx.db.close();
+  }
+}
+
+export function runControls(env: Env): Record<string, unknown> {
+  const ctx = exportCtx(env);
+  try {
+    return listControls(ctx);
+  } finally {
+    ctx.db.close();
+  }
+}
+
 // ---- CLI -----------------------------------------------------------------------------------------------
 
 export async function main(argv: string[], env: Env = process.env): Promise<void> {
@@ -196,8 +263,14 @@ export async function main(argv: string[], env: Env = process.env): Promise<void
       console.log(`export: ${r.uploaded} new files, manifest ${r.manifest}`);
       return;
     }
+    case "control":
+      console.log(JSON.stringify(runControl(env, rest), null, 2));
+      return;
+    case "controls":
+      console.log(JSON.stringify(runControls(env), null, 2));
+      return;
     default:
-      throw new Error("usage: hostctl fetch-secrets [--out <path>] | snapshot | export");
+      throw new Error("usage: hostctl fetch-secrets [--out <path>] | snapshot | export | control <action> --reason <text> [key=value ...] | controls");
   }
 }
 
