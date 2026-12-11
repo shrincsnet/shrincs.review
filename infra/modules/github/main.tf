@@ -86,7 +86,7 @@ resource "github_repository_ruleset" "main" {
         for_each = var.require_ci_merge_group ? [1] : []
         content {
           context        = var.ci_merge_group_check
-          integration_id = var.github_actions_app_id
+          integration_id = var.ci_merge_group_integration_id
         }
       }
     }

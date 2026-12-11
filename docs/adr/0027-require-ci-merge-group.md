@@ -15,7 +15,7 @@ ADR 5092 (which made it informational).
 
 ## Decision (proposed)
 - Add `ci-merge-group` as a second required check on `M-main`, next to `shrincs-gate`, with `integration_id` = GitHub
-  Actions (`github_actions_app_id`, default 15368, **UNVERIFIED**; set `null` to accept any source).
+  Actions (`ci_merge_group_integration_id`, default 15368, **UNVERIFIED**; set `null` to accept any source).
 - Implemented in `infra/modules/github` as a `dynamic "required_check"` behind `require_ci_merge_group` (default
   `false`, ADR 5092 behaviour), passed through `infra/envs/prod`. To switch on, in the enable_github session's
   tfvars:

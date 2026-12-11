@@ -37,7 +37,7 @@ variable "ci_merge_group_check" {
   default     = "ci-merge-group"
 }
 
-variable "github_actions_app_id" {
+variable "ci_merge_group_integration_id" {
   description = "Integration ID of GitHub Actions for the ci-merge-group required check (15368, UNVERIFIED; null = any source)."
   type        = number
   default     = 15368
