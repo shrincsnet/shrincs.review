@@ -53,7 +53,12 @@ describe("graph seed", () => {
       for (const ref of n.data.pins ?? []) {
         const pin = pinById.get(ref.pin);
         expect(pin, ref.pin).toBeDefined();
-        if (ref.blob) expect(pin?.paths[ref.path]).toBe(ref.blob);
+        // Same rule as the validator (checker/src/pins.ts): a path the pin records as `unverified` is only
+        // flagged (pin.blob-unverified), not an error, so it must not fail this test either.
+        const paths = pin?.paths ?? {};
+        const dir = Object.keys(paths).find((k) => k.endsWith("/") && ref.path.startsWith(k));
+        const recorded = paths[ref.path] ?? (dir ? paths[dir] : undefined);
+        if (ref.blob && recorded !== "unverified") expect(recorded, `${n.data.id} ${ref.pin} ${ref.path}`).toBe(ref.blob);
         expect(ref.permalink).toContain(`/${pin?.commit}/`);
       }
     }
