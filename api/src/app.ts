@@ -1,4 +1,5 @@
 // Task API (01 §6) as a Hono app. createApp(deps) wires routes to the service modules.
+import { allDesignations, designationRow, publicDesignation } from "./autoreview.ts";
 import type { OrchestratorCredentialResponse } from "@shrincs/checker/internal-dto";
 import { Hono, type Context } from "hono";
 import { listAudit, verifyDbChain } from "./audit.ts";
@@ -218,6 +219,12 @@ export function createApp(deps: Deps): App {
     return { status: 200, body: p };
   }));
   app.get("/api/v1/status", (c) => cached(c, () => ({ status: 200, body: statusObject(ctx) })));
+  // ADR 0035: automatic designations (public; also in the snapshot and MCP `get` / `list_findings`).
+  app.get("/api/v1/designations", (c) => cached(c, () => ({ status: 200, body: { designations: allDesignations(ctx) } })));
+  app.get("/api/v1/designations/:id", (c) => cached(c, () => {
+    const d = publicDesignation(designationRow(ctx, c.req.param("id")));
+    return d ? { status: 200, body: d } : { status: 404, body: { error: "invalid-input", reason: "not-found: designation" } };
+  }));
   // Static 15 s-cached queue snapshot (03 §2.3 A abuse limits; ADR 5014).
   app.get("/api/v1/queue", (c) => cached(c, () => ({ status: 200, body: queueSnapshot(ctx) })));
   app.get("/api/v1/tasks", (c) => cached(c, () => {
