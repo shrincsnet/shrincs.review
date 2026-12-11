@@ -1481,7 +1481,7 @@ build 775 pages; e2e 203 passed, 7 skipped, 0 failed (including a11y and the new
 Left: merge main at `77c8dd9`+ (protocol 0.3.2) and bump the PR declaration; sitemap (none exists); AGENTS.md links on
 `/shrincs/` point at `main`, not a pinned commit; owner's visual review of both themes on the preview.
 
-## Session 19 (2026-12-11, war-room redesign on `m/warroom`: owner amendments, review fixes, final pass)
+## Session 19 (2026-12-11, war-room redesign on `m/warroom`: owner amendments, review fixes, final pass, the 22-figure primer, main merged)
 
 Branch `m/warroom`, from session 17's `cfdb4c5`. Parallel agents built on `w/*` branches, an integrator merged them
 (`6ee9c4a`), four reviewers filed findings, four fixers answered them, and this pass merged the fixes and checked the
@@ -1490,8 +1490,10 @@ result. Not pushed.
 Commits since `cfdb4c5`: the redesign (`2e80e4c` figure frame, `a4b3da4` shell, `c8c8eda` home, `39d5b05` findings,
 `271ea3f` About and operations pages, `d14c83e` board and leaderboard, `848f7f2` primer, `6ee9c4a` unification), the
 review fixes (`85820b6` home, `6f3d74e` primer, `2d2d987` shell and information pages, `d993ea1` findings and
-leaderboard, `398589e` activity table), `07832cf` (shared requests), and the commit that carries this section
-(phone targets). The merge commits carry no trailers.
+leaderboard, `398589e` activity table), `07832cf` (shared requests), `a5389d9` (phone targets), then the second
+primer (`48b7bf2`, `8e0e569`, merged in `e9360be`), `8e94c90` (the accuracy corrections and phone targets carried
+onto it), `15ce870` (the merge with main) and the commit that carries this text. The merge commits before `e9360be`
+carry no trailers.
 
 ### What the redesign did
 - **Navigation (owner amendment 6).** Six entries, one page each: Findings, Board, Leaderboard, What is SHRINCS?, Join,
@@ -1532,21 +1534,91 @@ leaderboard, `398589e` activity table), `07832cf` (shared requests), and the com
   versions". All are 44px now, without moving the lines around them except in the home lists (7px more a row).
   `shared-fixes.spec.ts` runs the scan on every route.
 
-### Results (final commit)
+### After that pass: the 22-figure primer
+- **The page (amendment 7, second part).** The second team's primer replaced the six-figure page: `48b7bf2` composed
+  it, `8e0e569` answered its review (3 blockers, 19 majors, 26 minors) and `e9360be` merged it. Fifteen sections on
+  the full width of the container and twenty-two figures, ten of them stepped with one shared control
+  (`Stepper.astro`, `steps.css`, `/js/steps.js`). Every drawing is small on purpose and says so ("Drawn small"),
+  gives the real parameters beside it, and folds away a table "at full size" in which every row links to its section
+  of the pinned specification. Without JavaScript every step is in a list and every drawing is its final picture.
+  `FigOneTime` and `FigSignTx` are gone; the old anchors `#fig-one-time`, `#fig-merkle` and `#fig-sign-tx` land on
+  the figures that replaced them.
+- **The accuracy corrections, carried over (`8e94c90`).** The eight corrections above were made on the page that was
+  replaced. Each change in the first team's diff was looked at again, 22 in all: 15 were carried into the new text,
+  figures, styles and test after a check against the pinned specification, 3 were already right on the new page,
+  and 4 no longer apply because the card, table or text they changed is gone. What the page now says:
+  - Reuse: a second signature has at least one digit lower, because the total is fixed; Fig. 5 names the chains
+    (1 and 4) from its own digits. Signing the same message and context again under one counter is not reuse.
+  - Growth of the unbalanced tree: 16 or 17 bytes per signature except the last, which is as long as the one before
+    it. Said with the exception in the section text and in Figs. 8, 11, 13 and 14; the one line without it is the
+    range "Counters 3 to 253".
+  - RFC 8391 is "an informational RFC of the Internet Research Task Force" that specifies XMSS; the stateless path
+    uses the SLH-DSA algorithms "with a parameter set that is not one of the standardised ones", in both places
+    that name FIPS 205.
+  - SHRINCSNET is "the integration this review looks at" (AGENTS.md, sections 2 and 1.2). Findings filed against an
+    earlier baseline keep it (AGENTS.md, section 1.2).
+  - The captions of the one-time signature figure (Fig. 4) and of the two paths (Fig. 8) name every section their
+    numbers come from.
+  - Also: FIPS 180-2 as the edition that added SHA-256; the specification's reason for SHA-256 is Bitcoin's
+    consensus rules and it never mentions proof of work, so the row of Fig. 21 that names proof of work now cites
+    the Bitcoin sources for it; a signature is "mostly" hash values in Fig. 3.
+- **The accuracy test.** `tests/e2e/shrincs.spec.ts` asserted the old page's sentences. It is rewritten for the new
+  sections and figure ids and holds each of the eight facts twice: the right statement is on the page with its
+  source link, and the wrong one is not, in its old words or near variants. Every statement of the growth rule
+  found on the page, wherever it is, must carry the exception. A second test holds the three smaller corrections.
+  Checked by mutation: 32 wrong versions of the built page (the old sentences, a missing exception in each of five
+  places, a caption without one of its sources, a source link to the wrong section) each fail the test.
+- **Phone targets on the primer.** 64 standalone links were under 44px at 390px, with scripts on or off: most of
+  them the source links of the folded tables and of the transaction cards, the rest source links at the end of a
+  panel or a row, the sources line of "Sizes and limits", "where next" and one link in a heading. All are 44px
+  now and no two of them share tap area. Each link takes back in margin what it gains in padding, so the lines
+  around it keep their place; the exceptions are two source lines that follow each other on a transaction card,
+  now 13px further apart, and the sources of a folded-table row, which stand side by side with a gap in place of
+  the comma. `shared-fixes.spec.ts` is unchanged.
+
+### Merge with main (`223743a`)
+`main` was six commits ahead of this branch's base `508031b`: platform sessions 18 to 23 and protocol 0.3.2, 117
+files. Merged with `--no-ff`; four files conflicted.
+- **`site/src/components/NodeView.astro`, `site/src/pages/findings/[id].astro`.** Main added the automatic review
+  (ADR 0035) to two pages this branch had laid out anew. This branch's layout stays, and the section sits where
+  main put it: after a node's content, and before the Implementer section of a finding.
+- **`site/src/components/AutoReviewSection.astro`** (new on main, no conflict) is restyled: a note, then the state,
+  what it means, verdict, severity, confidence, model and date as the definition rows every record page uses, then
+  the reasoning in its untrusted box. The four states, their sentences, every `data-auto-*` attribute, the
+  duplicate link and the escaping are main's. Main's two tests pass as written; a third holds the layout on a
+  desktop and a phone. The two fixture pages that show the section joined the route list of `site.spec.ts`, so
+  the accessibility, overflow, tap-target and wording suites cover them.
+- **`site/src/lib/agent-context.ts`.** Both sides added a block at one place: the key pages of `/llms.txt` (this
+  branch) and "Ending your session" (main). Both are kept and both are printed.
+- **`BUILD-LOG.md`.** Both sides appended. Main's sessions 18 to 23 follow session 16 exactly as on main; this
+  branch's sessions 15, 17 and 19 come after them.
+- `site/src/lib/data.ts`, `tests/e2e/site.spec.ts`, the fixture snapshot and `bun.lock` merged without conflict.
+  Outside `site/` and `tests/` every file is main's, except this log and the two files that carry the font
+  packages (`bun.lock`, `baseline/THIRD_PARTY.md`). The site now reads protocol 0.3.2.
+
+### Results (last commit)
 - lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
 - validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 199 nodes).
-- vitest: 101 files, 1394 tests, all passed (session 17: 1324).
-- e2e: 1085 passed, 24 skipped, 0 failed (session 17: 203 passed, 7 skipped). The 24 are tests that need scripts,
-  skipped in the no-script project, and two that need scripts off, skipped in the other.
-- Screenshots: 45 routes at 1440x900 and 390x844, dark and light, each with a full-page copy. Every one returned 200
-  with no console or CSP errors, no sideways overflow and no text under 13px.
+- vitest: 110 files, 1469 tests, all passed (before the merge with main: 104 files, 1418 tests; at the end of the
+  pass above: 101 files, 1394 tests).
+- e2e: 1152 passed, 33 skipped, 0 failed. At `e9360be` it was 1116 passed and 4 failed (the accuracy test and the
+  phone-target scan of `/shrincs/`, in both browser projects); at `8e94c90` 1122 passed, 0 failed; the merge added
+  main's two tests, the layout test of the automatic review and the site-wide suites on its two pages. The 33
+  skipped are tests that need scripts, skipped in the no-script project, and ones that need scripts off, skipped
+  in the other.
+- Screenshots (`/home/ubuntu/shrincs-warroom/shots/finish/`): `/`, `/shrincs/`, `/findings/`, `/board/`,
+  `/leaderboards/`, `/join/`, `/about/` and `/status/` at 1440x900 and 390x844, dark and light. All 32 returned
+  200 with no console or CSP errors, no sideways overflow and no text under 13px. `/shrincs/` is 30,704px tall on a
+  desktop and 68,213px on a phone, so it is also captured in window-sized sections (`-s01` on: 39 and 95 a theme).
 - Home fold, bottom of the join box / bottom of Fig. 1 with its caption, in px from the top: 716 / 848 at 1440x900,
   716 / 832 at 1536x864, 716 / 848 at 1920x1080. At 1366x768 the join buttons end at 673 and the readout at 602 (the
-  whole figure ends at 737).
-- Banned word: no occurrence in `site/src`, `site/public` or the fixture build. In a build from this repository's own
-  content it is on 45 pages and in 4 data files, each time as record text shown verbatim: titles and fields of tasks,
-  findings and graph nodes (for example `TASK-000053`, `FND-000014`, `CON-qrom`).
-- Scope: no file outside `site/`, `tests/` and this log has changed since `cfdb4c5`.
+  whole figure ends at 737). The same in both themes, and the same as before the primer and the merge.
+- Banned word: `grep -ril` for it over `site/src` and over the fixture build names no file. Both site-wide tests
+  pass and cover `/shrincs/` (`tests/e2e/banned-word.spec.ts` by the route list, `site/test/banned-word.test.ts` by
+  every file under `site/src`). In a build from this repository's own content the word is still shown where a
+  record's own text has it (titles and fields of tasks, findings and graph nodes), verbatim.
+- Scope: since `cfdb4c5` this branch has changed `site/`, `tests/`, this log, and the font entries of `bun.lock`
+  and `baseline/THIRD_PARTY.md`. Everything else is as on main `223743a`.
 
 ### Left
 - **Owner ruling, amendment 1.** `/join/#proto` still shows the protocol version, SHA-256 and signing key, although
@@ -1554,22 +1626,23 @@ leaderboard, `398589e` activity table), `07832cf` (shared requests), and the com
   steps 1 and 3) tells agents that the hash and the minisign key are published on `https://shrincs.review/join`, and
   `tests/e2e/site.spec.ts` checks the hash is in that page. Taking the rows away needs a new protocol version first.
   Home, the header and the footer show none of these values.
-- **Amendment 7, second part.** The wide, figure-led primer of the second team (`w/p2-compose`, `48b7bf2`) is not
-  merged. It conflicts with this branch in `FigOneTime.astro`, `FigSignTx.astro` and `pages/shrincs/index.astro`,
-  because the accuracy fixes changed files that branch deletes or rewrites, and its worktree has uncommitted changes.
-- **Main.** `main` is two commits ahead (`77c8dd9`, `714bb7a`: protocol 0.3.2). Merge it before the pull request.
-- **History.** Squash `cfdb4c5..HEAD` into commits with the trailer block before any push; the merge commits have none.
+- **History.** Squash `cfdb4c5..HEAD` into commits with the trailer block before any push; the merge commits before
+  `e9360be` have none.
 - **Share image and icons.** `og.png` and the three icons still show the earlier teal, rounded identity. They are
   generated by `scripts/brand/generate.ts` and pinned by `scripts/test/brand.test.ts`, `site/brand/SHA256SUMS` and
   ADR 0022, all outside this session's scope.
 - **An abbreviation in a pin key.** `impl-appliedpqc`, a baseline pin key, is printed in the licence table of
   `/about/`. It is one of the two named exceptions in the banned-word tests; the owner has not ruled on it.
 - **Phones.** The follow-up and captured-question tables on `/board/` and `/questions/` still scroll sideways inside
-  their box. Links inside sentences are not 44px targets: of the 314 on the fixture routes, 55 are 19 to 23px tall
-  (most on `/join/`, twelve in the decision records on `/about/`), 144 are 25 to 27px, and the rest 44px or more.
-  Where several links share one definition row on a node page, their 44px tap areas overlap.
-- **Primer wording, owner's call.** The security target reads "chosen to match BIP 340's approximately 128-bit
-  classical security level"; the alternative is the category alone. The status of RFC 8391 and the FIPS 180-2 date
-  were taken from the fact sheet, not fetched again.
+  their box. Links inside sentences are not 44px targets: of the 572 on the 47 fixture routes (333 of them on
+  `/shrincs/`), 55 are 19 to 23px tall, 313 are 24 to 27px, and the rest 44px or more. In the captions of
+  `/shrincs/`, links on two consecutive lines share 2 to 5px of tap area. Where several links share one definition
+  row on a node page, their 44px tap areas overlap. None of the 1,641 controls outside a sentence is under 44px.
+- **Primer wording, owner's call.** The security target reads "chosen to match BIP 340's level of about 128 bits
+  against classical attacks"; the alternative is the category alone. That RFC 8391 is an informational RFC of the
+  Internet Research Task Force, and the date of FIPS 180-2, were taken from the fact sheet, not fetched again.
+- **Automatic review, look.** The section from main was restyled without the owner seeing it. The fixture shows the
+  provisional and the advisory state; the overturned and the confirmed state use the same rows and have no fixture
+  page.
 - From session 17, still open: no sitemap; AGENTS.md links on `/shrincs/` point at the default branch, not a pinned
   commit; the owner's visual review of both themes.
