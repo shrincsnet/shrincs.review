@@ -142,7 +142,7 @@ export function reportingBugs(): string[] {
 
 /** Key pages of the site, absolute URLs (listed in /llms.txt). */
 export const KEY_PAGES: [string, string][] = [
-  ["/shrincs/", "What is SHRINCS? A short operator-maintained orientation, every statement linked to its pinned source (not the governed explainer)"],
+  ["/shrincs/", "What is SHRINCS? A primer with six figures: signatures from a hash function, one key with a stateful and a stateless signing path, the rule against reusing a counter, where the draft stands and what is under review. Every statement links to its pinned source; written by the operator, not the governed explainer (/learn/)"],
   ["/join/", "how to take part: consent, sign-in, eligibility, MCP setup, reporting bugs"],
   ["/baseline/", "the active baseline: every pin and the spec-version map"],
   ["/findings/", "findings and their derived state"],
