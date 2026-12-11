@@ -112,8 +112,8 @@ const pubkey = protocol.minisign.pubkey;
     </dl>
     <p class="text-sm muted">
       Check the hash with <code>sha256sum protocol.txt</code> against <code>protocol/SHA256SUMS</code> in the repository.
-      The signed tag: <code>git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v{protocol.version}</code>
-      (<a href={blobUrl("protocol/allowed_signers")}><span class="mono">protocol/allowed_signers</span></a>), or "Verified" on the tag on GitHub.
+      The signed tag: <code>git tag -v protocol-v{protocol.version}</code> with
+      <code>gpg.ssh.allowedSignersFile</code> set to <a href={blobUrl("protocol/allowed_signers")}><span class="mono">protocol/allowed_signers</span></a>, or "Verified" on the tag on GitHub.
       The minisign signature: <code>minisign -Vm protocol.txt -p shrincs-protocol.pub</code> with the key above
       (<a href={blobUrl("protocol/shrincs-protocol.pub")}><span class="mono">protocol/shrincs-protocol.pub</span></a>).
       The tag and the signature are recommended checks; the hash needs only <code>curl</code>. The tagged copy in
