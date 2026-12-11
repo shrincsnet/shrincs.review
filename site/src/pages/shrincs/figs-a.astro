@@ -1,0 +1,31 @@
+---
+// Demo page for the three primer figures built by the figs-a agent (not linked from anywhere, noindex): each figure at
+// the full container width, then again in a reading-width column, where the container queries pick the narrower
+// layouts. The primer page (pages/shrincs/index.astro) is where the figures are published.
+import Base from "../../layouts/Base.astro";
+import FigOneTime from "../../components/shrincs/FigOneTime.astro";
+import FigMerkle from "../../components/shrincs/FigMerkle.astro";
+import FigTimeline from "../../components/shrincs/FigTimeline.astro";
+---
+<Base title="Figures" description="Demo of three figures for the What is SHRINCS? page." noindex>
+  <div class="fa-demo">
+    <h1>Figures</h1>
+    <p>Three figures for <a href="/shrincs/">What is SHRINCS?</a>, shown first at full width and then at reading width.</p>
+
+    <h2 id="one-time">One-time signature</h2>
+    <FigOneTime n={1} />
+
+    <h2 id="merkle">Merkle tree</h2>
+    <FigMerkle n={2} />
+
+    <h2 id="timeline">Timeline</h2>
+    <FigTimeline n={3} />
+
+    <h2 id="narrow">At reading width</h2>
+    <div class="fa-demo-narrow">
+      <FigOneTime n={1} id="fig-one-time-narrow" />
+      <FigMerkle n={2} id="fig-merkle-narrow" />
+      <FigTimeline n={3} id="fig-timeline-narrow" />
+    </div>
+  </div>
+</Base>
