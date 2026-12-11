@@ -234,7 +234,16 @@ describe("same time, same data", () => {
     const routes = ["/api/v1/implementer", "/api/v1/implementer/subjects/FND-000004", "/api/v1/implementer/focus", "/api/v1/implementer/context-index",
       "/api/v1/implementer/watch?scope=bip-impl", "/api/v1/implementer/watch?scope=bip-impl&format=rss", "/api/v1/follow-ups"];
     const snap = JSON.stringify(await j(await env.req("GET", "/api/v1/snapshot", { headers: { "x-forwarded-for": "198.51.100.9" } })));
-    const audit = JSON.stringify(await j(await env.req("GET", "/api/v1/audit?limit=1000", { headers: { "x-forwarded-for": "198.51.100.9" } })));
+    // Page through the whole audit log: the route caps a page at 500, and the real repo (with main's contributor
+    // content) imports more than that before the implementer entries.
+    const pages: unknown[] = [];
+    for (let after = 0; ; ) {
+      const page = await j(await env.req("GET", `/api/v1/audit?limit=500&after=${after}`, { headers: { "x-forwarded-for": "198.51.100.9" } }));
+      pages.push(page.entries);
+      if (page.next_after == null) break;
+      after = page.next_after;
+    }
+    const audit = JSON.stringify(pages);
     for (const r of routes) {
       const anon = await env.req("GET", r, { headers: { "x-forwarded-for": "198.51.100.10" } });
       const mine = await env.req("GET", r, { token: t, headers: { "x-forwarded-for": "198.51.100.11" } });
