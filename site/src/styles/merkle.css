@@ -1,37 +1,40 @@
-/* Merkle hero (components/MerkleHero.astro, public/js/merkle-hero.js). Tokens from global.css; no gradients or glows. */
+/* Fig. 1, the Merkle tree (components/MerkleHero.astro, public/js/merkle-hero.js). The frame and the drawing
+   classes come from figure.css; this file holds only what is particular to this figure. */
+@layer theme, base, components, utilities;
+
 @layer components {
-  .mh { margin: 0; border: 1px solid var(--color-line); background: var(--color-panel); padding: 0.75rem 0.9rem 0.9rem; min-width: 0; }
-  .mh-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2rem;
-    font-family: var(--font-mono); font-size: 0.78rem; color: var(--color-muted); text-transform: uppercase; letter-spacing: 0.06em; }
-  .mh-toggle { font-family: var(--font-mono); font-size: 0.8rem; padding: 0.2rem 0.7rem; min-width: 4.5rem; border: 1px solid var(--color-line-strong);
-    border-radius: 2px; background: transparent; color: var(--color-ink); cursor: pointer; text-transform: none; letter-spacing: 0; }
-  .mh-toggle:hover { border-color: var(--color-ink); }
-  .mh-toggle[hidden] { display: none; }
-  .mh-svg { display: block; width: 100%; height: auto; }
-  .mh-edge { stroke: var(--color-graphic); stroke-width: 1.25; transition: opacity 0.4s; }
-  .mh-edge.is-on { stroke: var(--color-accent); stroke-width: 2.5; }
-  .mh-node rect { fill: var(--color-panel); stroke: var(--color-graphic); stroke-width: 1.5; transition: opacity 0.4s, fill 0.3s; }
-  .mh-node.is-spent rect { fill: var(--color-spent); stroke: var(--color-spent); }
-  .mh-node.is-auth rect { stroke: var(--color-accent); stroke-width: 2; stroke-dasharray: 4 3; }
-  .mh-node.is-lit rect { fill: var(--color-panel); stroke: var(--color-accent); stroke-width: 2.5; }
-  .mh-node.is-cur rect { fill: var(--color-accent); stroke: var(--color-accent); }
-  .mh-node.is-ok rect { fill: var(--color-good); stroke: var(--color-good); }
-  .mh-node.is-hidden, .mh-edge.is-hidden { opacity: 0; }
-  .mh-ltext { font-family: var(--font-mono); font-size: 11px; font-weight: 500; fill: var(--color-ink); }
-  .mh-rtext { font-family: var(--font-mono); font-size: 12px; font-weight: 500; fill: var(--color-ink); }
-  .mh-rtext.mh-sub { fill: var(--color-muted); font-size: 11px; }
-  .mh-readout { border-top: 1px solid var(--color-line); padding-top: 0.5rem; font-family: var(--font-mono); font-size: 0.84rem; min-height: 4.4rem; }
-  .mh-readout p { margin: 0.1rem 0; }
-  .mh-r1 { color: var(--color-ink); font-weight: 500; }
-  .mh-r2 { color: var(--color-muted); }
-  .mh-legend { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.25rem 1.1rem; font-size: 0.82rem; color: var(--color-muted); }
-  .mh-legend li { display: inline-flex; align-items: center; gap: 0.4rem; }
-  .mh-sw { display: inline-block; width: 12px; height: 12px; box-sizing: border-box; }
-  .sw-cur { background: var(--color-accent); }
-  .sw-auth { border: 2px dashed var(--color-accent); }
-  .sw-lit { border: 2px solid var(--color-accent); }
-  .sw-spent { background: var(--color-spent); border: 1px solid var(--color-graphic); }
-  .sw-ok { background: var(--color-good); }
-  .mh-cap { margin-top: 0.6rem; font-size: 0.9rem; color: var(--color-muted); max-width: 70ch; }
-  @media (prefers-reduced-motion: reduce) { .mh-edge, .mh-node rect { transition: none; } }
+  /* The drawing keeps its proportions and never grows past the mockup's size: in a wide column it is centred, not
+     enlarged. The frame may shrink this box (the home hero caps the figure to the viewport); the SVG fills whatever
+     box it gets and stays centred in it. */
+  .mh .fig-body { position: relative; flex: 0 1 auto; width: 100%; aspect-ratio: 540 / 446; max-height: 486px; padding: 0; }
+  .mh .fig-body > svg { position: absolute; left: 0; top: 8px; width: 100%; height: calc(100% - 16px); }
+
+  /* State changes fade over a quarter of a second so nothing jumps. */
+  .mh .fg-node, .mh .fg-edge { transition: fill 0.25s ease, stroke 0.25s ease, stroke-width 0.25s ease, opacity 0.25s ease; }
+  .mh .fg-text { font-size: 13px; transition: fill 0.25s ease, opacity 0.25s ease; }
+  .mh-leaf { dominant-baseline: hanging; }
+  .mh-root--stack { display: none; }
+
+  /* The readout always takes the room of its longest text, so the panel keeps one height through the whole sequence. */
+  .mh-line { display: grid; }
+  .mh-line > * { grid-area: 1 / 1; min-width: 0; }
+  .mh-sizer { visibility: hidden; }
+  .mh .fig-readout > .mh-line:first-child { color: var(--color-accent-text); }
+
+  /* Source links in this caption stay quiet: the caption's own colour, underlined. */
+  .mh .fig-cap a { color: inherit; text-decoration-color: var(--color-graphic); }
+  .mh .fig-cap a:hover { color: var(--color-ink); text-decoration-color: currentColor; }
+  .mh--nocap .fig-cap { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+  /* Narrow screens scale the drawing down, which would shrink 13-unit labels below 11px. Larger labels in SVG
+     units keep the rendered text between about 11px and 15px; on phones the root label also breaks onto two lines
+     so it still fits beside the root. */
+  @media (max-width: 560px) { .mh .fg-text { font-size: 16px; } }
+  @media (max-width: 640px) { .mh .fig-cap a { padding-block: 3px; } }
+  @media (max-width: 440px) {
+    .mh .fg-text { font-size: 19px; }
+    .mh-root--line { display: none; }
+    .mh-root--stack { display: inline; }
+  }
+  @media (prefers-reduced-motion: reduce) { .mh .fg-node, .mh .fg-edge, .mh .fg-text { transition: none; } }
 }
