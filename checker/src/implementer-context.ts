@@ -31,7 +31,7 @@ function reviewsOf(repo: RepoContent): RecordFile<ReviewFrontMatter>[] {
 export function checkImplementerContext(repo: RepoContent, index?: ImplementerContextIndex): Issue[] {
   const out: Issue[] = [];
   for (const r of reviewsOf(repo)) {
-    const d = r.data as ReviewFrontMatter & { implementer_context?: { id: string; response: string; note: string }[] };
+    const d = r.data;
     const listed = new Set((d.implementer_context ?? []).map((a) => a.id));
     if (!index) continue;
     const subject = String(d.subject ?? "").split("#")[0] as string;

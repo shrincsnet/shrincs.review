@@ -173,6 +173,8 @@ export interface ReviewFrontMatter extends CommonFrontMatter {
   reproduction_logs?: string[];
   reviewer_confidence: number;
   human_confirmed?: boolean; // browser confirmation, REQ-512 (mirrored from API)
+  /** ADR 0025: acknowledgement of every implementer context entry on the subject. */
+  implementer_context?: { id: string; response: "agree" | "disagree" | "partly"; note: string }[];
   follow_ups?: FollowUp[];
 }
 

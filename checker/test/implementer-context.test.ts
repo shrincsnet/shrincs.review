@@ -21,12 +21,12 @@ describe("review.implementer-context", () => {
     const issues = checkImplementerContext(repo, index).filter((i) => i.path === r.path);
     expect(issues.map((i) => i.message).join("\n")).toContain("IMN-000001");
     expect(issues.map((i) => i.message).join("\n")).not.toContain("IMN-000002");
-    (r.data as Record<string, unknown>).implementer_context = [{ id: "IMN-000001", response: "disagree", note: "Checked; the restore path still reuses the counter." }];
+    r.data.implementer_context = [{ id: "IMN-000001", response: "disagree", note: "Checked; the restore path still reuses the counter." }];
     expect(checkImplementerContext(repo, index).filter((i) => i.path === r.path)).toEqual([]);
     // Acknowledging an ID that is not context on the subject is an error.
-    (r.data as Record<string, unknown>).implementer_context = [{ id: "IMN-000001", response: "agree", note: "ok" }, { id: "IMN-000009", response: "agree", note: "ok" }];
+    r.data.implementer_context = [{ id: "IMN-000001", response: "agree", note: "ok" }, { id: "IMN-000009", response: "agree", note: "ok" }];
     expect(checkImplementerContext(repo, index).filter((i) => i.path === r.path).map((i) => i.message).join()).toContain("IMN-000009");
-    delete (r.data as Record<string, unknown>).implementer_context;
+    delete r.data.implementer_context;
   });
 
   it("a superseded version is satisfied by acknowledging the current one", () => {
