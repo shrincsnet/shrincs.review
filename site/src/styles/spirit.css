@@ -176,13 +176,18 @@ html:has(body.theme-spirit) { scroll-behavior: smooth; }
 @media (max-width: 640px) {
   .sp-hero-text { margin-top: -1.75rem; padding-bottom: 1.5rem; }
   .wr-instruct { font-size: 0.98rem; }
-  .theme-spirit .join-compact { margin-top: 1rem; padding: 0.8rem 0.8rem 0.85rem; }
+  .theme-spirit .join-compact { margin-top: 0.6rem; padding: 0.7rem 0.8rem 0.75rem; }
   .theme-spirit .join-compact [data-join-line] { font-size: 0.8rem; padding: 0.7rem 0.8rem; line-height: 1.5; }
   .theme-spirit .join-compact > p:last-child { margin-top: 0.75rem; gap: 0.6rem; }
   .theme-spirit .join-compact .btn, .theme-spirit .join-compact .sp-ghost { padding: 0.55rem 1.1rem; }
-  .wr-reassure { margin-top: 0.7rem; font-size: 0.9rem; }
+  .wr-reassure { margin-top: 0.5rem; font-size: 0.9rem; }
+  .theme-spirit .join-more > summary { margin-top: 0.5rem; }
   .sp-hero h1 br { display: none; }
 }
 
 /* Shared severity marker, lifted for the dark background (the base red is tuned for paper). */
 .theme-spirit .unverified { color: #ffa3a3; }
+
+/* Eligibility and protocol integrity (main, ADR 0019) stay inside the home join box, folded so the hero still fits. */
+.theme-spirit .join-more > summary { margin-top: 0.75rem; font-size: 0.85rem; color: var(--sp-soft); }
+.theme-spirit .join-more[open] { text-align: left; }

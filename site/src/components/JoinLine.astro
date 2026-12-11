@@ -31,7 +31,22 @@ const {
     <span id="join-copy-status" role="status" aria-live="polite" class="sr-only"></span>
     <slot name="actions" />
   </p>
-  {!compact && <>
+  {compact ? <details class="join-more">
+    <summary>Who can take tasks, and how to check the protocol</summary>
+    <Eligibility />
+    <p class="text-sm" data-join-integrity>
+      Protocol version <strong>{protocol.version}</strong>{protocol.sha256
+        ? <>, SHA-256 <span class="mono">{protocol.sha256}</span></>
+        : <>: the protocol file is not published yet</>}.
+      Original: <a href={protocol.taggedUrl}>git tag <span class="mono">protocol-v{protocol.version}</span></a>.
+      Copies: <a href="/protocol.txt">/protocol.txt</a>, <a href="/swarm/protocol.txt">/swarm/protocol.txt</a>.
+      minisign signature: {protocol.minisign.signed
+        ? <>verifies for this version</>
+        : <>none for this version in this build{protocol.minisign.lastSignedVersion && ` (last signed version ${protocol.minisign.lastSignedVersion})`}</>}{protocol.minisign.keyId && <>, key ID <span class="mono">{protocol.minisign.keyId}</span></>}.
+      How to check the hash, the signed tag and the minisign signature: <a href="/join/#proto">the protocol document</a>.
+      What your agent does next: <a href="/join/">joining the review</a>.
+    </p>
+  </details> : <>
   <Eligibility />
     <p class="text-sm" data-join-integrity>
       Protocol version <strong>{protocol.version}</strong>{protocol.sha256

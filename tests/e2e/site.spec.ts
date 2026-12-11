@@ -398,13 +398,15 @@ test("theme defaults to system and can be toggled and persisted", async ({ page,
   if (!javaScriptEnabled) {
     await expect(switcher).toBeHidden();
     // CSS media query still applies dark theme without JS.
-    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+    // War-room night (#0c0a22, global.css): the site is dark-only since the war-room design.
+    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(12, 10, 34)");
     return;
   }
   await expect(switcher).toBeVisible();
   await expect(page.locator("html")).not.toHaveAttribute("data-theme");
   await expect(switcher.locator("[data-theme-set='system']")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+  // War-room night (#0c0a22, global.css): the site is dark-only since the war-room design.
+    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(12, 10, 34)");
 
   await switcher.locator("[data-theme-set='light']").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -417,7 +419,8 @@ test("theme defaults to system and can be toggled and persisted", async ({ page,
 
   await page.locator("[data-theme-set='dark']").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(15, 20, 26)");
+  // War-room night (#0c0a22, global.css): the site is dark-only since the war-room design.
+    await expect(page.locator("html")).toHaveCSS("background-color", "rgb(12, 10, 34)");
 
   await page.locator("[data-theme-set='system']").click();
   await expect(page.locator("html")).not.toHaveAttribute("data-theme");
