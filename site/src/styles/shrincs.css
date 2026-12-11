@@ -97,6 +97,9 @@
     .primer-body > section:first-child { margin-top: 32px; }
     .primer-body > section > .fig { margin-top: 24px; }
     .primer-next span { flex-basis: 100%; }
+    /* Links that stand alone (where to go next, all pinned versions) are 44px targets. */
+    .primer-next > li { padding-top: 4px; }
+    .primer-next a, .primer-more a { display: inline-flex; align-items: center; min-height: 44px; }
   }
 
   /* A table in a narrow column (a phone, or half the page) becomes one block for each row, every value under the

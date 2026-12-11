@@ -86,9 +86,12 @@
     .home .home-h1 { font-size: 27px; }
     .home .home-what { font-size: 17px; line-height: 1.5; }
     .home-src { font-size: 14.5px; }
-    /* Tap targets: the What-is link is a full 44px; links inside sentences keep the text flow and get a taller tap area. */
+    /* Tap targets: the What-is link is a full 44px; links inside sentences keep the text flow and get a taller tap
+       area. A name in an item's meta line is not in a sentence: padding on its inline box makes it 44px tall and
+       leaves the line where it is (the row's own 14px of padding holds the extra). */
     .home-what-link { display: inline-block; padding: 10px 0; margin: -4px 0 -8px; }
-    .home-src a, .home-item-meta a { padding-block: 3px; }
+    .home-src a { padding-block: 3px; }
+    .home-item-meta a { padding-block: calc(22px - 0.575em); }
     /* The join box follows the What-is link, so the line and its button are on a phone's first screen even with
        the browser's toolbars showing; the intro paragraph moves under the box. It holds no links, so the tab
        order still matches what is seen. */
@@ -102,7 +105,8 @@
     .home-list > li { gap: 12px; }
     .home-list:not(.home-steps) > li { flex-direction: column; gap: 2px; }
     .home-steps > li { font-size: 16px; }
-    .home-id, .home-item-title a { display: inline-block; padding: 6px 0; }
+    /* 22px - 0.8em above and below a line 1.6em tall makes 44px. */
+    .home-id, .home-item-title a { display: inline-block; padding: calc(22px - 0.8em) 0; }
   }
 }
 
