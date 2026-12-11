@@ -326,6 +326,35 @@ test("\"What is under review\" comes from the pins, links to every pinned versio
   expect(await page.locator("main#main a[href^='/node/PIN-']").evaluateAll((as) => new Set(as.map((a) => a.getAttribute("href"))).size)).toBe(stated);
 });
 
+test("accuracy: the reuse rule, the growth rule, the standards and the baseline are stated as their sources state them", async ({ page }) => {
+  await page.goto(ROUTE);
+  const main = page.locator("main#main");
+  const text = ((await main.textContent()) ?? "").replace(/\s+/g, " ");
+  // A second signature lowers the revealed value on some chains, never on all of them (digit rule, WOTS+C).
+  expect(text).toContain("reveals lower values on some of the chains");
+  expect(text).not.toContain("more of every chain");
+  // The unbalanced tree: 16 or 17 bytes per signature, except the last (FXMSS_SHAPE_UNBALANCED). Said the same way everywhere.
+  const growth = text.match(/16 or 17 bytes [^.]*\./g) ?? [];
+  expect(growth.length).toBeGreaterThanOrEqual(3);
+  for (const sentence of growth) expect(sentence, sentence).toContain("except the last");
+  await expect(page.locator("#fig-two-paths [role='img']")).toHaveAttribute("aria-label", /16 or 17 bytes more per signature in this shape, except the last/);
+  // RFC 8391 is an informational RFC, and SHRINCS's own parameter set is not a standardised one.
+  expect(text).not.toContain("The newer parts are standards");
+  expect(text).toContain("a parameter set that is not one of the standardised ones");
+  await expect(main.locator("[data-publications]")).toContainText("RFC 8391, “XMSS: eXtended Merkle Signature Scheme”, May 2018: an informational RFC");
+  // SHRINCSNET is the integration under review, not "the one place"; earlier findings keep their baseline.
+  expect(text).not.toContain("The one place a SHRINCS signature travels");
+  expect(text).not.toContain("and no others");
+  await expect(main.locator("[data-under-review] a.src")).toHaveAttribute("href", AGENTS);
+  // Fig. 1 and Fig. 5 name the section each number comes from.
+  const captionAnchors = (id: string) => page.locator(`#${id} figcaption a`).evaluateAll((as) => as.map((a) => (a.getAttribute("href") ?? "").split("#")[1] ?? ""));
+  expect(await captionAnchors("fig-one-time")).toEqual(expect.arrayContaining(["stateful-parameters", "stateful-constants"]));
+  expect(await captionAnchors("fig-two-paths")).toEqual(expect.arrayContaining([
+    "overview", "stateless-parameters", "fxmss_shape_balanced", "why-combine-stateful-and-stateless-signatures",
+    "why-not-use-a-standardized-slh-dsa-parameter-set", "on-managing-state",
+  ]));
+});
+
 // ---------------------------------------------------------------- layout
 
 // 390px is the phone width the page is designed for; the drawings keep their text at 11px or more down to 360px.
