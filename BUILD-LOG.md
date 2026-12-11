@@ -1372,7 +1372,7 @@ Next checkpoint tag: `ckpt-33`. Inputs: `main-latest.bundle` sha256 `72839a43…
 
 ## Session 22 (2026-12-11, automatic review pipeline finished: OpenTofu, prover rule, overturn, site)
 
-Next checkpoint tag: `ckpt-33`. Sits on `ckpt-32` (session 21). `origin/main` = `7b3ca0a` (unchanged).
+Checkpoint tag: `ckpt-34` (`ckpt-33` already existed: session 21 tagged its hand-off commit `6657462` with it). Sits on `ckpt-33`. `origin/main` = `7b3ca0a` (unchanged).
 
 ### Done
 - `infra/modules/auto-reviewer` and prod wiring behind `enable_auto_reviewer` (default `false`):
@@ -1403,3 +1403,13 @@ Next checkpoint tag: `ckpt-33`. Sits on `ckpt-32` (session 21). `origin/main` = 
 - After a prover verification, high and critical still need `confirm`.
 - The 404 on session revoke was not reproduced; the likely cause was a path without `/api/v1`, now an alias.
 - No real `tofu plan` was run (no AWS here). "Adds only" rests on the structure: a new module plus one output, checked by the policy test.
+
+### Checkpoint and state
+- `beafb76` passed `scripts/checkpoint-verify.sh` in a fresh clone (ALL CHECKS PASSED: 1326 unit, 190 e2e,
+  validate 0 errors). **ckpt-34** = `beafb76`. This hand-off commit sits after the tag (log only).
+- PR body for sessions 21 + 22: `/work/PR-BODY.md` (not committed), with the operator steps and the exact tfvars line.
+
+### Next session, in order
+1. Operator: run `tofu plan` with `enable_auto_reviewer = true` and check that it only adds resources. Confirm the FM ARNs, then follow PR-BODY steps 1-8.
+2. Proof CI containers (issues #305, #306); then prover verification could be recorded from CI evidence, not only by hand.
+3. Item 4 left over from session 21's kickoff list: reviews before new work; review points at least area-review points.
