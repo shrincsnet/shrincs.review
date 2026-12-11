@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
 // The Join and About sections and the pages behind them: /join/, /about/ (one page; the three old About URLs keep
@@ -169,7 +168,167 @@ test.describe("join", () => {
   });
 });
 
+test.describe("join: the page uses its width", () => {
+  const PARTS = ["#consent", "#signin", "#setup", "#rules", "#bar", "#mcp", "#bugs", "#proto"];
+
+  test("'On this page' lists the eight parts: at the side on desktop, folded on a phone, never tabs", async ({ page }) => {
+    await page.goto("/join/");
+    await expect(page.locator("[role='tablist'], [role='tab'], .tabs, .tab-row, .tab-bar, .subnav, .sub-nav")).toHaveCount(0);
+    const side = page.locator("nav[data-on-this-page='side']");
+    const fold = page.locator("details[data-on-this-page='fold']");
+    for (const list of [side, fold]) {
+      expect(await list.locator("a").evaluateAll((as) => as.map((a) => a.getAttribute("href")))).toEqual(PARTS);
+      await expect(list.locator("[aria-current]")).toHaveCount(0);
+    }
+    // Every entry points at a heading of the page, in page order.
+    expect(await page.locator("main h2[id]").evaluateAll((hs) => hs.map((h) => `#${h.id}`).filter((id) => id !== "#join-line-heading"))).toEqual(PARTS);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(side).toBeVisible();
+    await expect(fold).toBeHidden();
+    const sideBox = (await side.boundingBox())!;
+    expect(sideBox.width).toBeLessThan(1440 / 5);
+    expect(sideBox.x + sideBox.width).toBeGreaterThan(1360); // it closes the right side of the 1360px container
+    await side.locator("a[href='#bar']").click();
+    await expect(page).toHaveURL(/\/join\/#bar$/);
+    await expect(page.locator("#bar")).toBeInViewport();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(side).toBeHidden();
+    await expect(fold).toBeVisible();
+    expect(await fold.evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
+    // The fold comes after the join line: the one primary action stays first on a phone.
+    expect((await fold.boundingBox())!.y).toBeGreaterThan((await page.locator("[data-join-box]").boundingBox())!.y);
+  });
+
+  test("at 1440px the blocks share one right edge, prose another, and the side list fills the rest", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/join/");
+    const edges = await page.evaluate(() => {
+      const right = (sel: string) => [...document.querySelectorAll(sel)].map((e) => Math.round(e.getBoundingClientRect().right));
+      const left = Math.round(document.querySelector("main h1")!.getBoundingClientRect().left);
+      return {
+        left,
+        blocks: right("[data-join-box], .jl-more-body, [data-tier-table], pre[data-mcp-setup], pre[data-mcp-json], dl[data-protocol-facts], details[data-protocol-fold]"),
+        prose: right("main .pi-step-body > p:not(.note), main section > .prose li, main section > p:not(.note):not(.empty), [data-protocol-checks]"),
+        side: Math.round(document.querySelector("nav[data-on-this-page='side']")!.getBoundingClientRect().left),
+      };
+    });
+    // Every block ends at the shared block width (--measure-wide, 920px), and prose ends short of it, at one edge.
+    expect(edges.blocks.length).toBe(7);
+    expect([...new Set(edges.blocks)]).toEqual([edges.left + 920]);
+    expect(Math.max(...edges.prose)).toBeLessThan(edges.left + 920);
+    expect(edges.prose.length).toBeGreaterThan(20);
+    expect(Math.max(...edges.prose) - Math.min(...edges.prose)).toBeLessThanOrEqual(1);
+    expect(edges.side).toBeGreaterThan(edges.left + 920);
+    // The join line fits on one line there, and the two paths sit beside the exception line: no empty right half.
+    const line = page.locator("[data-join-line]");
+    expect((await line.boundingBox())!.height).toBeLessThan(30);
+    const elig = await page.locator("[data-eligibility] > *").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top) }; }));
+    expect(elig).toHaveLength(4);
+    expect(elig[1]!.x).toBeGreaterThan(elig[0]!.x + 300); // the rule beside what observers can do
+    expect(elig[1]!.y).toBe(elig[0]!.y);
+    expect(elig[3]!.x).toBe(elig[1]!.x); // the exception line under it, beside the two paths
+    expect(elig[2]!.x).toBe(elig[0]!.x);
+  });
+
+  test("on a phone the join box, the panel and the fold are one column of full-width blocks", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/join/");
+    const boxes = await page.locator("[data-join-box], .jl-more-body, details[data-on-this-page='fold']").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { left: Math.round(r.left), width: Math.round(r.width), top: r.top, bottom: r.bottom }; }));
+    expect(boxes).toHaveLength(3);
+    for (const b of boxes) expect(b).toMatchObject({ left: 20, width: 350 });
+    expect(boxes[1]!.top).toBeGreaterThanOrEqual(boxes[0]!.bottom);
+    expect(boxes[2]!.top).toBeGreaterThanOrEqual(boxes[1]!.bottom);
+    // The four parts of the panel are stacked, with air between the two paragraphs.
+    const parts = await page.locator("[data-eligibility] > *").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }));
+    for (let i = 1; i < parts.length; i++) expect(parts[i]!.top - parts[i - 1]!.bottom).toBeGreaterThanOrEqual(8);
+  });
+});
+
 test.describe("status", () => {
+  test("a data page that uses its width: protocol beside service, limits beside budget, from 1100px", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/status/");
+    const box = async (sel: string) => (await page.locator(sel).boundingBox())!;
+    for (const [leftSel, rightSel] of [["section[aria-labelledby='proto-h']", "section[aria-labelledby='service-h']"], ["section[aria-labelledby='lim-h']", "section[aria-labelledby='budget-h']"]] as const) {
+      const [l, r] = [await box(leftSel), await box(rightSel)];
+      expect(Math.abs(l.y - r.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(l.width - r.width)).toBeLessThanOrEqual(1);
+      expect(r.x).toBeGreaterThan(l.x + l.width);
+      expect(Math.round(r.x + r.width)).toBe(1400); // the pair fills the 1360px container
+    }
+    // The three service tables have one width: the column's.
+    const service = await box("section[aria-labelledby='service-h']");
+    for (const sel of ["[data-components]", "[data-pauses]", "[data-incidents]"]) expect(Math.round((await box(sel)).width), sel).toBe(Math.round(service.width) - 2);
+    // The limits table is as wide as its content: each number sits next to its tier, not across the page.
+    const tier = await box("[data-tier-limits]");
+    expect(tier.width).toBeLessThan(420);
+    const gap = await page.locator("[data-tier-limits] tbody tr").first().evaluate((tr) => tr.querySelector("td")!.getBoundingClientRect().right - tr.querySelector("th")!.getBoundingClientRect().left);
+    expect(gap).toBeLessThan(420);
+    // At every desktop width no table of the page has to be dragged sideways inside its column.
+    for (const width of [1440, 1366, 1280, 1100]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.locator(".table-scroll").evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth)), `at ${width}px`).toEqual([0, 0, 0, 0]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), `at ${width}px`).toBe(width);
+    }
+    // Half of a laptop screen is too narrow for "scope, since, reason": there the rows are stacked, as on a phone.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    expect(await page.locator("[data-pauses] tbody tr").first().evaluate((tr) => getComputedStyle(tr).display)).toBe("block");
+    expect((await box("[data-pauses]")).width).toBeGreaterThan(560);
+    // Below 1100px the same parts follow each other in one column.
+    await page.setViewportSize({ width: 1024, height: 800 });
+    expect(await page.locator("[data-pauses] tbody tr").first().evaluate((tr) => getComputedStyle(tr).display)).toBe("table-row");
+    const [p, sv] = [await box("section[aria-labelledby='proto-h']"), await box("section[aria-labelledby='service-h']")];
+    expect(sv.y).toBeGreaterThanOrEqual(p.y + p.height);
+    expect(Math.round(sv.x)).toBe(Math.round(p.x));
+  });
+
+  test("the API address wraps at a slash, never inside a word, and copies as the exact address", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/status/");
+    const code = page.locator("code[data-status-url]");
+    expect(await code.evaluate((el) => el.textContent)).toMatch(/^https:\/\/[^\s/]+\/api\/v1\/status$/);
+    const parts = await code.evaluate((el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => {
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      return { text: n.textContent ?? "", lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size };
+    }));
+    expect(parts.map((p) => p.text).at(-1)).toBe("status");
+    expect(parts.length).toBeGreaterThanOrEqual(4);
+    for (const p of parts) expect(p.lines, `"${p.text}" is broken across lines`).toBe(1);
+  });
+
+  test("on a phone pauses and incidents are stacked rows that stay tables: nothing cut off, nothing to drag", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/status/");
+    for (const sel of ["[data-pauses]", "[data-incidents]"]) {
+      const table = page.locator(`table${sel}`);
+      await expect(table).toHaveAttribute("role", "table");
+      expect(await table.locator("tr").evaluateAll((trs) => trs.every((tr) => tr.getAttribute("role") === "row"))).toBe(true);
+      expect(await table.locator("thead th").evaluateAll((ths) => ths.every((th) => th.getAttribute("role") === "columnheader"))).toBe(true);
+      expect(await table.locator("tbody > tr > *").evaluateAll((cs) => cs.every((c) => ["cell", "rowheader"].includes(c.getAttribute("role") ?? "")))).toBe(true);
+      // The header row is kept for screen readers, off screen.
+      expect((await table.locator("thead").boundingBox())!.width).toBeLessThanOrEqual(1);
+      const cells = await table.locator("tbody tr").first().locator("> *").evaluateAll((cs) => cs.map((c) => { const r = c.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: r.top, bottom: r.bottom }; }));
+      for (let i = 0; i < cells.length; i++) {
+        expect(cells[i]!.left).toBe(20);
+        expect(cells[i]!.right).toBe(370);
+        if (i > 0) expect(cells[i]!.top).toBeGreaterThanOrEqual(cells[i - 1]!.bottom - 1);
+      }
+      const scroller = page.locator(`.table-scroll:has(> table${sel})`);
+      expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    // The cell that lost its column header says what it is.
+    expect(await page.locator("[data-pauses] tbody td[data-label='Since']").evaluate((td) => getComputedStyle(td, "::before").content)).toContain("Since");
+    // Where their column has room they are ordinary tables with their header row, and a long scope wraps inside its
+    // cell instead of widening the table past its box.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator("[data-pauses] thead th").first()).toBeVisible();
+    expect(await page.locator("[data-pauses] tbody tr").first().evaluate((tr) => getComputedStyle(tr).display)).toBe("table-row");
+    expect(await page.locator("[data-pauses] tbody th").first().evaluate((th) => getComputedStyle(th).whiteSpace)).toBe("normal");
+  });
+
   test("protocol version, hash, signing key, signature and baseline are labelled rows near the top", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/status/");
@@ -284,6 +443,50 @@ test.describe("baseline, learn and the operations pages", () => {
     for (const hash of await pins.locator(".pi-hash").allInnerTexts()) expect(hash.replace(/\s*\((sha1|sha256)\)$/, "").replace(/\s/g, "")).toMatch(/^([0-9a-f]{40}|[0-9a-f]{64})$/);
   });
 
+  test("/baseline/ on a phone: a commit hash takes two even lines, so each table shows more than one column", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/baseline/");
+    for (const sel of ["[data-spec-versions] tbody td.pi-hash", "section[aria-labelledby='rev-h'] tbody th.pi-hash"]) {
+      const cell = page.locator(sel).first();
+      const text = (await cell.evaluate((el) => el.textContent ?? "")).trim();
+      expect(text, sel).toMatch(/^[0-9a-f]{40}$/); // copying gives the whole hash: the break point is not a character
+      // Lines of the text itself (a link around it has a taller box of its own on a phone).
+      const lines = await cell.evaluate((el) => {
+        const tops = new Set<number>();
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(n);
+          for (const r of range.getClientRects()) tops.add(Math.round(r.top));
+        }
+        return tops.size;
+      });
+      expect(lines, sel).toBe(2);
+      // The next column starts inside the first screen of the table's box.
+      const next = (await cell.locator("xpath=following-sibling::*[1]").boundingBox())!;
+      expect(next.x, sel).toBeLessThan(330);
+    }
+  });
+
+  test("one width for every block that is narrower than the container: 920px on a 1440px screen", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const BLOCKS: [route: string, selectors: string[]][] = [
+      ["/baseline/", ["[data-notices]", "section[aria-labelledby='rev-h'] .table-scroll"]],
+      ["/notices/", ["[data-notices]"]],
+      ["/orchestrator/", ["[data-runs]"]],
+      ["/audit/", [".table-scroll.pi-measure"]],
+      ["/join/", ["[data-tier-table]", "dl[data-protocol-facts]"]],
+    ];
+    for (const [route, selectors] of BLOCKS) {
+      await page.goto(route);
+      for (const sel of selectors) {
+        const box = (await page.locator(sel).first().boundingBox())!;
+        expect(Math.round(box.width), `${route} ${sel}`).toBe(920);
+        expect(Math.round(box.x), `${route} ${sel}`).toBe(40);
+      }
+    }
+  });
+
   test("/learn/ sends newcomers to the primer", async ({ page }) => {
     await page.goto("/learn/");
     const primer = page.locator("main a[href='/shrincs/']:not([data-back-link])");
@@ -357,18 +560,4 @@ test.describe("phone", () => {
   }
 });
 
-test.describe("accessibility scan", () => {
-  // The pages of this area that a11y.spec.ts does not list, in both themes (the same WCAG 2.2 AA rule set).
-  const PAGES = ["/notices/", `/notices/${NOTICE}/`, "/orchestrator/", "/learn/", "/about/independence/", "/about/licenses/"];
-  for (const theme of ["dark", "light"]) for (const path of PAGES) {
-    test(`a11y ${theme} ${path}`, async ({ page }, testInfo) => {
-      test.skip(testInfo.project.name !== "chromium", "axe needs page scripts");
-      await page.addInitScript((t) => { try { window.localStorage.setItem("shrincs-theme", t); } catch { /* storage is off */ } }, theme);
-      await page.goto(path);
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
-      const bad = r.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-      expect(bad.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
-    });
-  }
-});
+// Accessibility: tests/e2e/a11y.spec.ts scans every route of the route list, these pages included, in both themes.

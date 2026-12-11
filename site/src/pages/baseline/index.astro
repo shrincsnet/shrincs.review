@@ -122,7 +122,7 @@ const current = repo.baselineCurrent;
       <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Revision map">
         <table>
           <thead><tr><th scope="col">Specification window</th><th scope="col">Pins targeting it</th></tr></thead>
-          <tbody>{[...windows.entries()].sort().map(([w, keys]) => <tr><th scope="row" class="mono">{w}</th><td>{keys.join(", ")}</td></tr>)}</tbody>
+          <tbody>{[...windows.entries()].sort().map(([w, keys]) => <tr><th scope="row" class="pi-hash"><HashText value={w} /></th><td>{keys.join(", ")}</td></tr>)}</tbody>
         </table>
       </div>
     )}
