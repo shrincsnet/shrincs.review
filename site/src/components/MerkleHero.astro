@@ -1,0 +1,56 @@
+---
+// SHRINCS's unbalanced stateful tree (a comb of 8 leaves), server-rendered as a complete static frame: counter 2's
+// authentication path verified to the root, counters 0 and 1 spent. With animated, public/js/merkle-hero.js
+// (external, CSP-safe) plays the sequence; prefers-reduced-motion keeps this static frame.
+// Root label: the BIP's Overview (PIN-R1-bip) says the stateful root, sf_root (16 bytes), is one of three parts of
+// the 48-byte public key, PK = pk_seed + sl_root + sf_root, and a stateful signature is checked against sf_root.
+import "../styles/merkle.css";
+import { STATIC_TICK, frame, nodes } from "../lib/merkle.ts";
+interface Props { animated?: boolean; caption?: boolean; id?: string }
+const { animated = true, caption = true, id = "merkle" } = Astro.props;
+const N = nodes();
+const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+const f = frame(STATIC_TICK);
+const legend = [
+  ["sw-cur", "One-time key"],
+  ["sw-auth", "Sibling hash"],
+  ["sw-lit", "Hashed path"],
+  ["sw-spent", "Spent"],
+  ["sw-ok", "Root verified"],
+];
+---
+<figure class="mh" data-merkle-hero data-animated={animated ? "true" : "false"} data-phase={f.phase} aria-labelledby={`${id}-cap`}>
+  <div class="mh-head">
+    <span class="mh-title">Stateful path · unbalanced tree · 8 leaves</span>
+    {animated && <button type="button" class="mh-toggle" data-merkle-toggle aria-pressed="false" aria-label="Pause the animation" hidden>Pause</button>}
+  </div>
+  <svg class="mh-svg" viewBox="0 0 560 430" role="img" aria-label="An unbalanced Merkle tree with 8 leaves. Each spine node has one leaf and the rest of the spine below it, so later leaves sit deeper. Leaf 2 is highlighted with its path to the root, the sibling hashes along that path are outlined, leaves 0 and 1 are marked spent, and the root is marked verified.">
+    {N.filter((n) => n.parent).map((n) => { const p = byId[n.parent!]; return (
+      <line data-edge={n.id} class:list={["mh-edge", { "is-on": f.edgeOn.includes(n.id) }]} x1={p.x} y1={p.y} x2={n.x} y2={n.y} />
+    ); })}
+    {N.map((n) => { const s = n.id === "s0" ? 26 : 20; return (
+      <g data-node={n.id} class:list={["mh-node", n.leaf ? "mh-leaf" : "mh-inner", ...f.cls[n.id]]}>
+        <rect x={n.x - s / 2} y={n.y - s / 2} width={s} height={s} />
+      </g>
+    ); })}
+    {N.filter((n) => n.leaf).map((n) => (
+      <text class="mh-ltext" data-leaf-text={n.id} x={n.x} y={n.y + 27} text-anchor="middle">{f.leafText[n.id]}</text>
+    ))}
+    <text class="mh-rtext" x={byId.s0.x + 24} y={byId.s0.y - 6}>root = sf_root (16 B)</text>
+    <text class="mh-rtext mh-sub" x={byId.s0.x + 24} y={byId.s0.y + 12}>PK = pk_seed ‖ sl_root ‖ sf_root (48 B)</text>
+  </svg>
+  <div class="mh-readout" aria-live="off">
+    <p class="mh-r1" data-readout-1>{f.r1}</p>
+    <p class="mh-r2" data-readout-2>{f.r2}</p>
+  </div>
+  <ul class="mh-legend">
+    {legend.map(([c, l]) => <li><span class:list={["mh-sw", c]} aria-hidden="true"></span>{l}</li>)}
+  </ul>
+  {caption && <figcaption id={`${id}-cap`} class="mh-cap">
+    A stateful signature is one leaf's one-time signature plus the sibling hashes on its path, enough to recompute the
+    root. The root is <code>sf_root</code>, 16 of the 48 bytes of the public key. Deeper leaves need more sibling hashes:
+    548 bytes at counter 0, about 1,563 at depth 64; the stateless (SLH-DSA) path is 5,777 bytes. A counter is never used
+    twice, because two signatures from one one-time key leak its secret key.
+  </figcaption>}
+  {!caption && <figcaption id={`${id}-cap`} class="sr-only">An unbalanced Merkle tree: one leaf plus the sibling hashes to the root.</figcaption>}
+</figure>

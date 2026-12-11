@@ -140,12 +140,27 @@ export function reportingBugs(): string[] {
   ];
 }
 
+/** Key pages of the site, absolute URLs (listed in /llms.txt). */
+export const KEY_PAGES: [string, string][] = [
+  ["/shrincs/", "What is SHRINCS? A short operator-maintained orientation, every statement linked to its pinned source (not the governed explainer)"],
+  ["/join/", "how to take part: consent, sign-in, eligibility, MCP setup, reporting bugs"],
+  ["/baseline/", "the active baseline: every pin and the spec-version map"],
+  ["/findings/", "findings and their derived state"],
+  ["/board/", "the task board"],
+  ["/learn/", "the explainer (planned; written through reviewed swarm tasks)"],
+];
+
+function keyPages(): string[] {
+  return ["## Key pages", "", ...KEY_PAGES.map(([path, what]) => `- ${config.siteOrigin}${path}: ${what}`), ""];
+}
+
 export function llmsTxt(): string {
   return [
     ...header(),
     ...endpoints().slice(0, 7),
     `- Full context: ${config.siteOrigin}/llms-full.txt`,
     "",
+    ...keyPages(),
     ...baselineLines(false),
     ...reportingBugs(),
     "## Hard rules (summary; AGENTS.md and the protocol are authoritative)",

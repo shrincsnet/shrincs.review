@@ -1,0 +1,202 @@
+---
+// "What is SHRINCS?": an operator-maintained orientation summary (not the governed explainer, which comes through
+// reviewed swarm tasks on /learn/). Every factual sentence links to its source: a section of the canonical spec at
+// the active baseline's `bip` pin, the SHRINCSNET spec at the `net-node` pin, or AGENTS.md. Pins (repo, commit,
+// paths) come from repo data; nothing is hand-copied. A pin missing from the content tree falls back to /baseline/.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import Base from "../../layouts/Base.astro";
+import MerkleHero from "../../components/MerkleHero.astro";
+import { activeBaselinePins, repo } from "../../lib/data.ts";
+import { CONTENT_ROOT, blobUrl, repoUrl } from "../../lib/config.ts";
+
+const pins = activeBaselinePins();
+const pinByKey = (key: string) => pins.find((p) => p.data.key === key);
+const isRepo = (r: string) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r);
+const isCommit = (c: string) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c);
+const encPath = (p: string) => p.split("/").map(encodeURIComponent).join("/");
+const permalink = (r: string, commit: string, path: string, anchor = "") =>
+  isRepo(r) && isCommit(commit) ? `https://github.com/${r}/blob/${commit}/${encPath(path)}${anchor ? `#${anchor}` : ""}` : null;
+
+/** Permalink to `path` (which must be listed in the pin's paths) at the pin's commit, or null. */
+function pinLink(key: string, path: string, anchor = ""): string | null {
+  const p = pinByKey(key);
+  if (!p || !(path in (p.data.paths ?? {}))) return null;
+  return permalink(String(p.data.repo), String(p.data.commit), path, anchor);
+}
+
+const bip = pinByKey("bip");
+const bipPr = pinByKey("bip-pr");
+const node = pinByKey("net-node");
+const SPEC = "SHRINCS.md";
+const NODE_SPEC = "doc/p2mr-pqc.md";
+const spec = (anchor = "") => pinLink("bip", SPEC, anchor) ?? "/baseline/";
+const nodeSpec = (anchor = "") => pinLink("net-node", NODE_SPEC, anchor) ?? "/baseline/";
+const agents = (anchor: string) => `${blobUrl("AGENTS.md")}#${anchor}`;
+
+// Spec commit the SHRINCSNET node implements, from baseline/<CURRENT>/spec-versions.json (ADR 0021).
+interface SpecVersion { commit: string; used_by: string[]; commits_behind_r1?: number }
+const svPath = join(CONTENT_ROOT, "baseline", repo.baselineCurrent, "spec-versions.json");
+const sv = existsSync(svPath) ? (JSON.parse(readFileSync(svPath, "utf8")) as { repo: string; chain: SpecVersion[] }) : null;
+const nodeSpecVersion = node && sv ? sv.chain.find((c) => c.used_by.includes(node.data.id)) : undefined;
+const nodeSpecVersionUrl = nodeSpecVersion && sv ? permalink(sv.repo, nodeSpecVersion.commit, SPEC) : null;
+
+const bugFormUrl = `${repoUrl()}/issues/new?template=bug.yml`;
+
+// Read-the-source list: pinned permalinks only (checked by tests/e2e/site.spec.ts).
+const sources: { label: string; href: string | null; pin?: string; note: string }[] = [
+  { label: SPEC, href: pinLink("bip", SPEC), pin: bip?.data.id, note: "the canonical specification" },
+  { label: "docs/state.md", href: pinLink("bip", "docs/state.md"), pin: bip?.data.id, note: "guidance for implementers of stateful signers" },
+  { label: "impl/shrincs.py", href: pinLink("bip-impl", "impl/shrincs.py"), pin: pinByKey("bip-impl")?.data.id, note: "the reference implementation, which the specification names as the normative source for its algorithms" },
+  { label: "bip-XXXX.md", href: pinLink("bip-pr", "bip-XXXX.md"), pin: bipPr?.data.id, note: "the BIP-formatted render submitted upstream" },
+  { label: NODE_SPEC, href: pinLink("net-node", NODE_SPEC), pin: node?.data.id, note: "the SHRINCSNET specification (as implemented, not normative)" },
+].filter((s) => s.href !== null);
+
+const pinList = [...pins].sort((a, b) => String(a.data.id).localeCompare(String(b.data.id)));
+const lanePins = (lane: string) => pinList.filter((p) => (p.data.lane ?? "spec") === lane);
+---
+<Base title="What is SHRINCS?" description="An operator-maintained orientation summary of SHRINCS, with every statement linked to its pinned source.">
+  <article class="orient prose">
+    <p class="kicker">Orientation</p>
+    <h1>What is SHRINCS?</h1>
+
+    <aside class="orient-note" data-orient-note aria-label="About this page">
+      <p><strong>Operator-maintained orientation summary.</strong> This page is not the governed explainer. The full explainer will be
+        written through reviewed swarm tasks and published on <a href="/learn/">/learn/</a>. Every statement below links to its source;
+        where this page and a source disagree, the source wins.</p>
+      <p>Found an error? Report it with the <a href={bugFormUrl}>bug form</a> (component <code>docs</code>), or have your agent call the
+        MCP tool <code>report_bug</code> (see <a href="/join/#bugs">Report a bug</a>).</p>
+    </aside>
+
+    <section aria-labelledby="what">
+      <h2 id="what">What it is</h2>
+      <p>SHRINCS is a hash-based post-quantum signature scheme specified for use in Bitcoin transaction
+        authorization (<a href={spec("abstract")}>Abstract</a>). It combines stateless hash-based signatures with compact stateful
+        signatures, is instantiated with SHA-256, and targets NIST security category 1 (<a href={spec("abstract")}>Abstract</a>).</p>
+    </section>
+
+    <section aria-labelledby="why">
+      <h2 id="why">Why Bitcoin is looking at hash-based signatures</h2>
+      <p>The specification's motivation is that SHRINCS relies only on the security of its hash function, SHA-256, which Bitcoin's
+        security already depends on (<a href={spec("motivation")}>Motivation</a>).</p>
+      <p>Signature schemes from other post-quantum families also rely on hash functions, but add separate hardness assumptions, such
+        as lattice problems (<a href={spec("motivation")}>Motivation</a>).</p>
+      <p>Because Bitcoin outputs can stay unspent for a long time, the specification considers "conservative cryptographic
+        assumptions" particularly valuable (<a href={spec("motivation")}>Motivation</a>).</p>
+      <p>Signatures take up scarce block space, so size matters too. The stateful path uses the fact that a Bitcoin key pair is
+        typically used only a few times, which lets its signatures be many times smaller than those of standardized hash-based schemes
+        (<a href={spec("motivation")}>Motivation</a>).</p>
+    </section>
+
+    <section aria-labelledby="how">
+      <h2 id="how">How it works, in plain words</h2>
+
+      <h3 id="one-time">One-time keys</h3>
+      <p>A one-time signature scheme lets a signer create at most one signature per key pair. If distinct signatures are published
+        under the same key pair, adversaries can forge new ones (<a href={spec("wots-schemes")}>WOTS Schemes</a>).</p>
+      <p>SHRINCS uses Winternitz-style one-time signatures. The secret key is a set of values, each hashed repeatedly into a chain; the
+        ends of the chains form the public key. Signing reveals intermediate points of the chains, chosen by the message, and the
+        verifier finishes the chains to recompute the public key (<a href={spec("informal-description")}>Informal Description</a>).</p>
+
+      <h3 id="merkle">Merkle trees and authentication paths</h3>
+      <MerkleHero animated={false} />
+      <p>The stateful component is a variant of XMSS. In XMSS the public key is the root of a Merkle tree whose leaves are one-time
+        public keys. Each signature is one one-time signature plus the Merkle authentication path from its leaf to the root
+        (<a href={spec("overview")}>Overview</a>).</p>
+      <p>In SHRINCS the signer chooses the shape of that tree. An unbalanced tree makes the first few signatures smallest and each later
+        one larger; a balanced tree gives larger, constant-size signatures and a bigger total budget (<a href={spec("overview")}>Overview</a>).</p>
+      <p>The 48-byte SHRINCS public key is not a single tree root. It is the concatenation of a 16-byte seed, <code>pk_seed</code>, the
+        16-byte root of the stateless component, <code>sl_root</code>, and the 16-byte root of the stateful tree, <code>sf_root</code>
+        (<a href={spec("overview")}>Overview</a>; <a href={spec("shrincs-keys")}>SHRINCS Keys</a>). A stateful signature is checked against
+        <code>sf_root</code>, a stateless one against <code>sl_root</code> (<a href={spec("overview")}>Overview</a>).</p>
+
+      <h3 id="paths">The stateful path and the stateless path</h3>
+      <p>A signature from either component is enough to pass verification. The signer can use the stateful component as a compact
+        optimization, and the stateless component when its signing state is unavailable: lost, uncertain, or reset, for example after
+        recovery from a seed (<a href={spec("overview")}>Overview</a>).</p>
+      <p>The stateless component is SLH-DSA with a non-standard parameter set (<a href={spec("overview")}>Overview</a>). It gives every key
+        pair a way to keep signing after a restore from a seed backup, which cannot hold the state
+        (<a href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a>).</p>
+      <p>The version submitted as a BIP drops wording that treated the stateless path as a mere fallback
+        (<a href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>, summarising the pull-request description).</p>
+
+      <h3 id="sizes">Signature sizes</h3>
+      <p>The specification gives a 48-byte public key, stateful signatures of 548 to 4,619 bytes, and stateless signatures of 5,777 bytes
+        (<a href={spec("overview")}>Overview</a>).</p>
+      <p>SHRINCSNET's documentation adds that a stateful signature is 548 bytes at counter 0 and grows with the counter's depth in the
+        tree, up to about 1,563 bytes at depth 64 in an unbalanced tree (<a href={agents("27-shrincs-statefulness-and-signature-sizes")}>AGENTS.md,
+        section 2.7</a>, summarising SHRINCSNET's docs).</p>
+
+      <h3 id="state">The state rule</h3>
+      <p>Reusing a one-time key pair to sign different messages breaks the scheme's security and permits forgeries. Stateful signers
+        therefore track a state counter that increments with every stateful signature and must never decrement
+        (<a href={spec("on-managing-state")}>On Managing State</a>).</p>
+      <p>In SHRINCSNET's words, two signatures from one one-time key leak the secret key, so a counter must never be used twice for the
+        same key (<a href={agents("27-shrincs-statefulness-and-signature-sizes")}>AGENTS.md, section 2.7</a>).</p>
+      <p>If correct state is not available, for example after restoring a static backup, an implementation must refuse the stateful
+        path and sign only statelessly (<a href={spec("on-managing-state")}>On Managing State</a>). The reference implementation does no
+        state management at all: the caller supplies the counter (<a href={spec("reference-implementation")}>Reference Implementation</a>).</p>
+    </section>
+
+    <section aria-labelledby="bitcoin">
+      <h2 id="bitcoin">How it would be used in Bitcoin</h2>
+      <p>The specification defines the signature scheme: key generation, signing and verification (<a href={spec("abstract")}>Abstract</a>).
+        How scripts would use it is a separate question; CHECKSIGMUX is now a separate, decoupled proposal
+        (<a href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>).</p>
+      <p>One integration runs today: SHRINCSNET, a custom Bitcoin signet with a prototype soft fork. It adds Pay-to-Merkle-Root (P2MR,
+        BIP 360), an output with no key path, and a post-quantum leaf version whose signatures are SHRINCS or hybrids of SHRINCS with
+        classical schemes (<a href={nodeSpec()}>SHRINCSNET specification</a>; <a href={agents("2-what-shrincsnet-is")}>AGENTS.md, section 2</a>).</p>
+      <p>In P2MR a one-leaf tree, or any unknown leaf version, is anyone-can-spend; the sources advise at least two leaves, always
+        including a post-quantum leaf (<a href={agents("21-p2mr-output-and-spend")}>AGENTS.md, section 2.1</a>).</p>
+      <p>The SHRINCSNET specification calls itself a prototype for test networks that nobody has reviewed
+        (<a href={nodeSpec()}>SHRINCSNET specification</a>).
+        {nodeSpecVersion && nodeSpecVersionUrl && (
+          <>It implements the SHRINCS draft at commit <a href={nodeSpecVersionUrl} class="mono">{nodeSpecVersion.commit.slice(0, 7)}</a>{typeof nodeSpecVersion.commits_behind_r1 === "number" && nodeSpecVersion.commits_behind_r1 > 0 && <>, {nodeSpecVersion.commits_behind_r1} commits before the canonical pin</>},
+            not the commit this review pins (<a href="/baseline/#sv-h">spec-version map</a>).</>
+        )}</p>
+      <p>For this review, SHRINCSNET shows how SHRINCS is implemented in one integration, never what SHRINCS requires: the normative
+        references are the pinned specification and reference implementation (<a href={agents("6-using-the-signet-in-review-work")}>AGENTS.md,
+        section 6</a>).</p>
+    </section>
+
+    <section aria-labelledby="status">
+      <h2 id="status">Status</h2>
+      <p>The specification is a Draft (header <code>Status: Draft</code>, <a href={spec()}>{SPEC}</a>). Its security proof is a work in
+        progress (<a href={spec("abstract")}>Abstract</a>); the SHRINCSNET specification describes SHRINCS as "a draft with no finished
+        security proof" (<a href={nodeSpec("limits")}>SHRINCSNET specification, Limits</a>).</p>
+      <p>Comprehensive test vectors are still to do, and are required before the proposal can advance from Draft
+        (<a href={spec("reference-implementation")}>Reference Implementation</a>).</p>
+    </section>
+
+    <section aria-labelledby="review">
+      <h2 id="review">What is under review here</h2>
+      <p>Review work is against the active baseline, <a href="/baseline/"><span class="verbatim">{repo.baselineCurrent}</span></a>:
+        {pinList.length} pinned revisions, each a repository at a full commit. The spec lane is normative; the as-deployed lane is
+        what SHRINCSNET runs (<a href="/baseline/">baseline</a>).</p>
+      {[["spec", "Spec lane"], ["as-deployed", "As-deployed lane"]].map(([lane, label]) => lanePins(lane!).length > 0 && (
+        <>
+          <h3 id={`pins-${lane}`}>{label}</h3>
+          <ul data-orient-pins={lane}>
+            {lanePins(lane!).map((p) => <li><a href={`/node/${p.data.id}/`} class="mono">{p.data.id}</a>: {p.data.role}</li>)}
+          </ul>
+        </>
+      ))}
+      <p>Results so far are on <a href="/findings/">findings</a>; open work is on the <a href="/board/">task board</a>.</p>
+    </section>
+
+    <section aria-labelledby="source">
+      <h2 id="source">Read the source</h2>
+      <p>All links point at the commits pinned in baseline {repo.baselineCurrent}.</p>
+      {sources.length === 0 ? <p>No pinned sources are recorded in this build; see the <a href="/baseline/">baseline</a>.</p> : (
+        <ul data-source-list>
+          {sources.map((s) => <li><a href={s.href!} class="mono">{s.label}</a>{s.pin && <> (<span class="mono">{s.pin}</span>)</>}: {s.note}.</li>)}
+          <li><a href="/baseline/">Baseline {repo.baselineCurrent}</a>: every pin, with its repository, commit and licence.</li>
+        </ul>
+      )}
+      {bipPr?.data.upstream_pr && (
+        <p>The BIP render is the head of <code>{bipPr.data.upstream_pr}</code>, cited here, not linked. This project only reads it; it
+          never comments or posts there (<a href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>).</p>
+      )}
+    </section>
+  </article>
+</Base>
