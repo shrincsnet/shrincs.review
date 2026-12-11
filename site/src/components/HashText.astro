@@ -1,0 +1,9 @@
+---
+// A full hash as text. A 64-character hash may break once, exactly in the middle, so a narrow column shows two
+// even lines of 32 instead of pushing its table wide; shorter values are printed as they are. Copying or searching
+// the page still gives the whole value: the break point is a <wbr>, not a character.
+interface Props { value: string }
+const { value } = Astro.props;
+const split = value.length === 64 ? [value.slice(0, 32), value.slice(32)] : null;
+---
+{split ? <>{split[0]}<wbr />{split[1]}</> : value}

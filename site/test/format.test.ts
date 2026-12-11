@@ -1,6 +1,6 @@
 // Text helpers used by every page (site/src/lib/format.ts): plurals and UTC timestamps (UX audit items 5 and 7).
 import { describe, expect, it } from "vitest";
-import { plural, utc } from "../src/lib/format.ts";
+import { noun, plural, utc } from "../src/lib/format.ts";
 
 describe("plural", () => {
   it("uses the singular for exactly one", () => {
@@ -15,6 +15,14 @@ describe("plural", () => {
     expect(plural(1, "entry", "entries")).toBe("1 entry");
     expect(plural(3, "entry", "entries")).toBe("3 entries");
     expect(plural(2, "person", "people")).toBe("2 people");
+  });
+});
+
+describe("noun", () => {
+  it("gives the noun alone, for a count printed apart from it", () => {
+    expect(noun(1, "Active lease")).toBe("Active lease");
+    expect(noun(0, "Active lease")).toBe("Active leases");
+    expect(noun(2, "Finding under review", "Findings under review")).toBe("Findings under review");
   });
 });
 

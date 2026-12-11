@@ -12,8 +12,8 @@
 //   sf_root in the public key "Overview"
 // Drawn in HTML and CSS (the only SVG is the edges), so text keeps its size on a phone. Complete without JavaScript.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-a.css";
-import { activeBaselinePins } from "../../lib/data.ts";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -22,11 +22,6 @@ interface Props {
 }
 const { n, id = "fig-merkle" } = Astro.props;
 
-// Link to a section of the pinned specification, built as pages/shrincs/index.astro builds its links.
-const SPEC = "SHRINCS.md";
-const bip = activeBaselinePins().find((p) => p.data.key === "bip");
-const pinned = !!bip && SPEC in (bip.data.paths ?? {}) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(bip.data.repo)) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(bip.data.commit));
-const spec = (anchor: string) => (pinned ? `https://github.com/${bip!.data.repo}/blob/${bip!.data.commit}/${SPEC}#${anchor}` : "/baseline/");
 
 const DEPTH = 3; // 2**3 = 8 leaves
 const LEAVES = 2 ** DEPTH;
@@ -66,7 +61,7 @@ const alt = `A balanced Merkle tree with ${LEAVES} leaves under one root. Leaf $
   + `Three dashed squares numbered 1, 2 and 3 are the sibling hashes in the signature: leaf ${LEAF ^ 1}, the node above leaves 0 and 1, and the node above leaves 4 to 7. `
   + "The path from the signing leaf through two inner nodes to the root is highlighted, and the root is marked as equal to the public key.";
 ---
-<Figure id={id} n={n} title="Many one-time keys under one public key">
+<Figure id={id} n={n} title="Many one-time keys under one public key" class="sfig">
   <div class="fa">
     <div class="mkt">
       <div class="mkt-draw" role="img" aria-label={alt}>
@@ -125,8 +120,9 @@ const alt = `A balanced Merkle tree with ${LEAVES} leaves under one root. Leaf $
   </Fragment>
   <Fragment slot="caption">
     One {HASH_BYTES}-byte root stands for all {LEAVES} one-time keys: a signature uses one leaf and carries the sibling hashes that tie
-    it to the root. Each leaf signs once, so the signer must keep track of the leaves it has spent. Redrawn from
-    <a href={spec("xmss")}>the specification</a>; sizes and tree shapes are from <a href={spec("fxmss")}>FXMSS</a>, and in SHRINCS
-    this root is <code>sf_root</code>, one of the three {HASH_BYTES}-byte parts of the public key (<a href={spec("overview")}>Overview</a>).
+    it to the root. Each leaf signs once, so the signer must keep track of the leaves it has spent. In SHRINCS this root is
+    <code>sf_root</code>, one of the three parts of the public key. Source: redrawn from the specification's tree in
+    <a href={spec("xmss")}>XMSS</a>; sizes and shapes are in <a href={spec("fxmss")}>FXMSS</a>, the key layout in
+    <a href={spec("overview")}>Overview</a>.
   </Fragment>
 </Figure>

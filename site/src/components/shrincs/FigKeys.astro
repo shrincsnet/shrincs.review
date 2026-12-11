@@ -16,8 +16,8 @@
 //   sf_structure: a shape byte, then a depth byte ................. FXMSS, 2182-2190
 //   the serialized key does not contain the state counter ........ FXMSS, 2193
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-b.css";
-import { spec } from "./figs-b-links.ts";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -68,7 +68,7 @@ const alt = "Byte layout of the 48-byte SHRINCS public key, three 16-byte fields
     + "at 64 to 66, and sf_root at 66 to 82. The public key is bytes 32 to 64 and 66 to 82 of the secret key. "
     + "The state counter is not part of the key." : "");
 ---
-<Figure id={id} n={n} title="One 48-byte public key, two roots" class="fb fbk">
+<Figure id={id} n={n} title="One 48-byte public key, two roots" class="sfig fb fbk">
   <div class="fb-draw" role="img" aria-label={alt}>
     <div class:list={["fbk-in", { "fbk-in--both": secret }]}>
       <div class="fbk-key"><div class="fbk-key-in">
@@ -151,8 +151,9 @@ const alt = "Byte layout of the 48-byte SHRINCS public key, three 16-byte fields
     <span><span class="fig-sw fb-sw--ghost" aria-hidden="true"></span>More trees below, not drawn</span>
   </Fragment>
   <Fragment slot="caption">
-    A SHRINCS public key is a shared seed and two 16-byte roots, one for each signing path. A verifier recomputes one of
-    the two roots from the signature and compares it with the key. Redrawn from the specification,
-    <a href={spec("shrincs-keys")}>SHRINCS Keys</a>.
+    A SHRINCS public key is a shared seed and two 16-byte roots, one for each signing path: a verifier recomputes one of
+    the two roots from the signature and compares it with the key. The secret key adds two secret values and the shape of
+    the stateful tree; the state counter is kept apart from it. Source: redrawn from the specification's figure in
+    <a href={spec("shrincs-keys")}>SHRINCS Keys</a>; the counter is in <a href={spec("fxmss")}>FXMSS</a>.
   </Fragment>
 </Figure>

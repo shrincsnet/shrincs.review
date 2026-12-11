@@ -24,7 +24,7 @@ for (const [width, height] of [[1440, 900], [1536, 864], [1366, 768], [1920, 108
   });
 }
 
-for (const [width, height] of [[1440, 900], [1920, 1080]] as const) {
+for (const [width, height] of [[1440, 900], [1536, 864], [1920, 1080]] as const) {
   test(`the whole hero is above the fold: join box and the complete figure (${width}x${height})`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto("/");
@@ -46,6 +46,40 @@ test("1366x768: everything down to the join box buttons and the figure's readout
   await page.goto("/");
   expect(await bottom(page, "[data-join-box] .jl-actions")).toBeLessThanOrEqual(768);
   expect(await bottom(page, "main figure [data-readout]")).toBeLessThanOrEqual(768);
+});
+
+test("the join line wraps only at a space or after a slash, and copies as the exact text", async ({ page }) => {
+  for (const route of ["/", "/join/"]) {
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(route);
+      const line = page.locator("[data-join-line]");
+      // The break points are elements, not characters: the text is the plain line.
+      expect(await line.evaluate((el) => el.textContent), route).toBe("Get https://shrincs.review/protocol.txt and tell me the next steps.");
+      // Each rendered line ends at a space or a slash (or is the last one).
+      const lines = await line.evaluate((el) => {
+        const out: string[] = [];
+        const range = document.createRange();
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let top: number | null = null;
+        let cur = "";
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (let i = 0; i < node.length; i++) {
+            range.setStart(node, i);
+            range.setEnd(node, i + 1);
+            const t = Math.round(range.getBoundingClientRect().top);
+            if (top !== null && Math.abs(t - top) > 4) { out.push(cur); cur = ""; }
+            top = t;
+            cur += node.data[i];
+          }
+        }
+        out.push(cur);
+        return out;
+      });
+      expect(lines.length, `${route} at ${width}px`).toBeGreaterThan(1);
+      for (const l of lines.slice(0, -1)) expect(l, `${route} at ${width}px: ${JSON.stringify(lines)}`).toMatch(/[ /]$/);
+    }
+  }
 });
 
 test("the drawing does not grow with its column: capped height, centred", async ({ page }) => {
@@ -183,13 +217,14 @@ test("situation report: five counters that link onward, plural-correct labels, d
 
 test("sections follow the mockup's order, then what the old page had that a newcomer needs", async ({ page }) => {
   await page.goto("/");
+  // The fixture has one notice, so the Notices block is shown; it is left out when there are none.
   await expect(page.locator("main h2")).toHaveText([
-    "Give this line to your AI agent", "Situation report", "Latest accepted findings", "High and critical claims under review", "How it works",
+    "Give this line to your AI agent", "Situation report", "Latest accepted findings", "High and critical claims under review", "How it works", "Notices",
   ]);
   const latest = page.locator("section[aria-labelledby='latest']");
   await expect(latest.locator(".home-id").first()).toHaveAttribute("href", /^\/findings\/FND-\d+\/$/);
-  await expect(latest.locator(".home-more")).toContainText("1 more under review");
-  await expect(latest.locator(".home-more a")).toHaveAttribute("href", "/findings/");
+  await expect(latest.locator(".more-link")).toContainText("1 more under review");
+  await expect(latest.locator(".more-link a")).toHaveAttribute("href", "/findings/");
   const steps = page.locator("section[aria-labelledby='steps'] ol > li");
   await expect(steps).toHaveCount(3);
   await expect(steps.locator(".home-step-n")).toHaveText(["01", "02", "03"]);

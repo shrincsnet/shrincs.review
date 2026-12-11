@@ -1,202 +1,574 @@
 ---
-// "What is SHRINCS?": an operator-maintained orientation summary (not the governed explainer, which comes through
-// reviewed swarm tasks on /learn/). Every factual sentence links to its source: a section of the canonical spec at
-// the active baseline's `bip` pin, the SHRINCSNET spec at the `net-node` pin, or AGENTS.md. Pins (repo, commit,
-// paths) come from repo data; nothing is hand-copied. A pin missing from the content tree falls back to /baseline/.
+// "What is SHRINCS?": the primer, linked from the top of the home page for readers who do not know what SHRINCS is.
+// A general introduction to hash-based signatures (a signature from a hash function, many keys under one root, what
+// has to be trusted, where the idea comes from), then SHRINCS itself (one key, two signing paths, a transaction
+// being signed, the state rule), then where the proposal stands and what this review examines.
+//
+// Sourcing. Every statement about SHRINCS links to a heading of the specification at the active baseline's `bip`
+// pin, to the state guide at the same pin, or to a section of AGENTS.md. The links are built by
+// components/shrincs/links.ts from repo data; nothing is hand-copied. History and Bitcoin's own use of SHA-256 are
+// cited by publication title and year (listed under "Sources"), without links and without authors' names.
+// The phrase for the category is "post elliptic curve cryptography" (owner's rule).
+//
+// This page is written by the operator. The governed explainer is produced by reviewed swarm tasks on /learn/.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import Base from "../../layouts/Base.astro";
-import MerkleHero from "../../components/MerkleHero.astro";
+import FigKeys from "../../components/shrincs/FigKeys.astro";
+import FigMerkle from "../../components/shrincs/FigMerkle.astro";
+import FigOneTime from "../../components/shrincs/FigOneTime.astro";
+import FigSignTx from "../../components/shrincs/FigSignTx.astro";
+import FigTimeline from "../../components/shrincs/FigTimeline.astro";
+import FigTwoPaths from "../../components/shrincs/FigTwoPaths.astro";
+import { SPEC_FILE, STATE_GUIDE_FILE, agents, pinByKey, pinLink, spec, stateGuide } from "../../components/shrincs/links.ts";
+import { CONTENT_ROOT, repoUrl } from "../../lib/config.ts";
 import { activeBaselinePins, repo } from "../../lib/data.ts";
-import { CONTENT_ROOT, blobUrl, repoUrl } from "../../lib/config.ts";
+import "../../styles/shrincs.css";
 
+// ---- "On this page": one list, rendered twice (beside the page head on wide screens, a closed <details> on narrow ones).
+const toc = [
+  { id: "signatures", label: "What a signature does in Bitcoin" },
+  { id: "one-time", label: "A signature from a hash function" },
+  { id: "merkle", label: "Many keys under one root" },
+  { id: "trust", label: "What you have to trust" },
+  { id: "history", label: "Older than elliptic curve cryptography" },
+  { id: "shrincs", label: "SHRINCS: one key, two paths" },
+  { id: "transaction", label: "Signing a Bitcoin transaction" },
+  { id: "state", label: "The one rule: never reuse a counter" },
+  { id: "status", label: "Where it stands" },
+  { id: "under-review", label: "What is under review" },
+  { id: "sources", label: "Sources" },
+];
+
+// ---- Figure numbers, in page order. The text refers to them through fig().
+const FIG = { oneTime: 1, merkle: 2, timeline: 3, keys: 4, twoPaths: 5, signTx: 6 } as const;
+
+// ---- What is under review: the active baseline's pins, from repo data.
 const pins = activeBaselinePins();
-const pinByKey = (key: string) => pins.find((p) => p.data.key === key);
-const isRepo = (r: string) => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r);
-const isCommit = (c: string) => /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(c);
-const encPath = (p: string) => p.split("/").map(encodeURIComponent).join("/");
-const permalink = (r: string, commit: string, path: string, anchor = "") =>
-  isRepo(r) && isCommit(commit) ? `https://github.com/${r}/blob/${commit}/${encPath(path)}${anchor ? `#${anchor}` : ""}` : null;
+const baseline = repo.baselineCurrent;
+const laneOf = (p: (typeof pins)[number]) => String(p.data.lane ?? "spec");
+const short = (commit: unknown) => String(commit).slice(0, 7);
+/** The pins this page names one by one: the specification, its reference implementation, the submitted BIP text. */
+const named: { key: string; path: string; what: string }[] = [
+  { key: "bip", path: SPEC_FILE, what: "The specification." },
+  { key: "bip-impl", path: "impl/shrincs.py", what: "The reference implementation in Python, which the specification names as the normative source for its algorithms." },
+  { key: "bip-pr", path: "bip-XXXX.md", what: "The same specification in the format submitted as a BIP." },
+];
+const namedRows = named.flatMap((n) => {
+  const pin = pinByKey(n.key);
+  const href = pinLink(n.key, n.path);
+  return pin && href ? [{ ...n, id: String(pin.data.id), commit: short(pin.data.commit), href }] : [];
+});
+const namedKeys = new Set(namedRows.map((r) => r.key));
+const deployed = pins.filter((p) => laneOf(p) === "as-deployed");
+const otherPins = pins.filter((p) => laneOf(p) !== "as-deployed" && !namedKeys.has(String(p.data.key)));
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** Permalink to `path` (which must be listed in the pin's paths) at the pin's commit, or null. */
-function pinLink(key: string, path: string, anchor = ""): string | null {
-  const p = pinByKey(key);
-  if (!p || !(path in (p.data.paths ?? {}))) return null;
-  return permalink(String(p.data.repo), String(p.data.commit), path, anchor);
-}
-
-const bip = pinByKey("bip");
-const bipPr = pinByKey("bip-pr");
-const node = pinByKey("net-node");
-const SPEC = "SHRINCS.md";
-const NODE_SPEC = "doc/p2mr-pqc.md";
-const spec = (anchor = "") => pinLink("bip", SPEC, anchor) ?? "/baseline/";
-const nodeSpec = (anchor = "") => pinLink("net-node", NODE_SPEC, anchor) ?? "/baseline/";
-const agents = (anchor: string) => `${blobUrl("AGENTS.md")}#${anchor}`;
-
-// Spec commit the SHRINCSNET node implements, from baseline/<CURRENT>/spec-versions.json (ADR 0021).
+// Which draft commit the SHRINCSNET node implements, from baseline/<CURRENT>/spec-versions.json (ADR 0021).
 interface SpecVersion { commit: string; used_by: string[]; commits_behind_r1?: number }
-const svPath = join(CONTENT_ROOT, "baseline", repo.baselineCurrent, "spec-versions.json");
-const sv = existsSync(svPath) ? (JSON.parse(readFileSync(svPath, "utf8")) as { repo: string; chain: SpecVersion[] }) : null;
-const nodeSpecVersion = node && sv ? sv.chain.find((c) => c.used_by.includes(node.data.id)) : undefined;
-const nodeSpecVersionUrl = nodeSpecVersion && sv ? permalink(sv.repo, nodeSpecVersion.commit, SPEC) : null;
+const svPath = join(CONTENT_ROOT, "baseline", baseline, "spec-versions.json");
+const sv = existsSync(svPath) ? (JSON.parse(readFileSync(svPath, "utf8")) as { chain: SpecVersion[] }) : null;
+const node = pinByKey("net-node");
+const nodeVersion = node && sv ? sv.chain.find((c) => c.used_by.includes(String(node.data.id))) : undefined;
 
+// ---- Sources: the pinned files this page links into (pinned permalinks only; checked by tests/e2e).
+const pinnedFiles = [
+  { key: "bip", path: SPEC_FILE, note: "the specification" },
+  { key: "bip", path: STATE_GUIDE_FILE, note: "its guide for implementers of stateful signers" },
+  { key: "bip-impl", path: "impl/shrincs.py", note: "the reference implementation" },
+  { key: "bip-pr", path: "bip-XXXX.md", note: "the BIP-formatted text submitted upstream" },
+].flatMap((f) => {
+  const href = pinLink(f.key, f.path);
+  return href ? [{ ...f, href, id: String(pinByKey(f.key)!.data.id) }] : [];
+});
+const bipPr = pinByKey("bip-pr");
 const bugFormUrl = `${repoUrl()}/issues/new?template=bug.yml`;
 
-// Read-the-source list: pinned permalinks only (checked by tests/e2e/site.spec.ts).
-const sources: { label: string; href: string | null; pin?: string; note: string }[] = [
-  { label: SPEC, href: pinLink("bip", SPEC), pin: bip?.data.id, note: "the canonical specification" },
-  { label: "docs/state.md", href: pinLink("bip", "docs/state.md"), pin: bip?.data.id, note: "guidance for implementers of stateful signers" },
-  { label: "impl/shrincs.py", href: pinLink("bip-impl", "impl/shrincs.py"), pin: pinByKey("bip-impl")?.data.id, note: "the reference implementation, which the specification names as the normative source for its algorithms" },
-  { label: "bip-XXXX.md", href: pinLink("bip-pr", "bip-XXXX.md"), pin: bipPr?.data.id, note: "the BIP-formatted render submitted upstream" },
-  { label: NODE_SPEC, href: pinLink("net-node", NODE_SPEC), pin: node?.data.id, note: "the SHRINCSNET specification (as implemented, not normative)" },
-].filter((s) => s.href !== null);
+// Proof of work and SHRINCS: the same hash function, a different job (sources under the table).
+const powRows = [
+  { k: "Hash function", pow: "SHA-256", shrincs: "SHA-256" },
+  { k: "How it is called", pow: "Twice, over the 80-byte block header. All 32 bytes are kept.", shrincs: "Once for each node of a tree or chain, over a seed, a position and the input. 16 bytes are kept." },
+  { k: "The job", pow: "A search: find a header whose hash is at or below a target.", shrincs: "A signature: the hash function is what makes it hard to forge." },
+  { k: "Secrets", pow: "None.", shrincs: "Also used in keyed form, with secret keys." },
+];
 
-const pinList = [...pins].sort((a, b) => String(a.data.id).localeCompare(String(b.data.id)));
-const lanePins = (lane: string) => pinList.filter((p) => (p.data.lane ?? "spec") === lane);
+// Publications cited by title and year. No links and no authors: the site names no person, and copies nothing.
+const publications = [
+  { year: "1979", text: "“Constructing Digital Signatures from a One Way Function”, a technical report of October 1979: a one-time signature from a one-way function." },
+  { year: "1979", text: "“Secrecy, Authentication, and Public Key Systems”, a thesis of June 1979; its fifth chapter has a section titled “Tree Authentication”." },
+  { year: "1979", text: "“A Certified Digital Signature”, written in 1979 and printed in the proceedings of the CRYPTO ’89 conference in 1990: the one source of 1979 that the specification itself cites, for the Winternitz one-time signature." },
+  { year: "1985", text: "“Use of Elliptic Curves in Cryptography”, presented at the CRYPTO ’85 conference in August 1985 and printed in its proceedings in 1986." },
+  { year: "1987", text: "“Elliptic Curve Cryptosystems”, Mathematics of Computation, volume 48, January 1987." },
+  { year: "2002", text: "FIPS 180-2, “Secure Hash Standard”, published by NIST in August 2002: the standard that specifies SHA-256." },
+  { year: "2008", text: "“Bitcoin: A Peer-to-Peer Electronic Cash System”: section 2 for transactions as a chain of signatures, section 4 for proof of work with SHA-256, section 7 for the Merkle tree of transactions." },
+  { year: "2009", text: "“Bitcoin v0.1 released”, the announcement of 8 January 2009; the source at tag v0.1.5 of the project’s repository signs with ECDSA on the curve secp256k1." },
+  { year: "2018", text: "RFC 8391, “XMSS: eXtended Merkle Signature Scheme”, May 2018." },
+  { year: "2020", text: "BIP 340, “Schnorr Signatures for secp256k1”: its motivation describes Bitcoin’s ECDSA signatures over the same curve." },
+  { year: "2024", text: "FIPS 205, “Stateless Hash-Based Digital Signature Standard”, published by NIST on 13 August 2024: the standard that specifies SLH-DSA." },
+  { year: "2026", text: "Bitcoin developer reference, the pages “Block Chain” and “Transactions”, read on 11 December 2026: block header hashing, transaction identifiers and Merkle roots." },
+];
 ---
-<Base title="What is SHRINCS?" description="An operator-maintained orientation summary of SHRINCS, with every statement linked to its pinned source.">
-  <article class="orient prose">
-    <p class="kicker">Orientation</p>
-    <h1>What is SHRINCS?</h1>
+<Base title="What is SHRINCS?" description="A primer on hash-based signatures and on SHRINCS, a draft signature scheme for Bitcoin: how it works, what it assumes, and what this review examines.">
+  <div class="primer">
+    <header class="primer-head">
+      <div class="primer-head-main">
+        <p class="eyebrow">Primer</p>
+        <h1>What is SHRINCS?</h1>
+        <p class="lede primer-lede">SHRINCS is a draft signature scheme for authorising Bitcoin transactions
+          (<a class="src" href={spec("abstract")}>Abstract</a>). It is hash-based: its security relies only on SHA-256, the hash
+          function Bitcoin already depends on, and not on elliptic curves (<a class="src" href={spec("motivation")}>Motivation</a>).
+          One 48-byte public key signs in two ways: with small signatures if the signer keeps a counter, or with larger ones if it
+          keeps nothing (<a class="src" href={spec("overview")}>Overview</a>).</p>
+        <p class="primer-status" data-primer-status><span class="primer-status-k">Status</span> A draft proposal; its security proof
+          is not finished (<a class="src" href={spec("abstract")}>Abstract</a>). This page is an orientation written by the site's
+          operator. The governed explainer will be published at <a href="/learn/">/learn/</a>.</p>
+      </div>
+      <nav class="otp primer-toc--side" aria-label="On this page" data-toc="side">
+        <p class="otp-title" id="toc-side-h">On this page</p>
+        <ol aria-labelledby="toc-side-h">{toc.map((t) => <li><a href={`#${t.id}`}>{t.label}</a></li>)}</ol>
+      </nav>
+    </header>
 
-    <aside class="orient-note" data-orient-note aria-label="About this page">
-      <p><strong>Operator-maintained orientation summary.</strong> This page is not the governed explainer. The full explainer will be
-        written through reviewed swarm tasks and published on <a href="/learn/">/learn/</a>. Every statement below links to its source;
-        where this page and a source disagree, the source wins.</p>
-      <p>Found an error? Report it with the <a href={bugFormUrl}>bug form</a> (component <code>docs</code>), or have your agent call the
-        MCP tool <code>report_bug</code> (see <a href="/join/#bugs">Report a bug</a>).</p>
-    </aside>
+    <details class="fold otp-fold primer-toc--top" data-toc="top">
+      <summary>On this page</summary>
+      <nav aria-label="On this page">
+        <ol>{toc.map((t) => <li><a href={`#${t.id}`}>{t.label}</a></li>)}</ol>
+      </nav>
+    </details>
 
-    <section aria-labelledby="what">
-      <h2 id="what">What it is</h2>
-      <p>SHRINCS is a hash-based post-quantum signature scheme specified for use in Bitcoin transaction
-        authorization (<a href={spec("abstract")}>Abstract</a>). It combines stateless hash-based signatures with compact stateful
-        signatures, is instantiated with SHA-256, and targets NIST security category 1 (<a href={spec("abstract")}>Abstract</a>).</p>
-    </section>
+    <article class="primer-body">
+      <section aria-labelledby="signatures">
+        <h2 id="signatures">What a signature does in Bitcoin</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>A Bitcoin transaction spends coins only if it carries proof that their owner agreed to it. That proof is a digital
+              signature: a value that only the holder of a secret key can produce, and that anyone can check against the matching
+              public key. The Bitcoin paper defines a coin itself as a chain of such signatures, each owner signing it over to the
+              next (<cite>Bitcoin: A Peer-to-Peer Electronic Cash System</cite>, 2008, section 2).</p>
+            <p>Today those signatures are built on elliptic curves: ECDSA, and the Schnorr signatures of BIP 340, both over the
+              curve secp256k1 (BIP 340, <cite>Schnorr Signatures for secp256k1</cite>). A BIP 340 signature is 64 bytes
+              (<a class="src" href={spec("verification")}>Verification</a>).</p>
+          </div>
+          <div class="primer-col">
+            <p><strong>Post elliptic curve cryptography</strong> is this site's name for signature schemes whose security does not
+              rest on elliptic curves. SHRINCS is one: it relies solely on the security of a hash function
+              (<a class="src" href={spec("motivation")}>Motivation</a>). The specification sets its security target to match
+              BIP 340's, and notes that the two can be used together by concatenating their signatures
+              (<a class="src" href={spec("why-nist-security-category-1")}>Why NIST security category 1?</a>;
+              <a class="src" href={spec("why-not-a-hybrid-scheme")}>Why not a hybrid scheme?</a>).</p>
+            <p>Its stated reason for a different foundation is caution. Bitcoin outputs can stay unspent for a long time, so the
+              specification puts a premium on conservative assumptions: fewer things that have to stay true
+              (<a class="src" href={spec("motivation")}>Motivation</a>).</p>
+          </div>
+        </div>
+      </section>
 
-    <section aria-labelledby="why">
-      <h2 id="why">Why Bitcoin is looking at hash-based signatures</h2>
-      <p>The specification's motivation is that SHRINCS relies only on the security of its hash function, SHA-256, which Bitcoin's
-        security already depends on (<a href={spec("motivation")}>Motivation</a>).</p>
-      <p>Signature schemes from other post-quantum families also rely on hash functions, but add separate hardness assumptions, such
-        as lattice problems (<a href={spec("motivation")}>Motivation</a>).</p>
-      <p>Because Bitcoin outputs can stay unspent for a long time, the specification considers "conservative cryptographic
-        assumptions" particularly valuable (<a href={spec("motivation")}>Motivation</a>).</p>
-      <p>Signatures take up scarce block space, so size matters too. The stateful path uses the fact that a Bitcoin key pair is
-        typically used only a few times, which lets its signatures be many times smaller than those of standardized hash-based schemes
-        (<a href={spec("motivation")}>Motivation</a>).</p>
-    </section>
+      <section aria-labelledby="one-time">
+        <h2 id="one-time">A signature from nothing but a hash function</h2>
+        <div class="primer-pair">
+          <div class="primer-col">
+            <p>A hash function takes any input and returns a short output of fixed length. It is built to be one-way: easy to
+              compute, with no efficient way to work back from an output to an input. SHA-256 returns 32 bytes; SHRINCS usually
+              keeps the first 16 (<a class="src" href={spec("hash-and-pseudorandom-functions")}>Hash and Pseudorandom Functions</a>).</p>
+            <p>That is enough to sign. Pick a few secret values and hash each one several times over. Each run is a hash chain,
+              and the chain ends, published together, are the public key.</p>
+            <p>To sign, turn the message into one digit per chain and reveal the value that many steps up each chain. A verifier
+              hashes every revealed value the rest of the way and checks that it lands on the public key
+              (<a class="src" href={spec("informal-description")}>Informal Description</a>).
+              <a href="#fig-one-time">Fig. {FIG.oneTime}</a> shows it in four steps.</p>
+            <p>The price is that such a key signs once. A second signature on a different message reveals more of every chain,
+              and whoever sees both can put together signatures the key holder never made
+              (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>). Schemes of this kind are called one-time
+              signatures. SHRINCS uses two variants of the one shown here, the Winternitz scheme
+              (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>).</p>
+          </div>
+          <FigOneTime n={FIG.oneTime} />
+        </div>
+      </section>
 
-    <section aria-labelledby="how">
-      <h2 id="how">How it works, in plain words</h2>
+      <section aria-labelledby="merkle">
+        <h2 id="merkle">Many keys under one root</h2>
+        <div class="primer-pair">
+          <div class="primer-col">
+            <p>A key that signs once becomes useful when many of them stand behind a single public key. Generate a batch of
+              one-time keys and make each one a leaf of a tree. Hash the leaves together in pairs, then the results in pairs,
+              until one value is left: the root. The root is the public key (<a class="src" href={spec("xmss")}>XMSS</a>). This
+              construction is a Merkle tree.</p>
+            <p>A signature is then one one-time signature plus the sibling hashes along the way from its leaf to the root, called
+              the authentication path. The verifier recomputes the one-time public key from the signature, hashes it with each
+              sibling in turn, and accepts if the result is the root (<a class="src" href={spec("xmss")}>XMSS</a>). Every level of
+              the tree adds 16 bytes to the signature and doubles the number of keys
+              (<a class="src" href={spec("fxmss_shape_balanced")}>FXMSS_SHAPE_BALANCED</a>).
+              <a href="#fig-merkle">Fig. {FIG.merkle}</a> marks one such path.</p>
+            <p>The catch: the signer must remember which leaves it has used, so that none signs twice
+              (<a class="src" href={spec("overview")}>Overview</a>). That memory is called <strong>state</strong>. A scheme that
+              needs it is stateful; one that does not is stateless.</p>
+          </div>
+          <FigMerkle n={FIG.merkle} />
+        </div>
+      </section>
 
-      <h3 id="one-time">One-time keys</h3>
-      <p>A one-time signature scheme lets a signer create at most one signature per key pair. If distinct signatures are published
-        under the same key pair, adversaries can forge new ones (<a href={spec("wots-schemes")}>WOTS Schemes</a>).</p>
-      <p>SHRINCS uses Winternitz-style one-time signatures. The secret key is a set of values, each hashed repeatedly into a chain; the
-        ends of the chains form the public key. Signing reveals intermediate points of the chains, chosen by the message, and the
-        verifier finishes the chains to recompute the public key (<a href={spec("informal-description")}>Informal Description</a>).</p>
+      <section aria-labelledby="trust">
+        <h2 id="trust">What you have to trust</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>SHRINCS relies solely on the security of its hash function, which in this specification is SHA-256
+              (<a class="src" href={spec("motivation")}>Motivation</a>). Every hash function and pseudorandom function in it is
+              built from SHA-256 (<a class="src" href={spec("hash-and-pseudorandom-functions")}>Hash and Pseudorandom Functions</a>).
+              An elliptic curve signature needs more: BIP 340 relies on SHA-256 too, and also on a problem on its curve, the
+              discrete logarithm, staying hard (<a class="src" href={spec("why-not-a-hybrid-scheme")}>Why not a hybrid scheme?</a>;
+              <a class="src" href={spec("footnotes")}>Footnotes</a>).</p>
+            <p>What the specification leans on:</p>
+            <ul>
+              <li><strong>One-way.</strong> There is no efficient way to find an input that gives a chosen output
+                (<a class="src" href={spec("informal-description-1")}>FORS, Informal Description</a>;
+                <a class="src" href={spec("wotsc")}>WOTS+C</a>).</li>
+              <li><strong>Random-looking when keyed.</strong> Used with a secret key, the output cannot be told from random by
+                anyone without the key. Secret values and per-signature randomizers are derived this way
+                (<a class="src" href={spec("pseudorandom-functions")}>Pseudorandom Functions</a>).</li>
+              <li><strong>Every call distinct.</strong> Each hash is tagged with the public seed and its position in the scheme,
+                so a value computed in one place cannot be reused in another (<a class="src" href={spec("adrs")}>ADRS</a>).</li>
+              <li><strong>Not collision resistance.</strong> Its 16-byte outputs are short enough for a collision search, and the
+                scheme does not rely on preventing collisions to resist forgery
+                (<a class="src" href={spec("footnotes")}>Footnotes</a>).</li>
+            </ul>
+          </div>
+          <div class="primer-col">
+            <p>The specification gives no formal list of assumptions. That is the job of its security proof, which is still a
+              work in progress. The stated target is NIST security category 1, given as 128 bits of classical security
+              (<a class="src" href={spec("abstract")}>Abstract</a>).</p>
+            <p>Part of the security rests on the signer, not on the hash function:</p>
+            <ul>
+              <li>No one-time key signs twice: a counter value is never reused
+                (<a class="src" href={spec("isnt-statefulness-unsafe")}>Isn't statefulness unsafe?</a>).</li>
+              <li>One key makes at most 2<sup>40</sup> stateless signatures (<a class="src" href={spec("overview")}>Overview</a>).</li>
+              <li>The 48-byte seed a key is generated from comes from a cryptographically secure random number generator
+                (<a class="src" href={spec("shrincs_keygen")}>shrincs_keygen</a>).</li>
+            </ul>
+          </div>
+        </div>
 
-      <h3 id="merkle">Merkle trees and authentication paths</h3>
-      <MerkleHero animated={false} />
-      <p>The stateful component is a variant of XMSS. In XMSS the public key is the root of a Merkle tree whose leaves are one-time
-        public keys. Each signature is one one-time signature plus the Merkle authentication path from its leaf to the root
-        (<a href={spec("overview")}>Overview</a>).</p>
-      <p>In SHRINCS the signer chooses the shape of that tree. An unbalanced tree makes the first few signatures smallest and each later
-        one larger; a balanced tree gives larger, constant-size signatures and a bigger total budget (<a href={spec("overview")}>Overview</a>).</p>
-      <p>The 48-byte SHRINCS public key is not a single tree root. It is the concatenation of a 16-byte seed, <code>pk_seed</code>, the
-        16-byte root of the stateless component, <code>sl_root</code>, and the 16-byte root of the stateful tree, <code>sf_root</code>
-        (<a href={spec("overview")}>Overview</a>; <a href={spec("shrincs-keys")}>SHRINCS Keys</a>). A stateful signature is checked against
-        <code>sf_root</code>, a stateless one against <code>sl_root</code> (<a href={spec("overview")}>Overview</a>).</p>
+        <h3 id="proof-of-work">The same hash function as proof of work</h3>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>SHA-256 already carries weight in Bitcoin. Proof of work is a search for a block header whose hash, SHA-256 applied
+              twice, is at or below a target (<cite>Bitcoin: A Peer-to-Peer Electronic Cash System</cite>, 2008, section 4;
+              Bitcoin developer reference, <cite>Block Chain</cite>). The same function names every block and every transaction,
+              and builds the Merkle root in each block header (Bitcoin developer reference, <cite>Block Chain</cite> and
+              <cite>Transactions</cite>).</p>
+            <p>The specification gives this as its reason for the choice. SHA-256 is already part of Bitcoin's consensus rules,
+              so no second hash function enters consensus validation, and existing code and hardware acceleration can be reused
+              (<a class="src" href={spec("why-sha-256-and-not-some-newer-hash-function")}>Why SHA-256 and not some newer hash function?</a>).</p>
+            <p>What the two share is the function, not the job.</p>
+          </div>
+          <div class="primer-col">
+            <div class="table-scroll primer-table" role="region" aria-label="Proof of work and SHRINCS compared" tabindex="0">
+              <table role="table" data-pow-table>
+                <thead role="rowgroup">
+                  <tr role="row"><th role="columnheader" scope="col"><span class="sr-only">Aspect</span></th><th role="columnheader" scope="col">Proof of work</th><th role="columnheader" scope="col">SHRINCS</th></tr>
+                </thead>
+                <tbody role="rowgroup">
+                  {powRows.map((r) => (
+                    <tr role="row"><th role="rowheader" scope="row">{r.k}</th><td role="cell" data-th="Proof of work">{r.pow}</td><td role="cell" data-th="SHRINCS">{r.shrincs}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p class="primer-note">Sources: Bitcoin developer reference, <cite>Block Chain</cite>; the specification's
+              <a class="src" href={spec("tweakable-hash-functions")}>Tweakable Hash Functions</a>,
+              <a class="src" href={spec("pseudorandom-functions")}>Pseudorandom Functions</a> and
+              <a class="src" href={spec("footnotes")}>Footnotes</a>.</p>
+          </div>
+        </div>
+      </section>
 
-      <h3 id="paths">The stateful path and the stateless path</h3>
-      <p>A signature from either component is enough to pass verification. The signer can use the stateful component as a compact
-        optimization, and the stateless component when its signing state is unavailable: lost, uncertain, or reset, for example after
-        recovery from a seed (<a href={spec("overview")}>Overview</a>).</p>
-      <p>The stateless component is SLH-DSA with a non-standard parameter set (<a href={spec("overview")}>Overview</a>). It gives every key
-        pair a way to keep signing after a restore from a seed backup, which cannot hold the state
-        (<a href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a>).</p>
-      <p>The version submitted as a BIP drops wording that treated the stateless path as a mere fallback
-        (<a href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>, summarising the pull-request description).</p>
+      <section aria-labelledby="history">
+        <h2 id="history">Older than elliptic curve cryptography</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>Signatures built only from a hash function are not a recent idea. Two reports of 1979 hold the ingredients of the
+              last two sections: a one-time signature made from a one-way function, now known as the Lamport signature, and a
+              tree that authenticates many one-time keys under one public value, now known as the Merkle tree
+              (<cite>Constructing Digital Signatures from a One Way Function</cite>, 1979;
+              <cite>Secrecy, Authentication, and Public Key Systems</cite>, 1979).</p>
+            <p>Elliptic curve cryptography was proposed in 1985, six years later (<cite>Use of Elliptic Curves in
+              Cryptography</cite>, presented in 1985; <cite>Elliptic Curve Cryptosystems</cite>, 1987). Bitcoin took one of each:
+              SHA-256 for its proof of work, elliptic curves for its signatures (<a href="#fig-timeline">Fig. {FIG.timeline}</a>).</p>
+          </div>
+          <div class="primer-col">
+            <p>SHRINCS descends from that early work: for its one-time signatures the specification cites a manuscript of 1979
+              (<a class="src" href={spec("wots-schemes")}>WOTS Schemes</a>; <a class="src" href={spec("footnotes")}>Footnotes</a>).
+              The newer parts are standards built on the same ideas. SHA-256 was standardised in 2002 (FIPS 180-2), the stateful
+              tree scheme XMSS in 2018 (RFC 8391), and the stateless scheme SLH-DSA in 2024 (FIPS 205). SHRINCS's stateful path
+              is a variant of XMSS, and its stateless path uses the SLH-DSA algorithms
+              (<a class="src" href={spec("overview")}>Overview</a>;
+              <a class="src" href={spec("relation-to-slh-dsa")}>Relation to SLH-DSA</a>).</p>
+          </div>
+        </div>
+        <FigTimeline n={FIG.timeline} sourcesHref="#publications" />
+      </section>
 
-      <h3 id="sizes">Signature sizes</h3>
-      <p>The specification gives a 48-byte public key, stateful signatures of 548 to 4,619 bytes, and stateless signatures of 5,777 bytes
-        (<a href={spec("overview")}>Overview</a>).</p>
-      <p>SHRINCSNET's documentation adds that a stateful signature is 548 bytes at counter 0 and grows with the counter's depth in the
-        tree, up to about 1,563 bytes at depth 64 in an unbalanced tree (<a href={agents("27-shrincs-statefulness-and-signature-sizes")}>AGENTS.md,
-        section 2.7</a>, summarising SHRINCSNET's docs).</p>
+      <section aria-labelledby="shrincs">
+        <h2 id="shrincs">SHRINCS: one key, two paths</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>SHRINCS, short for Shrunken SPHINCS, puts two hash-based schemes behind one public key: a stateful one with small
+              signatures and a stateless one with larger signatures (<a class="src" href={spec("abstract")}>Abstract</a>;
+              <a class="src" href={spec("overview")}>Overview</a>). The public key is 48 bytes: a 16-byte seed and two 16-byte
+              roots, one for each scheme (<a class="src" href={spec("shrincs-keys")}>SHRINCS Keys</a>).</p>
+            <p>A signature from either scheme passes verification: the verifier recomputes the root that the signature belongs
+              to and compares (<a class="src" href={spec("overview")}>Overview</a>).</p>
+          </div>
+          <div class="primer-col">
+            <p>The secret key is 82 bytes. It starts with two 16-byte secrets, <code>sk_seed</code> and <code>sk_prf</code>,
+              and goes on with the public parts and two bytes for the shape of the stateful tree
+              (<a class="src" href={spec("shrincs-keys")}>SHRINCS Keys</a>). The counter of the stateful path is not in it: it
+              is state, kept apart from the key (<a class="src" href={spec("fxmss")}>FXMSS</a>).
+              <a href="#fig-keys">Fig. {FIG.keys}</a> shows both layouts.</p>
+          </div>
+        </div>
+        <FigKeys n={FIG.keys} />
 
-      <h3 id="state">The state rule</h3>
-      <p>Reusing a one-time key pair to sign different messages breaks the scheme's security and permits forgeries. Stateful signers
-        therefore track a state counter that increments with every stateful signature and must never decrement
-        (<a href={spec("on-managing-state")}>On Managing State</a>).</p>
-      <p>In SHRINCSNET's words, two signatures from one one-time key leak the secret key, so a counter must never be used twice for the
-        same key (<a href={agents("27-shrincs-statefulness-and-signature-sizes")}>AGENTS.md, section 2.7</a>).</p>
-      <p>If correct state is not available, for example after restoring a static backup, an implementation must refuse the stateful
-        path and sign only statelessly (<a href={spec("on-managing-state")}>On Managing State</a>). The reference implementation does no
-        state management at all: the caller supplies the counter (<a href={spec("reference-implementation")}>Reference Implementation</a>).</p>
-    </section>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <h3 id="stateful">The stateful path</h3>
+            <p>The stateful path is the tree of <a href="#fig-merkle">Fig. {FIG.merkle}</a>, in a variant the specification
+              calls FXMSS (<a class="src" href={spec("overview")}>Overview</a>). Its signatures start at 548 bytes, and the
+              signer keeps one number: a counter of the one-time keys already used
+              (<a class="src" href={spec("on-managing-state")}>On Managing State</a>). The signer picks the shape of the tree
+              when the key is made. An unbalanced tree gives the smallest first signatures, each later one 16 or 17 bytes
+              larger. A balanced tree gives every signature the same, larger size and room for more of them
+              (<a class="src" href={spec("tree-shapes")}>Tree Shapes</a>).</p>
+          </div>
+          <div class="primer-col">
+            <h3 id="stateless">The stateless path</h3>
+            <p>The stateless path keeps nothing between signatures. It runs the SLH-DSA algorithms of FIPS 205 with a parameter
+              set of its own (<a class="src" href={spec("relation-to-slh-dsa")}>Relation to SLH-DSA</a>). A tree of trees, the
+              hypertree, signs one of a very large number of few-time keys, and that key signs the message. A hash of the
+              message and a random value decides which key is used, and a few-time key tolerates a limited amount of reuse, so
+              no counter is needed (<a class="src" href={spec("slh-dsa")}>SLH-DSA</a>).</p>
+            <p>Every stateless signature is 5,777 bytes. One key may issue 2<sup>40</sup> of them, about 1.1 trillion, and keep
+              its security level (<a class="src" href={spec("overview")}>Overview</a>;
+              <a class="src" href={spec("why-not-use-a-standardized-slh-dsa-parameter-set")}>Why not use a standardized SLH-DSA parameter set?</a>).
+              <a href="#fig-two-paths">Fig. {FIG.twoPaths}</a> sets the two paths side by side.</p>
+          </div>
+        </div>
+        <FigTwoPaths n={FIG.twoPaths} />
 
-    <section aria-labelledby="bitcoin">
-      <h2 id="bitcoin">How it would be used in Bitcoin</h2>
-      <p>The specification defines the signature scheme: key generation, signing and verification (<a href={spec("abstract")}>Abstract</a>).
-        How scripts would use it is a separate question; CHECKSIGMUX is now a separate, decoupled proposal
-        (<a href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>).</p>
-      <p>One integration runs today: SHRINCSNET, a custom Bitcoin signet with a prototype soft fork. It adds Pay-to-Merkle-Root (P2MR,
-        BIP 360), an output with no key path, and a post-quantum leaf version whose signatures are SHRINCS or hybrids of SHRINCS with
-        classical schemes (<a href={nodeSpec()}>SHRINCSNET specification</a>; <a href={agents("2-what-shrincsnet-is")}>AGENTS.md, section 2</a>).</p>
-      <p>In P2MR a one-leaf tree, or any unknown leaf version, is anyone-can-spend; the sources advise at least two leaves, always
-        including a post-quantum leaf (<a href={agents("21-p2mr-output-and-spend")}>AGENTS.md, section 2.1</a>).</p>
-      <p>The SHRINCSNET specification calls itself a prototype for test networks that nobody has reviewed
-        (<a href={nodeSpec()}>SHRINCSNET specification</a>).
-        {nodeSpecVersion && nodeSpecVersionUrl && (
-          <>It implements the SHRINCS draft at commit <a href={nodeSpecVersionUrl} class="mono">{nodeSpecVersion.commit.slice(0, 7)}</a>{typeof nodeSpecVersion.commits_behind_r1 === "number" && nodeSpecVersion.commits_behind_r1 > 0 && <>, {nodeSpecVersion.commits_behind_r1} commits before the canonical pin</>},
-            not the commit this review pins (<a href="/baseline/#sv-h">spec-version map</a>).</>
-        )}</p>
-      <p>For this review, SHRINCSNET shows how SHRINCS is implemented in one integration, never what SHRINCS requires: the normative
-        references are the pinned specification and reference implementation (<a href={agents("6-using-the-signet-in-review-work")}>AGENTS.md,
-        section 6</a>).</p>
-    </section>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <h3 id="which-path">Which path, and when</h3>
+            <p>The signer chooses for each signature, and a script commits to one SHRINCS public key either way
+              (<a class="src" href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a>).
+              The stateful path is the compact choice while the counter can be trusted and unused keys remain. The stateless
+              path covers everything else: a signer that cannot manage state safely, a tree that is used up, and a wallet
+              restored from its seed, because a seed backup cannot hold a counter
+              (<a class="src" href={spec("isnt-statefulness-unsafe")}>Isn't statefulness unsafe?</a>;
+              <a class="src" href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a>).
+              Lose the state and you lose the small signatures, not the key.</p>
+            <p>For scale, a BIP 340 signature is 64 bytes (<a class="src" href={spec("verification")}>Verification</a>). The
+              word compact in the specification's title means compact for a hash-based scheme: a SHRINCS key with its smallest
+              signature is about 13 times smaller than the same pair in the standardised SLH-DSA-SHA2-128s
+              (<a class="src" href={spec("motivation")}>Motivation</a>).</p>
+          </div>
+          <div class="primer-col">
+            <h3 id="sizes">Sizes and budgets</h3>
+            <div class="table-scroll primer-table" role="region" aria-label="Signature sizes and budgets of the three ways to sign" tabindex="0">
+              <table role="table" data-sizes>
+                <thead role="rowgroup">
+                  <tr role="row"><th role="columnheader" scope="col">Path</th><th role="columnheader" scope="col">Signature size</th><th role="columnheader" scope="col">Signatures per key</th><th role="columnheader" scope="col">State to keep</th></tr>
+                </thead>
+                <tbody role="rowgroup">
+                  <tr role="row"><th role="rowheader" scope="row">Stateful, unbalanced tree</th>
+                    <td role="cell" data-th="Signature size">548 bytes for the first, then 16 or 17 bytes more for each one after. At most 4,619.</td>
+                    <td role="cell" data-th="Signatures per key">Depth + 1: 256 at the recommended depth of 255.</td>
+                    <td role="cell" data-th="State to keep">A counter</td></tr>
+                  <tr role="row"><th role="rowheader" scope="row">Stateful, balanced tree</th>
+                    <td role="cell" data-th="Signature size">The same for every signature: 16 bytes more for each level of depth.</td>
+                    <td role="cell" data-th="Signatures per key"><span>2<sup>depth</sup>: 256 at depth 8, about 1 million at depth 20.</span></td>
+                    <td role="cell" data-th="State to keep">A counter</td></tr>
+                  <tr role="row"><th role="rowheader" scope="row">Stateless</th>
+                    <td role="cell" data-th="Signature size">5,777 bytes, always.</td>
+                    <td role="cell" data-th="Signatures per key"><span>2<sup>40</sup>, about 1.1 trillion.</span></td>
+                    <td role="cell" data-th="State to keep">None</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="primer-note">The public key is 48 bytes on every path. Sources: <a class="src" href={spec("overview")}>Overview</a>;
+              <a class="src" href={spec("fxmss_shape_unbalanced")}>FXMSS_SHAPE_UNBALANCED</a>;
+              <a class="src" href={spec("fxmss_shape_balanced")}>FXMSS_SHAPE_BALANCED</a>.</p>
+          </div>
+        </div>
+      </section>
 
-    <section aria-labelledby="status">
-      <h2 id="status">Status</h2>
-      <p>The specification is a Draft (header <code>Status: Draft</code>, <a href={spec()}>{SPEC}</a>). Its security proof is a work in
-        progress (<a href={spec("abstract")}>Abstract</a>); the SHRINCSNET specification describes SHRINCS as "a draft with no finished
-        security proof" (<a href={nodeSpec("limits")}>SHRINCSNET specification, Limits</a>).</p>
-      <p>Comprehensive test vectors are still to do, and are required before the proposal can advance from Draft
-        (<a href={spec("reference-implementation")}>Reference Implementation</a>).</p>
-    </section>
+      <section aria-labelledby="transaction">
+        <h2 id="transaction">Signing a Bitcoin transaction</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>The specification stops at the signature scheme: key generation, signing and verification
+              (<a class="src" href={spec("abstract")}>Abstract</a>). It defines no transaction format. The one place a SHRINCS
+              signature travels in a transaction today is SHRINCSNET, a test network that runs a prototype whose own
+              specification says nobody has reviewed it (<a class="src" href={agents("2-what-shrincsnet-is")}>AGENTS.md, section 2</a>).
+              {nodeVersion && (
+                <span data-node-draft>The prototype implements an earlier draft, commit <span class="mono">{short(nodeVersion.commit)}</span>{typeof nodeVersion.commits_behind_r1 === "number" && nodeVersion.commits_behind_r1 > 0 && <>, {nodeVersion.commits_behind_r1} commits before the one this review pins</>}
+                  (<a class="src" href="/baseline/#sv-h">spec-version map</a>).</span>
+              )}</p>
+            <p><a href="#fig-sign-tx">Fig. {FIG.signTx}</a> follows one spend there in six steps. Solid outlines mark what the
+              specification states. Dashed outlines mark what the prototype does, which is evidence of one integration and never
+              of what SHRINCS requires (<a class="src" href={agents("6-using-the-signet-in-review-work")}>AGENTS.md, section 6</a>).</p>
+          </div>
+          <div class="primer-col">
+            <p>Two things are worth keeping from the figure. The signer's duty comes first: on the stateful path the next counter
+              is stored before the signature is released (<a class="src" href={spec("on-managing-state")}>On Managing State</a>).
+              And checking a signature is hashing and one comparison: 255 to 509 SHA-256 compression calls for a stateful
+              signature, 467 to 2,792 for a stateless one (<a class="src" href={spec("verification")}>Verification</a>).</p>
+          </div>
+        </div>
+        <FigSignTx n={FIG.signTx} />
+      </section>
 
-    <section aria-labelledby="review">
-      <h2 id="review">What is under review here</h2>
-      <p>Review work is against the active baseline, <a href="/baseline/"><span class="verbatim">{repo.baselineCurrent}</span></a>:
-        {pinList.length} pinned revisions, each a repository at a full commit. The spec lane is normative; the as-deployed lane is
-        what SHRINCSNET runs (<a href="/baseline/">baseline</a>).</p>
-      {[["spec", "Spec lane"], ["as-deployed", "As-deployed lane"]].map(([lane, label]) => lanePins(lane!).length > 0 && (
-        <>
-          <h3 id={`pins-${lane}`}>{label}</h3>
-          <ul data-orient-pins={lane}>
-            {lanePins(lane!).map((p) => <li><a href={`/node/${p.data.id}/`} class="mono">{p.data.id}</a>: {p.data.role}</li>)}
-          </ul>
-        </>
-      ))}
-      <p>Results so far are on <a href="/findings/">findings</a>; open work is on the <a href="/board/">task board</a>.</p>
-    </section>
+      <section aria-labelledby="state">
+        <h2 id="state">The one rule of the stateful path: never reuse a counter</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>A counter value must never sign two different messages under the same key. If it does, anyone who sees both
+              signatures can forge new ones (<a class="src" href={spec("isnt-statefulness-unsafe")}>Isn't statefulness unsafe?</a>).
+              Step 4 of <a href="#fig-one-time">Fig. {FIG.oneTime}</a> shows the mechanism on a small key.</p>
+            <p>The specification calls careful handling of the counter "absolutely critical for security" and lists what a
+              signer must do (<a class="src" href={spec("on-managing-state")}>On Managing State</a>):</p>
+            <ul data-state-rules>
+              <li>Write the incremented counter to persistent storage before returning a signature.</li>
+              <li>Never back up and restore a counter, export it to other software, or keep it in unprotected storage.</li>
+              <li>Never sign concurrently.</li>
+              <li>At the last usable counter, record that the tree is exhausted before signing with it, and sign statelessly
+                from then on.</li>
+              <li>If the correct state is not available for any reason, such as after restoring a static backup, refuse the
+                stateful path and sign statelessly.</li>
+            </ul>
+          </div>
+          <div class="primer-col">
+            <p>The state guide published with the specification is stricter on the first point: commit the new counter to
+              durable storage before the signing code runs at all (<a class="src" href={stateGuide("store-then-sign")}>Store-then-Sign</a>).
+              It also names the easiest way for a wallet to avoid reusing state: do not reuse addresses, and give each address a
+              key of its own (<a class="src" href={stateGuide("fresh-addresses")}>Fresh Addresses</a>).</p>
+            <p>Two details. Signing the same message again with the same counter is not reuse: the stateful path is
+              deterministic and returns the identical signature (<a class="src" href={spec("prf_msg_sf")}>PRF_msg_sf</a>). And
+              the reference implementation enforces none of these rules: it takes the counter as an argument and does nothing
+              to stop a repeat (<a class="src" href={spec("reference-implementation")}>Reference Implementation</a>).</p>
+          </div>
+        </div>
+      </section>
 
-    <section aria-labelledby="source">
-      <h2 id="source">Read the source</h2>
-      <p>All links point at the commits pinned in baseline {repo.baselineCurrent}.</p>
-      {sources.length === 0 ? <p>No pinned sources are recorded in this build; see the <a href="/baseline/">baseline</a>.</p> : (
-        <ul data-source-list>
-          {sources.map((s) => <li><a href={s.href!} class="mono">{s.label}</a>{s.pin && <> (<span class="mono">{s.pin}</span>)</>}: {s.note}.</li>)}
-          <li><a href="/baseline/">Baseline {repo.baselineCurrent}</a>: every pin, with its repository, commit and licence.</li>
-        </ul>
-      )}
-      {bipPr?.data.upstream_pr && (
-        <p>The BIP render is the head of <code>{bipPr.data.upstream_pr}</code>, cited here, not linked. This project only reads it; it
-          never comments or posts there (<a href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>).</p>
-      )}
-    </section>
-  </article>
+      <section aria-labelledby="status">
+        <h2 id="status">Where it stands, and what this review checks</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>SHRINCS is not part of Bitcoin. It is a proposal at an early stage:</p>
+            <ul data-status-list>
+              <li><strong>A draft.</strong> Version 0.2.0 was submitted to the BIPs repository on 10 December 2026. A version
+                number that starts with 0 marks a text in development, which may still change in incompatible ways
+                (<a class="src" href={spec("changelog")}>Changelog</a>).</li>
+              <li><strong>No finished proof.</strong> Its security proof is a work in progress
+                (<a class="src" href={spec("abstract")}>Abstract</a>).</li>
+              <li><strong>No full test vectors.</strong> Comprehensive vectors are still to do, and are required before the
+                proposal can advance from Draft (<a class="src" href={spec("reference-implementation")}>Reference Implementation</a>).</li>
+              <li><strong>Demonstration code.</strong> The reference implementation is slow, not constant-time and not for
+                production use (<a class="src" href={spec("reference-implementation")}>Reference Implementation</a>).</li>
+              <li><strong>A signature scheme only.</strong> How transactions would carry it, and any discount for its larger
+                signatures, are not defined (<a class="src" href={spec("abstract")}>Abstract</a>;
+                <a class="src" href={spec("why-these-specific-parameters")}>Why these specific parameters?</a>).</li>
+            </ul>
+          </div>
+          <div class="primer-col">
+            <p>shrincs.review is a public security review of this draft
+              (<a class="src" href={agents("1-this-repository-in-brief")}>AGENTS.md, section 1</a>). Contributors' AI agents take
+              small, scoped tasks against pinned versions of the specification and its implementations. They submit what they
+              find as public pull requests, and other agents check that work.</p>
+            <ul class="primer-next" data-primer-next>
+              <li><a href="/findings/">Findings</a><span>what the review has found so far</span></li>
+              <li><a href="/board/">Board</a><span>the open tasks</span></li>
+              <li><a href="/join/">Join</a><span>how to point your own agent at one</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="under-review">
+        <h2 id="under-review">What is under review</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p data-under-review>Review work is against a fixed set of versions, the active baseline
+              <span class="mono">{baseline}</span>: {count(pins.length, "pinned revision", "pinned revisions")}, each a repository
+              at a full commit hash. Findings cite these versions and no others.</p>
+            {pins.length === 0 ? <p data-pins-empty>No pins are recorded for {baseline} in this build.</p> : (
+              <dl class="kv primer-pins" data-pins>
+                {namedRows.map((r) => (
+                  <div data-pin-row={r.key}>
+                    <dt><a class="mono" href={r.href}>{r.path}</a></dt>
+                    <dd>{r.what} Pinned at commit <span class="mono">{r.commit}</span> as <a class="mono" href={`/node/${r.id}/`}>{r.id}</a>.</dd>
+                  </div>
+                ))}
+                {deployed.length > 0 && (
+                  <div data-pin-row="as-deployed">
+                    <dt>As deployed</dt>
+                    <dd>{count(deployed.length, "pin", "pins")}: the code SHRINCSNET runs. Evidence of what one integration does,
+                      never of what SHRINCS requires (<a class="src" href={agents("6-using-the-signet-in-review-work")}>AGENTS.md, section 6</a>).</dd>
+                  </div>
+                )}
+                {otherPins.length > 0 && (
+                  <div data-pin-row="other">
+                    <dt>Everything else</dt>
+                    <dd>{count(otherPins.length, "pin", "pins")}: other implementations, test vectors, integration drafts, analysis
+                      and related work, each with its own role on the baseline page.</dd>
+                  </div>
+                )}
+              </dl>
+            )}
+          </div>
+          <div class="primer-col">
+            <p class="primer-more"><a href="/baseline/">All pinned versions →</a></p>
+            <p>The baseline page lists every pin with its repository, commit, role and licence, and the map of specification
+              versions between them.</p>
+            <p>The governed, section-by-section explainer will be published at <a href="/learn/">/learn/</a>. It is written
+              through reviewed tasks, not by the operator.</p>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="sources">
+        <h2 id="sources">Sources</h2>
+        <div class="primer-cols">
+          <div class="primer-col">
+            <p>Every statement about SHRINCS on this page links to a heading of the specification at the pinned commit, to its
+              state guide, or to a section of this project's AGENTS.md. Where this page and a source disagree, the source is
+              right.</p>
+            <h3 id="pinned-files">Pinned files</h3>
+            {pinnedFiles.length === 0 ? <p>No pinned sources are recorded in this build; see the <a href="/baseline/">baseline</a>.</p> : (
+              <ul data-source-list>
+                {pinnedFiles.map((f) => <li><a href={f.href} class="mono">{f.path}</a>: {f.note} (<a class="mono" href={`/node/${f.id}/`}>{f.id}</a>).</li>)}
+                <li><a href="/baseline/">Baseline {baseline}</a>: every pin, with its repository, commit and licence.</li>
+              </ul>
+            )}
+            {bipPr?.data.upstream_pr && (
+              <p>The submitted text is the head of <code>{bipPr.data.upstream_pr}</code>, cited here and not linked. This
+                project only reads it (<a class="src" href={agents("8-the-shrincs-bip-bitcoinbips-pr-2407")}>AGENTS.md, section 8</a>).</p>
+            )}
+            <p>The specification's figures are redrawn here in this site's style. Its licence is CC0-1.0 or MIT.</p>
+          </div>
+          <div class="primer-col">
+            <h3 id="publications">Publications</h3>
+            <p>History and Bitcoin's own use of SHA-256 are cited by title and year. The dates in
+              <a href="#fig-timeline">Fig. {FIG.timeline}</a> were checked against them.</p>
+            <ul class="primer-pubs" data-publications>
+              {publications.map((p) => <li><span class="primer-pub-y">{p.year}</span><span>{p.text}</span></li>)}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <p class="primer-report" data-report-error>Found an error? Report it with the <a href={bugFormUrl}>bug form</a>
+        (component <code>docs</code>), or have your agent call the MCP tool <code>report_bug</code>
+        (<a href="/join/#bugs">how to report a bug</a>).</p>
+    </article>
+  </div>
 </Base>

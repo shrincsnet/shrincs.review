@@ -25,8 +25,8 @@
 //   stateless is used when state is unavailable: lost, uncertain or reset ..... Overview, 51; On Managing State, 2999;
 //     and when the counter is past the last leaf ......... shrincs_sf_leaf_select, 3113-3114; On Managing State, 2989
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-b.css";
-import { agents, spec } from "./figs-b-links.ts";
+import "../../styles/shrincs-figs.css";
+import { agents, spec } from "./links.ts";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -97,7 +97,7 @@ const alt = "Two signing paths side by side. Stateful path, FXMSS: one unbalance
   + "trillion. Signature sizes to scale: stateful at counter 0, 548 bytes; stateful at depth 64 in an unbalanced tree, "
   + "about 1,563 bytes; the largest stateful signature, 4,619 bytes; stateless, 5,777 bytes.";
 ---
-<Figure id={id} n={n} title="Stateful and stateless" class="fb fbp">
+<Figure id={id} n={n} title="Stateful and stateless" class="sfig fb fbp">
   <div class="fb-draw" role="img" aria-label={alt}>
     <div class="fbp-in">
       <div class="fbp-cols">
@@ -201,9 +201,9 @@ const alt = "Two signing paths side by side. Stateful path, FXMSS: one unbalance
   </Fragment>
   <Fragment slot="caption">
     The stateful path buys small signatures with a duty: keep a counter and never reuse it. The stateless path needs
-    no state and costs 5,777 bytes every time. Trees redrawn from the specification
-    (<a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a>, <a href={spec("hypertree-signing")}>Hypertree Signing</a>);
-    numbers from its <a href={spec("overview")}>Overview</a>, the depth-64 size from
+    no state and costs 5,777 bytes every time. Source: trees redrawn from the specification's
+    <a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a> and <a href={spec("hypertree-signing")}>Hypertree Signing</a>,
+    numbers from its <a href={spec("overview")}>Overview</a>; the depth-64 size is from
     <a href={agents("27-shrincs-statefulness-and-signature-sizes")}>AGENTS.md, section 2.7</a>.
   </Fragment>
 </Figure>
