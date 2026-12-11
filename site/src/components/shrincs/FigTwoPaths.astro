@@ -90,7 +90,8 @@ const sizes = [
 const alt = "Two signing paths side by side. Stateful path, FXMSS: one unbalanced tree of one-time keys, drawn with six "
   + "leaves. Counters 0 and 1 are spent; counter 2 signs next and its signature carries 3 sibling hashes; deeper leaves "
   + "carry more. State to keep: a counter, stored durably and never reused. Size: 548 bytes at counter 0, then 16 or 17 "
-  + "bytes more per signature in this shape, never more than 4,619. Budget: one signature per leaf, 256 for an unbalanced tree of depth "
+  + "bytes more per signature in this shape, except the last, which is the same size as the one before it; never more "
+  + "than 4,619. Budget: one signature per leaf, 256 for an unbalanced tree of depth "
   + "255. A balanced tree is also allowed. Stateless path, SLH-DSA: a hypertree, a tree of trees, in which a leaf of each "
   + "tree signs the root of a tree in the layer below and the last leaf signs a few-time key that signs the message. "
   + "State to keep: none. Size: 5,777 bytes for every signature. Budget: 2 to the power 40 signatures per key, about 1.1 "
@@ -131,7 +132,7 @@ const alt = "Two signing paths side by side. Stateful path, FXMSS: one unbalance
             <span>The specification also allows a balanced tree: every signature the same, larger size, and a greater budget, typically 256 to about 1 million.</span>
           </p>
           <p class="fbp-fact"><span class="fb-label">State</span><span>A counter of the signatures made. It is stored durably and never reused: signing two messages with one counter lets an observer forge.</span></p>
-          <p class="fbp-fact"><span class="fb-label">Size</span><span><b>548 bytes</b> at counter 0, then 16 or 17 bytes more for each signature in this shape. Never more than 4,619.</span></p>
+          <p class="fbp-fact"><span class="fb-label">Size</span><span><b>548 bytes</b> at counter 0, then 16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it. Never more than 4,619.</span></p>
           <p class="fbp-fact"><span class="fb-label">Budget</span><span>One signature per leaf: <b>256</b> for an unbalanced tree of the recommended depth, 255.</span></p>
         </div>
 
@@ -202,8 +203,13 @@ const alt = "Two signing paths side by side. Stateful path, FXMSS: one unbalance
   <Fragment slot="caption">
     The stateful path buys small signatures with a duty: keep a counter and never reuse it. The stateless path needs
     no state and costs 5,777 bytes every time. Source: trees redrawn from the specification's
-    <a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a> and <a href={spec("hypertree-signing")}>Hypertree Signing</a>,
-    numbers from its <a href={spec("overview")}>Overview</a>; the depth-64 size is from
+    <a href={spec("fxmss_shape_unbalanced")}>unbalanced tree</a>, <a href={spec("hypertree-signing")}>Hypertree Signing</a>
+    and <a href={spec("slh-dsa")}>SLH-DSA</a>; numbers from those sections and from its
+    <a href={spec("overview")}>Overview</a>, <a href={spec("stateless-parameters")}>Stateless Parameters</a>,
+    <a href={spec("fxmss_shape_balanced")}>FXMSS_SHAPE_BALANCED</a>,
+    <a href={spec("why-combine-stateful-and-stateless-signatures")}>Why combine stateful and stateless signatures?</a> and
+    <a href={spec("why-not-use-a-standardized-slh-dsa-parameter-set")}>Why not use a standardized SLH-DSA parameter set?</a>;
+    the counter rule from <a href={spec("on-managing-state")}>On Managing State</a>; the depth-64 size from
     <a href={agents("27-shrincs-statefulness-and-signature-sizes")}>AGENTS.md, section 2.7</a>.
   </Fragment>
 </Figure>
