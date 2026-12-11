@@ -173,9 +173,9 @@ test(`a failed copy shows a visible state without moving the layout (${path} at 
   await expect(btn.locator(".label-fail")).toBeVisible();
   await expect(btn.locator(".label-idle")).toBeHidden();
   await expect(btn.locator(".icon-fail")).toHaveCSS("opacity", "1");
-  // The failed look must beat any themed button fill (the home page's gold pill is unlayered).
+  // The failed look must beat the amber primary fill: critical (#E5574F, global.css tokens:dark) on the panel.
   await expect(btn).toHaveCSS("background-image", "none");
-  await expect(btn).toHaveCSS("color", "rgb(255, 163, 163)");
+  await expect(btn).toHaveCSS("color", "rgb(229, 87, 79)");
   await expect(page.locator("#join-copy-status")).toHaveText("Copy failed: select the text and copy it by hand.");
   expect(await btn.boundingBox()).toEqual(before);
   expect(await page.locator("[data-join-line]").boundingBox()).toEqual(lineBefore);

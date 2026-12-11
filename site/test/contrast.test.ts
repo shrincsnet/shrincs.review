@@ -35,7 +35,8 @@ for (const theme of ["dark", "light"] as const) {
 }
 
 describe("no purple", () => {
-  it("global.css carries none of the old violet or night hues", () => {
-    for (const old of ["#0c0a22", "#17133f", "#221c5a", "#b9a3ff", "#3b3478", "#c4bce8", "185, 163, 255", "76, 56, 180"]) expect(css.toLowerCase()).not.toContain(old);
+  it("the site stylesheets carry no old violet or night hues, no rgba tints and no gradients", () => {
+    const all = ["global.css", "pages-b.css", "merkle.css"].map((f) => readFileSync(join(__dirname, "../src/styles", f), "utf8")).join("\n").toLowerCase();
+    for (const old of ["rgba(", "gradient(", "#0c0a22", "#17133f", "#221c5a", "#b9a3ff", "#3b3478", "#c4bce8", "185, 163, 255", "76, 56, 180"]) expect(all).not.toContain(old);
   });
 });
