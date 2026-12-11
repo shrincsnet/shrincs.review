@@ -94,9 +94,22 @@ resource "aws_s3_bucket_policy" "preview" {
 
 # ---------------------------------------------------------------- ACM (*.preview.shrincs.review, DNS validation)
 
+# The apex CAA set forbids wildcard issuance (issuewild ";"), so ACM fails *.preview with CAA_ERROR. A CAA set AT
+# preview.shrincs.review takes precedence for every name below it (RFC 8659 tree climbing): it allows Amazon to issue
+# the preview wildcard and leaves the apex, www, staging and artifacts policy unchanged. New name only.
+resource "aws_route53_record" "caa" {
+  zone_id         = var.zone_id
+  name            = var.preview_domain
+  type            = "CAA"
+  ttl             = 300
+  records         = ["0 issue \"amazon.com\"", "0 issuewild \"amazon.com\"", "0 iodef \"mailto:ops+caa@shrincs.review\""]
+  allow_overwrite = false
+}
+
 resource "aws_acm_certificate" "preview" {
   domain_name       = local.wildcard
   validation_method = "DNS"
+  depends_on        = [aws_route53_record.caa]
   lifecycle {
     create_before_destroy = true
   }
