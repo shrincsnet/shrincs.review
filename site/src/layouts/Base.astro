@@ -71,7 +71,7 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
   </head>
   <body class:list={["min-h-screen flex flex-col", theme && `theme-${theme}`]}>
     <a class="skip-link" href="#main">Skip to main content</a>
-    <!-- One row: brand, the six entries of lib/nav.ts, the theme button. Plain links: it works with JavaScript off. -->
+    {/* One row: brand, the six entries of lib/nav.ts, the theme button. Plain links: it works with JavaScript off. */}
     <header class="site-header">
       <div class="wrap site-bar">
         <a href="/" class="brand" aria-current={path === "/" ? "page" : undefined}>shrincs.review</a>
@@ -82,7 +82,7 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
             ))}
           </ul>
         </nav>
-        <!-- Shown by /js/theme.js; without JavaScript the site stays dark and the button stays hidden. -->
+        {/* Shown by /js/theme.js; without JavaScript the site stays dark and the button stays hidden. */}
         <button type="button" class="theme-btn" data-theme-toggle hidden>Light theme</button>
       </div>
     </header>

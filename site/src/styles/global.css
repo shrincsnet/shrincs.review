@@ -5,9 +5,23 @@
    Colours never carry meaning alone; every state and severity is also written out as text.
    Contrast thresholds are enforced from this file by site/test/contrast.test.ts.
 
-   Contents: tokens, base elements, the shell (container, header, footer, back link), shared classes
-   (.label .eyebrow .prose .panel .btn .table-scroll .section-head .rule .kv), page furniture (page header, chips,
-   callouts, tags), then older class names that pages still use, restyled to match. */
+   What is in here, for page authors:
+     .wrap            the one container: 1440px at most, 40px side padding (20px on phones)
+     .page-head       standard page header: optional .eyebrow, the h1, one .lede paragraph
+     .label .eyebrow  small caps-mono labels (the only uppercase on the site, with figure headers)
+     .section-head    a .label heading on the left, a note on the right
+     .prose           the 72ch reading column, with list and quote styles
+     .panel           flat bordered box; add .panel-pad for the standard inset
+     .btn             outlined button, 44px tall; add .btn-primary for the one main action; .btn-row lays them out
+     .table-scroll    wrap every data table in it: <div class="table-scroll" tabindex="0" role="region" aria-label="...">
+     .kv              definition rows (dl): term left, value right, stacked on phones
+     .chips .chip     filter and facet chips; the chosen one carries aria-current="true" or aria-pressed="true"
+     .pager           page links under a long list
+     .callout         notice box with a 2px accent rule; .callout-critical for a critical notice
+     .tag             state, severity and kind labels (components StateLabel and Severity)
+     .rule            1px section divider
+     .muted .mono .nowrap
+   The header, footer and back link are rendered by layouts/Base.astro from lib/nav.ts; pages add none of their own. */
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -84,11 +98,12 @@
   small { font-size: 14px; }
 
   /* Mono is for hashes, IDs, counters and data. Long ones wrap instead of pushing the page sideways. */
-  code, pre, kbd, samp { font-family: var(--font-mono); font-size: 0.92em; }
+  code, pre, kbd, samp { font-family: var(--font-mono); font-size: max(0.92em, 13px); }
   code, kbd, samp { overflow-wrap: anywhere; }
   :not(pre) > code { background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 2px; padding: 0 0.3em; }
-  /* Code blocks scroll inside their own box. */
-  pre { max-width: 100%; overflow-x: auto; margin: 14px 0; padding: 14px 16px; background: var(--color-panel); border: 1px solid var(--color-line);
+  /* Code blocks scroll inside their own box. (position: a box that scrolls must also hold its absolutely placed
+     descendants, such as screen-reader-only text; otherwise they widen the page.) */
+  pre { position: relative; max-width: 100%; overflow-x: auto; margin: 14px 0; padding: 14px 16px; background: var(--color-panel); border: 1px solid var(--color-line);
     border-radius: 2px; font-size: 14.5px; line-height: 1.55; tab-size: 2; }
   pre code { overflow-wrap: normal; font-size: inherit; }
   hr { border: 0; border-top: 1px solid var(--color-line); margin: 40px 0; }
@@ -118,6 +133,7 @@
     h1 { font-size: 28px; }
     h2 { font-size: 20px; margin-top: 32px; }
     select { min-height: 44px; }
+    details > summary { padding-top: 10px; padding-bottom: 10px; }
   }
 }
 
@@ -230,7 +246,7 @@
 
   /* A table wider than its column scrolls inside this box, never the page. Give the box tabindex="0",
      role="region" and an aria-label so keyboard users can scroll it. */
-  .table-scroll { max-width: 100%; overflow-x: auto; margin: 12px 0 20px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .table-scroll { position: relative; max-width: 100%; overflow-x: auto; margin: 12px 0 20px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
   .table-scroll > table { margin: 0; }
   .table-scroll > table:has(thead th:nth-child(4)) { min-width: 640px; }
   .table-scroll > table:has(thead th:nth-child(6)) { min-width: 820px; }
@@ -238,6 +254,14 @@
   .table-scroll tbody tr:hover > * { background: var(--color-paper); }
   .table-scroll td.mono, .table-scroll td .mono, .table-scroll td code, .table-scroll time, .nowrap { white-space: nowrap; }
   .table-scroll caption { padding: 10px 14px 6px; }
+  /* Safety net for a data table that is not in a scroll box: four or more columns do not fit a phone, so the table
+     scrolls inside itself there instead of squeezing its columns to slivers or widening the page. */
+  @media (max-width: 640px) {
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table, .table-panel > table) { display: block; position: relative; max-width: 100%; overflow-x: auto; }
+    :where(.site-main) table:has(:is(th, td):nth-child(4)):not(.table-scroll > table, .table-panel > table) :is(td.mono, td .mono) { white-space: nowrap; }
+  }
+  /* Any box that scrolls sideways must hold its absolutely placed descendants (screen-reader-only text). */
+  .table-panel { position: relative; }
 
   /* Section head: label on the left, a note on the right ("SITUATION REPORT ... snapshot time"). */
   .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; margin: 0 0 20px; }
@@ -262,7 +286,8 @@
   /* ---- Page furniture --------------------------------------------------------------------------------------- */
 
   /* Standard page header: optional eyebrow, the h1, one lede paragraph in the reading column. */
-  .page-head { margin: 0 0 28px; }
+  .page-head { margin: 16px 0 28px; }
+  .page-head > :first-child { margin-top: 0; }
   .page-head > h1 { margin-bottom: 12px; }
   .page-head > :last-child { margin-bottom: 0; }
   .lede { max-width: 72ch; font-size: 19px; line-height: 1.55; }
@@ -276,6 +301,14 @@
   .chip[aria-current], .chip[aria-pressed="true"] { border-color: var(--color-ink); background: var(--color-panel); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px; }
   @media (max-width: 640px) { .chip { min-height: 44px; } }
 
+  /* Page links under a long list ("Page 1", "Page 2"): the same outlined boxes; the current page by weight and ink. */
+  .pager { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 16px 0; padding: 0; }
+  .pager a { display: inline-flex; align-items: center; min-height: 32px; padding: 2px 12px; border: 1px solid var(--color-line-strong); border-radius: 2px; color: var(--color-ink);
+    font-size: 14.5px; text-decoration: none; }
+  .pager a:hover { border-color: var(--color-ink); }
+  .pager a[aria-current] { border-color: var(--color-ink); background: var(--color-panel); font-weight: 600; }
+  @media (max-width: 640px) { .pager a { min-height: 44px; } }
+
   /* Callout and notice boxes: a panel with a 2px accent rule on the left. No coloured backgrounds. */
   .callout, .notice, .ugc-block, .orient-note { border: 1px solid var(--color-line); border-left: 2px solid var(--color-accent); border-radius: 2px; background: var(--color-panel); padding: 14px 18px; }
   .callout > :first-child, .notice > :first-child, .ugc-block > :first-child, .orient-note > :first-child { margin-top: 0; }
@@ -284,7 +317,7 @@
 
   /* Tags (state, severity, kind): one neutral outlined style. Green only for verified or ok, red only for
      critical; the meaning is always in the text as well. */
-  .tag { display: inline-block; border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 1px 7px; background: transparent; color: var(--color-ink);
+  .tag { position: relative; display: inline-block; border: 1px solid var(--color-line-strong); border-radius: 2px; padding: 1px 7px; background: transparent; color: var(--color-ink);
     font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.5; white-space: nowrap; }
   .tag-state, .tag-warn { color: var(--color-ink); }
   .tag-good { color: var(--color-good); border-color: currentColor; }
@@ -306,9 +339,10 @@
   .prose-ugc ul { list-style: disc; padding-left: 1.5rem; }
   .prose-ugc ol { list-style: decimal; padding-left: 1.5rem; }
   .prose-ugc blockquote { border-left: 2px solid var(--color-line-strong); padding-left: 0.75rem; color: var(--color-muted); }
-  .prose-ugc table { display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: 8px 0; }
+  .prose-ugc table { position: relative; display: block; width: max-content; max-width: 100%; overflow-x: auto; margin: 8px 0; }
   .prose-ugc :is(h1, h2, h3, h4, h5, h6) { text-transform: none; letter-spacing: normal; }
   /* The untrusted envelope (components/UntrustedText.astro): a dashed box with a one-line note above the text. */
+  .untrusted { position: relative; }
   .untrusted-box { margin: 8px 0; padding: 10px 14px; border: 1px dashed var(--color-line-strong); border-radius: 2px; }
   .untrusted-note { margin: 0 0 4px; font-size: 14px; line-height: 1.5; color: var(--color-muted); max-width: none; }
   .untrusted-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
