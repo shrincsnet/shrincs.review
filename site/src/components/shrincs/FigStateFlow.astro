@@ -114,7 +114,7 @@ if (cards[2]!.strip!.looks[BEFORE] !== "key" || cards[5]!.strip!.looks[BEFORE] !
 if (cards[1]!.store !== `counter: ${AFTER}` || cards[2]!.store !== `counter: ${AFTER}` || cards[5]!.store !== `counter: ${AFTER}` || cards[4]!.store !== `counter: ${BEFORE}`) throw new Error("FigStateFlow: the stored values do not follow store-then-sign");
 if (cards.length !== 8 || groups.reduce((sum, g) => sum + g.to - g.from, 0) !== cards.length) throw new Error("FigStateFlow: card count is inconsistent");
 ---
-<Stepper id={id} n={n} title="One counter value, one message" steps={steps} interval={3200} class="fsf">
+<Stepper id={id} n={n} title="One counter value, one message" steps={steps} class="fsf">
   <div class="fe">
     <div class="fsf-groups">
       {groups.map((g) => (
@@ -183,10 +183,8 @@ if (cards.length !== 8 || groups.reduce((sum, g) => sum + g.to - g.from, 0) !== 
     <span>Example values: counters 3 and 4, messages A and B, the older copy. Cards 5 and 6 show what the rules forbid.</span>
   </Fragment>
   <Fragment slot="caption">
-    One counter value signs one message: the next value is stored before signing, and a signer that cannot trust its counter
-    signs statelessly. Source: cards 1 to 4 follow the state guide's order, <a href={stateGuide("store-then-sign")}>store, then sign</a>;
-    cards 5 and 6 show, with example values, <a href={spec("isnt-statefulness-unsafe")}>the reuse the rules exist to prevent</a>;
-    cards 7 and 8 are the two cases in which a signer signs statelessly instead; the rules are in
-    <a href={spec("on-managing-state")}>On Managing State</a>.
+    One counter value signs one message: the next value is stored before signing, and a signer that cannot trust its counter signs statelessly.
+    Source: cards 1 to 4 follow the state guide's order, <a href={stateGuide("store-then-sign")}>store, then sign</a>; cards 5 and 6 show, with example
+    values, <a href={spec("isnt-statefulness-unsafe")}>the reuse the rules exist to prevent</a>; the rules are in <a href={spec("on-managing-state")}>On Managing State</a>.
   </Fragment>
 </Stepper>

@@ -88,7 +88,7 @@ const steps = [
   { title: "A forest of secret values",
     text: `A few-time key is a row of small hash trees, ${TREES} trees of ${LEAVES} leaves here, with a separate secret value under every leaf.` },
   { title: "All roots, one public key",
-    text: `Each leaf is the hash of its secret, each tree is hashed up to a root, and the roots are hashed together into one ${REAL.hashBytes}-byte public key.` },
+    text: "Each leaf is the hash of its secret, each tree is hashed up to a root, and the roots into one public key." },
   { title: "The digest picks the leaves",
     text: `The message digest is cut into one number per tree, here ${FIRST[0]}, ${FIRST[1]} and ${FIRST[2]}, and each number names one leaf.` },
   { title: "Reveal one secret per tree",
@@ -96,7 +96,7 @@ const steps = [
   { title: "The verifier rebuilds the key",
     text: "The verifier hashes each revealed secret, climbs to the three roots and hashes them together: the result is this few-time key's public key." },
   { title: "Why a few times only",
-    text: `A second signature, picking ${SECOND[0]}, ${SECOND[1]} and ${SECOND[2]}, reveals two more secrets; a forgery needs a message whose every pick is already revealed, which more and taller trees make improbable.` },
+    text: "A second signature reveals more secrets; a forgery needs a message whose every pick is already revealed, which more and taller trees make improbable." },
 ];
 if (steps.length !== 6) throw new Error("FigFors: six steps");
 
@@ -115,13 +115,14 @@ const alt = `A toy few-time key, drawn small: ${TREES} hash trees side by side, 
   + `After both, ${covered.length} of the ${possible} possible sets of picks have every secret revealed; ${unsigned.length} of them, ${unsigned.map((s) => s.join(" ")).join(" and ")}, were never signed. `
   + `In SHRINCS the forest is ${REAL.trees} trees of ${(2 ** REAL.height).toLocaleString("en-US")} leaves.`;
 
-const S = { params: spec("stateless-parameters"), consts: spec("stateless-constants"), fors: spec("informal-description-1"), skgen: spec("fors_sk_gen"), slh: spec("slh-dsa"), verify: spec("slh_dsa_verify"), overview: spec("overview") };
+const S = { params: spec("stateless-parameters"), consts: spec("stateless-constants"), fors: spec("informal-description-1"), skgen: spec("fors_sk_gen"), slh: spec("slh-dsa"), verify: spec("slh_dsa_verify"), overview: spec("overview"),
+  why: spec("why-not-use-a-standardized-slh-dsa-parameter-set") };
 ---
-<Stepper id={id} n={n} title="A few-time key: one secret from each tree" steps={steps} interval={3200} class="ffo">
+<Stepper id={id} n={n} title="A few-time key: one secret from each tree" steps={steps} class="ffo">
   <div class="ff">
    <div class="ffo-in">
     <div class="ffo-draw" role="img" aria-label={alt}>
-      <p class="ff-toy"><b>Drawn small:</b> {TREES} trees of {LEAVES} leaves. In SHRINCS: {REAL.trees} trees of {fmt(2 ** REAL.height)} leaves.</p>
+      <p class="fx-small ffo-small"><b>Drawn small:</b> {TREES} trees of {LEAVES} leaves. In SHRINCS: {REAL.trees} trees of {fmt(2 ** REAL.height)} leaves.</p>
 
       <div class="ffo-top">
         <span class="ffo-pkl" data-on="2-"><b>Few-time public key</b><span>{REAL.hashBytes} bytes</span></span>
@@ -163,7 +164,7 @@ const S = { params: spec("stateless-parameters"), consts: spec("stateless-consta
             {[...Array(LEAVES).keys()].map((i) => (
               <span class="ffo-c">
                 {i === tr.pick ? (
-                  <span class="ff-node ff-node--key ffo-sec" data-on="4-" data-on-keep><span class="ffo-by">1</span>{tr.shared && <span class="ffo-by" data-on="6-" data-on-hide>2</span>}</span>
+                  <span class:list={["ff-node", "ff-node--key", "ffo-sec", tr.shared && "ffo-sec--both"]} data-on="4-" data-on-keep><span class="ffo-by">1</span>{tr.shared && <span class="ffo-by" data-on="6-" data-on-hide>2</span>}</span>
                 ) : i === tr.second ? (
                   <span class="ff-node ff-node--key ffo-sec" data-on="6-" data-on-keep><span class="ffo-by">2</span></span>
                 ) : <span class="ff-node ff-node--secret ffo-sec"></span>}
@@ -207,8 +208,18 @@ const S = { params: spec("stateless-parameters"), consts: spec("stateless-consta
       </div>
     </div>
 
-    <div class="ff-real">
-      <p class="ff-real-h">The few-time key at full size (FORS)</p>
+    <div class="ff-real ffo-side">
+      <p class="fx-h">What 2<sup>40</sup> means</p>
+      <p>No count is kept for a single few-time key. The whole stateless path is sized so that its security target holds for <b>2<sup>40</sup> signatures</b> under one public key, about 1.1 trillion: a bound, not a counter. <a class="ff-src" href={S.overview}>Overview</a></p>
+      <ul class="ffo-means">
+        <li><b>0.66%</b><span>of that limit would be used by 200 years of full blocks holding nothing but these signatures under one key.</span></li>
+        <li><b>35 years</b><span>is about what reaching it would take at 1,000 signatures a second.</span></li>
+      </ul>
+      <p><a class="ff-src" href={S.why}>Why not use a standardized SLH-DSA parameter set?</a></p>
+    </div>
+   </div>
+   <details class="fx-more">
+      <summary>At full size: the few-time key in SHRINCS (FORS)</summary>
       <dl class="ff-real-rows">
         <div class="ff-real-head" aria-hidden="true"><span>Drawn</span><span>In SHRINCS</span></div>
         <div><dt>{TREES} trees</dt><dd><b>{REAL.trees} trees</b> <a class="ff-src" href={S.params}>Stateless Parameters</a></dd></div>
@@ -218,23 +229,19 @@ const S = { params: spec("stateless-parameters"), consts: spec("stateless-consta
         <div><dt>Secrets drawn as stored squares</dt><dd>Each is derived from <code>sk_seed</code> and its position by a keyed hash; the secret key does not hold them <a class="ff-src" href={S.skgen}><code>fors_sk_gen</code></a></dd></div>
         <div><dt>One few-time key</dt><dd>One under every leaf of every bottom tree of Fig. {treeFig}; the digest picks which one signs <a class="ff-src" href={S.slh}>SLH-DSA</a></dd></div>
         <div><dt>The public key square</dt><dd>Not in the signature and not in the SHRINCS public key: the verifier recomputes it, and the hypertree signature covers it <a class="ff-src" href={S.verify}><code>slh_dsa_verify</code></a></dd></div>
-        <div><dt>How often one key may sign</dt><dd>No count is given per key. The whole stateless path is sized for <b>2<sup>40</sup> signatures</b> under one public key <a class="ff-src" href={S.overview}>Overview</a></dd></div>
       </dl>
-    </div>
-   </div>
+   </details>
   </div>
   <Fragment slot="legend">
     <span><span class="fig-sw ff-sw--secret" aria-hidden="true"></span>Secret value, known only to the signer</span>
-    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Secret revealed by signature 1 or 2</span>
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Secret revealed by signature 1 or 2; marked 1 2 where revealed by both</span>
     <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hash carried in the signature</span>
     <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Hash the verifier computes</span>
     <span><span class="fig-sw ff-sw--ring" aria-hidden="true"></span>Picks covered without being signed</span>
   </Fragment>
   <Fragment slot="caption">
-    A few-time key reveals one secret from each tree, and resists forgery even when it signs more than one message. Nothing
-    limits a single few-time key by count: the parameters are set for
-    <a href={S.overview}>2<sup class="ff-sup">40</sup> signatures</a> under one public key. Source: redrawn from
-    <a href={S.fors}>the specification's toy forest</a>, with three trees of four leaves; the second signature and the count of
-    covered picks are this page's example; SHRINCS has <a href={S.params}>10 trees of 8,192 leaves</a>.
+    A few-time key reveals one secret from each tree, and resists forgery even when it signs more than one message.
+    Source: redrawn from <a href={S.fors}>the specification's toy forest</a>, three trees of four leaves; the second signature and the count of covered picks are
+    this page's example; sizes from <a href={S.params}>Stateless Parameters</a>; the limit from <a href={S.overview}>Overview</a>.
   </Fragment>
 </Stepper>

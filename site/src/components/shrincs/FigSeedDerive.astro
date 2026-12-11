@@ -65,13 +65,13 @@ if (SEED !== 48 || PK !== 48 || SK !== 82 || SF_LEAVES !== 256 || TOP_LEAVES !==
 if (sfCost !== COST_SF || sfCost + topCost !== COST_ALL) throw new Error("FigSeedDerive: the key generation costs do not add up to the specification's totals");
 
 const steps = [
-  { title: "Start with 48 random bytes", text: "Key generation takes 48 bytes from a cryptographically secure random number generator, plus two bytes that fix the shape and depth of the stateful tree." },
+  { title: "Start with 48 random bytes", text: "Key generation takes 48 random bytes, plus two bytes that fix the shape and depth of the stateful tree." },
   { title: "Cut the seed in three", text: "The 48 bytes are cut into three 16-byte values: sk_seed and sk_prf are secret, pk_seed is public." },
-  { title: "Derive every secret value", text: "Every chain's secret starting value is one keyed hash of sk_seed and that chain's address, so none of them needs to be stored." },
-  { title: "Build a one-time key", text: "For one leaf, 32 starting values are each hashed 15 times, and one more hash compresses the 32 tips into a 16-byte one-time public key." },
-  { title: "Hash the leaves to roots", text: "The stateful tree's leaves are hashed, two nodes at a time, up to sf_root, and the same sk_seed gives the top tree of the stateless side and its root, sl_root." },
-  { title: "Assemble the two keys", text: "The public key is pk_seed, sl_root and sf_root, 48 bytes; the secret key is the three seeds, both roots and the two structure bytes, 82 bytes." },
-  { title: "What the seed cannot restore", text: "All of this can be recomputed from the seed and the two structure bytes; the state counter cannot, because it is not in the key and a seed backup cannot hold it." },
+  { title: "Derive every secret value", text: "Every chain's secret starting value is one keyed hash of sk_seed and that chain's address, so none needs to be stored." },
+  { title: "Build a one-time key", text: "For one leaf, 32 starting values are each hashed 15 times, and one more hash compresses the tips into a 16-byte key." },
+  { title: "Hash the leaves to roots", text: "The stateful tree's leaves are hashed, two nodes at a time, up to sf_root; the stateless side's top tree gives sl_root." },
+  { title: "Assemble the two keys", text: "The public key is pk_seed and the two roots, 48 bytes; the secret key is all three seeds, both roots and two structure bytes." },
+  { title: "What the seed cannot restore", text: "All of this can be recomputed from the seed and the two structure bytes; the state counter cannot: no key holds it." },
 ];
 if (steps.length !== 7) throw new Error("FigSeedDerive: seven steps");
 
@@ -130,7 +130,7 @@ const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} rando
   + "All of this, from the secret values to the two keys, is recomputed from the seed whenever needed. Not derived from the seed: the state counter, which starts at 0 and is kept by the signer outside the key. "
   + "sk_prf is used later, to make the randomizer of each signature.";
 ---
-<Stepper id={id} n={n} title="One seed, everything derived" steps={steps} interval={3200} class="fc fsd">
+<Stepper id={id} n={n} title="One seed, everything derived" steps={steps} class="fc fsd">
   <div class="fc-draw">
     <div class="fsd-flow" role="img" aria-label={alt}>
       {/* A · steps 1 and 2 */}
@@ -216,7 +216,7 @@ const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} rando
               <text class="fsd-ttext" x={ub.leaves[0]!.x + 11} y={ub.leaves[0]!.y + 4.5}>depth 1</text>
               <text class="fsd-ttext" x={ub.pair[1]!.x + 11} y={ub.pair[1]!.y + 4.5}>depth {DEPTH}</text>
             </svg>
-            <p class="fsd-sub">{SF_LEAVES} leaves, hashed up to <code>sf_root</code>. The leaf just built is the one at depth 1.</p>
+            <p class="fsd-sub">{SF_LEAVES} leaves under <code>sf_root</code>; the leaf just built is at depth 1.</p>
           </div>
           <div class="fsd-tree">
             <p class="fsd-tree-h">The top tree of the stateless side</p>
@@ -229,8 +229,8 @@ const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} rando
               {btLeaves.map((p) => <rect class="fg-node" x={p.x - S / 2} y={p.y - S / 2} width={S} height={S} />)}
               <text class="fsd-ttext fsd-ttext--name" x={btLevels[0]![0]!.x} y={btLevels[0]![0]!.y - 12}>sl_root</text>
             </svg>
-            <p class="fsd-sub">{TOP_LEAVES} leaves, each a one-time key with {SL_CHAINS} chains, from the same <code>sk_seed</code>, hashed up to <code>sl_root</code>.</p>
-            <p class="fsd-sub fsd-ghost"><span class="fc-sq fc-sq--ghost"></span><span>The layers below it are not built now: the same seed rebuilds them when a signature needs them.</span></p>
+            <p class="fsd-sub">{TOP_LEAVES} leaves under <code>sl_root</code>, each a one-time key of {SL_CHAINS} chains from the same <code>sk_seed</code>.</p>
+            <p class="fsd-sub fsd-ghost"><span class="fc-sq fc-sq--ghost"></span><span>Lower layers: rebuilt from the seed when a signature needs them.</span></p>
           </div>
         </div>
       </div>
@@ -265,8 +265,8 @@ const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} rando
       </div>
     </div>
 
-    <div class="fsd-costs">
-      <p class="fc-label">Counts and cost</p>
+    <details class="fx-more fsd-costs">
+      <summary>Counts and cost of key generation, with sources</summary>
       <dl>
         <div><dt>The seed</dt><dd><span class="fc-num">{SEED} bytes</span>; must come from a cryptographically secure random number generator. <a href={spec("shrincs_keygen")}><code>shrincs_keygen</code></a></dd></div>
         <div><dt><code>sk_seed</code></dt><dd>The core of the secret key: exposing it compromises the key pair. <a href={spec("key-generation-inputs")}>Key Generation Inputs</a></dd></div>
@@ -276,7 +276,7 @@ const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} rando
         <div><dt>Key generation for this structure</dt><dd><span class="fc-num">{num(COST_ALL)}</span> SHA-256 compressions, about <span class="fc-num">{num(COST_SF)}</span> of them for the stateful tree. <a href={spec("key-generation")}>Key Generation</a> · <a href={spec("what-about-hardware-wallets")}>What about hardware wallets?</a></dd></div>
         <div><dt>With a balanced tree of depth 20 instead</dt><dd><span class="fc-num">{num(COST_BALANCED_20)}</span> compressions. <a href={spec("key-generation")}>Key Generation</a></dd></div>
       </dl>
-    </div>
+    </details>
   </div>
   <Fragment slot="legend">
     <span><span class="fig-sw fc-sw--secret" aria-hidden="true"></span>Secret value</span>
@@ -286,12 +286,9 @@ const alt = `Key generation, in five parts joined by arrows. Seed: ${SEED} rando
     <span><span class="fig-sw fc-sw--ghost" aria-hidden="true"></span>Not built at key generation</span>
   </Fragment>
   <Fragment slot="caption">
-    Everything in a SHRINCS key is recomputed from 48 random bytes and two structure bytes; the state counter is the one
-    thing that is not. Drawn for a key with an unbalanced tree of depth 255, stateful side first: the function itself
-    computes <code>sl_root</code> before <code>sf_root</code>. The keyed hash is the specification's
-    <a href={spec("pseudorandom-functions")}><code>PRF</code></a>; <a href={spec("adrs")}>addresses</a>, which make every
-    hash call distinct, are drawn as one label. What the signer keeps is the
-    <a href={spec("shrincs-keys")}>82-byte secret key</a> and, outside it, the counter. Source:
-    <a href={spec("shrincs_keygen")}><code>shrincs_keygen</code></a>.
+    Everything in a SHRINCS key is recomputed from 48 random bytes and two structure bytes; the state counter is the one thing that is not.
+    Source: <a href={spec("shrincs_keygen")}><code>shrincs_keygen</code></a>, drawn for an unbalanced tree of depth 255, stateful side first; the keyed hash is
+    <a href={spec("pseudorandom-functions")}><code>PRF</code></a>, the <a href={spec("adrs")}>addresses</a> are drawn as one label, and the key layout is
+    <a href={spec("shrincs-keys")}>SHRINCS Keys</a>.
   </Fragment>
 </Stepper>

@@ -37,6 +37,7 @@
   .primer-toc { margin: 24px 0 0; }
   .primer-toc-side { display: none; }
   .primer-toc-fold { max-width: var(--measure); }
+  .primer-toc-fold > summary { box-sizing: border-box; min-height: 44px; }
   .primer-toc ol { counter-reset: toc; }
   .primer-toc li { counter-increment: toc; }
   .primer-toc li > a { gap: 12px; }
@@ -71,7 +72,8 @@
     .primer-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
     .primer-row--cols > .primer-col { grid-column: span 6; }
     .primer-row--intro > .primer-col { grid-column: span 7; }
-    .primer-row--intro > .primer-aside { grid-column: 9 / span 4; }
+    /* Text is held to the reading measure, which ends inside the seventh column: the side panel takes the other five. */
+    .primer-row--intro > .primer-aside { grid-column: 8 / span 5; }
   }
 
   /* Figures: the full width of the section, under its text. */
@@ -88,7 +90,8 @@
   .primer-col > ul:not([class]) { list-style: disc; margin: 0 0 16px; padding-left: 1.4rem; }
   .primer-col > ul:not([class]) > li { margin: 8px 0; padding-left: 2px; }
   .primer-col > :last-child { margin-bottom: 0; }
-  .primer :where(p, li, dd, dt) sup { font-size: 0.72em; line-height: 0; }
+  /* Never under 11.5px, in page text or in a figure this rule happens to reach. */
+  .primer :where(p, li, dd, dt) sup { font-size: max(11.5px, 0.72em); line-height: 0; }
   /* A sentence between two figures of one section: what the next figure adds to the one above. */
   .primer-sec > .primer-bridge { margin: 28px 0 0; }
   .primer-sec > p:not([class]) { margin: 0; }
@@ -109,12 +112,25 @@
   .primer-defs code, .primer-defs--num b { font-family: var(--font-mono); font-size: 0.93em; font-weight: 600; }
   .primer-defs--num dt { font-weight: 500; color: var(--color-muted); }
   .primer-aside > ul + .primer-defs { margin-top: 14px; }
+  /* A section's words set across the page instead of beside its text: one block per word, three to a row where
+     there is room, so a short paragraph is not left beside a tall list. */
+  .primer-sec > .primer-defs.primer-words { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 var(--col-gap); max-width: none; margin: 24px 0 0; border-top: 0;
+    font-size: 15.5px; line-height: 1.5; }
+  .primer-defs.primer-words > div { display: block; padding: 10px 0 11px; border-top: 1px solid var(--color-line); }
+  .primer-defs.primer-words dt, .primer-defs.primer-words dd { padding: 0; border-bottom: 0; }
+  .primer-defs.primer-words dt { margin-bottom: 2px; }
+  @media (min-width: 700px) { .primer-sec > .primer-defs.primer-words { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (min-width: 1000px) {
+    .primer-sec > .primer-defs.primer-words { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .primer-sec > .primer-defs.primer-words--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  .primer-sec > h3 + .primer-defs.primer-words { margin-top: 0; }
   /* Rules and conditions: a plain list with a short dash, as inside the figures. */
   .primer-rules { list-style: none; padding: 0; border-top: 1px solid var(--color-line); }
   .primer-rules > li { position: relative; padding: 7px 0 7px 20px; border-bottom: 1px solid var(--color-line); }
   .primer-rules > li::before { content: ""; position: absolute; left: 2px; top: 1.15em; width: 9px; border-top: 1.5px solid var(--color-graphic); }
   /* The source tags of the transaction figure, explained beside it. */
-  .primer-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); font-family: var(--font-mono); font-size: 13px; font-weight: 400; line-height: 1.5;
+  .primer-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); font-family: var(--font-sans); font-size: 13px; font-weight: 400; line-height: 1.5;
     color: var(--color-muted); white-space: nowrap; }
   .primer-tag--net { border-style: dashed; }
   .primer-defs--tags dt { padding-top: 9px; }
@@ -150,5 +166,6 @@
     .primer-sec > h3 { margin-top: 40px; }
     .primer-aside { padding-left: 16px; }
     .primer-next span { flex-basis: 100%; }
+    .primer-col > .primer-more > a { display: inline-block; padding-block: 10px; }
   }
 }

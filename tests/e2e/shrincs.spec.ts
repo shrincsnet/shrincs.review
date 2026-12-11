@@ -1,22 +1,26 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-// The "What is SHRINCS?" primer (site/src/pages/shrincs/index.astro): fifteen sections, eighteen figures
-// (site/src/components/shrincs/), nine of them stepped. Every test also runs in the no-JavaScript project unless it
-// says it needs scripts. How the step controls behave is in steps.spec.ts.
+// The "What is SHRINCS?" primer (site/src/pages/shrincs/index.astro): fifteen sections, twenty-two figures
+// (site/src/components/shrincs/), ten of them stepped. Every test also runs in the no-JavaScript project unless it
+// says it needs scripts. How the step controls behave is in steps.spec.ts; what each figure states, number by number,
+// is in shrincs-figs.spec.ts.
 const ROUTE = "/shrincs/";
 
 // Figures in page order: the number of a figure is its place in this list. `steps` is set for a stepped figure.
 const FIGS: { id: string; steps?: number }[] = [
   { id: "fig-anatomy" },
+  { id: "fig-ecc-steps", steps: 5 },
   { id: "fig-ecc-vs-hash" },
-  { id: "fig-chain-steps", steps: 8 },
+  { id: "fig-chain-steps", steps: 9 },
   { id: "fig-reuse", steps: 6 },
+  { id: "fig-checksum" },
   { id: "fig-merkle-steps", steps: 6 },
   { id: "fig-two-paths" },
   { id: "fig-seed-derive", steps: 7 },
   { id: "fig-keys" },
   { id: "fig-stateful-walk", steps: 7 },
+  { id: "fig-stateful-bytes" },
   { id: "fig-shapes" },
   { id: "fig-growth" },
   { id: "fig-state-flow", steps: 8 },
@@ -24,6 +28,7 @@ const FIGS: { id: string; steps?: number }[] = [
   { id: "fig-hypertree-walk", steps: 7 },
   { id: "fig-stateless-bytes" },
   { id: "fig-sign-tx-steps", steps: 9 },
+  { id: "fig-trust" },
   { id: "fig-sha256-in-bitcoin" },
   { id: "fig-timeline" },
 ];
@@ -127,8 +132,10 @@ test("\"On this page\": both lists hold the same anchors, and every anchor resol
 
 // ---------------------------------------------------------------- the figures
 
-test("eighteen numbered figures in page order, nine of them stepped; each has a caption, an accessible name and a reference from the text", async ({ page }) => {
+test("twenty-two numbered figures in page order, ten of them stepped; each has a caption, an accessible name and a reference from the text", async ({ page }) => {
   await page.goto(ROUTE);
+  expect(FIGS).toHaveLength(22);
+  expect(STEPPED).toHaveLength(10);
   const figs = page.locator("main#main figure.fig");
   expect(await figs.evaluateAll((fs) => fs.map((f) => f.id))).toEqual(FIGS.map((f) => f.id));
   expect(await page.locator("main#main figure.fig[data-steps]").evaluateAll((fs) => fs.map((f) => f.id))).toEqual(STEPPED.map((f) => f.id));
@@ -151,6 +158,8 @@ test("eighteen numbered figures in page order, nine of them stepped; each has a 
     await expect(cap, f.id).toHaveCount(1);
     const text = ((await cap.textContent()) ?? "").replace(/\s+/g, " ").trim();
     expect(text, f.id).toMatch(/^[A-Z].{40,}\. Source: .+[.?]$/);
+    // One sentence says what the figure shows; everything after it is the source line.
+    expect(text.split(". Source: ")[0]!.split(/[.?!]\s+(?=[A-Z])/).length, `${f.id}: one sentence before "Source:"`).toBe(1);
     expect(await cap.locator("a").count(), `${f.id}: caption links`).toBeGreaterThan(0);
     // The text refers to it by number.
     const refs = page.locator(`main#main a.figref[href="#${f.id}"]`);
@@ -165,27 +174,37 @@ test("eighteen numbered figures in page order, nine of them stepped; each has a 
   for (const n of mentioned) expect(n).toBeLessThanOrEqual(FIGS.length);
 });
 
-test("the figures are one set: one step pace, labels in sentence case, no text under 13px, no inline styles", async ({ page }) => {
+test("the figures are one set: one way to say \"drawn small\", folded reference tables, labels in sentence case, no text under 13px, no inline styles", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(ROUTE);
-  // Every stepped figure plays at the same pace.
-  expect(new Set(await page.locator("figure[data-steps]").evaluateAll((fs) => fs.map((f) => f.getAttribute("data-steps-interval")))).size).toBe(1);
+  // Every step carries its own reading time (the pace is tested in steps.spec.ts); no figure-wide interval is left.
+  await expect(page.locator("figure[data-steps][data-steps-interval]")).toHaveCount(0);
+  expect(await page.locator("figure[data-steps] [data-steps-text]:not([data-steps-ms])").count()).toBe(0);
+  // "Drawn small:" is one device: a bold lead-in on a line of its own, in every figure that draws a toy.
+  const small = await page.locator("main#main figure.fig .fx-small > b:first-child").allInnerTexts();
+  expect(small.length).toBeGreaterThanOrEqual(8);
+  for (const t of small) expect(t).toMatch(/^Drawn (small|to scale):$/);
+  // Reference tables are folded away under the drawing: closed until the reader opens them.
+  const folds = page.locator("main#main figure.fig details.fx-more");
+  expect(await folds.count()).toBeGreaterThanOrEqual(10);
+  expect(await folds.evaluateAll((ds) => ds.filter((d) => (d as HTMLDetailsElement).open).length)).toBe(0);
   // Capitals are for the figure header alone.
   const upper = await page.locator("main#main figure.fig *").evaluateAll((els) => els
     .filter((el) => getComputedStyle(el).textTransform === "uppercase" && !el.closest(".fig-head") && (el.textContent ?? "").trim() !== "")
     .map((el) => (el.textContent ?? "").trim().slice(0, 30)));
   expect(upper).toEqual([]);
-  // Small text stops at 13px (superscripts aside).
+  // Small text stops at 13px; superscripts and subscripts stop at 11px.
   const tiny = await page.locator("main#main").evaluate((root) => {
     const out: string[] = [];
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       const parent = walk.currentNode.parentElement;
-      if (!parent || !(walk.currentNode.textContent ?? "").trim() || parent.closest("sup, sub, svg")) continue;
+      if (!parent || !(walk.currentNode.textContent ?? "").trim() || parent.closest("svg")) continue;
       const cs = getComputedStyle(parent);
       const box = parent.getBoundingClientRect();
       if (cs.display === "none" || cs.visibility === "hidden" || box.width <= 1) continue;
-      if (parseFloat(cs.fontSize) < 12.99) out.push(`${cs.fontSize} ${(walk.currentNode.textContent ?? "").trim().slice(0, 24)}`);
+      const least = parent.closest("sup, sub") ? 10.99 : 12.99;
+      if (parseFloat(cs.fontSize) < least) out.push(`${cs.fontSize} ${(walk.currentNode.textContent ?? "").trim().slice(0, 24)}`);
     }
     return out;
   });
@@ -213,6 +232,9 @@ test("every stepped figure steps with its buttons, from the first step to the la
     await fig.scrollIntoViewIfNeeded();
     await expect(fig, f.id).toHaveAttribute("data-steps-ready", "");
     await expect(fig.locator("[data-steps-controls]"), f.id).toBeVisible();
+    // Under reduced motion a figure rests on its complete picture; "First step" takes the reader to the start.
+    await expect(fig, f.id).toHaveAttribute("data-step", String(n));
+    await fig.locator("[data-steps-restart]").click();
     await expect(fig, f.id).toHaveAttribute("data-step", "1");
     await expect(fig.locator("[data-steps-counter]"), f.id).toHaveText(`1 / ${n}`);
     for (let k = 2; k <= n; k++) {
@@ -303,7 +325,7 @@ test("the specification's numbers, in the side panel and in the figures", async 
   await expect(page.locator("#fig-sign-tx-steps figcaption")).toContainText("one prototype on a test network");
   // Words this page does not use for the stateless path or for the scheme's standing.
   const text = await page.locator("main#main").innerText();
-  for (const re of [/fallback/i, /backup path/i, /emergency path/i, /private key/i, /unbreakable/i, /\bproven\b/i, /soft fork/i, /double SHA-256/i, /unlimited/i])
+  for (const re of [/fallback/i, /backup path/i, /emergency path/i, /private key/i, /unbreakable/i, /\bproven\b/i, /soft fork/i, /double SHA-256/i, /unlimited/i, /\breplaces\b/i])
     expect(text, String(re)).not.toMatch(re);
 });
 
@@ -388,6 +410,12 @@ test("phone, 390px: one column in reading order, the step buttons are 44px targe
     .map((a) => ({ h: Math.max(...[...a.getClientRects()].map((r) => r.height), 0), t: (a.textContent ?? "").trim().slice(0, 24) }))
     .filter((x) => x.h > 0 && x.h < 24));
   expect(small).toEqual([]);
+  // The two controls of the page itself that a thumb has to hit: the "On this page" fold and "All pinned versions".
+  expect((await page.locator("details[data-toc='top'] > summary").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect((await page.locator(".primer-more a").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // A fold inside a figure is a 44px target too.
+  const folds = await page.locator("main#main figure.fig details.fx-more > summary").evaluateAll((ss) => ss.map((el) => el.getBoundingClientRect().height));
+  for (const h of folds) expect(h).toBeGreaterThanOrEqual(44);
   if (javaScriptEnabled) {
     const btn = page.locator("#fig-chain-steps [data-steps-next]");
     await btn.scrollIntoViewIfNeeded();
@@ -409,8 +437,10 @@ test("no console errors and no blocked resources, from the first step of every f
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   if (javaScriptEnabled) {
     for (const f of STEPPED) {
+      await page.locator(`#${f.id} [data-steps-restart]`).click();
       const next = page.locator(`#${f.id} [data-steps-next]`);
       for (let k = 1; k < f.steps!; k++) await next.click();
+      await expect(page.locator(`#${f.id}`)).toHaveAttribute("data-step", String(f.steps));
     }
   }
   expect(errors).toEqual([]);
@@ -421,14 +451,16 @@ for (const theme of ["dark", "light"] as const) {
     test.skip(!javaScriptEnabled, "axe needs page scripts");
     test.setTimeout(120_000);
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    await page.addInitScript((t) => { try { localStorage.setItem("theme", t); } catch { /* storage may be blocked */ } }, theme);
+    // The key site/public/js/theme.js reads; the page must really be in the theme under test.
+    await page.addInitScript((t) => { try { localStorage.setItem("shrincs-theme", t); } catch { /* storage may be blocked */ } }, theme);
     await page.goto(ROUTE);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    for (const f of STEPPED) await page.locator(`#${f.id} [data-steps-restart]`).click();
+    for (const f of STEPPED) await expect(page.locator(`#${f.id}`)).toHaveAttribute("data-step", "1");
     const first = await new AxeBuilder({ page }).include("main#main").analyze();
     expect(first.violations.map((v) => `${v.id}: ${v.nodes.length} (${v.nodes[0]?.target})`)).toEqual([]);
-    for (const f of STEPPED) {
-      const next = page.locator(`#${f.id} [data-steps-next]`);
-      for (let k = 1; k < f.steps!; k++) await next.click();
-    }
+    for (const f of STEPPED) await page.locator(`#${f.id} [data-steps-last]`).click();
+    for (const f of STEPPED) await expect(page.locator(`#${f.id}`)).toHaveAttribute("data-step", String(f.steps));
     const last = await new AxeBuilder({ page }).include("main#main").analyze();
     expect(last.violations.map((v) => `${v.id}: ${v.nodes.length} (${v.nodes[0]?.target})`)).toEqual([]);
   });

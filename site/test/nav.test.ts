@@ -59,7 +59,7 @@ describe("navigation table", () => {
       "/leads/": "findings", "/leads/LEAD-000001/": "findings", "/graveyard/": "findings",
       "/board/kind/area-review/": "board", "/activity/": "board", "/activity/findings/": "board",
       "/leaderboards/reviews/30d/": "leaderboard", "/people/": "leaderboard", "/people/alice-fixture/": "leaderboard",
-      "/baseline/": "shrincs", "/learn/": "shrincs", "/shrincs/figs-a/": "shrincs",
+      "/baseline/": "shrincs", "/learn/": "shrincs",
       "/about/independence/": "about", "/about/governance/": "about", "/about/licenses/": "about", "/status/": "about", "/notices/": "about",
       "/notices/NOT-000001/": "about", "/audit/": "about", "/audit/op/claim/": "about", "/orchestrator/": "about", "/data/": "about",
     };

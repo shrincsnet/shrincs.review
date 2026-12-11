@@ -1,6 +1,6 @@
 /* Every figure of the "What is SHRINCS?" primer (components/shrincs/Fig*.astro), inside the shared frame
    (components/Figure.astro, styles/figure.css) and, for the stepped ones, the step kit (Stepper.astro, steps.css).
-   One stylesheet, so the eighteen figures read as one set: the same inset, the same text sizes, the same labels.
+   One stylesheet, so the twenty-two figures read as one set: the same inset, the same text sizes, the same labels.
    Drawings are HTML and CSS with small fixed-size SVG pieces, so text keeps its size on a phone. Tokens only, so dark
    and light both work; no red; green only for a check that passed; no gradients, glows or shadows. Each figure lays
    itself out from its own width (container queries), not the viewport's, so it works in any column and on a phone.
@@ -8,14 +8,17 @@
    Text inside a figure: titles 15 to 16px, running text 14 to 14.5px, small labels 13px mono in sentence case.
    Capitals are kept for the figure header alone.
 
-   Parts, in this order (later parts build on the square node and the tree geometry of the first):
-     1  shared pieces; tree geometry; Fig. 18 timeline
-     2  Fig. 8 keys; Fig. 6 two paths
-     3  Fig. 5 checking against the root
-     4  Fig. 1 anatomy; Fig. 2 elliptic curve and hash-based; Fig. 7 seed; Fig. 17 one hash function, two jobs
-     5  Fig. 3 hash chains; Fig. 4 reuse
-     6  Fig. 9 stateful walk; Fig. 10 shapes; Fig. 11 growth; Fig. 12 state
-     7  Fig. 13 few-time key; Fig. 14 hypertree; Fig. 15 stateless bytes; Fig. 16 transaction */
+   Parts, in this order (later parts build on the square node and the tree geometry of the first). Figures are named
+   here, not numbered: the page assigns the numbers.
+     1  shared pieces; tree geometry; the timeline
+     2  the keys; the two paths
+     3  checking against the root
+     4  anatomy; elliptic curve and hash-based (the comparison and the stepped pair); the seed; one hash function, two
+        jobs; what SHRINCS leans on
+     5  shared devices of every figure (.fx-small "Drawn small:", .fx-h block heading, .fx-more folded reference,
+        .chp "At full size" table); hash chains; reuse; checksum chains
+     6  the stateful walk; shapes; growth; state
+     7  the few-time key; the hypertree; stateless bytes; stateful bytes; the transaction */
 
 /* Pin Tailwind's layer order: this sheet can load before global.css. */
 @layer theme, base, components, utilities;
@@ -94,7 +97,7 @@
   .tln-pt:last-child .tln-cell::before { bottom: 6px; }
   .tln-ln, .tln-gap { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); white-space: nowrap; }
   @container (min-width: 900px) {
-    .tln { grid-template-columns: max-content repeat(6, minmax(0, 1fr)); grid-template-rows: 34px 34px auto auto; padding: 14px 0 10px; }
+    .tln { grid-template-columns: max-content repeat(8, minmax(0, 1fr)); grid-template-rows: 34px 34px auto auto; padding: 14px 0 10px; }
     .tln-pt, .tln-head { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: subgrid; grid-row: 1 / -1; }
     .tln-head { padding-right: 20px; }
     .tln-head .tln-cell { justify-content: flex-start; align-items: center; padding: 0; }
@@ -125,6 +128,8 @@
   .fb-size { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
   .fb-range { font-family: var(--font-mono); font-size: 13px; color: var(--color-ink); margin-right: 0.6em; white-space: nowrap; }
   .fb-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+  /* Labels in the two trees are 13 units, so they are 13px where the drawing is shown at its own size (a phone). */
+  .fbp-art > .fb-svg .fg-text { font-size: 13px; }
   .fb-ghost { fill: none; stroke: var(--color-graphic); stroke-width: 1.25; stroke-dasharray: 3 2.5; }
   .fb-sw--ghost { border: 1.5px dashed var(--color-graphic); }
   .fb-strong { font-weight: 600; }
@@ -204,7 +209,7 @@
   .fbp-art { display: flex; justify-content: center; align-items: flex-start; padding: 6px 0 2px; margin-inline: -8px; }
   .fbp-aside { margin: 0; display: flex; align-items: center; gap: 14px; font-size: 14px; line-height: 1.5; color: var(--color-muted); }
   .fbp-mini { flex: none; }
-  .fbp-fact { margin: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding-top: 10px; border-top: 1px solid var(--color-line);
+  .fbp-fact { margin: 0; display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding-top: 10px; border-top: 1px solid var(--color-line);
     font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
   .fbp-fact > .fb-label { padding-top: 1px; }
   .fbp-fact b { font-weight: 600; }
@@ -217,13 +222,20 @@
   .fbp-row-v { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-ink); text-align: right; white-space: nowrap; }
   .fbp-bar { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
   .fbp-bar-track { fill: var(--color-paper); }
-  .fbp-bar--sf > .fbp-bar-fill { fill: var(--color-accent); }
-  .fbp-bar--sl > .fbp-bar-fill { fill: var(--color-graphic); }
+  .fbp-bar-fill { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+  .fbp-bar--sf > .fbp-bar-fill { fill: var(--color-accent); stroke: var(--color-accent); }
+  .fbp-bar--sl > .fbp-bar-fill { fill: var(--color-panel); stroke: var(--color-accent); }
+  .fig-sw.fbp-sw--sl { box-sizing: border-box; background: var(--color-panel); border: 1.5px solid var(--color-accent); }
+  .fbp-col > .fx-small { margin: 0; }
+  .fbp-row-n { color: var(--color-muted); font-size: 13.5px; }
+  .fbp-row-n code, .fbp-join code { font-size: 13px; }
+  .fbp-join { margin: 0; padding: 12px 14px; border: 1px solid var(--color-line-strong); font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fbp-join > b { font-weight: 600; }
   .fbp-ratio { margin: 0; font-size: 14px; line-height: 1.5; color: var(--color-muted); }
 
   @container fb (min-width: 760px) {
-    .fbp-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(6, auto); gap: 12px 0; }
-    .fbp-col { grid-row: 1 / span 6; grid-template-rows: subgrid; padding-right: 28px; }
+    .fbp-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(8, auto); gap: 12px 0; }
+    .fbp-col { grid-row: 1 / span 8; grid-template-rows: subgrid; padding-right: 28px; }
     .fbp-col + .fbp-col { border-top: 0; border-left: 1px solid var(--color-line); padding: 0 0 0 28px; }
     .fbp-row { grid-template-columns: minmax(0, 320px) minmax(0, 1fr) 104px; align-items: center; gap: 0 16px; }
     .fbp-bar { grid-column: 2; grid-row: 1; }
@@ -281,7 +293,11 @@
   /* ---------- shared ---------- */
   .fc-draw { container: fc / inline-size; min-width: 0; padding: 10px 14px 12px; }
   .fc-draw p, .fc-draw ul, .fc-draw ol, .fc-draw dl, .fc-draw dd { margin: 0; max-width: none; }
-  .fc .fig-readout > p { max-width: 110ch; }
+  /* A readout that is a sentence, not a line of values, is prose: sans, in ink, like the step readouts (steps.css). */
+  .fan > .fig-readout, .fbp > .fig-readout { gap: 3px; font-family: var(--font-sans); font-size: 15.5px; line-height: 1.5; }
+  .fan > .fig-readout > p, .fbp > .fig-readout > p { max-width: 96ch; }
+  .fan > .fig-readout > p:first-child, .fbp > .fig-readout > p:first-child { font-size: 15px; }
+  .fan > .fig-readout > p + p, .fbp > .fig-readout > p + p { color: var(--color-ink); }
   .fc-draw ul, .fc-draw ol { padding: 0; list-style: none; }
   .fc-label { font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
   .fc-num { font-family: var(--font-mono); font-size: 0.94em; font-weight: 600; color: var(--color-ink); }
@@ -391,68 +407,171 @@
   }
 
   /* ---------- FigEccVsHash ---------- */
-  /* Narrow: one card per question, the two answers stacked, each under its family's name. Wide: three columns
-     (question, elliptic curve, SHRINCS) that every row shares; the two answer columns are equal. */
-  .fev-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .fev-heads { display: grid; gap: 12px; padding: 4px 0 16px; }
-  .fev-corner { display: none; }
-  .fev-head { display: grid; gap: 3px; align-content: start; font-size: 14.5px; line-height: 1.5; color: var(--color-muted); }
-  .fev-fam { font-size: 18px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
-  .fev-row { display: grid; gap: 12px; padding: 16px 0 18px; border-top: 1px solid var(--color-line-strong); }
-  .fev-k { color: var(--color-ink); font-weight: 600; }
-  .fev-cell { display: grid; gap: 5px; align-content: start; min-width: 0; }
-  .fev-who { font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
-  .fev-big { font-size: 17.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
-  .fev-n { font-family: var(--font-mono); font-size: 17px; }
-  .fev-t { font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
-  .fev-t sup, .fev-chip sup { font-size: 11.5px; line-height: 0; }
-  .fev-math { font-family: var(--font-mono); font-size: max(13px, 0.93em); white-space: nowrap; }
-  .fev-ref { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
-  .fev-ref a { display: inline-block; padding-block: 3px; }
-  .fev-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 2px; }
-  .fev-chip { padding: 5px 10px; background: var(--color-paper); border: 1.5px solid var(--color-graphic); font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
-  .fev-chip--hash { border-color: var(--color-ink); }
-  .fev-plus { font-size: 13.5px; color: var(--color-muted); }
+  /* Pictures first: what a key and a signature are made of in each family, two drawings on one grid. Then the two
+     to-scale strips side by side. Then the rows: narrow, one card per question with the two answers stacked; wide,
+     three columns (question, elliptic curve, SHRINCS) that every row shares, the heads pinned while the table scrolls. */
+  .fev-pics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .fev-pic { display: grid; gap: 10px; align-content: start; min-width: 0; padding: 12px 14px 14px; border: 1px solid var(--color-line-strong); }
+  .fev-flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px 0; }
+  .fev-box { display: grid; align-content: center; gap: 2px; flex: 1 1 7.5rem; min-width: 0; padding: 8px 10px; background: var(--color-panel); border: 1.5px solid var(--color-graphic); font-family: var(--font-mono); font-size: 13px; line-height: 1.35; color: var(--color-muted); }
+  .fev-box > b { font-family: var(--font-sans); font-size: 14.5px; font-weight: 600; color: var(--color-ink); }
+  .fev-box--secret { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-panel); }
+  .fev-box--secret > b { color: var(--color-panel); }
+  .fev-box--pub { border: 2px solid var(--color-accent); background: var(--color-panel); color: var(--color-ink); }
+  .fev-op { display: grid; align-content: center; justify-items: center; gap: 3px; flex: 0 0 6.6rem; padding: 0 4px; font-family: var(--font-mono); font-size: 13px; line-height: 1.2; color: var(--color-muted); text-align: center; }
+  .fev-op > .fc-wire { flex: none; width: 100%; }
+  .fev-op-t { order: -1; }
+  .fev-mini { display: flex; gap: 3px; margin-top: 3px; }
+  .fev-mini > i, .fev-vals > i { display: block; box-sizing: border-box; width: 10px; height: 10px; border: 1.5px solid var(--color-graphic); background: var(--color-panel); }
+  .fev-sig { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 14px; line-height: 1.4; color: var(--color-ink); }
+  .fev-sig-l { font-weight: 600; }
+  .fev-sig-n { color: var(--color-muted); }
+  .fev-halves { display: inline-flex; }
+  .fev-half { display: grid; padding: 4px 10px; border: 1.5px solid var(--color-ink); font-family: var(--font-mono); font-size: 13px; line-height: 1.35; color: var(--color-ink); }
+  .fev-half + .fev-half { margin-left: -1.5px; }
+  .fev-half > small { font-size: 13px; color: var(--color-muted); }
+  .fev-vals { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; color: var(--color-muted); }
+  .fev-vals > i { border-color: var(--color-accent); background: var(--color-accent); }
+  .fev-vals > span { margin-left: 3px; font-family: var(--font-mono); font-size: 13px; }
+
   /* Bars to scale: each SVG is as many units wide as the strip's largest size in bytes. */
-  .fev-strip { display: grid; gap: 10px; min-width: 0; padding: 12px 14px 14px; background: var(--color-paper); border: 1px solid var(--color-line); }
+  .fev-strips { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+  .fev-strip { display: grid; gap: 8px; align-content: start; min-width: 0; padding: 10px 14px 12px; border: 1px solid var(--color-line); }
   .fev-strip-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
   .fev-scale { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
-  .fev-bars { display: grid; gap: 10px; }
-  .fev-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 12px; }
-  .fev-bar-l { font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fev-bars { display: grid; gap: 7px; }
+  .fev-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 3px 12px; }
+  .fev-bar-l { font-size: 14px; line-height: 1.4; color: var(--color-ink); }
   .fev-bar-f { font-weight: 600; }
-  .fev-bar-v { font-family: var(--font-mono); font-size: 14px; font-weight: 600; text-align: right; white-space: nowrap; color: var(--color-ink); }
-  .fev-bar-g { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
-  .fev-bar-track { fill: var(--color-panel); }
-  .fev-bar--ec .fev-bar-fill { fill: var(--color-graphic); }
-  .fev-bar--sh .fev-bar-fill { fill: var(--color-accent); }
-  .fev-note { font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
-  .fev-both { display: grid; gap: 4px 0; padding: 14px 0 4px; border-top: 1px solid var(--color-line-strong); font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
-  .fev-both > .fc-label { color: var(--color-ink); font-weight: 600; }
+  .fev-bar-v { font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; text-align: right; white-space: nowrap; color: var(--color-ink); }
+  .fev-bar-g { grid-column: 1 / -1; display: block; width: 100%; height: 12px; overflow: visible; }
+  .fev-bar-track { fill: var(--color-paper); }
+  .fev-bar-fill { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+  .fev-bar--ec .fev-bar-fill { fill: var(--color-panel); stroke: var(--color-ink); }
+  .fev-bar--sf .fev-bar-fill { fill: var(--color-accent); stroke: var(--color-accent); }
+  .fev-bar--sl .fev-bar-fill { fill: var(--color-panel); stroke: var(--color-accent); }
+  .fig-sw.fev-sw--ec { box-sizing: border-box; background: var(--color-panel); border: 1.5px solid var(--color-ink); }
+  .fig-sw.fev-sw--sl { box-sizing: border-box; background: var(--color-panel); border: 1.5px solid var(--color-accent); }
+  .fev-note { margin-top: 6px; font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
+
+  .fev-grid { display: grid; grid-template-columns: minmax(0, 1fr); margin-top: 14px; }
+  .fev-heads { display: none; }
+  .fev-fam { display: grid; font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fev-fam > span { font-size: 13.5px; font-weight: 400; color: var(--color-muted); }
+  .fev-row { display: grid; gap: 8px; padding: 12px 0 14px; border-top: 1px solid var(--color-line-strong); }
+  .fev-k { font-size: 14.5px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
+  .fev-cell { display: grid; gap: 1px; align-content: start; min-width: 0; }
+  .fev-who { font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
+  .fev-big { font-family: var(--font-mono); font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
+  .fev-t { font-size: 14px; line-height: 1.45; color: var(--color-muted); }
+  .fev-tag { display: inline-block; margin-left: 8px; padding: 0 6px; border: 1px dashed var(--color-graphic); font-family: var(--font-mono); font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--color-muted); white-space: nowrap; vertical-align: 1px; }
+  .fev-ref { display: block; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  .fev-ref a { display: inline-block; padding-block: 3px; }
+  /* The folded table: each row in full. */
+  .fev-full { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fev-full-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px 22px; padding: 9px 0; border-bottom: 1px solid var(--color-line); }
+  .fev-full-row > dt { font-weight: 600; }
+  .fev-full-row > dd { min-width: 0; margin: 0; }
+  .fev-full b { font-weight: 600; }
   @container fc (min-width: 760px) {
-    .fev-grid { grid-template-columns: 10.5rem minmax(0, 1fr) minmax(0, 1fr); }
-    .fev-heads, .fev-rows, .fev-row, .fev-both { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
-    .fev-heads { gap: 0; padding: 4px 0 14px; }
-    .fev-corner { display: block; }
-    .fev-head, .fev-cell { padding: 0 22px; border-left: 1px solid var(--color-line); }
-    .fev-row { gap: 12px 0; padding: 0; }
-    .fev-k, .fev-cell { padding-top: 16px; padding-bottom: 16px; }
+    .fev-pics, .fev-strips { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .fev-grid { grid-template-columns: 11rem minmax(0, 1fr) minmax(0, 1fr); }
+    .fev-heads, .fev-rows, .fev-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+    /* Pinned under the site header for as long as the table is on screen. */
+    .fev-heads { position: sticky; top: var(--hdr-h, 0px); z-index: 4; gap: 0; padding: 8px 0; background: var(--color-panel); border-bottom: 1px solid var(--color-line-strong); }
+    .fev-fam, .fev-cell { padding: 0 18px; border-left: 1px solid var(--color-line); }
+    .fev-row { gap: 0; padding: 0; border-top: 0; border-bottom: 1px solid var(--color-line); }
+    .fev-k, .fev-cell { padding-top: 7px; padding-bottom: 8px; }
+    .fev-cell { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
     .fev-k { grid-column: 1; }
     .fev-who { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .fev-row > .fev-extra { grid-column: 2 / -1; margin: 0 0 18px 22px; }
-    .fev-row > .fev-note { margin-top: -6px; }
-    .fev-bar { grid-template-columns: minmax(0, 17rem) 6.5rem minmax(0, 1fr); align-items: center; gap: 0 14px; }
-    .fev-bar-v { grid-column: 2; grid-row: 1; }
-    .fev-bar-g { grid-column: 3; grid-row: 1; }
-    .fev-both { padding: 14px 0 6px; }
-    .fev-both > span:last-child { grid-column: 2 / -1; padding-left: 22px; }
+    .fev-full-row { grid-template-columns: 11rem minmax(0, 1fr) minmax(0, 1fr); }
   }
+
+  /* ---------- FigEccSteps ---------- */
+  /* Two lanes, four stations each. Narrow: one column, each station's two cells stacked under its name. Wide: three
+     columns (station, elliptic curve, hash-based) that every row shares. The station of the current step is boxed. */
+  .fes-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .fes-corner, .fes-lane { display: none; }
+  .fes-lane { font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fes-lane > span { display: block; font-size: 13.5px; font-weight: 400; color: var(--color-muted); }
+  .fes-k { display: flex; align-items: baseline; gap: 10px; margin-top: 8px; font-size: 15.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fes-kn { font-family: var(--font-mono); font-size: 14px; color: var(--color-accent-text); }
+  .fes-cell { min-width: 0; padding: 8px 12px; border: 1px solid var(--color-line); }
+  .fes-in { display: grid; gap: 6px; align-content: center; height: 100%; }
+  .fes-who { font-family: var(--font-mono); font-size: 13px; line-height: 1.4; color: var(--color-muted); }
+  .fes-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+  .fes-box { display: grid; gap: 1px; min-width: 0; padding: 6px 10px; background: var(--color-panel); border: 1.5px solid var(--color-graphic); font-family: var(--font-mono); line-height: 1.35; color: var(--color-ink); }
+  .fes-box > b, .fes-half > b { font-size: 15px; font-weight: 600; white-space: nowrap; }
+  .fes-box > small, .fes-half > small { font-family: var(--font-sans); font-size: 13px; color: var(--color-muted); }
+  .fes-box--secret { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-panel); }
+  .fes-box--secret > small { color: var(--color-panel); }
+  .fes-box--pub, .fa-node.fes-sq--pub { border: 2px solid var(--color-accent); background: var(--color-panel); }
+  .fig-sw.fes-sw--pub { box-sizing: border-box; border: 2px solid var(--color-accent); background: var(--color-panel); }
+  .fes-box--ok { border: 2px solid var(--color-good); }
+  .fes-op { flex: none; padding: 3px 7px; border: 1px solid transparent; font-family: var(--font-mono); font-size: 14px; font-weight: 600; line-height: 1.3; white-space: nowrap; color: var(--color-ink); }
+  .fes-f { font-size: 14px; line-height: 1.45; color: var(--color-muted); }
+  .fes-f > b { margin-right: 8px; font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: var(--color-ink); white-space: nowrap; }
+  .fes-halves { display: inline-flex; }
+  .fes-half { display: grid; gap: 1px; padding: 6px 12px; border: 1.5px solid var(--color-accent); background: var(--color-accent); font-family: var(--font-mono); line-height: 1.35; color: var(--color-on-accent); }
+  .fes-half > small { color: var(--color-on-accent); }
+  .fes-half + .fes-half { border-left-color: var(--color-panel); }
+  .fes-say { flex: 1 1 11rem; min-width: 0; font-size: 14px; line-height: 1.45; color: var(--color-ink); }
+  .fes-say > b { font-weight: 600; }
+  .fes-say > .fes-okt { color: var(--color-good); }
+  .fes-chains { display: grid; grid-template-columns: repeat(4, 20px); gap: 4px 9px; flex: none; padding: 1px; }
+  .fes-vals { display: inline-flex; gap: 6px; flex: none; }
+  .fa-node.fes-sq { width: 20px; height: 20px; font-size: 13px; line-height: 1; }
+  .fes-vals > .fa-node.fes-sq { width: 28px; height: 28px; font-size: 14px; }
+  .fes-way { font-size: 14px; line-height: 1.45; color: var(--color-ink); }
+  .fes-way > b { font-weight: 600; color: var(--color-accent-text); }
+  @container fc (min-width: 820px) {
+    .fes-grid { grid-template-columns: 9.5rem minmax(0, 1fr) minmax(0, 1fr); gap: 8px 14px; }
+    .fes-corner, .fes-lane { display: block; }
+    .fes-who { display: none; }
+    .fes-k { display: grid; align-content: center; gap: 0; margin-top: 0; }
+    .fes-way { padding: 2px 12px 0; }
+  }
+
+  /* ---------- FigTrust ---------- */
+  /* One row per property: the property with its mark, where it is used, what the specification says without it.
+     Narrow: the three parts stacked, each with its own label. Wide: three columns under one head. */
+  .ftr-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .ftr-head { display: none; }
+  .ftr-row { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--color-line-strong); font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .ftr-prop { display: grid; gap: 6px; align-content: start; min-width: 0; }
+  .ftr-prop b { font-weight: 600; }
+  .ftr-mark { display: flex; align-items: center; gap: 5px; min-height: 30px; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .ftr-mark > b { font-weight: 500; }
+  .ftr-mark .fa-node { width: 20px; height: 20px; }
+  .ftr-mark--oneway { flex-direction: row; }
+  .ftr-mark--oneway > svg { transform: rotate(90deg); }
+  .ftr-pos { padding: 1px 5px; border: 1px dashed var(--color-graphic); font-style: normal; white-space: nowrap; }
+  .ftr-leaves { display: inline-flex; gap: 2px; margin-right: 6px; }
+  .ftr-l { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .ftr-src { display: block; margin-top: 2px; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .ftr-src a { display: inline-block; padding-block: 3px; }
+  .ftr-src code { font-size: 13px; }
+  .ftr-conds { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--color-line-strong); }
+  .fc-draw .ftr-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px 22px; margin-top: 10px; counter-reset: ftr; }
+  .ftr-list > li { display: grid; gap: 2px; align-content: start; padding-left: 12px; border-left: 2px solid var(--color-line-strong); font-size: 14.5px; line-height: 1.5; }
+  .ftr-cn { font-weight: 600; color: var(--color-ink); }
+  .ftr-cw { color: var(--color-muted); }
+  @container fc (min-width: 820px) {
+    .ftr-grid { grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1.25fr); column-gap: 26px; }
+    .ftr-head, .ftr-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+    .ftr-head { padding-bottom: 8px; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+    .ftr-row { gap: 0 normal; padding: 10px 0; } /* normal: the columns keep the parent's gap, so they line up with the head */
+    .ftr-l { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .fc-draw .ftr-list { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @container fc (min-width: 520px) and (max-width: 819px) { .fc-draw .ftr-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
   /* ---------- FigSha256InBitcoin ---------- */
   .fsb-band + .fsb-band { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--color-line-strong); }
   .fc-draw .fsb-band-h { margin-bottom: 12px; }
   .fsb-band-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
-  .fsb-band-h > .fc-label { color: var(--color-ink); font-weight: 600; }
+  .fsb-band-h > .fc-label { font-family: var(--font-sans); font-size: 15.5px; color: var(--color-ink); font-weight: 600; }
   .fsb-scale { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
   /* Band 1: the function in the middle, the two lists of jobs hanging off it. */
   .fsb-same { display: grid; gap: 16px; }
@@ -534,10 +653,13 @@
   .fsb-tag--sw { width: 22px; height: 12px; margin-right: 6px; padding: 0; vertical-align: -1px; }
   .fsb-what { font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
   .fsb-say { grid-column: 1 / -1; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fsb-say { color: var(--color-muted); }
+  .fev-full-row.fsb-full-row { grid-template-columns: minmax(0, 1fr); }
   @container fc (min-width: 760px) {
     .fsb-verdicts { grid-template-columns: auto 15rem minmax(0, 1fr); }
-    .fsb-v { grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0 18px; }
+    .fsb-v { grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0 18px; padding: 8px 0 9px; }
     .fsb-say { grid-column: 3; }
+    .fev-full-row.fsb-full-row { grid-template-columns: 17rem minmax(0, 1fr); }
   }
 
   /* ---------- FigSeedDerive ---------- */
@@ -545,7 +667,7 @@
      then two pairs. Wide: one row. The step script only adds classes; positions never change between steps. */
   .fsd-flow { display: grid; grid-template-columns: minmax(0, 1fr); }
   .fsd-col { position: relative; display: grid; gap: 10px; align-content: start; min-width: 0; }
-  .fsd-h { padding-bottom: 6px; border-bottom: 1.5px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
+  .fsd-h { padding-bottom: 6px; border-bottom: 1.5px solid var(--color-line-strong); font-family: var(--font-sans); font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
   .fsd-h.is-on, .fsd-col.is-on > .fsd-h { border-bottom-color: var(--color-accent); color: var(--color-accent-text); }
   .fsd-body { display: grid; gap: 8px; justify-items: start; align-content: start; min-width: 0; }
   .fsd-sub, .fsd-note, .fsd-cap { font-size: 13.5px; line-height: 1.4; color: var(--color-muted); }
@@ -625,7 +747,7 @@
   .fsd-lane.is-on > .fsd-ctr { border-color: var(--color-accent); background: var(--fig-accent-soft); }
   .fsd-sw-tick { display: inline-block; width: 1.5px; height: 12px; margin: 0 5px; background: var(--color-graphic); }
   /* Counts and cost: outside the drawing, so its links are real links. */
-  .fsd-costs { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line-strong); }
+  .fsd-costs { margin-top: 12px; }
   .fsd-costs > dl { display: grid; margin: 8px 0 0; }
   .fsd-costs > dl > div { display: grid; gap: 1px; padding: 7px 0 8px; border-top: 1px solid var(--color-line); }
   .fsd-costs > dl > div:first-child { border-top: 0; }
@@ -663,20 +785,31 @@
 }
 
 @layer components {
-  .chw { container: chw / inline-size; padding: 12px 14px 14px; min-width: 0; }
-  .fcs { --chw-main: 788px; }
-  .fru { --chw-main: 852px; }
-  .chw p, .chw dl, .chw dd { margin: 0; }
-  .chw-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px 44px; align-items: start; }
-  .chw-main { min-width: 0; }
-  .chw-tag { display: inline-block; margin-right: 8px; padding: 1px 7px; border: 1px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; font-weight: 500;
-    line-height: 1.4; white-space: nowrap; color: var(--color-muted); }
-  .chw .chw-toy { margin-top: 14px; max-width: 46rem; font-size: 14px; line-height: 1.6; color: var(--color-muted); }
+  /* ---- Devices every figure shares: the "Drawn small" line, a block heading, the folded reference table ---- */
+  .fx-small { margin: 12px 0 0; max-width: 80ch; font-family: var(--font-sans); font-size: 14px; line-height: 1.5; color: var(--color-muted); }
+  .fx-small > b { font-weight: 600; color: var(--color-ink); }
+  .fx-h { margin: 0; font-family: var(--font-sans); font-size: 15.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fx-more { margin: 12px 0 0; border-top: 1px solid var(--color-line); font-family: var(--font-sans); }
+  .fx-more > summary { padding: 11px 0; cursor: pointer; font-size: 14.5px; font-weight: 500; line-height: 22px; color: var(--color-accent-text); }
+  .fx-more > summary:hover { color: var(--color-ink); }
+  .fx-more[open] { padding-bottom: 6px; }
+  .fx-more > .chp > .chp-head { margin-top: 2px; }
+  .fx-more p { margin: 0; }
+  .fx-more .fx-note { margin-top: 10px; max-width: 80ch; font-size: 14px; line-height: 1.5; color: var(--color-muted); }
+  .fx-more a { color: var(--color-accent-text); }
+  .fx-more a:hover { color: var(--color-ink); }
+  /* A drawing's own superscripts, whatever the page around it says: never under 11.5px. */
+  .fig sup, .fig sub { font-size: max(11.5px, 0.72em); line-height: 0; }
 
-  /* ---- The grid: label | chain 1-4 | total | note ---- */
-  .chg { --chg-label: 156px; display: grid; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 96px)) 58px minmax(0, 190px); justify-content: start; align-items: center;
-    font-family: var(--font-mono); font-size: 13px; line-height: 1.3; color: var(--color-muted); }
-  .fru .chg { --chg-label: 220px; }
+  .chw { container: chw / inline-size; padding: 12px 14px 14px; min-width: 0; }
+  .chw p, .chw dl, .chw dd { margin: 0; }
+  /* The chains, and beside them (under them on a narrow figure) the rows of numbers. */
+  .chw-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; align-items: start; }
+
+  /* ---- The grid: label | chain 1-4 | total | note. Used twice: the chains, then the rows of numbers. ---- */
+  .chg { --chg-label: 150px; --chg-sq: 38px; display: grid; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 96px)) 58px; justify-content: start; align-items: center;
+    min-width: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.3; color: var(--color-muted); }
+  .chg--rows { margin-top: 14px; }
   .chg-nb { white-space: nowrap; }
   /* A label starts a row; whatever follows fills the chain columns in order. */
   .chg-l { grid-column: 1; display: grid; justify-items: end; align-content: center; align-self: stretch; min-width: 0; padding: 0 14px 0 8px; text-align: right; }
@@ -685,20 +818,19 @@
   .chg-lr { white-space: nowrap; }
   .chg-h, .chg .chg-hl { padding-bottom: 8px; text-align: center; white-space: nowrap; }
   .chg .chg-hl { text-align: right; }
-  .chg-kl { padding-bottom: 8px; font-family: var(--font-sans); font-size: 14px; line-height: 1.25; color: var(--color-ink); text-wrap: balance; }
-  .chg-k { padding-bottom: 8px; text-align: center; font-size: 16px; font-weight: 600; color: var(--color-accent-text); }
 
   /* Squares. Each cell stacks its layers in one place; a later layer covers an earlier one. */
-  .chg-c { display: grid; place-items: center; align-self: stretch; min-height: 46px; }
-  .chg-l.is-band, .chg-c.is-band { min-height: 56px; background-color: var(--color-paper); border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
+  .chg-c { display: grid; place-items: center; align-self: stretch; min-height: calc(var(--chg-sq) + 14px); }
+  .chg-l.is-band, .chg-c.is-band { min-height: calc(var(--chg-sq) + 22px); background-color: var(--color-paper); border-top: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
   .chg .is-band-l { border-left: 1px solid var(--color-line-strong); }
   .chg .is-band-r { border-right: 1px solid var(--color-line-strong); }
-  .chg-n { position: relative; display: block; width: 34px; height: 34px; }
-  .fa-node.chg-sq { width: 34px; height: 34px; font-size: 14px; }
+  .chg-n { position: relative; display: block; width: var(--chg-sq); height: var(--chg-sq); }
+  .fa-node.chg-sq { width: var(--chg-sq); height: var(--chg-sq); font-size: 15px; }
   .fa-node.chg-ov { position: absolute; inset: 0; }
   .fa-node.chg-sq--secret, .chg-sw--secret { background-color: var(--color-ink); border-color: var(--color-ink); }
   .chg-ring { position: absolute; inset: -5px; border: 2px solid var(--color-ink); }
-  .fru .fa-node.chg-sq { font-size: 13px; letter-spacing: -0.02em; }
+  .fru .fa-node.chg-sq { font-size: 14px; letter-spacing: -0.02em; }
+  .chg--rows .fa-node.chg-sq { width: 30px; height: 30px; font-size: 14px; }
 
   /* Arrows: one hash each, drawn upward. Accent where a verifier computes it; ink where someone else does. */
   .chg-al { align-self: center; }
@@ -707,16 +839,18 @@
   .fg-edge.chg-arrow--lit { stroke: var(--color-accent); stroke-width: 2.25; }
   .fg-edge.chg-arrow--ink { stroke: var(--color-ink); stroke-width: 2.75; }
 
-  /* Notes beside a row: seventh column here, a line of their own on a narrow figure. */
-  .chg-x { grid-column: 7; min-width: 0; padding-left: 14px; font-family: var(--font-sans); font-size: 14px; line-height: 1.35; color: var(--color-ink); }
-  .chg-x--tip, .chg-x--after { grid-column: 6 / 8; }
+  /* Notes beside a row: a line of their own under the row here, a seventh column on a wide figure. */
+  .chg-x { grid-column: 2 / 6; min-width: 0; padding: 2px 0 8px; text-align: center; font-family: var(--font-sans); font-size: 14px; line-height: 1.35; color: var(--color-ink); }
   .chg-eq { font-weight: 600; white-space: nowrap; color: var(--color-good); }
   .chg-acc { display: inline-block; padding: 3px 9px; border: 2px solid var(--color-ink); }
   .chg-tag { display: inline-block; padding: 1px 8px; border: 1px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1.5; white-space: nowrap; color: var(--color-ink); }
   .chg-tag--no { border-color: var(--color-ink); background-color: var(--color-ink); color: var(--color-panel); }
+  /* The public-key band grows by one line to hold its note. */
+  .chg-l.is-tipped { grid-row: span 2; }
+  .chg-c.is-tipped { border-bottom: 0; }
+  .chg-x--tip { align-self: stretch; padding: 0 4px 10px; background-color: var(--color-paper); border-right: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
 
-  /* Rows of numbers under the chains. */
-  .chg-gap { grid-column: 1 / -1; height: 16px; }
+  /* Rows of numbers. */
   .chg-tl { min-height: 36px; border-top: 1px solid var(--color-line); font-family: var(--font-sans); font-size: 14px; line-height: 1.25; color: var(--color-ink); }
   .chg-tn { color: var(--color-muted); }
   .chg-short { display: none; }
@@ -724,15 +858,41 @@
   .chg-v--bits { font-size: 14px; font-weight: 500; color: var(--color-muted); }
   .chg-v--aux { font-weight: 500; color: var(--color-muted); }
   .chg-v--ord { font-size: 13px; }
-  .chg-vt { grid-column: 6; border-top: 0; }
+  .chg-vt { grid-column: 6; }
   .chg-ht { grid-column: 6; }
-  .chg-v--sq { min-height: 48px; }
+  .chg-v--sq { min-height: 44px; }
   .chg-d { display: inline-grid; place-items: center; min-width: 26px; height: 26px; }
   .chg-d.is-ring { border: 2px solid var(--color-ink); }
   .chg-sub { grid-column: 2 / 6; padding: 0 0 8px; text-align: center; font-family: var(--font-sans); font-size: 14px; color: var(--color-ink); }
-  .chg-rule { grid-column: 1 / -1; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--color-line-strong); background-color: var(--color-paper); font-family: var(--font-sans);
+  .chg-rule { grid-column: 1 / -1; margin-top: 10px; padding: 9px 12px; border: 1px solid var(--color-line-strong); background-color: var(--color-paper); font-family: var(--font-sans);
     font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
   .chg-count { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); white-space: nowrap; }
+  /* The counter search (Fig. 3, last step): three tries, the first that fits is used. */
+  .chg-try { border-top-style: dashed; }
+  .chg-v.chg-try { font-size: 15px; font-weight: 500; color: var(--color-muted); }
+  .chg-try.is-hit { font-weight: 600; color: var(--color-ink); }
+  .chg-gap { grid-column: 1 / -1; height: 10px; }
+  .chg-cap { grid-column: 1 / -1; padding: 6px 0 0; font-family: var(--font-sans); font-size: 13.5px; line-height: 1.45; color: var(--color-muted); }
+
+  /* ---- FigChecksum: six chains (four message digits, two checksum digits), twice: as signed, and with one digit raised ---- */
+  .chk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px 36px; padding: 12px 14px 14px; font-family: var(--font-sans); font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .chk p { margin: 0; }
+  .chk-panel { display: grid; gap: 8px; align-content: start; min-width: 0; }
+  .chk-grid { display: grid; grid-template-columns: 4.4rem repeat(4, 30px) 14px repeat(2, 30px); gap: 6px 8px; align-items: center; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .chk-grid > .fa-node { width: 30px; height: 30px; font-size: 14px; }
+  .chk-l { grid-column: 1; text-align: right; padding-right: 6px; white-space: nowrap; }
+  .chk-c { text-align: center; }
+  .chk-sep { align-self: stretch; justify-self: center; border-left: 1.5px dotted var(--color-graphic); }
+  .fck > .fig-body > .chk-small, .fck .chk-small { margin: 0; padding: 0 14px 12px; }
+  .chk-d { text-align: center; font-size: 16px; font-weight: 600; color: var(--color-ink); }
+  .chk-d.is-up { outline: 2px solid var(--color-ink); outline-offset: -3px; }
+  .chk-grid > .fa-node.chk-need { border: 2px solid var(--color-ink); background: var(--color-panel); color: var(--color-ink); }
+  .chk-sum { font-family: var(--font-mono); font-size: 14px; color: var(--color-ink); }
+  .chk-sum > b { font-weight: 600; }
+  .chk-say { max-width: 44rem; color: var(--color-muted); }
+  .chk-say > b { font-weight: 600; color: var(--color-ink); }
+  @media (min-width: 960px) { .chk { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 400px) { .chk-grid { grid-template-columns: 3.6rem repeat(4, 26px) 8px repeat(2, 26px); gap: 5px 5px; } .chk-grid > .fa-node { width: 26px; height: 26px; } }
 
   /* ---- While a part waits ---- */
   /* Hashing climbs a chain: within one step, parts higher up arrive a little later. */
@@ -744,63 +904,64 @@
     .stp[data-steps-anim] .chg-t5.is-on { transition-delay: 0.35s; }
   }
 
-  /* ---- Three widths. Widest (above): a note column. Here: no room for it, so a note drops under its row. ---- */
-  @container chw (max-width: 851px) {
-    .chg { grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 96px)) 58px; }
-    .chg-x, .chg-x--tip, .chg-x--after { grid-column: 2 / 6; padding: 2px 0 8px; text-align: center; }
-    /* The public-key band grows by one line to hold its note. */
-    .chg-l.is-tipped { grid-row: span 2; }
-    .chg-c.is-tipped { border-bottom: 0; }
-    .chg-x--tip { align-self: stretch; padding: 0 4px 10px; background-color: var(--color-paper); border-right: 1px solid var(--color-line-strong); border-bottom: 1px solid var(--color-line-strong); }
-  }
-  /* A phone, or a narrow column: short labels, and the chains share the width. */
+  /* ---- Widths. A phone, or a narrow column: short labels, and the chains share the width. ---- */
   @container chw (max-width: 520px) {
-    .chg, .fru .chg { --chg-label: 84px; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 1fr)) 44px; }
+    .chg { --chg-label: 84px; --chg-sq: 34px; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 1fr)) 44px; }
     .chg-l { padding: 0 8px 0 4px; }
-    .chg-ln, .chg-kl, .chg-tl { font-size: 13px; }
+    .chg-ln, .chg-tl { font-size: 13px; }
     .chg-eq, .chg-acc { white-space: normal; }
     .chg-long { display: none; }
     .chg-short { display: inline; font-family: var(--font-mono); font-weight: 600; }
     .chg-hl > .chg-short { font-weight: 400; }
     .chg-rule { font-size: 14px; }
+    .fa-node.chg-sq { font-size: 14px; }
+    .fru .fa-node.chg-sq { font-size: 13px; }
   }
   /* The smallest phones (320px): everything a little tighter, so nothing scrolls sideways. */
   @container chw (max-width: 300px) {
-    .chg, .fru .chg { --chg-label: 64px; grid-template-columns: var(--chg-label) repeat(4, minmax(36px, 1fr)) 40px; }
+    .chg { --chg-label: 64px; --chg-sq: 30px; grid-template-columns: var(--chg-label) repeat(4, minmax(36px, 1fr)) 40px; }
     .chg-l { padding: 0 6px 0 2px; }
     .chg-ln, .chg-lr { white-space: normal; }
-    .chg-n, .fa-node.chg-sq { width: 30px; height: 30px; }
     .fru .fa-node.chg-sq { letter-spacing: -0.06em; }
     .chg-ring { inset: -3px; }
   }
   /* A figure with room: larger squares. */
-  @container chw (min-width: 521px) {
-    .chg-c { min-height: 52px; }
-    .chg-l.is-band, .chg-c.is-band { min-height: 62px; }
-    .chg-n, .fa-node.chg-sq { width: 38px; height: 38px; }
-    .fa-node.chg-sq { font-size: 15px; }
-    .fru .fa-node.chg-sq { font-size: 14px; }
-    .chg-v--sq { min-height: 52px; }
+  @container chw (min-width: 521px) { .chg { --chg-sq: 46px; } }
+  /* A wide figure: the chains at full size on the left, the rows of numbers in a column to their right. */
+  @container chw (min-width: 1080px) {
+    .chw-cols { grid-template-columns: auto minmax(0, 1fr); column-gap: 44px; }
+    .chg--chains { --chg-label: 128px; --chg-sq: 54px; grid-template-columns: var(--chg-label) repeat(4, 104px) auto; }
+    .chg--rows { --chg-label: auto; margin-top: 0; grid-template-columns: minmax(0, auto) repeat(4, 62px) 56px minmax(0, auto); }
+    .fru .chg--chains { grid-template-columns: var(--chg-label) repeat(4, 92px) auto; }
+    .chg--rows .chg-l { justify-items: start; padding: 0 16px 0 0; text-align: left; }
+    .chg--rows .chg-hl { text-align: left; }
+    .chg-a { height: 28px; }
+    .chg-x { grid-column: 7; padding: 0 0 0 14px; text-align: left; }
+    .chg--rows .chg-x--after, .chg--rows .chg-sub { grid-column: 6 / 8; padding: 0 0 0 10px; text-align: left; align-self: center; }
+    .chg-l.is-tipped { grid-row: auto; }
+    .chg-c.is-tipped { border-bottom: 1px solid var(--color-line-strong); }
+    .chg-x--tip { align-self: center; padding: 0 0 0 14px; background-color: transparent; border: 0; }
+    .fa-node.chg-sq { font-size: 17px; }
+    .fru .fa-node.chg-sq { font-size: 15px; }
+    .chg--rows .fa-node.chg-sq { font-size: 14px; }
   }
 
-  /* ---- "In SHRINCS": the real parameters beside the small drawing ---- */
-  /* One row per parameter: what is drawn, what SHRINCS has, and the source. Three columns when the panel is wide,
-     the source under the text when it is not, and everything in one column on a phone. */
+  /* ---- The folded table: what is drawn, what SHRINCS has, and the source ---- */
+  /* Three columns when there is room, the source under the text when there is not, one column on a phone. */
   .chp { container: chp / inline-size; min-width: 0; font-size: 14.5px; line-height: 1.5; }
-  .chp-h { font-size: 15px; font-weight: 600; color: var(--color-ink); }
-  .chp-head, .chp-row { display: grid; grid-template-columns: minmax(0, 11.5rem) minmax(0, 1fr); column-gap: 18px; }
-  .chp-head > :last-child, .chp-row > dd { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 10.5rem); column-gap: 18px; align-items: start; }
+  .chp-head, .chp-row { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); column-gap: 18px; }
+  .chp-head > :last-child, .chp-row > dd { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 14rem); column-gap: 18px; align-items: start; }
   .chp-head { margin-top: 12px; padding: 0 10px 6px; border-bottom: 1px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .chp-rows { margin: 0; }
   .chp-row { padding: 7px 10px; border: 1px solid transparent; border-bottom-color: var(--color-line); }
-  .chp-row > dt { font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); }
-  .chp-row > dd { min-width: 0; color: var(--color-ink); }
+  .chp-row > dt { font-family: var(--font-sans); font-size: 14.5px; font-weight: 600; line-height: 1.5; color: var(--color-ink); }
+  .chp-row > dd { min-width: 0; margin: 0; color: var(--color-ink); }
   .chp-src { font-size: 13.5px; }
   .chp-src a { color: var(--color-accent-text); }
   .chp-src a:hover { color: var(--color-ink); }
   .chp-src code { font-size: 13px; overflow-wrap: anywhere; }
-  .fru .chp-row > dt { font-family: var(--font-sans); font-size: 14.5px; font-weight: 600; line-height: 1.5; color: var(--color-ink); }
-  @container chp (max-width: 620px) {
-    .chp-head, .chp-row { grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr); column-gap: 14px; }
+  @container chp (max-width: 720px) {
+    .chp-head, .chp-row { grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); column-gap: 14px; }
     .chp-head > :last-child, .chp-row > dd { grid-template-columns: minmax(0, 1fr); }
     .chp-head > :last-child > :last-child { display: none; }
     .chp-src a { display: inline-block; padding-block: 3px; }
@@ -808,18 +969,13 @@
   /* A phone: what is drawn on one line, what SHRINCS has under it. */
   @container chp (max-width: 430px) {
     .chp-head { display: none; }
-    .chp-rows { margin-top: 10px; border-top: 1px solid var(--color-line-strong); }
+    .chp-rows { margin-top: 4px; border-top: 1px solid var(--color-line-strong); }
     .chp-row { grid-template-columns: minmax(0, 1fr); padding: 8px 6px; }
   }
 
   /* Legend pieces. */
   .fa-node.chg-sw-ord { width: auto; min-width: 30px; height: 20px; padding: 0 3px; font-size: 13px; letter-spacing: -0.02em; }
   .fig-legend .chg-sw-ord + .chg-sw-ord { margin-left: -4px; }
-
-  /* Wide figure: the panel moves beside the drawing. */
-  @container chw (min-width: 1180px) {
-    .chw-cols { grid-template-columns: var(--chw-main) minmax(0, 1fr); }
-  }
 }
 
 @layer components {
@@ -880,7 +1036,7 @@
      Medium: the tree beside the other two. Wide: three columns. */
   .fsw-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px 0; }
   .fsw-panel { min-width: 0; }
-  .fsw-draw { margin-top: 10px; }
+  .fsw-draw { margin-top: 6px; }
 
   /* The counter values, in the order they are used. */
   .fsw-ctr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
@@ -889,7 +1045,7 @@
   .fsw-chip-gap { width: 18px; text-align: center; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
 
   /* The tree: a depth scale, then 8 columns by 9 rows. Edges are one SVG stretched over the 8 by 9 block. */
-  .fsw-tree { display: grid; grid-template-columns: 3.4rem repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(9, 44px) auto; max-width: 27rem; margin-top: 8px;
+  .fsw-tree { display: grid; grid-template-columns: 3.4rem repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(9, 42px) auto; max-width: 27rem; margin-top: 6px;
     font-family: var(--font-mono); font-size: 13px; line-height: 1.25; color: var(--color-ink); }
   .fsw-edges { grid-column: 2 / -1; grid-row: 1 / span 9; display: block; width: 100%; height: 100%; min-height: 0; overflow: visible; }
   .fsw-edges line { vector-effect: non-scaling-stroke; }
@@ -917,20 +1073,20 @@
   .fsw-lastl.is-on .fsw-lastl-h, .fsw:not([data-steps-ready]) .fsw-lastl-h { color: var(--color-accent-text); }
 
   /* The signatures: one bar each, all on the scale of the largest. */
-  .fsw-key { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 8px; font-size: 13.5px; line-height: 1.6; color: var(--color-muted); }
+  .fsw-key { display: flex; flex-wrap: wrap; gap: 2px 16px; margin: 8px 0 14px; font-size: 13.5px; line-height: 1.6; color: var(--color-muted); }
   .fsw-key > span { display: inline-flex; align-items: center; gap: 7px; }
   .fsw-sw { display: inline-block; box-sizing: border-box; flex: none; width: 12px; height: 12px; }
-  .fsw-sw--head { background-color: var(--color-graphic); }
+  .fsw-sw--head { background-color: var(--color-panel); border: 1.5px solid var(--color-graphic); }
   .fsw-sw--ots { background-color: var(--color-accent); }
   .fsw-sw--sib { background-color: var(--fig-accent-soft); border: 1.5px dashed var(--color-accent); }
-  .fsw-bars { display: grid; gap: 13px; margin-top: 12px; }
+  .fsw-bars { display: grid; gap: 11px; margin-top: 13px; }
   .fsw-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 12px; }
   .fsw-bar-l { font-size: 14.5px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
   .fsw-bar-v { font-family: var(--font-mono); font-size: 13px; line-height: 1.3; color: var(--color-muted); white-space: nowrap; }
   .fsw-bar-v b { font-size: 15px; font-weight: 600; color: var(--color-ink); }
   .fsw-bar-g { grid-column: 1 / -1; display: block; width: 100%; height: 14px; overflow: visible; }
   .fsw-track { fill: var(--color-paper); }
-  .fsw-seg--head { fill: var(--color-graphic); }
+  .fsw-seg--head { fill: var(--color-panel); stroke: var(--color-graphic); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
   .fsw-seg--ots { fill: var(--color-accent); }
   .fsw-seg--sib { fill: var(--fig-accent-soft); stroke: var(--color-accent); stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
   .fsw-bar-p { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 5px; font-size: 13.5px; line-height: 1.45; color: var(--color-muted); }
@@ -941,18 +1097,17 @@
 
   .fsw-tbl td:first-child { color: var(--color-muted); }
   .fsw-tbl b { font-weight: 600; }
-  .fsw-panel--bytes .fe-note { margin-top: 10px; }
-  .fsw-nums { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--color-line); }
-
   @container fe (min-width: 780px) {
     .fsw-grid { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr); gap: 24px 0; }
-    .fsw-panel--tree { grid-row: 1 / span 2; padding-right: 28px; }
-    .fsw-panel--sigs, .fsw-panel--bytes { padding-left: 28px; border-left: 1px solid var(--color-line); }
+    .fsw-panel--tree { padding-right: 28px; }
+    .fsw-panel--sigs { padding-left: 28px; border-left: 1px solid var(--color-line); }
   }
+  /* A wide figure: the tree, which is what the steps animate, takes the larger half. */
   @container fe (min-width: 1180px) {
-    .fsw-grid { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr) minmax(0, 23.5rem); }
-    .fsw-panel--tree { grid-row: auto; }
-    .fsw-panel--sigs { padding-right: 28px; }
+    .fsw-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+    .fsw-tree { grid-template-columns: 4rem repeat(8, minmax(0, 1fr)); grid-template-rows: repeat(9, 40px) auto; max-width: 44rem; font-size: 14px; }
+    .fsw-tree .fe-leaf, .fsw-tree .fe-node { transform: scale(1.25); }
+    .fsw-auth { width: 44px; height: 44px; margin: -22px 0 0 -22px; }
   }
 
   /* ---------- FigShapes ---------- */
@@ -974,7 +1129,7 @@
   .fsh-c5 { grid-column: 5; } .fsh-c6 { grid-column: 6; } .fsh-c7 { grid-column: 7; }
   .fsh-r1 { grid-row: 1; } .fsh-r2 { grid-row: 2; } .fsh-r3 { grid-row: 3; } .fsh-r4 { grid-row: 4; } .fsh-r5 { grid-row: 5; } .fsh-r6 { grid-row: 6; }
   .fsh-l0 { grid-column: span 8; } .fsh-l1 { grid-column: span 4; } .fsh-l2 { grid-column: span 2; }
-  .fe .fsh-toy { padding-bottom: 12px; text-align: center; font-family: var(--font-mono); font-size: 13px; line-height: 1.4; color: var(--color-muted); }
+  .fe .fsh-toy { margin: 0; padding-bottom: 12px; max-width: none; text-align: center; }
   .fsh-facts { display: grid; }
   .fsh-rh, .fsh-row { padding: 9px 0 10px; border-top: 1px solid var(--color-line); }
   .fsh-rh, .fsh-row dt { font-size: 13.5px; font-weight: 400; line-height: 1.45; color: var(--color-muted); }
@@ -983,12 +1138,13 @@
   .fsh-row dd sup { font-size: 13px; line-height: 0; }
   .fe .fsh-strip { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--color-line-strong); background-color: var(--color-paper); font-size: 15px; line-height: 1.55; color: var(--color-ink); }
   @container fe (min-width: 700px) {
-    .fsh-cmp { grid-template-columns: minmax(8rem, 0.42fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(11, auto); gap: 0; }
-    .fsh-heads { grid-column: 1; grid-row: 4 / span 8; display: grid; grid-template-rows: subgrid; }
-    .fsh-col { grid-row: 1 / span 11; grid-template-rows: subgrid; }
+    .fsh-cmp { grid-template-columns: minmax(8rem, 0.42fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: repeat(7, auto); gap: 0; }
+    .fsh-heads { grid-column: 1; grid-row: 4 / span 4; display: grid; grid-template-rows: subgrid; }
+    .fsh-col { grid-row: 1 / span 7; grid-template-rows: subgrid; }
     .fsh-heads + .fsh-col { grid-column: 2; }
     .fsh-col + .fsh-col { grid-column: 3; }
-    .fsh-facts { grid-row: 4 / span 8; grid-template-rows: subgrid; }
+    .fsh-facts { grid-row: 4 / span 4; grid-template-rows: subgrid; }
+    .fev-full-row { grid-template-columns: 11rem minmax(0, 1fr) minmax(0, 1fr); }
     .fsh-rh, .fsh-row { position: relative; padding-right: 24px; }
     .fsh-rh { font-size: 14px; line-height: 1.5; }
     /* The row name is in the first column; each cell keeps its own name for assistive technology. */
@@ -1167,8 +1323,8 @@
   .ff-node--ghost { background-color: transparent; border: 1.25px dashed var(--color-graphic); color: var(--color-muted); font-weight: 500; }
   .ff .is-ring { outline: 2px solid var(--color-ink); outline-offset: 2px; }
   .ff-sw--secret { background: var(--color-ink); }
-  .ff-node--mark { background-color: var(--color-graphic); border-color: var(--color-graphic); }
-  .ff-sw--mark { background: var(--color-graphic); }
+  .ff-node--mark { background-color: var(--color-panel); border: 2.5px solid var(--color-ink); }
+  .ff-sw--mark { box-sizing: border-box; background: var(--color-panel); border: 2.5px solid var(--color-ink); }
   .ff-sw--ghost { border: 1.5px dashed var(--color-graphic); }
   .ff-sw--ring { border: 1.5px solid var(--color-graphic); outline: 2px solid var(--color-ink); outline-offset: 2px; margin: 0 3px; }
   .ff svg line, .ff svg path, .ff svg rect { vector-effect: non-scaling-stroke; }
@@ -1222,6 +1378,18 @@
   .ffo-c--root { grid-column: span 4; }
   .ffo-c--inner { grid-column: span 2; }
   .ffo-sec { grid-auto-flow: column; column-gap: 3px; font-size: 13px; }
+  /* Revealed by both signatures: the square is split in two halves, 1 and 2. */
+  .ffo .ffo-tree .ff-node.ffo-sec--both { width: calc(100% - 4px); max-width: 36px; grid-template-columns: 1fr 1fr; grid-auto-flow: row; column-gap: 0; padding: 0; }
+  .ffo-sec--both > .ffo-by { display: grid; place-items: center; align-self: stretch; }
+  .ffo-sec--both > .ffo-by + .ffo-by { border-left: 1.5px solid var(--color-on-accent); }
+  .ffo-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .ffo-side b { font-weight: 600; }
+  .ffo-side .ff-src { white-space: normal; }
+  .ff .ffo-means { display: grid; gap: 8px; }
+  .ffo-means > li { display: grid; grid-template-columns: 5.2rem minmax(0, 1fr); gap: 10px; align-items: baseline; padding-top: 8px; border-top: 1px solid var(--color-line); }
+  .ffo-means > li > b { font-family: var(--font-mono); font-size: 17px; color: var(--color-ink); }
+  .ffo-means > li > span { color: var(--color-muted); }
+  .ff .ffo-small { margin: 0; }
   .ffo-num { position: relative; align-self: center; text-align: center; font-family: var(--font-mono); font-size: 13px; line-height: 1; color: var(--color-muted); }
   .ffo-num--pick { font-weight: 600; color: var(--color-accent-text); }
   .ffo-tl { grid-column: 1 / -1; align-self: end; text-align: center; font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--color-ink); }
@@ -1345,15 +1513,27 @@
   .fhw-key { grid-row: 2; border: 1.5px solid var(--color-accent); background-color: var(--color-accent); color: var(--color-on-accent); }
   .fhw-msg { grid-row: 4; border: 1.5px solid var(--color-graphic); background-color: var(--color-paper); color: var(--color-ink); }
   .fhw-msg > span { font-family: var(--font-sans); color: var(--color-muted); }
-  .fhw-pick { grid-column: 1 / -1; grid-row: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 12px; font-size: 13.5px; line-height: 1.35; color: var(--color-ink); }
+  .fhw-pick { grid-column: 1 / -1; grid-row: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 12px; font-size: 13.5px; line-height: 1.35; color: var(--color-ink); }
   .fhw-pl { flex-basis: 100%; }
   .fhw-bit { display: inline-flex; align-items: baseline; gap: 8px; padding: 4px 9px; border: 1px solid var(--color-line-strong); background-color: var(--color-paper); font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); white-space: nowrap; }
   .fhw-bit > b { font-size: 16px; letter-spacing: 0.08em; color: var(--color-ink); }
   .fhw-bit > span { font-weight: 600; color: var(--color-accent-text); }
   /* Step 1 is about the position: the two groups of bits are the thing in use. */
   .fhw[data-steps-ready][data-step="1"] .fhw-bit { border-color: var(--color-accent); background-color: var(--fig-accent-soft); }
-  .fhw-bandn { display: none; grid-column: 1 / -1; grid-row: 7; margin-top: 10px; font-size: 13px; line-height: 1.4; color: var(--color-muted); }
-  .fhw-built { grid-column: 1 / -1; grid-row: 6; display: grid; gap: 4px; margin-top: 12px; font-size: 13.5px; line-height: 1.35; color: var(--color-ink); }
+  .fhw-bandn { display: none; grid-column: 1 / -1; grid-row: 8; margin-top: 10px; font-size: 13px; line-height: 1.4; color: var(--color-muted); }
+  .fhw-built { grid-column: 1 / -1; grid-row: 7; display: grid; gap: 4px; margin: 12px 0 0; font-size: 13.5px; line-height: 1.35; color: var(--color-ink); }
+  .fhw-count { display: none; }
+  /* Step 7: an outline around each of the three trees that are built. */
+  .fhw-mark { position: absolute; z-index: 1; inset: -3px -4px -1px; border: 2px solid var(--color-ink); pointer-events: none; }
+  .fhw-mark > span { position: absolute; right: 0; top: 0; padding: 0 5px; background-color: var(--color-ink); font-family: var(--font-mono); font-size: 13px; line-height: 1.35; color: var(--color-panel); }
+  /* Narrow: the chip hangs under the digest box. Wide: beside it. */
+  .fhw-prf { grid-column: 2 / -1; grid-row: 5; position: relative; display: grid; gap: 2px; margin-top: 10px; font-size: 13px; line-height: 1.35; color: var(--color-muted); }
+  .fhw-prf::before { content: ""; position: absolute; left: 73px; top: -10px; height: 8px; border-left: 2px solid var(--color-graphic); }
+  .fhw-prf-k { display: flex; align-items: center; gap: 7px; color: var(--color-ink); }
+  .fhw-prf-k > code { padding: 0; border: 0; background: none; font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; }
+  .ff .fhw-prf-sq { width: 13px; height: 13px; }
+  .fhw[data-steps-ready][data-step="1"] .fhw-prf::before { border-color: var(--color-accent); }
+  .ff .fhw-small { margin: 0; }
   .fhw-built > span { display: flex; align-items: center; gap: 8px; }
 
   .fhw-sig { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--color-line); }
@@ -1363,7 +1543,7 @@
   /* The part of the signature that the current step produces. */
   .fhw[data-steps-ready][data-step="1"] .fhw-sc--1, .fhw[data-steps-ready][data-step="2"] .fhw-sc--2, .fhw[data-steps-ready][data-step="3"] .fhw-sc--3,
   .fhw[data-steps-ready][data-step="4"] .fhw-sc--4, .fhw[data-steps-ready][data-step="5"] .fhw-sc--5 { z-index: 1; border-color: var(--color-accent); background-color: var(--fig-accent-soft); }
-  .fhw-real { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line); }
+  .ff .fhw-real { margin-top: 14px; }
 
   /* Very narrow: no room for words inside the band, so they go under the drawing. */
   @container ff (max-width: 300px) {
@@ -1396,15 +1576,25 @@
     .fhw-rootn, .fhw-drop { display: none; }
     .fhw-between { height: var(--fhw-g); }
     .fhw-between > .fhw-pc { display: none; }
-    .fhw-between--2 > .fhw-lab { left: calc(var(--fhw-lab) + (100% - var(--fhw-lab)) * 27 / 57 + 8px); }
-    .fhw-between--1 > .fhw-lab { left: calc(var(--fhw-lab) + (100% - var(--fhw-lab)) * 24 / 57 + 10px); }
+    /* Each label sits left of its amber connector, right-aligned, low in the gap: clear of the grey connectors,
+       which fan out from the leaves above. The connector is at 23.2 units (slanted) and 24 units (upright). */
+    .fhw-lab-x { display: none; }
+    .fhw-between > .fhw-lab { left: auto; top: 62%; padding: 0 2px; }
+    .fhw-between--2 > .fhw-lab { right: calc((100% - var(--fhw-lab)) * 33.8 / 57 + 8px); }
+    .fhw-between--1 > .fhw-lab { right: calc((100% - var(--fhw-lab)) * 33 / 57 + 7px); }
     .fhw-foot > .fhw-ll { display: grid; grid-column: 1; align-self: start; padding-top: 30px; }
     .fhw-fts { grid-template-columns: minmax(0, 1fr) minmax(170px, auto) minmax(0, 1fr); }
     .fhw-band--l > span { display: inline; }
     .fhw-band--r > span { display: none; }
     .fhw-pick { grid-column: 1; grid-row: 4; justify-content: flex-end; align-self: center; margin: 0 14px 0 0; }
     .fhw-pl { flex-basis: auto; }
-    .fhw-built { grid-column: 3; grid-row: 4; align-self: center; margin: 0 0 0 18px; }
+    .fhw-built--foot { display: none; }
+    /* The count stands under the top layer's name; the top tree's outline also takes in the label beside its root. */
+    .fhw-count { display: grid; position: absolute; z-index: 1; top: 50px; left: 0; margin: 0; font-size: 13px; }
+    .fhw-layer--2 .fhw-mark { right: -170px; }
+    .fhw-mark > span { right: -2px; top: auto; bottom: 100%; }
+    .fhw-prf { grid-column: 3; grid-row: 4; align-self: center; max-width: 19rem; margin: 0 0 0 22px; }
+    .fhw-prf::before { left: -22px; top: 10px; width: 16px; height: 0; border-left: 0; border-top: 2px solid var(--color-graphic); }
     .fhw-sig { grid-template-columns: var(--fhw-lab) minmax(0, 1fr); gap: 0; align-items: center; }
     .ff-real-rows--cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; }
     .ff-real-rows--cols > div { grid-template-columns: minmax(0, 1fr); align-content: start; }
@@ -1440,9 +1630,7 @@
   .fsl-r--key { fill: var(--color-accent); stroke: var(--color-accent); }
   .fsl-r--auth { fill: var(--color-panel); stroke: var(--color-accent); stroke-dasharray: 4 3; }
   .fsl-r--plain { fill: var(--color-panel); stroke: var(--color-graphic); }
-  .fsl-r--ind { fill: var(--color-graphic); stroke: var(--color-graphic); }
-  .fsl-r--cmp { fill: var(--color-graphic); stroke: none; }
-  .fsl-r--subject { fill: var(--color-ink); stroke: none; }
+  .fsl-r--ind { fill: var(--color-ink); stroke: var(--color-ink); }
   .fsl-tick { stroke: var(--color-ink); stroke-width: 1.5; }
   .fsl .fsl-layers-note { margin-top: 6px; font-size: 13px; line-height: 1.4; color: var(--color-muted); }
   .fsl-zl { display: none; width: 100%; height: 44px; overflow: visible; }
@@ -1459,31 +1647,30 @@
   .fsl-zk > .fig-sw { flex: none; margin-top: 4px; }
   .fsl-zk > span:last-child { min-width: 0; }
   .fsl-zk b { font-family: var(--font-mono); }
-  .fsl-cmp { display: grid; gap: 9px; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--color-line); }
-  .fsl-cmp-h { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
-  .fsl-cmp-row { display: grid; gap: 4px; }
-  .fsl-cmp-l { font-size: 14px; line-height: 1.35; color: var(--color-ink); }
-  .fsl-cmp-l > b { font-family: var(--font-mono); font-size: 13.5px; }
-  .fsl-cbar { display: block; width: 100%; height: 12px; }
-  .fsl-below { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px 44px; margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--color-line); }
-  .fsl-table { width: 100%; margin: 0; font-size: 14px; line-height: 1.45; }
-  .fsl-table td:nth-child(-n + 2) { font-family: var(--font-mono); font-size: 13px; white-space: nowrap; }
-  .fsl-table td:nth-child(2), .fsl-table th:nth-child(2) { text-align: right; }
   .fsl-sub { display: block; font-size: 13px; color: var(--color-muted); }
-  .fsl-facts { font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
-  .fsl-facts b { font-family: var(--font-mono); font-size: 0.94em; }
-  .fsl-count { padding: 9px 12px; border: 1px solid var(--color-line-strong); }
-  .fsl-count > span { color: var(--color-muted); }
-  .fsl-facts > ul { display: grid; gap: 9px; margin-top: 14px; }
-  .fsl-facts li { padding-left: 12px; border-left: 2px solid var(--color-line-strong); }
   /* On a phone the caption's links get the tap height the step kit gives its own captions. */
   @media (max-width: 640px) { .fsl > .fig-cap a { padding-block: 3px; } }
+
+  /* ---------- FigStatefulBytes: the same bar on the same scale ---------- */
+  .fsl-r--rest { fill: none; stroke: var(--color-accent); }
+  .fsy-parts { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 16px; margin-top: 14px; padding-bottom: 5px; font-size: 13.5px; line-height: 1.4; color: var(--color-muted); }
+  .fsy-part > b { font-family: var(--font-mono); font-size: 14px; color: var(--color-ink); }
+  .fsy-zooms { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-top: 16px; }
+  .fsy-cells--20 { grid-template-columns: repeat(20, minmax(0, 1fr)); }
+  .fsy-cells--33 { grid-template-columns: repeat(11, minmax(0, 1fr)); max-width: 400px; }
+  .ff-node.fsy-node--index, .fig-sw.fsy-sw--index { box-sizing: border-box; background: var(--color-panel); border: 2px dotted var(--color-ink); }
+  .fig-sw.fsy-sw--rest { box-sizing: border-box; background: transparent; border: 1.5px solid var(--color-accent); }
+  .fsy-side { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 10px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fsy-side b { font-family: var(--font-mono); }
+  .fsy .fsy-next { font-size: 14px; color: var(--color-muted); }
+  @container ff (min-width: 900px) {
+    .fsy-zooms { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.95fr); gap: 0 20px; }
+    .fsy-side { padding: 2px 0 0 8px; }
+  }
   @container ff (max-width: 520px) {
     .fsl-part { font-size: 13px; }
     .fsl-part > span { display: block; }
     .fsl-cells--44 { grid-template-columns: repeat(11, minmax(0, 1fr)); }
-    .fsl-table td, .fsl-table th { padding-left: 6px; padding-right: 6px; }
-    .fsl-table td:first-child, .fsl-table th:first-child { padding-left: 0; }
   }
   @container ff (min-width: 900px) {
     .fsl-long { display: inline; }
@@ -1495,26 +1682,23 @@
     .fsl-zoom--b { grid-column: 3; }
     .fsl-zoom--c { grid-column: 5; }
     .fsl-cells { max-width: none; }
-    .fsl-cmp { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 28px; }
-    .fsl-cmp-h { grid-column: 1 / -1; }
-    .fsl-cmp-row { grid-column: 1 / -1; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); align-items: center; gap: 16px; }
-    .fsl-below { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
   }
 
   /* ---------- FigSignTxSteps: nine cards, three to a row ---------- */
-  .fst-rows { display: grid; gap: 22px; }
-  .fst .fst-rh { margin-bottom: 10px; font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
+  .fst-rows { display: grid; gap: 14px; }
+  .fst .fst-rh { margin-bottom: 6px; font-family: var(--font-sans); font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
   .fst-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
-  .fst-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; min-width: 0; padding: 12px 14px 14px;
+  .fst-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; min-width: 0; padding: 10px 12px 12px;
     border: 1.5px solid var(--color-graphic); background-color: var(--color-panel); }
   .fst-card--net { border-style: dashed; }
-  .fst-head { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 5px 10px; align-items: start; align-content: start; }
-  .fst-num { grid-row: 1 / span 2; display: grid; place-items: center; box-sizing: border-box; width: 28px; height: 28px; border: 1.5px solid var(--color-graphic);
+  .fst-head { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 10px; align-items: start; align-content: start; }
+  /* Title and sources share lines where they fit, and wrap under the title where they do not. */
+  .fst-ht { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; min-height: 28px; min-width: 0; }
+  .fst-num { display: grid; place-items: center; box-sizing: border-box; width: 28px; height: 28px; border: 1.5px solid var(--color-graphic);
     font-family: var(--font-mono); font-size: 14px; font-weight: 600; line-height: 1; color: var(--color-ink); }
-  .fst-title { padding-top: 3px; font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
-  .fst-tags { grid-column: 2; display: grid; gap: 2px; }
+  .fst-title { font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
   .fst-src { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
-  .fst-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  .fst-tag { display: inline-block; padding: 1px 6px; border: 1px solid var(--color-graphic); font-family: var(--font-sans); font-size: 13px; line-height: 1.5; white-space: nowrap; color: var(--color-muted); }
   .fst-tag--net { border-style: dashed; }
   /* The card of the current step. */
   .fst[data-steps-ready][data-step="1"] .fst-card--1, .fst[data-steps-ready][data-step="2"] .fst-card--2, .fst[data-steps-ready][data-step="3"] .fst-card--3,
@@ -1555,8 +1739,8 @@
   .fst-lit { stroke: var(--color-accent); stroke-width: 2; }
   /* 2: the output and its script tree. Rows 16 + 36 + 20 + 36 = 108px, as the SVG's viewBox. */
   .fst-out { justify-self: center; justify-items: center; grid-auto-flow: column; column-gap: 10px; }
-  .fst-st { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 16px 36px 20px 36px auto; margin-top: -10px; }
-  .fst-st-e { position: absolute; left: 0; top: 0; width: 100%; height: 108px; }
+  .fst-st { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 8px 32px 12px 32px auto; margin-top: -10px; }
+  .fst-st-e { position: absolute; left: 0; top: 0; width: 100%; height: 84px; }
   .fst-st-c { position: relative; display: grid; place-items: center; }
   .fst-st-c--root { grid-column: 1 / -1; grid-row: 2; }
   .fst-st-c--a { grid-column: 1; grid-row: 4; }
@@ -1573,11 +1757,11 @@
   .fst-fork-q > b { font-family: var(--font-sans); }
   .fst-fork-e { grid-column: 1 / -1; display: block; width: 100%; height: 26px; }
   /* 5: store, then sign */
-  .fst-store { display: inline-grid; padding: 5px 10px; border: 1.5px solid var(--color-accent); background-color: var(--fig-accent-soft); }
+  .fst-store { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 4px 10px; border: 1.5px solid var(--color-accent); background-color: var(--fig-accent-soft); }
   .fst-store > span { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
   .fst-store > b { font-size: 15px; }
   .fst-seq { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-  .fst-seq > .fst-box { align-content: start; }
+  .fst-seq > .fst-box { grid-template-columns: auto minmax(0, 1fr); column-gap: 7px; align-content: start; }
   /* 6: the top of the stateful tree and the signature to scale. Rows 24 + 8 + 24 + 24 = 80px, as the viewBox. */
   .fst-sf { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; align-items: center; }
   .fst-ft { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: 24px 8px 24px 24px; height: 80px; }
@@ -1597,6 +1781,8 @@
   .fst-sig-k > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
   /* 7: the witness */
   .fst-stack { display: grid; gap: 4px; }
+  .fst-stack > .fst-box { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+  .fst-checks-n { grid-column: 1 / -1; }
   /* 8: two checks, drawn differently */
   .fst-checks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .fst-check { display: grid; gap: 6px; align-content: start; min-width: 0; padding: 8px 9px 9px; border: 1.25px solid var(--color-graphic); }
@@ -1619,7 +1805,6 @@
     .fst-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; }
     .fst-card { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
     .fst-conn { left: auto; right: 100%; bottom: auto; top: 25px; width: 28px; height: 0; margin: 0 1.5px 0 0; border-left-width: 0; border-top-width: 2px; }
-    .fst-head { min-height: 86px; }
   }
   @container ff (min-width: 1200px) {
     .fst-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }

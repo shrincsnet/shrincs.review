@@ -66,11 +66,11 @@ if (NET.typeByte + KEY.public !== 49 || sfSig + NET.hashTypeByte !== 549 || KEY.
 const fmt = (v: number) => v.toLocaleString("en-US");
 const steps = [
   { title: "Make the key",
-    text: `Key generation turns a ${KEY.seed}-byte random seed and a choice of tree into an ${KEY.secret}-byte secret key and a ${KEY.public}-byte public key; the state counter starts at 0.` },
+    text: `Key generation turns a ${KEY.seed}-byte seed and a choice of tree into a secret key and a ${KEY.public}-byte public key; the counter is 0.` },
   { title: "Lock coins to the key",
-    text: `On the prototype network the public key goes into a script, the script is a leaf of a script tree, and the output commits to that tree's ${NET.programBytes}-byte root.` },
+    text: "On the prototype network the public key goes into a script, one leaf of a script tree, and the output commits to its root." },
   { title: "Reduce the spend to 32 bytes",
-    text: "To spend, the wallet reduces the transaction to a 32-byte signature message, computed as BIP 342 describes." },
+    text: "To spend, the wallet builds the signature message BIP 342 describes and hashes it to 32 bytes." },
   { title: "Choose the signing path",
     text: "A signer with a trusted counter and an unused leaf signs statefully; any other signer signs statelessly." },
   { title: "Store the next counter",
@@ -78,30 +78,30 @@ const steps = [
   { title: "Sign the 32 bytes",
     text: `Leaf 0 signs the 32 bytes and the result is ${sfSig} bytes; a stateless signature would be ${fmt(SIG.stateless)}.` },
   { title: "Put it in the witness",
-    text: `The signature and one hash-type byte, ${sfSig + NET.hashTypeByte} bytes, are placed in the input's witness with the script and its control block.` },
+    text: "The signature and one hash-type byte are placed in the input's witness with the script and its control block." },
   { title: "Two checks, two trees",
-    text: "A verifier checks that the script belongs to the output's script tree, then recomputes sf_root from the signature and compares it with the public key." },
+    text: "A verifier checks that the script belongs to the output's script tree, then recomputes sf_root from the signature and compares." },
   { title: "The counter is spent",
-    text: "Counter 0 is spent even if the transaction is never broadcast, and a replacement transaction is a different message that needs counter 1." },
+    text: "Counter 0 is spent even if the transaction is never broadcast; a replacement transaction is a different message and needs counter 1." },
 ];
 if (steps.length !== 9) throw new Error("FigSignTxSteps: nine steps");
 
 type Tag = "spec" | "guide" | "net";
-const TAGS: Record<Tag, string> = { spec: "Specification", guide: "State guide", net: "SHRINCSNET, one prototype: not normative" };
+const TAGS: Record<Tag, string> = { spec: "Specification", guide: "State guide", net: "One prototype, not normative" };
 const S = { keygen: spec("shrincs_keygen"), sign: spec("shrincs_sign"), verify: spec("shrincs_verify"), state: spec("on-managing-state"),
   store: stateGuide("store-then-sign"), fresh: stateGuide("fresh-addresses") };
 type Src = { tag: Tag; links: { href: string; text: string }[] };
 const L = {
   keygen: { href: S.keygen, text: "shrincs_keygen" }, sign: { href: S.sign, text: "shrincs_sign" }, verify: { href: S.verify, text: "shrincs_verify" },
   state: { href: S.state, text: "On Managing State" }, store: { href: S.store, text: "Store-then-Sign" }, fresh: { href: S.fresh, text: "Fresh Addresses" },
-  net: { href: A21, text: "AGENTS.md 2.1 and 2.2" }, net21: { href: A21, text: "AGENTS.md 2.1" },
+  net: { href: A21, text: "AGENTS.md 2.1, 2.2" }, net21: { href: A21, text: "AGENTS.md 2.1" },
 };
 // Each card: where its facts come from (a tag and its links per line), and what it draws, as a sentence: the text
 // alternative of the card's drawing.
 const cards: { src: Src[]; alt: string }[] = [
   { src: [{ tag: "spec", links: [L.keygen] }], alt: `Key generation: a ${KEY.seed}-byte random seed and ${KEY.structure} structure bytes, the choice of tree, go in; a secret key of ${KEY.secret} bytes and a public key of ${KEY.public} bytes come out. The signer's state: counter 0.` },
   { src: [{ tag: "net", links: [L.net] }], alt: `An output, OP_2 followed by a ${NET.programBytes}-byte root, commits to the root of a script tree with two leaves, drawn with large squares because every node is ${NET.programBytes} bytes. One leaf is a script holding the key: ${NET.typeByte} type byte plus the ${KEY.public}-byte key, ${NET.typeByte + KEY.public} bytes. The other leaf is another script. Note: at least two leaves.` },
-  { src: [{ tag: "net", links: [L.net] }], alt: "The spending transaction, with its inputs and outputs, is hashed as in BIP 342 into the signature message, 32 bytes. Context: empty." },
+  { src: [{ tag: "net", links: [L.net] }], alt: "From the spending transaction, with its inputs and outputs, the wallet builds the signature message BIP 342 describes and hashes it: a 32-byte hash of the signature message, the value SHRINCS signs. Context: empty." },
   { src: [{ tag: "spec", links: [L.sign, L.state] }], alt: `A fork. Question: is the counter trusted, and is a leaf unused? Yes, highlighted: the stateful path. Otherwise, drawn faint: the stateless path, ${fmt(SIG.stateless)} bytes.` },
   { src: [{ tag: "spec", links: [L.state] }, { tag: "guide", links: [L.store] }], alt: "Durable storage: the counter goes from 0 to 1, written before signing. Order: a, write the next counter; b, compute the signature; c, return the signature. The specification requires a before c; the state guide asks for a before b." },
   { src: [{ tag: "spec", links: [L.sign] }], alt: `The top of the unbalanced tree, drawn with small squares because every node is ${KEY.root} bytes: under the root, the leaf that counter 0 selects signs, and the hash beside it is the one sibling hash in the signature; the rest of the tree is below. `
@@ -114,7 +114,7 @@ const cards: { src: Src[]; alt: string }[] = [
 if (cards.length !== steps.length) throw new Error("FigSignTxSteps: one card per step");
 const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: "Spend and verify", first: 7 }];
 ---
-<Stepper id={id} n={n} title="Signing a Bitcoin transaction, step by step" steps={steps} interval={3200} class="fst">
+<Stepper id={id} n={n} title="Signing a Bitcoin transaction, step by step" steps={steps} class="fst">
   <div class="ff">
     <div class="fst-rows">
       {ROWS.map((row) => (
@@ -130,8 +130,8 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                   {i > 0 && <span class="fst-conn steps-draw" data-on={`${k}-`} data-on-keep aria-hidden="true"></span>}
                   <div class="fst-head">
                     <span class="fst-num" aria-hidden="true">{k}</span>
-                    <p class="fst-title">{steps[k - 1]!.title}</p>
-                    <div class="fst-tags">
+                    <div class="fst-ht">
+                      <p class="fst-title">{steps[k - 1]!.title}</p>
                       {card.src.map((x) => (
                         <p class="fst-src"><span class:list={["fst-tag", x.tag === "net" && "fst-tag--net"]}>{TAGS[x.tag]}</span>{x.links.map((l) => <a class="ff-src" href={l.href}>{l.text}</a>)}</p>
                       ))}
@@ -158,18 +158,17 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                       <>
                         <span class="fst-box fst-box--net fst-out"><span>output</span><b>OP_2 &lt;{NET.programBytes}-byte root&gt;</b></span>
                         <div class="fst-st">
-                          <svg class="fst-st-e" viewBox="0 0 4 108" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-                            <line class="fg-edge" x1="2" y1="0" x2="2" y2="34" />
-                            <line class="fg-edge" x1="2" y1="34" x2="1" y2="90" />
-                            <line class="fg-edge" x1="2" y1="34" x2="3" y2="90" />
+                          <svg class="fst-st-e" viewBox="0 0 4 84" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                            <line class="fg-edge" x1="2" y1="0" x2="2" y2="24" />
+                            <line class="fg-edge" x1="2" y1="24" x2="1" y2="68" />
+                            <line class="fg-edge" x1="2" y1="24" x2="3" y2="68" />
                           </svg>
-                          <span class="fst-st-c fst-st-c--root"><span class="ff-node fst-n32"></span><span class="fst-st-rl">root of the script tree</span></span>
+                          <span class="fst-st-c fst-st-c--root"><span class="ff-node fst-n32"></span><span class="fst-st-rl">script tree root, {NET.programBytes} bytes</span></span>
                           <span class="fst-st-c fst-st-c--a"><span class="ff-node ff-node--key fst-n32"></span></span>
                           <span class="fst-st-c fst-st-c--b"><span class="ff-node fst-n32"></span></span>
                           <span class="fst-st-l fst-st-l--a"><b>script holding the key</b>{NET.typeByte} type byte + {KEY.public}-byte key = {NET.typeByte + KEY.public} bytes</span>
                           <span class="fst-st-l fst-st-l--b"><b>another script</b>at least two leaves</span>
                         </div>
-                        <p class="fst-note">Large squares: every node here is {NET.programBytes} bytes.</p>
                       </>
                     )}
                     {k === 3 && (
@@ -177,9 +176,9 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                         <div class="fst-flow">
                           <span class="fst-box fst-box--net fst-tx"><b>spending transaction</b><span class="fst-txl">inputs</span><span class="fst-txl">outputs</span></span>
                           <svg class="fst-arr" viewBox="0 0 28 12" width="28" height="12" aria-hidden="true" focusable="false"><path class="fg-edge" d="M0 6h26M21 1.5 26.5 6 21 10.5" /></svg>
-                          <span class="fst-box fst-box--net fst-box--on"><b>signature message</b><span>{NET.programBytes} bytes</span></span>
+                          <span class="fst-box fst-box--net fst-box--on"><b>{NET.programBytes}-byte hash</b><span>of the signature message</span></span>
                         </div>
-                        <p class="fst-line"><span class="fst-chip fst-chip--net">as in BIP 342</span><span class="fst-chip fst-chip--net">context: empty</span></p>
+                        <p class="fst-line"><span class="fst-chip fst-chip--net">signature message: BIP 342</span><span class="fst-chip fst-chip--net">context: empty</span></p>
                       </>
                     )}
                     {k === 4 && (
@@ -195,7 +194,7 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                     )}
                     {k === 5 && (
                       <>
-                        <p class="fst-line"><span class="fst-store"><span>durable storage</span><b>counter: 0 → 1</b></span><span>written before signing</span></p>
+                        <p class="fst-line"><span class="fst-store"><span>durable storage</span><b>counter: 0 → 1</b></span><span>before signing</span></p>
                         <div class="fst-seq">
                           <span class="fst-box fst-box--on"><b>a</b><span>write the next counter</span></span>
                           <span class="fst-box"><b>b</b><span>compute the signature</span></span>
@@ -219,9 +218,9 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                             <span class="fst-ft-c fst-ft-c--b"><span class="ff-node ff-node--key fst-n16"></span></span>
                           </div>
                           <div class="fst-ft-l">
-                            <span><span class="fig-sw fig-sw--key"></span><span><b>leaf 0</b>: the leaf counter 0 selects. It signs.</span></span>
-                            <span><span class="fig-sw fig-sw--auth"></span><span>the hash beside it: the one sibling hash in the signature</span></span>
-                            <span><span class="fig-sw fig-sw--path"></span><span>the root, <code>sf_root</code>. Small squares: nodes here are {KEY.root} bytes (Fig. {statefulFig}).</span></span>
+                            <span><span class="fig-sw fig-sw--key"></span><span><b>leaf 0</b> signs: the leaf counter 0 selects</span></span>
+                            <span><span class="fig-sw fig-sw--auth"></span><span>the one sibling hash in the signature</span></span>
+                            <span><span class="fig-sw fig-sw--path"></span><span>the root, <code>sf_root</code>; nodes here are {KEY.root} bytes (Fig. {statefulFig})</span></span>
                           </div>
                         </div>
                         <div class="fst-sig">
@@ -259,8 +258,8 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                           <span class="fst-res"><span class="ff-node ff-node--ok fst-n16"></span><span>equals <code>sf_root</code>, {KEY.root} bytes of the public key</span></span>
                           <span class="fst-up"><span>hash up</span></span>
                           <span class="fst-ins"><span class="fst-chip">signature</span><span class="fst-chip">message</span><span class="fst-chip">public key</span></span>
-                          <p class="fst-note">{VERIFY.min} to {VERIFY.max} SHA-256 compressions</p>
                         </div>
+                        <p class="fst-note fst-checks-n">The second check takes {VERIFY.min} to {VERIFY.max} SHA-256 compressions.</p>
                       </div>
                     )}
                     {k === 9 && (
@@ -273,7 +272,7 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
                           <svg class="fst-arr" viewBox="0 0 28 12" width="28" height="12" aria-hidden="true" focusable="false"><path class="fg-edge" d="M0 6h26M21 1.5 26.5 6 21 10.5" /></svg>
                           <span class="fst-chip"><span class="fig-sw fig-sw--plain"></span>counter 1</span>
                         </div>
-                        <p class="fst-note">The counter only goes up. One counter never signs two different messages.</p>
+                        <p class="fst-note">One counter never signs two different messages.</p>
                       </>
                     )}
                   </div>
@@ -294,10 +293,8 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
     <span><span class="fig-sw fig-sw--spent" aria-hidden="true"></span>Spent: must not sign again</span>
   </Fragment>
   <Fragment slot="caption">
-    One spend from key generation to verification. Solid cards are the specification. Dashed cards are SHRINCSNET, one
-    prototype on a test network: the specification defines no transaction format, and the prototype implements an
-    older draft. Source: <a href={S.keygen}>shrincs_keygen</a>, <a href={S.sign}>shrincs_sign</a>,
-    <a href={S.verify}>shrincs_verify</a> and <a href={S.state}>On Managing State</a> in the specification;
-    its <a href={S.store}>state guide</a>; <a href={A21}>AGENTS.md, sections 2.1 and 2.2</a>.
+    One spend from key generation to verification: solid cards are the specification, dashed cards are SHRINCSNET, one prototype on a test network, not normative.
+    Source: <a href={S.keygen}>shrincs_keygen</a>, <a href={S.sign}>shrincs_sign</a>, <a href={S.verify}>shrincs_verify</a> and
+    <a href={S.state}>On Managing State</a> in the specification; its <a href={S.store}>state guide</a>; <a href={A21}>AGENTS.md, sections 2.1 and 2.2</a>.
   </Fragment>
 </Stepper>

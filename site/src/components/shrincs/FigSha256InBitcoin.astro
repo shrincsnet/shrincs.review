@@ -60,6 +60,27 @@ const callsAlt = `Two calls of SHA-256 drawn to one byte scale. Proof of work: t
   + `the output is ${OUT} bytes, all kept, and it is compared with the target. One step of a SHRINCS hash chain: the input is ${F_IN} bytes, `
   + `${fIn.map((s) => `${s.name} ${s.bytes}`).join(", ")}; SHA-256 is applied once; of the ${OUT} output bytes the first ${KEPT} are kept and the other ${OUT - KEPT} dropped, `
   + "and the kept bytes become the next value in the chain.";
+// Band 3: each verdict is a tag, the thing compared and at most ten words; the full sentence and its source are folded away.
+const verdicts = [
+  { tag: 'Same', not: false, what: 'The hash function', few: 'SHA-256, the function Bitcoin already runs.',
+    say: `SHRINCS uses SHA-256, the function Bitcoin already runs for proof of work, identifiers and Merkle roots. <a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>` },
+  { tag: 'Same', not: false, what: 'Code and hardware', few: 'Existing code and acceleration can be reused.',
+    say: `Existing SHA-256 code and hardware acceleration can be reused. <a href="${spec("why-sha-256-and-not-some-newer-hash-function")}">Why SHA-256?</a>` },
+  { tag: 'Same', not: false, what: 'No new family of assumptions', few: "Bitcoin's signatures today already rely on SHA-256.",
+    say: `Bitcoin's signatures today already rely on SHA-256. <a href="${spec("why-not-a-hybrid-scheme")}">Why not a hybrid scheme?</a>` },
+  { tag: 'Not the same', not: true, what: 'How it is called', few: 'Twice with 32 bytes kept; once with 16 kept.',
+    say: `Proof of work, identifiers and Merkle roots apply it twice and keep all 32 bytes. SHRINCS's chain and tree hashes apply it once, to a seed, an address and the input, and keep 16 bytes. <a href="${spec("tweakable-hash-functions")}">Tweakable Hash Functions</a>` },
+  { tag: 'Not the same', not: true, what: 'The job', few: 'A search below a target; here, resistance to forgery.',
+    say: `Proof of work is a search for a header whose hash is at or below a target. In SHRINCS the hash function is what makes a signature hard to forge. <a href="${spec("motivation")}">Motivation</a>` },
+  { tag: 'Not the same', not: true, what: 'Secrets', few: 'Proof of work has none; SHRINCS keys the hash.',
+    say: `Proof of work has no secret. SHRINCS also uses SHA-256 keyed with secret values. <a href="${spec("pseudorandom-functions")}">Pseudorandom Functions</a>` },
+  { tag: 'Not the same', not: true, what: 'What is asked of it', few: 'SHRINCS does not rely on collisions being hard.',
+    say: `To resist forgery, SHRINCS does not rely on collisions of its 16-byte outputs being hard to find. What proof of work needs is not stated in the sources this page uses. <a href="${spec("why-nist-security-category-1")}">Why NIST security category 1?</a>` },
+  { tag: 'No link', not: true, what: 'Miners', few: "No source ties hash rate to a signature's security.",
+    say: `Nothing in the sources connects mining or hash rate with the security of a signature. Verifying one SHRINCS signature takes 255 to 2,792 SHA-256 compressions. <a href="${spec("verification")}">Verification</a>` },
+];
+if (verdicts.length !== 8) throw new Error("FigSha256InBitcoin: eight verdicts");
+for (const v of verdicts) if (v.few.split(/\s+/).length > 10) throw new Error(`FigSha256InBitcoin: "${v.few}" is over ten words`);
 ---
 <Figure id={id} n={n} title="One hash function, two jobs" class="fc fsb">
   <div class="fc-draw">
@@ -141,39 +162,19 @@ const callsAlt = `Two calls of SHA-256 drawn to one byte scale. Proof of work: t
     <section class="fsb-band" aria-labelledby={`${id}-b3`}>
       <p class="fsb-band-h" id={`${id}-b3`}><span class="fc-label">Same, and not the same</span></p>
       <ul class="fsb-verdicts" role="list">
-        <li class="fsb-v">
-          <span class="fsb-tag">Same</span><span class="fsb-what">The hash function</span>
-          <span class="fsb-say">SHRINCS uses SHA-256, the function Bitcoin already runs for proof of work, identifiers and Merkle roots. <a href={spec("why-sha-256-and-not-some-newer-hash-function")}>Why SHA-256?</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag">Same</span><span class="fsb-what">Code and hardware</span>
-          <span class="fsb-say">Existing SHA-256 code and hardware acceleration can be reused. <a href={spec("why-sha-256-and-not-some-newer-hash-function")}>Why SHA-256?</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag">Same</span><span class="fsb-what">No new family of assumptions</span>
-          <span class="fsb-say">Bitcoin's signatures today already rely on SHA-256. <a href={spec("why-not-a-hybrid-scheme")}>Why not a hybrid scheme?</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag fsb-tag--not">Not the same</span><span class="fsb-what">How it is called</span>
-          <span class="fsb-say">Proof of work, identifiers and Merkle roots apply it twice and keep all 32 bytes. SHRINCS's chain and tree hashes apply it once, to a seed, an address and the input, and keep 16 bytes. <a href={spec("tweakable-hash-functions")}>Tweakable Hash Functions</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag fsb-tag--not">Not the same</span><span class="fsb-what">The job</span>
-          <span class="fsb-say">Proof of work is a search for a header whose hash is at or below a target. In SHRINCS the hash function is what makes a signature hard to forge. <a href={spec("motivation")}>Motivation</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag fsb-tag--not">Not the same</span><span class="fsb-what">Secrets</span>
-          <span class="fsb-say">Proof of work has no secret. SHRINCS also uses SHA-256 keyed with secret values. <a href={spec("pseudorandom-functions")}>Pseudorandom Functions</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag fsb-tag--not">Not the same</span><span class="fsb-what">What is asked of it</span>
-          <span class="fsb-say">To resist forgery, SHRINCS does not rely on collisions of its 16-byte outputs being hard to find. What proof of work needs is not stated in the sources this page uses. <a href={spec("why-nist-security-category-1")}>Why NIST security category 1?</a></span>
-        </li>
-        <li class="fsb-v">
-          <span class="fsb-tag fsb-tag--not">No link</span><span class="fsb-what">Miners</span>
-          <span class="fsb-say">Nothing in the sources connects mining or hash rate with the security of a signature. Verifying one SHRINCS signature takes 255 to 2,792 SHA-256 compressions. <a href={spec("verification")}>Verification</a></span>
-        </li>
+        {verdicts.map((v) => (
+          <li class="fsb-v">
+            <span class:list={["fsb-tag", v.not && "fsb-tag--not"]}>{v.tag}</span><span class="fsb-what">{v.what}</span>
+            <span class="fsb-say">{v.few}</span>
+          </li>
+        ))}
       </ul>
+      <details class="fx-more">
+        <summary>Each line in full, with its sources</summary>
+        <dl class="fev-full">
+          {verdicts.map((v) => <div class="fev-full-row fsb-full-row"><dt>{v.tag}: {v.what}</dt><dd set:html={v.say} /></div>)}
+        </dl>
+      </details>
     </section>
   </div>
   <Fragment slot="legend">
@@ -183,10 +184,9 @@ const callsAlt = `Two calls of SHA-256 drawn to one byte scale. Proof of work: t
     <span><span class="fsb-tag fsb-tag--not fsb-tag--sw" aria-hidden="true"></span>Dashed tag: not the same, or no link</span>
   </Fragment>
   <Fragment slot="caption">
-    The same hash function, called differently and doing a different job. The specification itself never mentions
-    proof of work. Source: where Bitcoin uses SHA-256 is taken from the Bitcoin paper (2008), the Bitcoin developer reference,
-    and BIPs 340 and 341, all listed under <a href="#publications">Publications</a>; the specification says that
-    <a href={spec("why-sha-256-and-not-some-newer-hash-function")}>SHA-256 is already part of Bitcoin's consensus rules</a>,
-    and defines <a href={spec("hash-and-pseudorandom-functions")}>SHRINCS's functions</a>.
+    The same hash function, called differently and doing a different job; the specification itself never mentions proof of work.
+    Source: where Bitcoin uses SHA-256 is from the Bitcoin paper (2008), the Bitcoin developer reference and BIPs 340 and 341, all under
+    <a href="#publications">Publications</a>; the specification says <a href={spec("why-sha-256-and-not-some-newer-hash-function")}>SHA-256 is already in
+    Bitcoin's consensus rules</a> and defines <a href={spec("hash-and-pseudorandom-functions")}>SHRINCS's functions</a>.
   </Fragment>
 </Figure>

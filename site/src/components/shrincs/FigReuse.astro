@@ -25,6 +25,7 @@
 // Drawn in HTML and CSS (the only SVG is the arrows). Complete without JavaScript: the final step, all steps listed.
 import Stepper from "./Stepper.astro";
 import ChainGrid, { type Layer } from "./ChainGrid.astro";
+import FullSize from "./FullSize.astro";
 import "../../styles/shrincs-figs.css";
 import { spec, stateGuide } from "./links.ts";
 import { CHAINS, FIRST, SECOND, THIRD, TOP, digitSets, forgeable, lowest, reachable, same, sum } from "./chain-toy.ts";
@@ -37,10 +38,8 @@ interface Props {
   chainFig?: number | string;
   /** Number of the figure that shows the state rule, if the page has one. */
   stateFig?: number | string;
-  /** Milliseconds per step during playback. */
-  interval?: number;
 }
-const { n, id = "fig-reuse", chainFig, stateFig, interval = 3200 } = Astro.props;
+const { n, id = "fig-reuse", chainFig, stateFig } = Astro.props;
 
 // ---- The example, and the checks that keep it honest ----
 const TOTAL = sum(FIRST);
@@ -81,32 +80,31 @@ const arrow = (c: number, r: number): Layer[] => {
 
 const sp = (xs: readonly number[]) => xs.join(" "); // digits of one message stay on one line
 const list = (xs: readonly (number | string)[]) => `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`;
-const word = (k: number) => (k === 1 ? "first" : "second");
 const steps = [
-  { title: "One signature: nothing to forge", text: `After one signature, ${sp(FIRST)}, every other message with the same total has at least one digit lower than a revealed one, so nothing can be forged.` },
-  { title: "A second message, same key", text: `Now the same key signs a second, different message, ${sp(SECOND)}, and reveals four more values.` },
-  { title: "Pool what both revealed", text: `Anyone who saw both signatures holds the lower of the two revealed values in each chain, in rows ${list(low)}, and can hash upward from there.` },
-  { title: "Pick an unsigned message", text: `The digits ${sp(THIRD)} were never signed, they add up to ${TOTAL} as required, and each one is at or above a revealed row.` },
-  { title: "Hash up to its values", text: `The observer computes the four values with ${list(need)} hashes, starting from values revealed by the ${list(from.map(word))} signature.` },
+  { title: "One signature: nothing to forge", text: "After one signature every other message with the same total has a digit lower than a revealed one, so nothing can be forged." },
+  { title: "A second message, same key", text: "A second signature publishes four values of its own; in chains 1 and 4 they are lower than anything the first signature showed." },
+  { title: "Pool what both revealed", text: "Anyone who saw both signatures holds the lower of the two revealed values in each chain and can hash upward from there." },
+  { title: "Pick an unsigned message", text: `The digits ${sp(THIRD)} were never signed, they add up to ${TOTAL}, and each is above a revealed row.` },
+  { title: "Hash up to its values", text: "The observer computes the four values by hashing upward from values the two signatures revealed." },
   { title: "It verifies: a forgery", text: "A verifier finishes the chains, arrives at the public key and accepts a signature the key holder never made." },
 ];
+// Step 2 names the chains where the second signature goes lower than the first: check them.
+if (CHAINS.filter((c) => SECOND[c]! < FIRST[c]!).map((c) => c + 1).join(",") !== "1,4") throw new Error("FigReuse: step 2 names chains 1 and 4 as the ones where the second signature is lower");
 
 const alt = "The same four hash chains: four columns of four squares, the secret key in row 0 at the bottom, the public key in row 3 at the top, each arrow up one hash. "
   + `The first signature, on the digits ${list(FIRST)}, reveals the squares marked 1st, in rows ${list(FIRST)}. The second signature, on the digits ${list(SECOND)}, reveals the squares marked 2nd, in rows ${list(SECOND)}. `
   + `The lowest revealed rows are ${list(low)}; every square above them that neither signature revealed is outlined: anyone can compute it. `
   + `Four squares are ringed, in rows ${list(THIRD)}: the values for the digits ${list(THIRD)}, a message nobody signed. Heavy arrows lead to them from the revealed squares below, ${list(need)} hashes, `
   + `and arrows lead on from them to row 3, ${list(finish)} hashes, where the note says: equals the public key, accepted. `
-  + `A table under the chains lists the three messages, each with total ${TOTAL}, the lowest rows, the hashes needed and the signature each starting value came from: ${list(from.map((k) => ORD[k]!))}.`;
+  + `A table beside the chains lists the three messages, each with total ${TOTAL}, the lowest rows, the hashes needed and the signature each starting value came from: ${list(from.map((k) => ORD[k]!))}.`;
 
-interface Row { term: string; real: string; src: [string, string, ("spec" | "guide")?][] ; code?: boolean }
-const panel: Row[] = [
-  { term: "Who can forge", real: "Anyone who observes the two signatures", src: [["Isn't statefulness unsafe?", "isnt-statefulness-unsafe"], ["State guide, Problems", "problems", "guide"]] },
-  { term: "What counts as reuse", real: "The same state counter value signing two different messages (or two different contexts)", src: [["shrincs_sign", "shrincs_sign"]], code: true },
-  { term: "What does not", real: "Signing the same message again under the same counter: stateful signing is deterministic and returns the identical signature", src: [["PRF_msg_sf", "prf_msg_sf"]], code: true },
-  { term: "The smallest-counter rule", real: "The signer must use the smallest grinding counter that works, so that one message under one state can never yield two different sets of chain values", src: [["WOTS+C", "wotsc"]] },
-  { term: "What prevents it", real: stateFig !== undefined ? `The state rule of Fig. ${stateFig}` : "The state rule: a counter that goes up by one with every stateful signature and never comes down", src: [["On Managing State", "on-managing-state"]] },
+const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
+  { drawn: "Who can forge", real: "Anyone who observes the two signatures", src: [["Isn't statefulness unsafe?", spec("isnt-statefulness-unsafe")], ["State guide, Problems", stateGuide("problems")]] },
+  { drawn: "What counts as reuse", real: "The same state counter value signing two different messages (or two different contexts)", src: [["shrincs_sign", spec("shrincs_sign"), true]] },
+  { drawn: "What does not", real: "Signing the same message again under the same counter: stateful signing is deterministic and returns the identical signature", src: [["PRF_msg_sf", spec("prf_msg_sf"), true]] },
+  { drawn: "The smallest-counter rule", real: "The signer must use the smallest grinding counter that works, so that one message under one state can never yield two different sets of chain values", src: [["WOTS+C", spec("wotsc")]] },
+  { drawn: "What prevents it", real: stateFig !== undefined ? `The state rule of Fig. ${stateFig}` : "The state rule: a counter that goes up by one with every stateful signature and never comes down", src: [["On Managing State", spec("on-managing-state")]] },
 ];
-const href = ([, anchor, kind]: Row["src"][number]) => (kind === "guide" ? stateGuide(anchor) : spec(anchor));
 
 // Rows of the table under the chains. `short` is the label on a narrow figure.
 const table = [
@@ -119,56 +117,47 @@ const table = [
 ];
 const part = (on: string | undefined) => (on ? { "data-on": on, "data-on-hide": "" } : {});
 ---
-<Stepper id={id} n={n} title="Why a one-time key signs once" steps={steps} interval={interval} class="fru">
+<Stepper id={id} n={n} title="Why a one-time key signs once" steps={steps} class="fru">
   <div class="chw">
-    <div class="chw-cols">
-      <div class="chw-main">
-        <div class="chg" role="img" aria-label={alt}>
-          <span class="chg-l chg-hl"><span class="chg-short">chain</span></span>
-          {CHAINS.map((c) => <span class="chg-h"><span class="chg-long">chain </span>{c + 1}</span>)}
-          <span class="chg-h chg-ht">total</span>
+    <div class="chw-cols" role="img" aria-label={alt}>
+      <div class="chg chg--chains">
+        <span class="chg-l chg-hl"><span class="chg-short">chain</span></span>
+        {CHAINS.map((c) => <span class="chg-h"><span class="chg-long">chain </span>{c + 1}</span>)}
 
-          <ChainGrid cell={cell} arrow={arrow}>
-            <span slot="tip" class="chg-acc" data-on="6-" data-on-hide>equals the public key: <strong>accepted</strong></span>
-          </ChainGrid>
-
-          <span class="chg-gap"></span>
-          {table.map((row) => (
-            <>
-              <span class:list={["chg-l", "chg-tl", `fru-${row.key}`]} {...part(row.on)}>
-                <span class="chg-long">{row.label}{row.note && <span class="chg-tn"> ({row.note})</span>}</span>
-                <span class="chg-short">{row.short}</span>
-              </span>
-              {CHAINS.map((c) => (
-                <span class:list={["chg-v", row.key === "from" && "chg-v--ord", (row.key === "low" || row.key === "need") && "chg-v--aux"]} {...part(row.on)}>
-                  {row.key === "third" ? <span class="chg-d is-ring">{row.values[c]}</span> : row.values[c]}
-                </span>
-              ))}
-              {row.total !== undefined && <span class="chg-v chg-vt" {...part(row.on)}>{row.total}</span>}
-            </>
-          ))}
-
-          <span class="chg-rule" data-on="6-" data-on-hide>
-            In this drawing {all.length} sets of digits add up to {TOTAL}. Two were signed. From those two signatures {forged.length} of the
-            other {others} can be forged; from one signature, none. <span class="chg-count">Counted for this drawing.</span>
-          </span>
-        </div>
-        <p class="chw-toy"><span class="chw-tag">Drawn small</span> The four-chain key{chainFig !== undefined && <> of Fig. {chainFig}</>}, digits 0 to {TOP}. The second and third messages are this page's own example.</p>
+        <ChainGrid cell={cell} arrow={arrow}>
+          <span slot="tip" class="chg-acc" data-on="6-" data-on-hide>equals the public key: <strong>accepted</strong></span>
+        </ChainGrid>
       </div>
 
-      <div class="chp">
-        <p class="chp-h"><span class="chw-tag">In SHRINCS</span> The same failure at full size</p>
-        <div class="chp-head" aria-hidden="true"><span>Question</span><span><span>In SHRINCS</span><span>Source</span></span></div>
-        <dl class="chp-rows">
-          {panel.map((row) => (
-            <div class="chp-row">
-              <dt>{row.term}</dt>
-              <dd><span class="chp-t">{row.real}</span><span class="chp-src">{row.src.map((s, i) => <>{i > 0 && ", "}<a href={href(s)}>{row.code ? <code>{s[0]}</code> : s[0]}</a></>)}</span></dd>
-            </div>
-          ))}
-        </dl>
+      <div class="chg chg--rows">
+        <span class="chg-l chg-hl">chain</span>
+        {CHAINS.map((c) => <span class="chg-h">{c + 1}</span>)}
+        <span class="chg-h chg-ht">total</span>
+        {table.map((row) => (
+          <>
+            <span class:list={["chg-l", "chg-tl", `fru-${row.key}`]} {...part(row.on)}>
+              <span class="chg-long">{row.label}{row.note && <span class="chg-tn"> ({row.note})</span>}</span>
+              <span class="chg-short">{row.short}</span>
+            </span>
+            {CHAINS.map((c) => (
+              <span class:list={["chg-v", row.key === "from" && "chg-v--ord", (row.key === "low" || row.key === "need") && "chg-v--aux"]} {...part(row.on)}>
+                {row.key === "third" ? <span class="chg-d is-ring">{row.values[c]}</span> : row.values[c]}
+              </span>
+            ))}
+            {row.total !== undefined && <span class="chg-v chg-vt" {...part(row.on)}>{row.total}</span>}
+          </>
+        ))}
+
+        <span class="chg-rule" data-on="6-" data-on-hide>
+          In this drawing {all.length} sets of digits add up to {TOTAL}. Two were signed. From those two signatures {forged.length} of the
+          other {others} can be forged; from one signature, none. <span class="chg-count">Counted for this drawing.</span>
+        </span>
       </div>
     </div>
+
+    <p class="fx-small"><b>Drawn small:</b> the four-chain key{chainFig !== undefined && <> of Fig. {chainFig}</>}, digits 0 to {TOP}. The second and third messages are this page's own example.</p>
+
+    <FullSize summary="At full size: what counts as reuse in SHRINCS" head={["Question", "In SHRINCS"]} rows={rows} />
   </div>
   <Fragment slot="legend">
     <span><span class="fa-node fa-node--key chg-sw-ord" aria-hidden="true">1st</span><span class="fa-node fa-node--key chg-sw-ord" aria-hidden="true">2nd</span>Revealed by the first and the second signature</span>

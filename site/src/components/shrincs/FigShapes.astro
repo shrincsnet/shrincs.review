@@ -101,16 +101,21 @@ if (uBudget(31) !== 32 || uBudget(255) !== 256 || !balancedLeaf(255, 8) || balan
 const uAlt = `An unbalanced tree drawn at depth ${U_DEPTH}. A spine of inner nodes runs from the root down and to the left. One leaf hangs to the right of every level: `
   + `leaf 0 at depth 1, leaf 1 at depth 2, leaf 2 at depth 3, leaf 3 at depth 4 and leaf 4 at depth 5. Leaf 5 is the left-hand leaf at depth 5, beside leaf 4. Each number is the state counter that uses the leaf.`;
 const bAlt = `A balanced tree drawn at depth ${B_DEPTH}: a root, two inner nodes, four inner nodes and ${B_LEAVES} leaves in one row, numbered 0 to ${B_LEAVES - 1} from the left. Each number is the state counter that uses the leaf.`;
+// Four rows stay beside the trees; the other four are folded away under the drawing.
+const SHOWN = ["Stateful signatures per key", "Signature size", "Depth", "In the specification's words"];
+const shown = rows.filter((r) => SHOWN.includes(r.label));
+const folded = rows.filter((r) => !SHOWN.includes(r.label));
+if (shown.length !== 4 || folded.length !== 4) throw new Error("FigShapes: four rows are shown and four folded");
 const cols = [
-  { key: "u" as const, name: "Unbalanced", tag: "Shape flag 0 · UXMSS", toy: `Drawn at depth ${U_DEPTH}: ${U_DEPTH + 1} signatures.` },
-  { key: "b" as const, name: "Balanced", tag: "Shape flag 1 · BXMSS", toy: `Drawn at depth ${B_DEPTH}: ${B_LEAVES} signatures.` },
+  { key: "u" as const, name: "Unbalanced", tag: "Shape flag 0 · UXMSS", toy: `depth ${U_DEPTH}, ${U_DEPTH + 1} signatures.` },
+  { key: "b" as const, name: "Balanced", tag: "Shape flag 1 · BXMSS", toy: `depth ${B_DEPTH}, ${B_LEAVES} signatures.` },
 ];
 ---
 <Figure id={id} n={n} title="Two tree shapes, chosen at key generation" class="fsh">
   <div class="fe">
     <div class="fsh-cmp">
       <div class="fsh-heads" aria-hidden="true">
-        {rows.map((r) => <span class="fsh-rh">{r.label}</span>)}
+        {shown.map((r) => <span class="fsh-rh">{r.label}</span>)}
       </div>
       {cols.map((c) => (
         <div class="fsh-col">
@@ -142,9 +147,9 @@ const cols = [
               </div>
             </div>
           )}
-          <p class="fsh-toy">{c.toy}</p>
+          <p class="fx-small fsh-toy"><b>Drawn small:</b> {c.toy}</p>
           <dl class="fsh-facts">
-            {rows.map((r) => <div class="fsh-row"><dt>{r.label}</dt><dd set:html={r[c.key]} /></div>)}
+            {shown.map((r) => <div class="fsh-row"><dt>{r.label}</dt><dd set:html={r[c.key]} /></div>)}
           </dl>
         </div>
       ))}
@@ -153,16 +158,26 @@ const cols = [
       <b>One verifier for both.</b> A signature names the height and index of its leaf; the verifier recomputes the root from there and never needs to know the
       shape. The shape and depth are two bytes in the secret key. Flags 2 to 255 are reserved.
     </p>
+    <details class="fx-more">
+      <summary>More on the two shapes: leaf order, key generation cost, uses</summary>
+      <dl class="fev-full">
+        {folded.map((r) => (
+          <div class="fev-full-row">
+            <dt>{r.label}</dt>
+            <dd><b>Unbalanced.</b> <span set:html={r.u} /></dd>
+            <dd><b>Balanced.</b> <span set:html={r.b} /></dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   </div>
   <Fragment slot="legend">
     <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Numbered square: a leaf, one one-time key, numbered by the state counter that uses it</span>
     <span><span class="fig-sw fig-sw--plain fe-sw--small" aria-hidden="true"></span>Empty square: an inner node or the root</span>
   </Fragment>
   <Fragment slot="caption">
-    The shape of the stateful tree is the signer's choice at key generation: unbalanced for small first signatures, balanced for
-    a larger budget at one size. Source: the two shapes <a href={spec("tree-shapes")}>the specification defines</a>, drawn small;
-    budgets and key generation costs from its <a href={spec("key-generation")}>Key Generation</a> table, the quoted words and the
-    uses from <a href={spec("why-does-the-stateful-path-use-flexible-xmss")}>its rationale</a>; the two balanced sizes are computed
-    from the layout in <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
+    The shape of the stateful tree is the signer's choice at key generation: unbalanced for small first signatures, balanced for a larger budget at one size.
+    Source: <a href={spec("tree-shapes")}>Tree Shapes</a>; budgets and costs from the <a href={spec("key-generation")}>Key Generation</a> table; the quoted words from
+    <a href={spec("why-does-the-stateful-path-use-flexible-xmss")}>its rationale</a>; the two balanced sizes computed from <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
   </Fragment>
 </Figure>

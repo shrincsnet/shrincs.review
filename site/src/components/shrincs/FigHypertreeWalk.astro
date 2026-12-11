@@ -45,8 +45,10 @@ interface Props {
   forsFig?: number | string;
   /** Number of the one-time signature figure (FigChainSteps), which the panel names. */
   chainsFig?: number | string;
+  /** Number of the checksum figure (FigChecksum), which the panel names. */
+  checksumFig?: number | string;
 }
-const { n, id = "fig-hypertree-walk", forsFig = 13, chainsFig = 3 } = Astro.props;
+const { n, id = "fig-hypertree-walk", forsFig = 13, chainsFig = 3, checksumFig = 6 } = Astro.props;
 
 // ----- The toy: the specification's example -----
 const LAYERS = 3;
@@ -128,44 +130,49 @@ if (REAL.layers * REAL.height !== REAL.totalHeight || REAL.height * (REAL.layers
 const fmt = (v: number) => v.toLocaleString("en-US");
 const steps = [
   { title: "The digest picks a position",
-    text: `The signer hashes the message with a randomizer, and part of the digest names a position: bottom tree ${TREE}, leaf ${LEAF}.` },
+    text: `The signer derives a randomizer from the message with its secret sk_prf, hashes the two together, and part of the digest names a position.` },
   { title: "A few-time key signs",
     text: `The few-time key at that position signs the message digest, as in Fig. ${forsFig}.` },
   { title: "The bottom tree certifies it",
     text: `Leaf ${l0.leaf} of tree ${l0.tree} is a one-time key, and it signs that few-time key's public key.` },
   { title: "The layer above certifies that",
-    text: `Tree ${l0.tree} hangs under leaf ${l1.leaf} of tree ${l1.tree} in the layer above, and that leaf's one-time key signs the root of tree ${l0.tree}.` },
+    text: `Tree ${l0.tree} hangs under leaf ${l1.leaf} of tree ${l1.tree} in the layer above, and that leaf's one-time key signs its root.` },
   { title: "The top tree certifies last",
     text: `In the same way, leaf ${l2.leaf} of the top tree signs the root of tree ${l1.tree}.` },
   { title: "The top root is public",
     text: "The verifier recomputes each root from the signature below it, and the last one must equal sl_root in the public key." },
   { title: "Only this chain is built",
-    text: `The signer rebuilds only these trees from its seed, ${LAYERS} of ${totalTrees} here; each one-time key always signs the same value and a few-time key may be picked again, so no counter is needed.` },
+    text: `The signer rebuilds only these ${LAYERS} trees from its seed; each one-time key always signs the same value, so no counter is needed.` },
 ];
 if (steps.length !== 7) throw new Error("FigHypertreeWalk: seven steps");
 
 const alt = `A toy hypertree, drawn small: ${LAYERS} layers of ${FAN}-leaf trees. The top layer has 1 tree, the middle layer ${treesIn(1)} trees numbered 0 to ${treesIn(1) - 1}, the bottom layer ${treesIn(0)} trees numbered 0 to ${treesIn(0) - 1}, `
   + `and a few-time key sits under every leaf of every bottom tree: ${fewTimeKeys} here. Only ${LAYERS} trees are drawn in full, the ones this signature uses: the top tree, middle tree ${l1.tree} and bottom tree ${l0.tree}. The other ${totalTrees - LAYERS} are faint numbered boxes: not built. `
-  + `The message digest names a position, bits ${treeBits} and ${leafBits}: bottom tree ${l0.tree}, leaf ${l0.leaf}. The few-time key at that position signs the message digest. `
+  + `The signer derives a randomizer from the message with its secret sk_prf and hashes the two together. The message digest names a position, bits ${treeBits} and ${leafBits}: bottom tree ${l0.tree}, leaf ${l0.leaf}. The few-time key at that position signs the message digest. `
   + `Leaf ${l0.leaf} of tree ${l0.tree} signs that few-time key's public key; leaf ${l1.leaf} of middle tree ${l1.tree} signs the root of tree ${l0.tree}; leaf ${l2.leaf} of the top tree signs the root of tree ${l1.tree}. `
   + "In each of the three trees the signing leaf is filled, its two sibling hashes are dashed, and the hashes up to the root are outlined. The top root is marked as equal to sl_root in the public key. "
+  + `At the last step the ${LAYERS} trees in full are outlined as built, with the count: ${LAYERS} built, ${totalTrees - LAYERS} not built. `
   + "The signature, in order: the randomizer, the few-time signature, then one tree signature per layer, bottom layer first. "
   + `In SHRINCS the hypertree has ${REAL.layers} layers of ${2 ** REAL.height}-leaf trees.`;
 
 const S = { params: spec("stateless-parameters"), consts: spec("stateless-constants"), ht: spec("hypertree-signing"), verify: spec("hypertree_verify"),
-  keygen: spec("key-generation"), overview: spec("overview"), signing: spec("signing"), verification: spec("verification"), faults: spec("computation-faults") };
+  keygen: spec("key-generation"), overview: spec("overview"), signing: spec("signing"), verification: spec("verification"), faults: spec("computation-faults"), slh: spec("slh-dsa") };
 const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES[layer]!.slice(1)} layer`;
 ---
-<Stepper id={id} n={n} title="From the message up to sl_root" steps={steps} interval={3200} class="fhw">
+<Stepper id={id} n={n} title="From the message up to sl_root" steps={steps} class="fhw">
   <div class="ff">
     <div class="fhw-draw" role="img" aria-label={alt}>
-      <p class="ff-toy"><b>Drawn small:</b> {LAYERS} layers of {FAN}-leaf trees. In SHRINCS: {REAL.layers} layers of {2 ** REAL.height}-leaf trees.</p>
+      <p class="fx-small fhw-small"><b>Drawn small:</b> {LAYERS} layers of {FAN}-leaf trees. In SHRINCS: {REAL.layers} layers of {2 ** REAL.height}-leaf trees.</p>
 
       <div class="fhw-layers">
         <svg class="fhw-links" viewBox={`0 0 ${UNITS} ${LAYERS * LH + (LAYERS - 1) * GAP}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
           {links.filter((l) => !l.on).map((l) => <line class="fg-edge fhw-faint" x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} />)}
           {links.filter((l) => l.on).map((l) => <line class="fg-edge steps-draw" data-on={l.on} data-on-keep x1={l.x1} y1={l.y1} x2={l.x2} y2={l.y2} />)}
         </svg>
+        <p class="fhw-built fhw-count" data-on="7" data-on-hide>
+          <span><span class="fig-sw ff-sw--mark"></span>{LAYERS} built</span>
+          <span><span class="fig-sw ff-sw--ghost"></span>{totalTrees - LAYERS} not built</span>
+        </p>
         {[...chain].reverse().map((c) => (
           <>
             <div class:list={["fhw-layer", `fhw-layer--${c.layer}`]}>
@@ -177,6 +184,7 @@ const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES
               <div class="fhw-slots">
                 <div class="fhw-cell">
                   <div class="fhw-tree">
+                    <span class="fhw-mark" data-on="7" data-on-hide><span>built</span></span>
                     <svg class="fhw-edges" viewBox="0 0 8 6" preserveAspectRatio="none" aria-hidden="true" focusable="false">
                       {treeEdges.map((e) => <line class="fg-edge" {...e} />)}
                       {pathEdges(c.leaf).map((e) => <line class="fg-edge steps-draw" data-on={`${c.step}-`} data-on-hide {...e} />)}
@@ -222,7 +230,7 @@ const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES
             {c.layer > 0 && (
               <div class:list={["fhw-between", `fhw-between--${c.layer}`]}>
                 <span class="fhw-pc steps-draw" data-on={`${c.step}-`} data-on-keep></span>
-                <span class:list={["fhw-lab", `fhw-lab--${c.layer}`]} data-on={`${c.step}-`}>signs this root</span>
+                <span class:list={["fhw-lab", `fhw-lab--${c.layer}`]} data-on={`${c.step}-`}>signs<span class="fhw-lab-x"> this root</span></span>
               </div>
             )}
           </>
@@ -244,8 +252,9 @@ const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES
             <span class="fhw-bit"><b>{leafBits}</b><span>leaf {l0.leaf}</span></span>
           </div>
           <span class="fhw-msg"><b>message digest</b><span>message + randomizer, hashed</span></span>
-          <div class="fhw-built" data-on="7-">
-            <span><span class="fig-sw fig-sw--plain"></span>Built for this signature: {LAYERS} trees</span>
+          <span class="fhw-prf" data-on="1"><span class="fhw-prf-k"><span class="ff-node ff-node--secret fhw-prf-sq"></span><code>sk_prf</code></span><span>the signer's secret: a keyed hash of the message under it is the randomizer</span></span>
+          <div class="fhw-built fhw-built--foot" data-on="7-">
+            <span><span class="fig-sw ff-sw--mark"></span>Built for this signature: {LAYERS} trees</span>
             <span><span class="fig-sw ff-sw--ghost"></span>Not built: {totalTrees - LAYERS}</span>
           </div>
         </div>
@@ -261,22 +270,23 @@ const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES
       </div>
     </div>
 
-    <div class="ff-real fhw-real">
-      <p class="ff-real-h">The stateless path at full size</p>
+    <details class="fx-more fhw-real">
+      <summary>At full size: the stateless path in SHRINCS</summary>
       <dl class="ff-real-rows ff-real-rows--cols">
         <div><dt>{LAYERS} layers</dt><dd><b>{REAL.layers} layers</b> <a class="ff-src" href={S.params}>Stateless Parameters</a></dd></div>
         <div><dt>{FAN} leaves a tree (height {HEIGHT})</dt><dd><b>{2 ** REAL.height} leaves a tree</b> (height {REAL.height}) <a class="ff-src" href={S.params}>Stateless Parameters</a></dd></div>
         <div><dt>Position: {HEIGHT * (LAYERS - 1)} bits of tree, {HEIGHT} of leaf</dt><dd><b>{REAL.treeBits} bits</b> name the bottom tree and <b>{REAL.height} bits</b> the leaf: total height {REAL.totalHeight} <a class="ff-src" href={S.consts}>Stateless Constants</a></dd></div>
         <div><dt>One tree signature: a one-time signature and {HEIGHT} sibling hashes</dt><dd><b>{REAL.chains} chain values and {REAL.height} sibling hashes</b>: {REAL.treeSig} bytes <a class="ff-src" href={S.consts}>Stateless Constants</a></dd></div>
         <div><dt>{LAYERS} tree signatures</dt><dd><b>{REAL.layers} tree signatures</b>: {fmt(REAL.htSig)} bytes <a class="ff-src" href={S.ht}>Hypertree Signing</a></dd></div>
-        <div><dt>The one-time keys</dt><dd>The scheme of Fig. {chainsFig} with {REAL.chains} chains: {REAL.chainsValue} for the value signed, {REAL.chainsChecksum} for a checksum <a class="ff-src" href={S.consts}>Stateless Constants</a></dd></div>
+        <div><dt>The one-time keys</dt><dd>The chains of Fig. {chainsFig} in the classic variant of Fig. {checksumFig}, with {REAL.chains} chains: {REAL.chainsValue} for the value signed, {REAL.chainsChecksum} for a checksum <a class="ff-src" href={S.consts}>Stateless Constants</a></dd></div>
         <div><dt>{LAYERS} trees built per signature</dt><dd><b>{REAL.layers} per signature</b>; the top one is the tree built at key generation <a class="ff-src" href={S.keygen}>Key Generation</a></dd></div>
-        <div><dt>Budget</dt><dd><b>2<sup>40</sup> signatures</b> under one public key, about 1.1 trillion <a class="ff-src" href={S.overview}>Overview</a></dd></div>
+        <div><dt>Who picks the position</dt><dd>Nobody chooses it. It follows from the message and a randomizer the signer derives with its secret <code>sk_prf</code>, so a party asking for signatures cannot aim at a few-time key <a class="ff-src" href={S.slh}>SLH-DSA</a></dd></div>
+        <div><dt>Limit</dt><dd><b>2<sup>40</sup> signatures</b> under one public key, about 1.1 trillion: a security bound, not a count the signer keeps <a class="ff-src" href={S.overview}>Overview</a></dd></div>
         <div><dt>To sign, on average</dt><dd><b>{fmt(REAL.signAvg)}</b> SHA-256 compressions <a class="ff-src" href={S.signing}>Signing</a></dd></div>
         <div><dt>To verify</dt><dd><b>{REAL.verifyMin} to {fmt(REAL.verifyMax)}</b> compressions <a class="ff-src" href={S.verification}>Verification</a></dd></div>
         <div class="ff-real-wide"><dt>The caveat</dt><dd>A computation fault while signing can make a one-time key in these trees sign two different values, which can enable forgeries; hardware exposed to faults must use countermeasures <a class="ff-src" href={S.faults}>Computation Faults</a></dd></div>
       </dl>
-    </div>
+    </details>
   </div>
   <Fragment slot="legend">
     <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>Key that signs</span>
@@ -286,9 +296,8 @@ const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES
     <span><span class="fig-sw ff-sw--ghost" aria-hidden="true"></span>Not built for this signature</span>
   </Fragment>
   <Fragment slot="caption">
-    Each tree signs the root of the one below, so a verifier who holds only <code>sl_root</code>
-    <a href={S.verify}>can check the whole chain</a>. Source: redrawn from <a href={S.ht}>the specification's example</a> of a
-    hypertree with three layers of four-leaf trees; the leaf used in the bottom tree is this page's choice; SHRINCS has
-    <a href={S.params}>five layers of 512-leaf trees</a>.
+    Each tree signs the root of the one below, so a verifier who holds only <code>sl_root</code> can check the whole chain.
+    Source: redrawn from <a href={S.ht}>the specification's example</a> of three layers of four-leaf trees; the leaf used in the bottom tree is this page's
+    choice; checking is <a href={S.verify}><code>hypertree_verify</code></a>; sizes from <a href={S.params}>Stateless Parameters</a>.
   </Fragment>
 </Stepper>
