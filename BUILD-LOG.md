@@ -766,3 +766,88 @@ What it would involve, as a governed baseline update (maintainer-approved platfo
 Unchanged from session 7. New this session, all ACCEPTED (owner decision): 0018, 0019, 0020. ADR 4004 is marked
 superseded in part by 0019.
 | ~00:08 | 7b99f52 verified in a fresh clone (`checkpoint-verify.sh`: ALL CHECKS PASSED, 1129 unit, 174 e2e). BUILD-LOG commit, re-verify, ff `build/2026-12-10`, tag **ckpt-19**. |
+
+## Session 9 (2026-12-11, baseline R1 and SHRINCSNET testing context)
+
+Next checkpoint tag: `ckpt-20`. Kickoff: session 9 (items 1–4). Budget $35 / 120 min. This session's commits sit on
+`ckpt-19` as the third PR (after sessions 7 and 8).
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:00 | Start from `ckpt-19` (89c4046). Inputs `/work/inputs/r1`: `sha256sum -c SHA256SUMS` all OK. Recomputed git blob ids of all 23 file copies (SHA-1; SHA-256 for CHECKSIGMUX): **23/23 match `facts.json`**. `bip-XXXX/impl/shrincs.py` and `docs/state.md` `cmp`-identical to shrincs-bip `4a01ad5`. |
+| ~00:05 | Two fork worktree agents: item 3 drift check, item 4 SHRINCSNET testing. Lead does items 1 and 2. |
+| ~00:12 | item4 cherry-picked (5d9572e). |
+| ~00:15 | item1 committed (6ceb8b1): 33 R1 pins cut by an out-of-repo generator from R0 + `facts.json`. Gitleaks hook flagged the blob id of `src/descriptor/key.rs` (false positive); tagged `# gitleaks:allow`. item3 cherry-picked (d456cca). |
+| ~00:17 | item2 committed (b2b2c80): six seed tasks (leads need a question/finding `derived-from`, so written as tasks, `source: baseline-change`). |
+| ~00:19 | Full check found one failure (api real-repo: R1 seed task scope was maintainer-trusted, so no envelope). Fixed in f2b057a with the template `baseline: R0` wording. |
+| ~00:22 | `bun run check` green on f2b057a: 1165 unit, 176 e2e, validate 0 errors. |
+
+## Hand-off (session 9, 2026-12-11)
+
+Latest checkpoint: **ckpt-20** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub. This
+is the **third PR**, on top of session 8's (`ckpt-19`). `PR-BODY.md` (working tree, not committed) is for this PR;
+session 8's body is `/work/PR-BODY-s8.md`.
+
+### Commits (one per item)
+- item4 `5d9572e`: AGENTS.md testing-rules box, §7 "Testing on SHRINCSNET" (endpoints, faucet PoW/limits, MCP tools,
+  reproduction on regtest from `PIN-R1-net-node` or on the signet, evidence); BIP section renumbered §8; review-form
+  "Live-network testing" checklist and finding `test_network:` field (template generator); content flags
+  `content.mainnet-address`, `content.wallet-secrets`.
+- item1 `6ceb8b1`: baseline R1 (ADR 0021). 33 pins; `CURRENT` = R1; spec-version map
+  (`baseline/R1/README.md`, `spec-versions.json`, `/baseline/` page); coverage plan; THIRD_PARTY R1 notes; AGENTS.md
+  §1.2; pin schema optional `lane`, `branch`, `upstream_pr` (`owner/name PR n`, F5), `upstream_state`.
+- item3 `d456cca`: `bun run drift` (`scripts/ops/upstream-drift.ts`), GET-only `gh api` guard, report to
+  `ops/drift/<date>.md|json`, runbook `docs/runbooks/upstream-drift.md` (weekly), 22 tests with stubbed `gh`;
+  `ops/**` is a platform path and in CODEOWNERS.
+- item2 `b2b2c80` + fixes `f2b057a`: seed tasks TASK-000116..121 (LEAD-A..E and re-pin), templates name the active
+  baseline.
+
+### Verified inputs
+`SHA256SUMS` OK. Git blob ids recomputed for all 23 file copies: 23/23 equal `facts.json`. Every R1 commit and path
+blob comes from `facts.json`; no spec or as-deployed pin has an `unverified` path.
+
+### What changes when this merges (read before merging)
+1. **The 115 R0 tasks become `stale-baseline`.** Holders get `baseline-updated-finish-or-release`; the queue holds
+   only the six R1 tasks until TASK-000121 (re-pin) is worked. This is the existing task machine (01 §4); if the owner
+   wants the queue kept open, the alternative is to merge R1 pins first and flip `baseline/CURRENT` in a later PR.
+2. Findings, reviews and coverage notes keep `baseline: R0` and are unaffected (validate: 0 errors). Their 13
+   `pin.blob-unverified` flags stay (R0 is immutable); all of the cited blobs equal the values the audit found.
+3. **Licence:** at `4a01ad5` SHRINCS.md's Copyright section no longer names the reference code and
+   `impl/shrincs.py` has no header. `PIN-R1-bip-impl` records `license: none stated`; THIRD_PARTY says quote at most
+   50/150 words. Protocol 6.7 still lists `impl/shrincs.py` under 300/800; the stricter limit complies with both.
+   Owner decision wanted.
+
+### Operator and owner steps, in order
+1. Merge sessions 7 and 8 first, then this PR (maintainer approval; `baseline/**` and `tasks/**` are CODEOWNERS /
+   REQ-755 gated, so approving the PR approves R1 and the six seed tasks).
+2. Before merging, check that TASK-000116..121 do not collide with task IDs the live API has issued since the seed
+   (`SELECT max(id) FROM tasks`); renumber if they do.
+3. API release + site deploy together (the API reads `baseline/CURRENT` and the pins at start).
+4. Feed: publish the REQ-312 recompute notice (rule change: baseline R0 → R1, old and new versions) — needs the API.
+5. Not done here (need GitHub or the runner fleet): the 02 §7.4 carry-forward job over cited line ranges; the
+   revision-matrix / V-up regeneration at R1 (trusted image build regenerates `vectors/*.csv` and checks the
+   fingerprints in `PIN-R1-bip-vectors`); confirm on GitHub that `bitcoin/bips` PR 2407 head is still `7bfbd444`.
+6. Weekly from now: `bun run drift` with a read-only token (runbook `docs/runbooks/upstream-drift.md`). Nothing it
+   finds goes outside the organisation.
+
+### For protocol 0.3.1 (owner signs 0.3.0 unchanged; protocol.txt not touched)
+1. **6.7 and 10.1 name R0** ("Cite with baseline R0 and pin IDs (PIN-R0-<key>)", "the active baseline (R0)"): make
+   them "the active baseline (`baseline/CURRENT`)". Until then the protocol text and R1 disagree; templates already
+   say the active baseline.
+2. 6.7 quotation limits for `impl/shrincs.py` at R1 (licence change above).
+3. 10.1 scope: add the as-deployed lane (`PIN-R1-net-*`) explicitly.
+4. From item 4 (`/work/handoff-item4.md`): A2 read hosts `shrincsnet.com`, `mempool.shrincsnet.com`,
+   `faucet.shrincsnet.com` (and content-lint `allowed_hosts`); an allowed action for signet/regtest testing (Electrum
+   reads, faucet claims within limits, broadcast / `wallet_send` on the signet only); the MCP server may be connected
+   by the operator and its output is data (4.4); building and running pinned upstream source on regtest (F3 covers
+   only prebuilt binaries); the testing rules as F-rules (plus never reusing a SHRINCS counter); evidence rule for
+   network reproductions; bump template versions with these.
+
+### Known gaps
+- R1 was cut by a one-off generator outside the repo (`/work/tmp-r1/cut-r1.ts`, from R0 files + `facts.json`), not by
+  the seed generators (ADR 0014). The pin files are the source of truth.
+- `bip_window` of non-spec implementation pins are still short or unverified (TASK-000119).
+- `PIN-R1-bip-pr` does not pin the eight `img/*.svg` figures (blobs are in the inputs; not needed for review).
+- The bdk-dev wallet's `25e48a0e…` fingerprint is truncated in the inputs.
+- `content.mainnet-address` / `content.wallet-secrets` lint only record bodies, not `findings/*/evidence/`.
+- Open PROPOSED ADRs unchanged; new ADR 0021 ACCEPTED (owner decision).
