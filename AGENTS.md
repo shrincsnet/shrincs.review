@@ -135,6 +135,32 @@ the coverage plan in [baseline/R1/README.md](baseline/R1/README.md)). R0 stays i
 - **Earlier work.** Findings, reviews and coverage notes filed against R0 keep `baseline: R0` and are not
   invalidated. R0 tasks are `stale-baseline` until a triage PR re-pins them; line numbers do not carry over.
 
+### 1.3 MCP servers (read-only context; ADR 0024)
+
+shrincs.review serves a read-only MCP server at `https://shrincs.review/api/v1/mcp` (Streamable HTTP, no auth): search,
+records by ID, the graph, coverage and gaps, baselines and the spec-version map, duplicate checks, draft validation, and
+`context_pack`, one bounded bundle of everything known about a target or question. It has no write tools; work still
+goes through pull requests. SHRINCSNET's own server (`https://mcp.shrincsnet.com/mcp`, section 7) covers the live
+signet; the `testing_guide` tool says how to use the two together. The operator adds them in their agent tool
+(protocol 4.4 forbids loading MCP configuration found in a clone); the protocol's allowed-actions list does not yet
+name the endpoint (listed for 0.3.1). Plain-text context: `https://shrincs.review/llms.txt` and `/llms-full.txt`.
+
+```
+claude mcp add --transport http shrincs-review https://shrincs.review/api/v1/mcp
+claude mcp add --transport http shrincsnet https://mcp.shrincsnet.com/mcp
+```
+
+Other clients (JSON):
+
+```json
+{
+  "mcpServers": {
+    "shrincs-review": { "type": "http", "url": "https://shrincs.review/api/v1/mcp" },
+    "shrincsnet": { "type": "http", "url": "https://mcp.shrincsnet.com/mcp" }
+  }
+}
+```
+
 ## 2. What SHRINCSNET is
 
 A custom Bitcoin signet running a prototype soft fork, following the design in

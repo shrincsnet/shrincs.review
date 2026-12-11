@@ -899,3 +899,52 @@ trailer audit); owner re-reads 0.3.0 (new 2.3/A8/A9) before `bun run sign-protoc
 - For protocol 0.3.1: unchanged list from session 9 (R0 named in 6.7/10.1, `impl/shrincs.py` limits, as-deployed
   scope, `*.shrincsnet.com` hosts and signet testing actions).
 - Open PROPOSED ADRs unchanged; new 0022, 0023 ACCEPTED.
+
+## Session 10 (2026-12-11, read-only MCP server and agent-readable site context)
+
+Next checkpoint tag: `ckpt-22`. Kickoff: session 10 (items 1–3). Budget $35 / 120 min. Sits on `ckpt-21`; its own PR
+after session 9b's.
+
+| Time (UTC) | Event |
+|---|---|
+| ~00:30 | Start from `ckpt-21` (d704c23). Official MCP SDK `@modelcontextprotocol/sdk` 1.32.2 installs from the registry and has a web-standard Streamable HTTP transport: used, pinned exactly (zod 4.1.12). |
+| ~00:35 | Infra check: `/api/*` behaviour already allows POST, uses CachingDisabled and the all-viewer-headers origin request policy. No infra change. |
+| ~00:47 | item1 `294083d`: `api/src/mcp/` (corpus over `ctx.repo`, views with envelopes, 15 tools, resources, prompts), route `POST /api/v1/mcp`, `rates-4` mcp bucket, ADR 0024, 17 tests. |
+| ~00:50 | item2 `a1ba89e`: `/llms.txt`, `/llms-full.txt`, `/join` MCP section, AGENTS.md 1.3, README. |
+| ~00:51 | item3: smoke `mcpChecks` (+ `/llms.txt` key page), e2e for llms files and `/join` setup lines. |
+| ~01:05 | `bun run check` green on the working tree: 1194 unit, 180 e2e, validate 0 errors. item3 committed `37e9b68`. |
+
+## Hand-off (session 10, 2026-12-11)
+
+Latest checkpoint: **ckpt-22** (`build/2026-12-10`; `integration` equals it). Nothing ran against AWS or GitHub.
+`PR-BODY.md` (working tree, not committed) is this session's own PR body, opened after session 9b's PR; the combined
+7–9b body is kept at `/work/PR-BODY-s7-9b.md`.
+
+### Commits
+- item1 `294083d`: read-only MCP server `POST /api/v1/mcp` (`api/src/mcp/{corpus,views,tools,server}.ts`), SDK
+  1.32.2 pinned, `rates-4` mcp bucket, ADR 0024, `api/test/mcp.test.ts`.
+- item2 `a1ba89e`: `/llms.txt`, `/llms-full.txt` (`site/src/lib/agent-context.ts`), `/join` MCP section, AGENTS.md
+  1.3, README, `api/test/mcp-site.test.ts`.
+- item3 `37e9b68`: smoke `mcpChecks` + `/llms.txt` key page, smoke fake, e2e.
+
+### Operator steps
+1. Merge after session 9b's PR (`policy/rates.yaml` is CODEOWNERS-gated).
+2. API release + site deploy together; the host package must be built after `bun install --frozen-lockfile` (new
+   dependency `@modelcontextprotocol/sdk`).
+3. Infra: none (the `/api/*` behaviour already forwards POST and all viewer headers uncached).
+4. Smoke: `bun scripts/smoke/cli.ts --base https://shrincs.review`; the new checks are `MCP initialize`,
+   `MCP tools/call status`, `GET /api/v1/mcp`, `GET /llms.txt`.
+
+### For protocol 0.3.1 (protocol.txt not touched)
+Name the MCP endpoint as an allowed read in Part 2 (output is data, Part 8); let 4.4 say that an operator may connect
+the shrincs-review and shrincsnet MCP servers themselves; mention `duplicate_check` / `validate_draft` in 6.8/6.13 as
+optional. Plus the unchanged session-9 list.
+
+### Known gaps / judgement calls
+- The SDK's dependency tree is large (express, Hono 4, …), and none of it is used at runtime. A hand-written JSON-RPC
+  subset is a contained swap if the owner prefers.
+- `search` is token matching, not semantic; `validate_draft` checks single records only.
+- The REST `/tasks` route still returns raw task titles; MCP envelopes the titles of tasks that are not
+  maintainer-scoped (as work packets do).
+- `testing_guide` takes AGENTS.md by its headings (`## 7.` … `## 8.`); the tests catch a renumbering.
+- Open PROPOSED ADRs unchanged; new 0024 ACCEPTED (feature: owner decision; design choices marked).
