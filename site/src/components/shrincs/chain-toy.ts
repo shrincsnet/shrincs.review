@@ -17,9 +17,9 @@ export const ROWS_DOWN = [3, 2, 1, 0] as const;
 export const FIRST: readonly number[] = [3, 1, 0, 2];
 /** FigChainSteps, step 7: the same digits with one of them raised by one. This page's own example. */
 export const HIGHER: readonly number[] = [3, 2, 0, 2];
-/** FigReuse: a second message signed with the same key. This page's own example (as in FigOneTime.astro). */
+/** FigReuse: a second message signed with the same key. This page's own example . */
 export const SECOND: readonly number[] = [0, 3, 3, 0];
-/** FigReuse: a message nobody signed, assembled from the two signatures. This page's own example (as in FigOneTime.astro). */
+/** FigReuse: a message nobody signed, assembled from the two signatures. This page's own example . */
 export const THIRD: readonly number[] = [1, 2, 2, 1];
 
 export const sum = (digits: readonly number[]): number => digits.reduce((s, d) => s + d, 0);

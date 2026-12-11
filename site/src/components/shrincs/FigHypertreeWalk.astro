@@ -34,8 +34,8 @@
 // Drawn in HTML and CSS (SVG only for edges). Two layouts from one set of parts: wide, the whole hypertree with every
 // slot; narrow, the chain down the left with the unbuilt slots beside it. Complete without JavaScript: the final step.
 import Stepper from "./Stepper.astro";
-import "../../styles/shrincs-figs-f.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -81,7 +81,7 @@ const slotStart = (layer: number, s: number) => [...Array(s).keys()].reduce((sum
 const slotCentre = (layer: number, s: number) => slotStart(layer, s) + slotWidth(layer, s) / 2;
 const UNITS = slotWidth(LAYERS - 1, 0);
 const leafX = (layer: number, j: number) => slotCentre(layer, chain[layer]!.tree) - TREE_W / 2 + (TREE_W / FAN) * (j + 0.5);
-// Heights in px; styles/shrincs-figs-f.css uses the same numbers (--fhw-rh, --fhw-nh, --fhw-g).
+// Heights in px; styles/shrincs-figs.css uses the same numbers (--fhw-rh, --fhw-nh, --fhw-g).
 const RH = 38, NH = 18, GAP = 40;
 const LH = 3 * RH + NH;
 const top = (layer: number) => (LAYERS - 1 - layer) * (LH + GAP);
@@ -117,7 +117,7 @@ if (totalTrees !== 21 || treesIn(0) !== 16 || treesIn(1) !== 4 || treesIn(2) !==
 if (treeBits !== "0110" || leafBits !== "11") throw new Error("FigHypertreeWalk: the bit strip is written for tree 6, leaf 3");
 // The styles place the drawn trees by these numbers (grid columns of 57 units; labels at 24/57 and 27/57; centre at 1/2).
 if (UNITS !== 57 || slotStart(0, l0.tree) !== 18 || slotStart(1, l1.tree) !== 12 || slotWidth(1, l1.tree) !== 21 || leafX(1, l1.leaf) !== 24 || leafX(2, l2.leaf) !== 27 || leafX(0, l0.leaf) !== UNITS / 2) {
-  throw new Error("FigHypertreeWalk: the wide layout in shrincs-figs-f.css no longer matches the example");
+  throw new Error("FigHypertreeWalk: the wide layout in shrincs-figs.css no longer matches the example");
 }
 if (links.length !== (treesIn(2) + treesIn(1)) * FAN || links.filter((l) => l.on).length !== LAYERS - 1) throw new Error("FigHypertreeWalk: connector count is inconsistent");
 if (REAL.layers * REAL.height !== REAL.totalHeight || REAL.height * (REAL.layers - 1) !== REAL.treeBits || REAL.chainsValue + REAL.chainsChecksum !== REAL.chains
@@ -286,9 +286,9 @@ const layerLabel = (layer: number) => `${NAMES[layer]![0]!.toUpperCase()}${NAMES
     <span><span class="fig-sw ff-sw--ghost" aria-hidden="true"></span>Not built for this signature</span>
   </Fragment>
   <Fragment slot="caption">
-    Redrawn from <a href={S.ht}>the specification's example</a> of a hypertree with three layers of four-leaf trees; the leaf
-    used in the bottom tree is this page's choice. Each tree signs the root of the one below, so a verifier who holds only
-    <code>sl_root</code> <a href={S.verify}>can check the whole chain</a>. SHRINCS has
-    <a href={S.params}>five layers</a> of 512-leaf trees.
+    Each tree signs the root of the one below, so a verifier who holds only <code>sl_root</code>
+    <a href={S.verify}>can check the whole chain</a>. Source: redrawn from <a href={S.ht}>the specification's example</a> of a
+    hypertree with three layers of four-leaf trees; the leaf used in the bottom tree is this page's choice; SHRINCS has
+    <a href={S.params}>five layers of 512-leaf trees</a>.
   </Fragment>
 </Stepper>

@@ -29,12 +29,12 @@
 // and which nodes are the sibling hashes (derived below from `fxmss_sign`'s index rule). The figure labels them.
 // Not shown, on purpose: a balanced tree (FigShapes), any prototype's wallet depth, secret values.
 import Stepper from "./Stepper.astro";
-import "../../styles/shrincs-figs-e.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
 import {
   FXMSS_HEIGHT, HASH_BYTES, INDICATOR_BYTES, OTS_BYTES, OTS_CHAINS, OTS_CHAIN_BYTES, OTS_COUNTER_BYTES, RANDOMIZER_BYTES, SF_MAX, SF_MIN, SL_SIZE,
   fmt, headerBytes, indexBytes, indicator, pathBytes, sfSize, unbalancedLeaf, unbalancedSiblings,
 } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -297,10 +297,10 @@ const cell = (p: { col: number; row: number }) => [`fsw-c${p.col}`, `fsw-r${p.ro
     <span><span class="fig-sw fe-sw--ghost" aria-hidden="true"></span>Not drawn</span>
   </Fragment>
   <Fragment slot="caption">
-    The first three signatures and the last two of an unbalanced tree at the depth the specification
-    <a href={spec("fxmss_shape_unbalanced")}>recommends</a>. The leaf order is that of
-    <a href={spec("shrincs_sf_leaf_select")}><code>shrincs_sf_leaf_select</code></a>; the sibling hashes are those
-    <a href={spec("fxmss_sign")}><code>fxmss_sign</code></a> collects. {fmt(SF_MIN)} and {fmt(SF_MAX)} bytes are printed in the specification;
+    The counter picks the leaf, and a deeper leaf costs more sibling hashes: {fmt(SF_MIN)} bytes at counter 0, {fmt(SF_MAX)} at the last
+    two. Source: an unbalanced tree at the depth the specification <a href={spec("fxmss_shape_unbalanced")}>recommends</a>; the leaf
+    order is that of <a href={spec("shrincs_sf_leaf_select")}><code>shrincs_sf_leaf_select</code></a>, the sibling hashes those
+    <a href={spec("fxmss_sign")}><code>fxmss_sign</code></a> collects; {fmt(SF_MIN)} and {fmt(SF_MAX)} bytes are printed in the specification,
     the other sizes and the offsets are computed from the layout in <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
   </Fragment>
 </Stepper>

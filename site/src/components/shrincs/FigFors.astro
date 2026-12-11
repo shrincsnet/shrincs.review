@@ -28,8 +28,8 @@
 // Not drawn, because the sources give none: any count of signatures per few-time key, any probability.
 // Drawn in HTML and CSS (the only SVG is the edges). Complete without JavaScript: the final step.
 import Stepper from "./Stepper.astro";
-import "../../styles/shrincs-figs-f.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -231,9 +231,10 @@ const S = { params: spec("stateless-parameters"), consts: spec("stateless-consta
     <span><span class="fig-sw ff-sw--ring" aria-hidden="true"></span>Picks covered without being signed</span>
   </Fragment>
   <Fragment slot="caption">
-    Redrawn from <a href={S.fors}>the specification's toy forest</a>, with three trees of four leaves. The second signature and
-    the count of covered picks are this page's example. In SHRINCS the forest is
-    <a href={S.params}>10 trees of 8,192 leaves</a>, and nothing limits a single few-time key by count: the parameters are set
-    for <a href={S.overview}>2<sup class="ff-sup">40</sup> signatures</a> under one public key.
+    A few-time key reveals one secret from each tree, and resists forgery even when it signs more than one message. Nothing
+    limits a single few-time key by count: the parameters are set for
+    <a href={S.overview}>2<sup class="ff-sup">40</sup> signatures</a> under one public key. Source: redrawn from
+    <a href={S.fors}>the specification's toy forest</a>, with three trees of four leaves; the second signature and the count of
+    covered picks are this page's example; SHRINCS has <a href={S.params}>10 trees of 8,192 leaves</a>.
   </Fragment>
 </Stepper>

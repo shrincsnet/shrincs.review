@@ -1,5 +1,5 @@
 // The numbers behind the four stateful-path figures of the primer (site/src/components/shrincs/figs-e-data.ts) and
-// the places the size chart's labels are pinned to in CSS (site/src/styles/shrincs-figs-e.css).
+// the places the size chart's labels are pinned to in CSS (site/src/styles/shrincs-figs.css).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import {
   unbalancedLeaf, unbalancedSiblings, unbalancedSize,
 } from "../src/components/shrincs/figs-e-data.ts";
 
-const css = readFileSync(join(__dirname, "../src/styles/shrincs-figs-e.css"), "utf8");
+const css = readFileSync(join(__dirname, "../src/styles/shrincs-figs.css"), "utf8");
 const read = (file: string) => readFileSync(join(__dirname, "../src/components/shrincs", file), "utf8");
 /** The percentage a class sets for `prop`, as written in the stylesheet. */
 const pct = (cls: string, prop: string) => {

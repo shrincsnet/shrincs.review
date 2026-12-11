@@ -16,7 +16,7 @@
 //  7 Do not nest data-on parts unless the inner one has data-on-keep (dimming multiplies). Positions never change
 //    between steps, only classes. A role="img" drawing needs an aria-label for the final picture.
 //  8 The page loads the script once: <Base scripts={["/js/shrincs-steps.js"]}>. Autoplay, keys and reduced motion
-//    are the script's job. Worked example to copy: FigMerkleSteps.astro, styles/shrincs-kit.css, /shrincs/p2-kit/.
+//    are the script's job. Worked example to copy: FigMerkleSteps.astro and its part of styles/shrincs-figs.css.
 import Figure from "../Figure.astro";
 import "../../styles/steps.css";
 
@@ -28,11 +28,11 @@ interface Props {
   title: string;
   /** One entry per step, in order: a short title and one sentence. Plain text. */
   steps: { title: string; text: string }[];
-  /** Milliseconds per step during playback. Default 1400 (set in the script). */
+  /** Milliseconds per step during playback. Default 3200: one reading pace for every stepped figure of the page. */
   interval?: number;
   class?: string;
 }
-const { id, n, title, steps, interval, class: cls } = Astro.props;
+const { id, n, title, steps, interval = 3200, class: cls } = Astro.props;
 if (steps.length < 2) throw new Error(`Stepper ${id}: a stepped figure needs at least two steps`);
 const count = steps.length;
 ---

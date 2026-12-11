@@ -11,7 +11,7 @@
 //   why         each signature reveals one node per chain (1267) and anyone can hash forward from a revealed node
 //               (1269-1270, 1276); with a fixed total a raised digit needs a lowered one ("WOTS+C", 1606).
 //               THE WALK-THROUGH IS THIS PAGE'S OWN: the specification states the result, not these steps.
-//               The second message (0 3 3 0) and the third (1 2 2 1) are this page's example, as in FigOneTime.astro.
+//               The second message (0 3 3 0) and the third (1 2 2 1) are this page's example.
 //   counts      "44 sets", "32 of the other 42", "none from one signature" are counted below for the four-chain
 //               drawing (chain-toy.ts). They are not figures about SHRINCS.
 // "In SHRINCS" panel:
@@ -25,9 +25,8 @@
 // Drawn in HTML and CSS (the only SVG is the arrows). Complete without JavaScript: the final step, all steps listed.
 import Stepper from "./Stepper.astro";
 import ChainGrid, { type Layer } from "./ChainGrid.astro";
-import "../../styles/shrincs-figs-a.css"; // the square node and its roles (.fa-node, .fa-node--key|path), reused unchanged
-import "../../styles/shrincs-figs-d.css";
-import { spec, stateGuide } from "./figs-b-links.ts";
+import "../../styles/shrincs-figs.css";
+import { spec, stateGuide } from "./links.ts";
 import { CHAINS, FIRST, SECOND, THIRD, TOP, digitSets, forgeable, lowest, reachable, same, sum } from "./chain-toy.ts";
 
 interface Props {
@@ -182,8 +181,8 @@ const part = (on: string | undefined) => (on ? { "data-on": on, "data-on-hide": 
   </Fragment>
   <Fragment slot="caption">
     A one-time key used twice: the two signatures reveal enough values to assemble a third that the key holder never made.
-    The digits here are this page's own example, on the four-chain drawing{chainFig !== undefined && <> of Fig. {chainFig}</>}.
-    <a href={spec("wots-schemes")}>The specification states the result</a>: if two different signatures are published under one
-    one-time key, <a href={spec("isnt-statefulness-unsafe")}>anyone who sees them can forge more</a>.
+    Source: the digits are this page's own example, on the four-chain drawing{chainFig !== undefined && <> of Fig. {chainFig}</>};
+    the result is the specification's, under <a href={spec("wots-schemes")}>WOTS Schemes</a> and
+    <a href={spec("isnt-statefulness-unsafe")}>Isn't statefulness unsafe?</a>
   </Fragment>
 </Stepper>

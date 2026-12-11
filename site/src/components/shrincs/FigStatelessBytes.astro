@@ -19,8 +19,8 @@
 // Not drawn: any byte value other than 255; the indicator byte as part of SLH-DSA (it is SHRINCS's own).
 // Bars are SVG with a viewBox in bytes, stretched to the width, so every length is in proportion; labels are HTML.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-f.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -53,7 +53,7 @@ const OTHER = { standardBytes: 7856, ratio: "10.54", lessPercent: 26, verifyMin:
 if (SIZES.forsBlock !== 224 || forsSig !== 2240 || SIZES.treeSig !== 704 || htSig !== 3520 || TOTAL !== 5777) throw new Error("FigStatelessBytes: sizes do not add up to 5,777");
 if (forsAt !== 17 || htAt !== 2257 || treeBlocks.join() !== "2257,2961,3665,4369,5073" || values !== 361 || SIZES.indicator + values * HASH !== TOTAL) throw new Error("FigStatelessBytes: offsets changed");
 if (Math.round((1 - TOTAL / OTHER.standardBytes) * 100) !== OTHER.lessPercent || (TOTAL / SF.min).toFixed(2) !== OTHER.ratio) throw new Error("FigStatelessBytes: the comparisons no longer match the sizes");
-// The zoom panels sit on a grid of 5,777 parts, so the zoom lines can be drawn in bytes too (shrincs-figs-f.css).
+// The zoom panels sit on a grid of 5,777 parts, so the zoom lines can be drawn in bytes too (shrincs-figs.css).
 const ZOOM = { a: [0, 1500], b: [1580, 2980], c: [3060, 5777] } as const;
 const zoomLines = [
   [0, ZOOM.a[0]], [forsAt, ZOOM.a[1]],
@@ -185,8 +185,8 @@ const S = { slh: spec("slh-dsa"), consts: spec("stateless-constants"), why: spec
     <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hashes</span>
   </Fragment>
   <Fragment slot="caption">
-    A stateless signature to scale. After the indicator byte it has the three parts of
-    <a href={S.slh}>the specification's SLH-DSA signature figure</a>, redrawn here in proportion. Sizes are from the
-    <a href={S.consts}>Stateless Constants table</a>; offsets and the count of values are computed from them.
+    A stateless signature to scale: an indicator byte, a randomizer, a few-time signature and five tree signatures,
+    {fmt(TOTAL)} bytes in all. Source: redrawn in proportion from <a href={S.slh}>the specification's SLH-DSA signature figure</a>;
+    sizes from the <a href={S.consts}>Stateless Constants table</a>, offsets and the count of values computed from them.
   </Fragment>
 </Figure>

@@ -11,7 +11,8 @@
   .stp > .fig-head > .fig-title { flex: 1 1 14rem; }
   /* A stepped figure without a legend: the frame still renders the strip, empty. */
   .stp > .fig-legend:empty { display: none; }
-  .steps-ctl { display: flex; flex: none; align-items: center; gap: 6px; }
+  /* The controls keep one row; on the narrowest phones (320px) they may shrink and the counter may wrap under them. */
+  .steps-ctl { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
   .steps-ctl[hidden] { display: none; }
   .steps-ctl .fig-btn[data-steps-play] { min-width: 76px; }
   .steps-ctl .fig-btn[aria-disabled="true"], .steps-ctl .fig-btn[aria-disabled="true"]:hover { color: var(--color-muted); border-color: var(--color-line); cursor: default; }

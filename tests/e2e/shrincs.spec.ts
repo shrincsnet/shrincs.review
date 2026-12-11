@@ -1,41 +1,47 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-// The "What is SHRINCS?" primer (site/src/pages/shrincs/index.astro) and its six figures
-// (site/src/components/shrincs/). The page is static: every test here also runs in the no-JavaScript project, except
-// the axe scans (axe needs page scripts). Layout assertions hold for any container from 1250px to 1360px of content.
+// The "What is SHRINCS?" primer (site/src/pages/shrincs/index.astro): fifteen sections, eighteen figures
+// (site/src/components/shrincs/), nine of them stepped. Every test also runs in the no-JavaScript project unless it
+// says it needs scripts. How the step controls behave is in steps.spec.ts.
 const ROUTE = "/shrincs/";
-const FIGS = ["fig-one-time", "fig-merkle", "fig-timeline", "fig-keys", "fig-two-paths", "fig-sign-tx"] as const;
-const SECTIONS = ["signatures", "one-time", "merkle", "trust", "history", "shrincs", "transaction", "state", "status", "under-review", "sources"];
+
+// Figures in page order: the number of a figure is its place in this list. `steps` is set for a stepped figure.
+const FIGS: { id: string; steps?: number }[] = [
+  { id: "fig-anatomy" },
+  { id: "fig-ecc-vs-hash" },
+  { id: "fig-chain-steps", steps: 8 },
+  { id: "fig-reuse", steps: 6 },
+  { id: "fig-merkle-steps", steps: 6 },
+  { id: "fig-two-paths" },
+  { id: "fig-seed-derive", steps: 7 },
+  { id: "fig-keys" },
+  { id: "fig-stateful-walk", steps: 7 },
+  { id: "fig-shapes" },
+  { id: "fig-growth" },
+  { id: "fig-state-flow", steps: 8 },
+  { id: "fig-fors", steps: 6 },
+  { id: "fig-hypertree-walk", steps: 7 },
+  { id: "fig-stateless-bytes" },
+  { id: "fig-sign-tx-steps", steps: 9 },
+  { id: "fig-sha256-in-bitcoin" },
+  { id: "fig-timeline" },
+];
+const STEPPED = FIGS.filter((f) => f.steps !== undefined);
+const SECTIONS = ["signatures", "today", "one-time", "merkle", "shrincs", "keys", "stateful", "state", "stateless", "transaction", "trust", "history",
+  "status", "under-review", "sources"];
+// Anchors other pages and older links may still point at.
+const KEPT_ANCHORS = ["which-path", "sizes", "proof-of-work", "pinned-files", "publications", "fig-one-time", "fig-merkle", "fig-sign-tx", "on-this-page"];
 
 // A permalink into a repository at a full commit; a link to a section of AGENTS.md; the bug form.
 const PINNED = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/blob\/([0-9a-f]{40})\/[^#?]+(#[a-z0-9_-]+)?$/;
 const AGENTS = /^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/main\/AGENTS\.md#[a-z0-9-]+$/;
 const BUG_FORM = /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/new\?template=bug\.yml$/;
 // Assembled from pieces so that this file does not contain the words it forbids.
-const BANNED = new RegExp(`${["quan", "tum"].join("")}|${["p", "qc"].join("")}`, "i");
+const BANNED = new RegExp(`${["quan", "tum"].join("")}|${["P", "QC"].join("")}`, "i");
 
 const hrefsOf = (loc: Locator) => loc.evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? ""));
 const overflowX = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-
-/** Rendered size of every visible text node under an element, with SVG text scaled by its drawing's scale. */
-const textSizes = (root: Locator) => root.evaluate((el) => {
-  const out: { px: number; text: string }[] = [];
-  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  while (walk.nextNode()) {
-    const node = walk.currentNode;
-    const parent = node.parentElement;
-    if (!parent || !(node.textContent ?? "").trim()) continue;
-    const cs = getComputedStyle(parent);
-    const box = parent.getBoundingClientRect();
-    if (cs.display === "none" || cs.visibility === "hidden" || box.width === 0 || box.width <= 1 && box.height <= 1) continue;
-    let px = parseFloat(cs.fontSize);
-    const svg = parent.closest("svg");
-    if (svg && svg.viewBox.baseVal && svg.viewBox.baseVal.width) px *= svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
-    out.push({ px, text: (node.textContent ?? "").trim().slice(0, 30) });
-  }
-  return out;
-});
 
 // ---------------------------------------------------------------- the page
 
@@ -46,437 +52,384 @@ test("one h1, a three-sentence answer, one quiet status line, and the error rout
   await expect(page.locator("h1")).toHaveCount(1);
   await expect(page.locator("h1")).toHaveText("What is SHRINCS?");
   const head = page.locator("main#main .primer-head");
-  await expect(head.locator(".eyebrow")).toHaveText("Primer");
+  await expect(head.locator(".eyebrow")).toHaveCount(0);
   // The answer: three sentences, each with its source.
   const lede = head.locator(".primer-lede");
   expect(await lede.evaluate((p) => (p.textContent ?? "").split(/\.\s+(?=[A-Z])/).length)).toBe(3);
   await expect(lede.locator("a")).toHaveCount(3);
-  // The status is one line of text, not a box: no border around it and no panel background.
+  // The status is one line of text, not a box: a draft, an unfinished proof, an operator-written orientation.
   const status = head.locator("[data-primer-status]");
   await expect(status).toHaveCount(1);
   await expect(status).toContainText("A draft proposal; its security proof is not finished");
+  await expect(status).toContainText("orientation written by the site's operator");
+  await expect(status).toContainText(`${FIGS.length} figures, ${STEPPED.length} of which play step by step`);
   await expect(status.locator("a[href='/learn/']")).toHaveCount(1);
   expect(await status.evaluate((el) => { const s = getComputedStyle(el); return [s.borderLeftWidth, s.borderRightWidth, s.backgroundColor]; }))
     .toEqual(["0px", "0px", "rgba(0, 0, 0, 0)"]);
-  await expect(page.locator(".orient-note")).toHaveCount(0);
-  // "Found an error?" is the last thing in the article.
-  const report = page.locator("main#main .primer-body > :last-child");
-  await expect(report).toHaveAttribute("data-report-error", "");
-  expect(BUG_FORM.test((await report.locator("a").first().getAttribute("href")) ?? "")).toBe(true);
-  await expect(report).toContainText("report_bug");
+  // The last thing in the page body is the one-line route for reporting an error.
+  const report = page.locator("main#main [data-report-error]");
+  await expect(report).toHaveCount(1);
+  expect(await report.evaluate((el) => el === el.parentElement?.lastElementChild)).toBe(true);
+  const [form] = await hrefsOf(report.locator("a").first());
+  expect(form).toMatch(BUG_FORM);
   await expect(report.locator("a[href='/join/#bugs']")).toHaveCount(1);
 });
 
 test("the forbidden words appear nowhere in the built page", async ({ page }) => {
-  expect(BANNED.test("Post-Quan" + "tum") && BANNED.test("a PQ" + "C leaf") && !BANNED.test("post elliptic curve cryptography")).toBe(true);
   await page.goto(ROUTE);
-  // The whole document: text, attributes, link targets, comments, head.
+  expect(await page.locator("main#main").innerText()).not.toMatch(BANNED);
   expect(await page.content()).not.toMatch(BANNED);
-  await expect(page.locator("main#main")).toContainText("Post elliptic curve cryptography");
+  // The idea is named the way this site names it.
+  await expect(page.locator("main#main")).toContainText(/post elliptic curve cryptography/i);
 });
 
-test("sections in teaching order, sentence-case headings, short paragraphs", async ({ page }) => {
+test("fifteen numbered sections in teaching order; the page ends with what is under review, then sources", async ({ page }) => {
   await page.goto(ROUTE);
-  const h2 = page.locator("main#main .primer-body > section > h2");
-  expect(await h2.evaluateAll((hs) => hs.map((h) => h.id))).toEqual(SECTIONS);
-  for (const text of await page.locator("main#main :is(h2, h3)").allTextContents()) {
-    // Sentence case: after the first word, a capital only starts a name or an abbreviation.
-    const later = text.split(/\s+/).slice(1).filter((w) => /^[A-Z][a-z]/.test(w));
-    expect(later.filter((w) => !["Bitcoin", "SHRINCS:", "Sources"].includes(w)), text).toEqual([]);
+  const ids = await page.locator("main#main [data-primer-section] > .primer-sec-head > h2").evaluateAll((hs) => hs.map((h) => h.id));
+  expect(ids).toEqual(SECTIONS);
+  expect(ids.slice(-2)).toEqual(["under-review", "sources"]);
+  // Sentence case: no heading is written in capitals, and none ends with a full stop.
+  for (const text of await page.locator("main#main :is(h2, h3)").allInnerTexts()) {
+    expect(text, text).not.toMatch(/^[^a-z]+$/);
+    expect(text, text).not.toMatch(/\.$/);
   }
-  // At most five sentences in a paragraph of the article.
-  const paragraphs = page.locator("main#main .primer-body .primer-col > p");
-  expect(await paragraphs.count()).toBeGreaterThan(30);
-  const long = await paragraphs.evaluateAll((ps) => ps
-    .map((p) => ({ n: (p.textContent ?? "").split(/[.?]\)?\s+(?=[A-Z])/).length, text: (p.textContent ?? "").trim().slice(0, 50) }))
-    .filter((p) => p.n > 5));
+  for (const id of KEPT_ANCHORS) await expect(page.locator(`#${id}`), id).toHaveCount(1);
+  // Short text: no paragraph of a section is longer than five sentences.
+  const long = await page.locator("main#main .primer-col > p, main#main .primer-sec > p").evaluateAll((ps) =>
+    ps.map((p) => (p.textContent ?? "").replace(/\s+/g, " ").trim()).filter((t) => t.split(/[.?!]\)?\s+(?=[A-Z])/).length > 5));
   expect(long).toEqual([]);
 });
 
-test("\"On this page\": both lists hold the same anchors, and every anchor is a section heading", async ({ page }) => {
+test("\"On this page\": both lists hold the same anchors, and every anchor resolves to a section heading", async ({ page }) => {
+  await page.goto(ROUTE);
+  const side = await hrefsOf(page.locator("nav[data-toc='side'] a"));
+  const top = await hrefsOf(page.locator("details[data-toc='top'] a"));
+  expect(side).toEqual(SECTIONS.map((id) => `#${id}`));
+  expect(top).toEqual(side);
+  for (const href of side) await expect(page.locator(`h2${href}`), href).toHaveCount(1);
+  // Quiet: a plain list, not a row of tabs or buttons.
+  await expect(page.locator("#on-this-page [role='tab'], #on-this-page [role='tablist'], #on-this-page button")).toHaveCount(0);
+  // Every section header links back to the list.
+  expect(await hrefsOf(page.locator("main#main .primer-sec-head > a.primer-up"))).toEqual(SECTIONS.map(() => "#on-this-page"));
+  // On a desktop the list sits beside the page head; on a phone it is a closed fold under it.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator("nav[data-toc='side']")).toBeVisible();
+  await expect(page.locator("details[data-toc='top']")).toBeHidden();
+  const h1 = await page.locator("h1").boundingBox();
+  const nav = await page.locator("nav[data-toc='side']").boundingBox();
+  expect(nav!.x).toBeGreaterThan(h1!.x + 600);
+  expect(nav!.y).toBeLessThan(h1!.y + 60);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("nav[data-toc='side']")).toBeHidden();
+  await expect(page.locator("details[data-toc='top']")).toBeVisible();
+  expect(await page.locator("details[data-toc='top']").evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
+});
+
+// ---------------------------------------------------------------- the figures
+
+test("eighteen numbered figures in page order, nine of them stepped; each has a caption, an accessible name and a reference from the text", async ({ page }) => {
+  await page.goto(ROUTE);
+  const figs = page.locator("main#main figure.fig");
+  expect(await figs.evaluateAll((fs) => fs.map((f) => f.id))).toEqual(FIGS.map((f) => f.id));
+  expect(await page.locator("main#main figure.fig[data-steps]").evaluateAll((fs) => fs.map((f) => f.id))).toEqual(STEPPED.map((f) => f.id));
+  for (const [i, f] of FIGS.entries()) {
+    const fig = page.locator(`#${f.id}`);
+    // Numbered by its place on the page.
+    await expect(fig.locator(".fig-title"), f.id).toContainText(new RegExp(`^Fig\\. ${i + 1} · \\S`));
+    // An accessible name for the frame, and one for the drawing inside it.
+    const labelledby = await fig.getAttribute("aria-labelledby");
+    const named = labelledby ? ((await page.locator(`[id="${labelledby}"]`).textContent()) ?? "").trim().length > 0 : ((await fig.getAttribute("aria-label")) ?? "").length > 0;
+    expect(named, `${f.id}: figure name`).toBe(true);
+    // A drawing is described in words; a picture outside a described drawing is hidden from assistive technology.
+    // (A figure made of real text, such as the comparison of Fig. 2, needs no description.)
+    const drawings = await fig.locator("[role='img']").evaluateAll((els) => els.map((el) => (el.getAttribute("aria-label") ?? "").length));
+    for (const len of drawings) expect(len, `${f.id}: drawing name`).toBeGreaterThan(40);
+    const loose = await fig.locator("svg").evaluateAll((svgs) => svgs.filter((s) => !s.closest("[role='img'], [aria-hidden='true']")).length);
+    expect(loose, `${f.id}: pictures without a description`).toBe(0);
+    // One caption voice: what the figure shows, then "Source:" and at least one link.
+    const cap = fig.locator("figcaption");
+    await expect(cap, f.id).toHaveCount(1);
+    const text = ((await cap.textContent()) ?? "").replace(/\s+/g, " ").trim();
+    expect(text, f.id).toMatch(/^[A-Z].{40,}\. Source: .+[.?]$/);
+    expect(await cap.locator("a").count(), `${f.id}: caption links`).toBeGreaterThan(0);
+    // The text refers to it by number.
+    const refs = page.locator(`main#main a.figref[href="#${f.id}"]`);
+    expect(await refs.count(), `${f.id}: reference`).toBeGreaterThan(0);
+    await expect(refs.first()).toHaveText(new RegExp(`^Fig\\.\\s${i + 1}$`));
+    // Stepped figures declare their steps; static ones have no controls.
+    if (f.steps !== undefined) await expect(fig, f.id).toHaveAttribute("data-steps-count", String(f.steps));
+    else await expect(fig.locator("[data-steps-controls]"), f.id).toHaveCount(0);
+  }
+  // No figure refers to another by a number that is not on the page.
+  const mentioned = await page.locator("main#main").evaluate((m) => [...(m.textContent ?? "").matchAll(/Figs?\.\s(\d+)/g)].map((x) => Number(x[1])));
+  for (const n of mentioned) expect(n).toBeLessThanOrEqual(FIGS.length);
+});
+
+test("the figures are one set: one step pace, labels in sentence case, no text under 13px, no inline styles", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(ROUTE);
-  const side = page.locator("nav[data-toc='side']");
-  const top = page.locator("details[data-toc='top']");
-  const sideHrefs = await hrefsOf(side.locator("a"));
-  expect(sideHrefs).toEqual(SECTIONS.map((id) => `#${id}`));
-  expect(await hrefsOf(top.locator("a"))).toEqual(sideHrefs);
-  for (const href of sideHrefs) await expect(page.locator(`main#main h2${href}`)).toHaveCount(1);
-  // Desktop: the list sits beside the page head, in its side column; the collapsed copy is not rendered.
-  await expect(side).toBeVisible();
-  await expect(top).toBeHidden();
-  await expect(page.locator(".primer-head nav[data-toc='side']")).toHaveCount(1);
-  await expect(side).toHaveAttribute("aria-label", "On this page");
-  const [listBox, ledeBox] = [await side.boundingBox(), await page.locator(".primer-lede").boundingBox()];
-  expect(listBox!.x).toBeGreaterThan(ledeBox!.x + ledeBox!.width);
-  expect(listBox!.y).toBeLessThan(ledeBox!.y + ledeBox!.height);
-  // It is a plain list of links, not a row of tabs: no tab roles, and the links run down the list.
-  await expect(page.locator("main#main [role='tablist'], main#main [role='tab']")).toHaveCount(0);
-  const ys = await side.locator("a").evaluateAll((as) => as.map((a) => Math.round(a.getBoundingClientRect().top)));
-  expect(new Set(ys).size).toBeGreaterThanOrEqual(5);
-  // Phone: the list is a closed <details> under the page head; it opens without any script.
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(side).toBeHidden();
-  await expect(top).toBeVisible();
-  expect(await top.evaluate((d) => (d as HTMLDetailsElement).open)).toBe(false);
-  await top.locator("summary").click();
-  await expect(top.locator("a").first()).toBeVisible();
-  await top.locator("a[href='#state']").click();
-  await expect(page).toHaveURL(/#state$/);
-  await expect(page.locator("h2#state")).toBeInViewport();
+  // Every stepped figure plays at the same pace.
+  expect(new Set(await page.locator("figure[data-steps]").evaluateAll((fs) => fs.map((f) => f.getAttribute("data-steps-interval")))).size).toBe(1);
+  // Capitals are for the figure header alone.
+  const upper = await page.locator("main#main figure.fig *").evaluateAll((els) => els
+    .filter((el) => getComputedStyle(el).textTransform === "uppercase" && !el.closest(".fig-head") && (el.textContent ?? "").trim() !== "")
+    .map((el) => (el.textContent ?? "").trim().slice(0, 30)));
+  expect(upper).toEqual([]);
+  // Small text stops at 13px (superscripts aside).
+  const tiny = await page.locator("main#main").evaluate((root) => {
+    const out: string[] = [];
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      const parent = walk.currentNode.parentElement;
+      if (!parent || !(walk.currentNode.textContent ?? "").trim() || parent.closest("sup, sub, svg")) continue;
+      const cs = getComputedStyle(parent);
+      const box = parent.getBoundingClientRect();
+      if (cs.display === "none" || cs.visibility === "hidden" || box.width <= 1) continue;
+      if (parseFloat(cs.fontSize) < 12.99) out.push(`${cs.fontSize} ${(walk.currentNode.textContent ?? "").trim().slice(0, 24)}`);
+    }
+    return out;
+  });
+  expect(tiny).toEqual([]);
+  // The content security policy allows neither.
+  await expect(page.locator("main#main [style]")).toHaveCount(0);
+  await expect(page.locator("main#main script, main#main style")).toHaveCount(0);
 });
 
-test("six numbered figures, each with a caption, an accessible name, and a reference from the text", async ({ page }) => {
+test("the step script is loaded once, from a file", async ({ page }) => {
   await page.goto(ROUTE);
-  const figures = page.locator("main#main figure.fig");
-  await expect(figures).toHaveCount(6);
-  expect(await figures.evaluateAll((fs) => fs.map((f) => f.id))).toEqual([...FIGS]);
-  for (const [i, id] of FIGS.entries()) {
-    const fig = page.locator(`figure#${id}`);
-    await expect(fig.locator(".fig-title")).toContainText(`Fig. ${i + 1} · `);
-    // The accessible name is the caption.
-    const capId = await fig.getAttribute("aria-labelledby");
-    expect(capId, id).toBeTruthy();
-    const cap = fig.locator(`figcaption#${capId}`);
-    await expect(cap).toHaveCount(1);
-    expect(((await cap.textContent()) ?? "").trim().length, id).toBeGreaterThan(80);
-    // One caption voice: what to take away, then "Source:" ending in a link and a full stop.
-    expect(await cap.evaluate((c) => /\. Source: /.test((c.textContent ?? "").replace(/\s+/g, " ")) && c.lastElementChild?.tagName === "A" && (c.textContent ?? "").trim().endsWith(".")), id).toBe(true);
-    // Every drawing is an image with a text alternative that says what it shows; nothing focusable hides inside.
-    const drawings = fig.locator("[role='img']");
-    expect(await drawings.count(), id).toBeGreaterThan(0);
-    for (const alt of await drawings.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label") ?? ""))) expect(alt.length, `${id}: ${alt}`).toBeGreaterThan(60);
-    await expect(fig.locator("[role='img'] :is(a, button, input, select, textarea, summary, [tabindex])")).toHaveCount(0);
-    // The text refers to the figure by number, from outside the figure.
-    const refs = page.locator(`main#main .primer-body .primer-col > p a[href='#${id}']`);
-    expect(await refs.count(), id).toBeGreaterThan(0);
-    await expect(refs.first()).toHaveText(`Fig. ${i + 1}`);
+  await expect(page.locator("script[src='/js/shrincs-steps.js']")).toHaveCount(1);
+  await expect(page.locator("script[src*='shrincs']")).toHaveCount(1);
+  await expect(page.locator("script:not([src])")).toHaveCount(0);
+});
+
+test("every stepped figure steps with its buttons, from the first step to the last and back", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.emulateMedia({ reducedMotion: "reduce" }); // no autoplay: the buttons alone move the step
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(ROUTE);
+  for (const f of STEPPED) {
+    const fig = page.locator(`#${f.id}`);
+    const n = f.steps!;
+    await fig.scrollIntoViewIfNeeded();
+    await expect(fig, f.id).toHaveAttribute("data-steps-ready", "");
+    await expect(fig.locator("[data-steps-controls]"), f.id).toBeVisible();
+    await expect(fig, f.id).toHaveAttribute("data-step", "1");
+    await expect(fig.locator("[data-steps-counter]"), f.id).toHaveText(`1 / ${n}`);
+    for (let k = 2; k <= n; k++) {
+      await fig.locator("[data-steps-next]").click();
+      await expect(fig, `${f.id} step ${k}`).toHaveAttribute("data-step", String(k));
+      // Exactly one step text shows, and something in the drawing belongs to this step.
+      await expect(fig.locator(".steps-list > li.is-current"), `${f.id} step ${k}`).toHaveCount(1);
+      await expect(fig.locator(`.steps-list > li[data-steps-text="${k}"]`), `${f.id} step ${k}`).toBeVisible();
+      expect(await fig.locator("[data-on].is-on").count(), `${f.id} step ${k}: parts that are on`).toBeGreaterThan(0);
+    }
+    await expect(fig.locator("[data-steps-counter]"), f.id).toHaveText(`${n} / ${n}`);
+    // At the last step nothing is still waiting: the picture is the final one.
+    await expect(fig.locator("[data-on].is-wait"), f.id).toHaveCount(0);
+    await fig.locator("[data-steps-prev]").click();
+    await expect(fig, f.id).toHaveAttribute("data-step", String(n - 1));
   }
-  await expect(page.locator("#fig-keys [role='img']")).toHaveAttribute("aria-label", /48-byte SHRINCS public key.*pk_seed.*sl_root.*sf_root/);
-  await expect(page.locator("#fig-two-paths [role='img']")).toHaveAttribute("aria-label", /Stateful path.*Stateless path.*548 bytes.*5,777 bytes/);
 });
 
-test("every source link is the pinned specification, AGENTS.md or an internal page; nothing links elsewhere", async ({ page }) => {
+test("with JavaScript off every step text is visible, every drawing is the final picture and the page list works", async ({ page, javaScriptEnabled }) => {
+  test.skip(javaScriptEnabled, "no-JS project only");
   await page.goto(ROUTE);
-  const main = page.locator("main#main");
-  // The commit the page says it pins the specification at.
-  const short = ((await main.locator("[data-pin-row='bip'] dd .mono").first().textContent()) ?? "").trim();
-  expect(short).toMatch(/^[0-9a-f]{7}$/);
-  const hrefs = await hrefsOf(main.locator("a"));
-  const ids = new Set(await page.locator("[id]").evaluateAll((els) => els.map((e) => e.id)));
-  const specLinks: string[] = [];
+  for (const f of STEPPED) {
+    const fig = page.locator(`#${f.id}`);
+    await expect(fig.locator("[data-steps-controls]"), f.id).toBeHidden();
+    const items = fig.locator(".steps-list > li");
+    await expect(items, f.id).toHaveCount(f.steps!);
+    for (let k = 0; k < f.steps!; k++) {
+      await expect(items.nth(k).locator(".steps-title"), `${f.id} step ${k + 1}`).toBeVisible();
+      await expect(items.nth(k).locator(".steps-text"), `${f.id} step ${k + 1}`).toBeVisible();
+    }
+    // No state classes without the script, so nothing is dimmed.
+    await expect(fig.locator(".is-wait, .is-on, .is-past"), f.id).toHaveCount(0);
+  }
+  await expect(page.locator("main#main figure.fig")).toHaveCount(FIGS.length);
+  await expect(page.locator("main#main [data-primer-section]")).toHaveCount(SECTIONS.length);
+  await page.locator("nav[data-toc='side'] a[href='#stateless']").click();
+  await expect(page).toHaveURL(/#stateless$/);
+  await expect(page.locator("h2#stateless")).toBeInViewport();
+});
+
+// ---------------------------------------------------------------- sources
+
+test("every specification link points at the pinned commit; nothing links outside the pinned sources, AGENTS.md and this site", async ({ page }) => {
+  await page.goto(ROUTE);
+  const hrefs = await hrefsOf(page.locator("main#main a"));
+  expect(hrefs.length).toBeGreaterThan(200);
+  // The specification's commit, as the "What is under review" row states it.
+  const [specHref] = await hrefsOf(page.locator("[data-pin-row='bip'] dt a"));
+  const commit = PINNED.exec(specHref ?? "")?.[1];
+  expect(commit, "the specification pin").toMatch(/^[0-9a-f]{40}$/);
+  const specPath = new URL(specHref!).pathname;
+  let specLinks = 0;
   for (const href of hrefs) {
-    if (href.startsWith("#")) { expect(ids.has(href.slice(1)), href).toBe(true); continue; }
-    if (href.startsWith("/") && !href.startsWith("//")) continue;
-    expect(href).not.toContain("bitcoin/bips");
-    const pinned = PINNED.exec(href);
-    expect(!!pinned || AGENTS.test(href) || BUG_FORM.test(href), href).toBe(true);
-    if (pinned && /\/SHRINCS\.md(#|$)/.test(href)) specLinks.push(href);
+    if (href.startsWith("#") || href.startsWith("/")) continue;
+    if (AGENTS.test(href) || BUG_FORM.test(href)) continue;
+    expect(href, href).toMatch(PINNED);
+    if (new URL(href).pathname === specPath) specLinks++;
+    // Never a branch name where a commit belongs.
+    expect(href).not.toMatch(/\/blob\/(main|master|HEAD)\/(?!AGENTS\.md)/);
   }
-  // Every link into the specification is a permalink at that one commit, and all but the file links name a heading.
-  expect(specLinks.length).toBeGreaterThan(60);
-  for (const href of specLinks) expect(PINNED.exec(href)![1]!.startsWith(short), href).toBe(true);
-  expect(new Set(specLinks.map((h) => PINNED.exec(h)![1])).size).toBe(1);
-  expect(specLinks.filter((h) => !h.includes("#")).length).toBeLessThanOrEqual(2);
-  // In the article, a statement's source is a quiet link (.src); figure references and site links are ordinary links.
-  expect(await main.locator(".primer-body .primer-col > :is(p, ul) a.src").count()).toBeGreaterThan(50);
-  // The publications are cited by title and year: plain text, no links, no forbidden words.
-  const pubs = main.locator("[data-publications] > li");
-  expect(await pubs.count()).toBeGreaterThanOrEqual(10);
-  await expect(main.locator("[data-publications] a")).toHaveCount(0);
-  await expect(main.locator("[data-publications]")).toContainText("Constructing Digital Signatures from a One Way Function");
+  expect(specLinks).toBeGreaterThan(150);
+  // Every in-page link resolves.
+  for (const href of new Set(hrefs.filter((h) => h.startsWith("#")))) await expect(page.locator(`[id="${href.slice(1)}"]`), href).toHaveCount(1);
+  // Every paragraph of the body carries its source: a link, or a publication cited by title and year, or it only
+  // introduces the list under it.
+  const bare = await page.locator("main#main .primer-sec:not([aria-labelledby='sources']):not([aria-labelledby='under-review']) .primer-col > p").evaluateAll((ps) =>
+    ps.filter((p) => !p.querySelector("a") && !/\([^)]*\b(19|20)\d\d\b[^)]*\)/.test(p.textContent ?? "") && !/:\s*$/.test(p.textContent ?? ""))
+      .map((p) => (p.textContent ?? "").trim().slice(0, 60)));
+  expect(bare).toEqual([]);
+  // The publications: thirteen, in year order, cited by title and year and not linked.
+  const years = await page.locator("[data-publications] .primer-pub-y").allInnerTexts();
+  expect(years).toHaveLength(13);
+  expect(years).toEqual([...years].sort());
+  await expect(page.locator("[data-publications] a")).toHaveCount(0);
 });
 
-test("sizes and budgets: the specification's numbers, in the table and in the figures", async ({ page }) => {
+test("the specification's numbers, in the side panel and in the figures", async ({ page }) => {
   await page.goto(ROUTE);
-  const rows = page.locator("table[data-sizes] tbody tr");
-  await expect(rows).toHaveCount(3);
-  await expect(rows.nth(0)).toContainText("548 bytes");
-  await expect(rows.nth(0)).toContainText("At most 4,619");
-  await expect(rows.nth(0)).toContainText("256 at the recommended depth of 255");
-  await expect(rows.nth(1)).toContainText("256 at depth 8, about 1 million at depth 20");
-  await expect(rows.nth(2)).toContainText("5,777 bytes");
-  await expect(rows.nth(2)).toContainText("about 1.1 trillion");
-  await expect(rows.locator("th[scope='row']")).toHaveText(["Stateful, unbalanced tree", "Stateful, balanced tree", "Stateless"]);
-
-  const keys = page.locator("#fig-keys");
-  await expect(keys.locator(".fbk-bar .fbk-off")).toHaveText(["0", "16", "32", "48"]);
-  await expect(keys.locator(".fbk-bar .fb-name")).toHaveText(["pk_seed", "sl_root", "sf_root"]);
-  await expect(keys.locator(".fbk-sbar .fbk-off")).toHaveText(["0", "16", "32", "48", "64", "66", "82"]);
-  await expect(keys.locator(".fbk-sbar .fb-name")).toHaveText(["sk_seed", "sk_prf", "pk_seed", "sl_root", "sf_structure", "sf_root"]);
-
-  const paths = page.locator("#fig-two-paths");
-  await expect(paths.locator(".fbp-row-v")).toHaveText(["548", "about 1,563", "4,619", "5,777"]);
-  // The bars are to scale: each is drawn in a 5,777-unit-wide box at its own byte count.
-  const bars = await paths.locator("svg.fbp-bar").evaluateAll((svgs) => svgs.map((s) => ({
-    box: s.getAttribute("viewBox"), stretch: s.getAttribute("preserveAspectRatio"), fill: s.querySelector(".fbp-bar-fill")?.getAttribute("width"),
-  })));
-  expect(bars.map((b) => b.fill)).toEqual(["548", "1563", "4619", "5777"]);
-  for (const b of bars) expect(b).toMatchObject({ box: "0 0 5777 10", stretch: "none" });
-  const widths = await paths.locator("svg.fbp-bar .fbp-bar-fill").evaluateAll((rects) => rects.map((r) => r.getBoundingClientRect().width));
-  expect(widths[0]! / widths[3]!).toBeCloseTo(548 / 5777, 2);
-  expect(widths[2]! / widths[3]!).toBeCloseTo(4619 / 5777, 2);
-  await expect(paths.locator(".fig-readout")).toContainText("lost, uncertain or reset");
-
-  const tx = page.locator("#fig-sign-tx");
-  await expect(tx.locator("ol.fbt-steps > li")).toHaveCount(6);
-  await expect(tx.locator("ol.fbt-steps > li > [role='img']")).toHaveCount(6);
-  await expect(tx.locator(".fbt-f--total .fbt-f-b")).toHaveText(["548 to 4,619", "5,777"]);
-  await expect(tx.locator(".fbt-step").nth(2)).toContainText("before the signature is returned");
-  await expect(tx.locator(".fbt-pk-hit")).toHaveText(["sf_root", "sl_root"]);
-});
-
-test("one-time signature: four steps, the specification's digits, and a reuse example that obeys the digit rule", async ({ page }) => {
-  await page.goto(ROUTE);
-  const steps = page.locator("#fig-one-time .ots-step");
-  await expect(steps).toHaveCount(4);
-  const digits = (step: number) => steps.nth(step).locator(".ots-d").evaluateAll((els) => els.map((e) => Number(e.textContent)));
-  expect(await digits(1)).toEqual([3, 1, 0, 2]); // the message in the specification's figure
-  const rows = await digits(3);
-  const [a, b, forged] = [rows.slice(0, 4), rows.slice(4, 8), rows.slice(8, 12)];
-  const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
-  expect(a).toEqual([3, 1, 0, 2]);
-  expect([sum(b), sum(forged)]).toEqual([sum(a), sum(a)]);
-  expect(forged).not.toEqual(a);
-  expect(forged).not.toEqual(b);
-  forged.forEach((f, c) => expect(f, `chain ${c}`).toBeGreaterThanOrEqual(Math.min(a[c]!, b[c]!)));
-  // Sign: one revealed value per chain. Verify: all four chain ends match the public key. Reuse: four forged values.
-  await expect(steps.nth(1).locator(".fa-node--key")).toHaveCount(4);
-  await expect(steps.nth(2).locator(".fa-node--ok")).toHaveCount(4);
-  await expect(steps.nth(3).locator(".fa-node.is-ring")).toHaveCount(4);
-  // The two step-by-step figures number their steps the same way.
-  await expect(page.locator("#fig-one-time .sfig-num")).toHaveText(["1", "2", "3", "4"]);
-  await expect(page.locator("#fig-sign-tx .sfig-num")).toHaveText(["1", "2", "3", "4", "5", "6"]);
-});
-
-test("Merkle tree: eight leaves, one signing leaf, three numbered sibling hashes, a two-node path and a verified root", async ({ page }) => {
-  await page.goto(ROUTE);
-  const tree = page.locator("#fig-merkle .mkt-tree");
-  await expect(tree.locator(".fa-node")).toHaveCount(15);
-  await expect(page.locator("#fig-merkle .mkt-ll")).toHaveText(["#0", "#1", "#2", "#3", "#4", "#5", "#6", "#7"]);
-  await expect(tree.locator(".fa-node--key")).toHaveCount(1);
-  await expect(tree.locator(".fa-node--auth")).toHaveText(["3", "2", "1"]); // top-down in the markup; 1 is the leaf's own sibling
-  await expect(tree.locator(".fa-node--path")).toHaveCount(2);
-  await expect(tree.locator(".fa-node--ok")).toHaveCount(1);
-  await expect(tree.locator(".fa-node--spent")).toHaveCount(2);
-  await expect(page.locator("#fig-merkle .mkt-st")).toHaveText(["spent", "signs", "not used yet"]);
-});
-
-test("timeline: six dated points in order, across when the figure is wide and down on a phone", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(ROUTE);
-  const years = page.locator("#fig-timeline .tln-year");
-  await expect(years).toHaveText(["1979", "1985", "2002", "2009", "2024", "2026"]);
-  const boxes = async () => years.evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top) }; }));
-  const wide = await boxes();
-  // The figure lays itself out from its own width: across from 900px of drawing width.
-  if (await page.locator("#fig-timeline .fa").evaluate((f) => f.clientWidth - 28 >= 900)) {
-    expect(new Set(wide.map((b) => b.y)).size).toBe(1);
-    expect(wide.map((b) => b.x)).toEqual(wide.map((b) => b.x).sort((p, q) => p - q));
-  }
-  await page.setViewportSize({ width: 390, height: 844 });
-  const narrow = await boxes();
-  expect(new Set(narrow.map((b) => b.x)).size).toBe(1);
-  expect(new Set(narrow.map((b) => b.y)).size).toBe(6);
-  // The dates are checked against the publications listed under "Sources", which the caption points to.
-  await expect(page.locator("#fig-timeline figcaption a[href='#publications']")).toHaveCount(1);
-  await expect(page.locator("h3#publications")).toHaveCount(1);
-});
-
-test("the two keys and the two paths sit side by side on a desktop and stack on a phone", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(ROUTE);
-  const tops = () => page.locator("#fig-keys .fbk-key").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
-  const cols = () => page.locator("#fig-two-paths .fbp-col").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)));
-  const wide = await tops();
-  expect(wide).toHaveLength(2);
-  expect(wide[0]).toBe(wide[1]); // public key and secret key in one row: the figure has the full width of the page
-  const side = await cols();
-  expect(side[1]!).toBeGreaterThan(side[0]!);
-  await page.setViewportSize({ width: 390, height: 844 });
-  const narrow = await tops();
-  expect(narrow[1]!).toBeGreaterThan(narrow[0]!);
-  const stacked = await cols();
-  expect(stacked[0]).toBe(stacked[1]);
+  const sizes = page.locator("[data-sizes]");
+  for (const s of ["48 bytes", "548 to 4,619 bytes", "5,777 bytes", "255 to 509", "467 to 2,792"]) await expect(sizes).toContainText(s);
+  await expect(page.locator("#fig-two-paths")).toContainText("548 bytes");
+  await expect(page.locator("#fig-ecc-vs-hash")).toContainText("64 bytes");
+  await expect(page.locator("#fig-stateless-bytes")).toContainText("5,777");
+  await expect(page.locator("#fig-stateful-walk")).toContainText("4,619");
+  // Seven state rules, as the specification lists them.
+  await expect(page.locator("[data-state-rules] > li")).toHaveCount(7);
+  // SHRINCSNET is always one prototype, never the rule.
+  await expect(page.locator("#fig-sign-tx-steps figcaption")).toContainText("one prototype on a test network");
+  // Words this page does not use for the stateless path or for the scheme's standing.
+  const text = await page.locator("main#main").innerText();
+  for (const re of [/fallback/i, /backup path/i, /emergency path/i, /private key/i, /unbreakable/i, /\bproven\b/i, /soft fork/i, /double SHA-256/i, /unlimited/i])
+    expect(text, String(re)).not.toMatch(re);
 });
 
 test("\"What is under review\" comes from the pins, links to every pinned version, and points to the governed explainer", async ({ page }) => {
   await page.goto(ROUTE);
-  const sec = page.locator("main#main section[aria-labelledby='under-review']");
-  const lead = sec.locator("[data-under-review]");
-  const stated = Number(/(\d+) pinned revisions?/.exec((await lead.textContent()) ?? "")?.[1]);
-  expect(stated).toBeGreaterThan(0);
-  // The same number of pins as the baseline page lists.
-  const rows = sec.locator("[data-pins] > div");
+  const sec = page.locator("section[aria-labelledby='under-review']");
+  await expect(sec.locator("h2")).toHaveText("What is under review");
+  await expect(sec.locator("[data-under-review]")).toContainText(/active baseline\s+R\d+/);
+  const rows = sec.locator("[data-pins] [data-pin-row]");
   expect(await rows.count()).toBeGreaterThanOrEqual(2);
-  const spec = sec.locator("[data-pin-row='bip']");
-  await expect(spec.locator("dt a")).toHaveText("SHRINCS.md");
-  expect(PINNED.test((await spec.locator("dt a").getAttribute("href")) ?? "")).toBe(true);
-  const node = spec.locator("dd a[href^='/node/PIN-']");
-  await expect(node).toHaveCount(1);
-  const all = sec.locator("a[href='/baseline/']");
-  await expect(all).toHaveText("All pinned versions →");
+  for (const key of ["bip", "bip-impl"]) {
+    const row = sec.locator(`[data-pin-row='${key}']`);
+    const [href] = await hrefsOf(row.locator("dt a"));
+    expect(href, key).toMatch(PINNED);
+    await expect(row.locator("dd a[href^='/node/PIN-']"), key).toHaveCount(1);
+  }
+  const more = sec.locator(".primer-more a");
+  await expect(more).toHaveText("All pinned versions →");
+  await expect(more).toHaveAttribute("href", "/baseline/");
   await expect(sec.locator("a[href='/learn/']")).toHaveCount(1);
-  await expect(sec).toContainText("governed, section-by-section explainer will be published at");
-  // The links resolve: the pin's own page, and the baseline page, which lists as many pins as this page states.
-  expect((await page.request.get((await node.getAttribute("href"))!)).status()).toBe(200);
-  await all.click();
-  await expect(page).toHaveURL(/\/baseline\/$/);
-  await expect(page.locator("h1")).toHaveCount(1);
-  expect(await page.locator("main#main a[href^='/node/PIN-']").evaluateAll((as) => new Set(as.map((a) => a.getAttribute("href"))).size)).toBe(stated);
+  await expect(sec).toContainText("governed, section-by-section explainer");
 });
 
 // ---------------------------------------------------------------- layout
 
-// 390px is the phone width the page is designed for; the drawings keep their text at 11px or more down to 360px.
-// At 320px nothing may overflow, but the tree drawings are allowed to shrink further.
-for (const width of [1440, 1280, 1100, 1000, 820, 390, 360, 320]) {
-  test(`at ${width}px: nothing scrolls sideways, nothing leaves its figure${width >= 360 ? ", text is at least 11px" : ""}`, async ({ page }) => {
+test("the page uses the whole container: figures run the full width and text sits in two columns or beside a side panel", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(ROUTE);
+  const wrap = await page.locator("main#main").evaluate((m) => { const s = getComputedStyle(m); return m.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); });
+  expect(wrap).toBeGreaterThanOrEqual(1250);
+  // Every figure is as wide as the container.
+  for (const f of FIGS) expect((await page.locator(`#${f.id}`).boundingBox())!.width, f.id).toBeGreaterThanOrEqual(wrap - 2);
+  // Every row of text has two parts side by side, and no line of text runs past the reading measure.
+  const rows = page.locator("main#main .primer-row");
+  expect(await rows.count()).toBeGreaterThanOrEqual(SECTIONS.length);
+  const shapes = await rows.evaluateAll((rs) => rs.map((r) => {
+    const kids = [...r.children].map((k) => k.getBoundingClientRect());
+    return { n: kids.length, sideBySide: kids.length === 2 && Math.abs(kids[0]!.top - kids[1]!.top) < 4 && kids[1]!.left > kids[0]!.right, right: kids.length ? kids[kids.length - 1]!.right : 0 };
+  }));
+  for (const s of shapes) expect(s.sideBySide, JSON.stringify(s)).toBe(true);
+  // The right part ends in the right third of the container: the row spans the page.
+  for (const s of shapes) expect(s.right).toBeGreaterThan(40 + wrap * 0.9);
+  const widest = await page.locator("main#main :is(.primer-col, .primer-sec) > p, main#main .primer-lede").evaluateAll((ps) => Math.max(...ps.map((p) => p.getBoundingClientRect().width)));
+  expect(widest).toBeLessThanOrEqual(725); // 42.5rem: 72 characters of body text
+  // Each section starts with its number, its heading and the link back to the list on one line.
+  const heads = await page.locator("main#main .primer-sec-head").evaluateAll((hs) => hs.map((h) => h.getBoundingClientRect().height));
+  for (const h of heads) expect(h).toBeLessThan(60);
+});
+
+for (const width of [320, 390, 768, 1024, 1440, 1920]) {
+  test(`at ${width}px nothing scrolls sideways and nothing leaves its figure`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(ROUTE);
     expect(await overflowX(page)).toBeLessThanOrEqual(0);
-    for (const id of FIGS) {
-      const fig = page.locator(`#${id}`);
-      // Nothing inside the figure sticks out of it, and nothing scrolls inside it either.
-      const outside = await fig.evaluate((el) => {
-        const frame = el.getBoundingClientRect();
-        return [...el.querySelectorAll("*")].filter((c) => {
-          const r = c.getBoundingClientRect();
-          return r.width > 0 && (r.right > frame.right + 0.5 || r.left < frame.left - 0.5 || c.scrollWidth > c.clientWidth + 1 && getComputedStyle(c).overflowX !== "visible");
-        }).map((c) => `${c.tagName.toLowerCase()}.${c.getAttribute("class") ?? ""}`).slice(0, 5);
-      });
-      expect(outside, `${id} at ${width}px`).toEqual([]);
-      if (width >= 360) expect((await textSizes(fig)).filter((t) => t.px < 11), `${id} at ${width}px`).toEqual([]);
-    }
+    const out = await page.locator("main#main figure.fig").evaluateAll((figs) => {
+      const bad: string[] = [];
+      for (const fig of figs) {
+        const box = fig.getBoundingClientRect();
+        for (const el of fig.querySelectorAll<HTMLElement>("*")) {
+          if (el.closest(".table-scroll, .steps-live, svg")) continue;
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          if (r.width === 0 || cs.display === "none" || cs.visibility === "hidden" || cs.position === "absolute" && cs.clipPath !== "none") continue;
+          if (r.right > box.right + 1.5 || r.left < box.left - 1.5) bad.push(`${fig.id}: ${el.className || el.tagName} ${Math.round(r.left - box.left)}..${Math.round(r.right - box.left)} of ${Math.round(box.width)}`);
+        }
+      }
+      return bad.slice(0, 8);
+    });
+    expect(out).toEqual([]);
   });
 }
 
-test("the page uses the whole container: text in two columns or beside its figure, never one narrow column", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(ROUTE);
-  const m = await page.evaluate(() => {
-    const box = (e: Element) => { const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), w: Math.round(r.width) }; };
-    const all = (sel: string) => [...document.querySelectorAll(sel)];
-    const p = document.querySelector(".primer-body .primer-col > p")!;
-    return {
-      body: box(document.querySelector(".primer-body")!),
-      ch: Math.max(...all(".primer-body .primer-col > p").map((e) => box(e).w)) / (parseFloat(getComputedStyle(p).fontSize) * 0.6),
-      cols: all(".primer-body .primer-cols").map((g) => [...g.children].map(box)),
-      pairs: all(".primer-body .primer-pair").map((g) => ({ text: box(g.querySelector(":scope > .primer-col")!), fig: box(g.querySelector(":scope > figure")!) })),
-      full: all(".primer-body > section > figure.fig").map((f) => ({ id: f.id, ...box(f) })),
-    };
-  });
-  // No line of text is longer than about 72 characters of body text (a Plex Sans digit is 0.6em wide).
-  expect(m.ch).toBeGreaterThan(40);
-  expect(m.ch).toBeLessThan(76);
-  // Two columns of text, side by side, from one edge of the container to the other.
-  expect(m.cols.length).toBeGreaterThanOrEqual(8);
-  for (const [a, b] of m.cols) {
-    expect(a!.t).toBe(b!.t);
-    expect(a!.l).toBe(m.body.l);
-    expect(b!.l).toBeGreaterThanOrEqual(a!.r);
-    expect(b!.r).toBe(m.body.r);
-  }
-  // Text beside its figure.
-  expect(m.pairs).toHaveLength(2);
-  for (const { text, fig } of m.pairs) {
-    expect(text.t).toBe(fig.t);
-    expect(text.l).toBe(m.body.l);
-    expect(fig.l).toBeGreaterThan(text.r);
-    expect(fig.r).toBe(m.body.r);
-    expect(fig.w).toBeGreaterThan(text.w);
-  }
-  // The larger figures run the full width.
-  expect(m.full.map((f) => f.id)).toEqual(["fig-timeline", "fig-keys", "fig-two-paths", "fig-sign-tx"]);
-  for (const f of m.full) expect([f.l, f.r]).toEqual([m.body.l, m.body.r]);
-  // On a phone everything is one column, in reading order.
-  await page.setViewportSize({ width: 390, height: 844 });
-  const lefts = await page.locator(".primer-body :is(.primer-col, figure.fig)").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)));
-  expect(new Set(lefts).size).toBe(1);
-});
-
-test("phone: the tables become one block for each row, every value under the name of its column", async ({ page }) => {
+test("phone, 390px: one column in reading order, the step buttons are 44px targets, links are 24px targets", async ({ page, javaScriptEnabled }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(ROUTE);
-  for (const sel of ["table[data-pow-table]", "table[data-sizes]"]) {
-    const table = page.locator(sel);
-    // Still a table to assistive technology.
-    await expect(table).toHaveAttribute("role", "table");
-    await expect(table.locator("tbody tr").first()).toHaveAttribute("role", "row");
-    const box = table.locator("xpath=..");
-    expect(await box.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-    const labels = await table.locator("tbody td").evaluateAll((tds) => tds.map((td) => [td.getAttribute("data-th"), getComputedStyle(td, "::before").content]));
-    expect(labels.length).toBeGreaterThan(5);
-    for (const [name, shown] of labels) expect(shown).toBe(`"${name}"`);
-  }
-  // With room (more than 600px for the table's box) they are ordinary tables with a header row and no cell labels.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  for (const sel of ["table[data-pow-table]", "table[data-sizes]"]) {
-    const table = page.locator(sel);
-    const roomy = await table.locator("xpath=..").evaluate((el) => el.clientWidth > 600);
-    expect(await table.locator("tbody td").first().evaluate((td) => getComputedStyle(td, "::before").content)).toBe(roomy ? "none" : `"${await table.locator("tbody td").first().getAttribute("data-th")}"`);
-    expect(await table.evaluate((t) => getComputedStyle(t).display)).toBe(roomy ? "table" : "block");
-    expect(await table.locator("xpath=..").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  expect(await overflowX(page)).toBeLessThanOrEqual(0);
+  // A side panel comes after the text it belongs to.
+  const order = await page.locator("main#main .primer-row--intro").evaluateAll((rs) => rs.map((r) => r.children[0]!.getBoundingClientRect().bottom <= r.children[1]!.getBoundingClientRect().top + 1));
+  expect(order.every(Boolean)).toBe(true);
+  const small = await page.locator("main#main :is(.primer-col, .primer-aside, .primer-sec, .primer-head) a").evaluateAll((as) => as
+    .filter((a) => !a.closest("figure"))
+    .map((a) => ({ h: Math.max(...[...a.getClientRects()].map((r) => r.height), 0), t: (a.textContent ?? "").trim().slice(0, 24) }))
+    .filter((x) => x.h > 0 && x.h < 24));
+  expect(small).toEqual([]);
+  if (javaScriptEnabled) {
+    const btn = page.locator("#fig-chain-steps [data-steps-next]");
+    await btn.scrollIntoViewIfNeeded();
+    const box = await btn.boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+    expect(box!.width).toBeGreaterThanOrEqual(44);
   }
 });
 
-// ---------------------------------------------------------------- no script, no inline code
+// ---------------------------------------------------------------- quality
 
-test("the page needs no script: no inline styles or scripts, and nothing of its own to load", async ({ page }) => {
+test("no console errors and no blocked resources, from the first step of every figure to the last", async ({ page, javaScriptEnabled }) => {
+  const errors: string[] = [];
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("requestfailed", (r) => errors.push(`failed: ${r.url()}`));
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(ROUTE);
-  const html = await page.content();
-  expect(html).not.toMatch(/\sstyle="/);
-  expect(html).not.toMatch(/<style[\s>]/);
-  expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/);
-  await expect(page.locator("script[src*='shrincs']")).toHaveCount(0);
-});
-
-test("with JavaScript off: every section, figure and link is there, and the page list still works", async ({ browser }) => {
-  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
-  const page = await context.newPage();
-  try {
-    const res = await page.goto(ROUTE);
-    expect(res?.status()).toBe(200);
-    await expect(page.locator("h1")).toHaveText("What is SHRINCS?");
-    for (const id of SECTIONS) await expect(page.locator(`h2#${id}`)).toBeVisible();
-    for (const id of FIGS) {
-      await expect(page.locator(`figure#${id}`)).toBeVisible();
-      await expect(page.locator(`figure#${id} figcaption`)).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  if (javaScriptEnabled) {
+    for (const f of STEPPED) {
+      const next = page.locator(`#${f.id} [data-steps-next]`);
+      for (let k = 1; k < f.steps!; k++) await next.click();
     }
-    await expect(page.locator("table[data-sizes]")).toBeVisible();
-    await expect(page.locator("[data-pins]")).toBeVisible();
-    // <details> is native: it opens and its links jump to their sections with no script.
-    const top = page.locator("details[data-toc='top']");
-    await top.locator("summary").click();
-    await top.locator("a[href='#under-review']").click();
-    await expect(page).toHaveURL(/#under-review$/);
-    await expect(page.locator("h2#under-review")).toBeInViewport();
-  } finally {
-    await context.close();
   }
+  expect(errors).toEqual([]);
 });
-
-// ---------------------------------------------------------------- accessibility
 
 for (const theme of ["dark", "light"] as const) {
-  test(`a11y ${theme}: no serious axe violations`, async ({ page, javaScriptEnabled }) => {
+  test(`a11y ${theme}: no axe violations at the first step of every figure and at the last`, async ({ page, javaScriptEnabled }) => {
     test.skip(!javaScriptEnabled, "axe needs page scripts");
-    await page.emulateMedia({ colorScheme: theme });
-    await page.addInitScript((t) => { try { window.localStorage.setItem("shrincs-theme", t); } catch { /* storage unavailable */ } }, theme);
+    test.setTimeout(120_000);
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await page.addInitScript((t) => { try { localStorage.setItem("theme", t); } catch { /* storage may be blocked */ } }, theme);
     await page.goto(ROUTE);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
-    const bad = r.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
-    expect(bad.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+    const first = await new AxeBuilder({ page }).include("main#main").analyze();
+    expect(first.violations.map((v) => `${v.id}: ${v.nodes.length} (${v.nodes[0]?.target})`)).toEqual([]);
+    for (const f of STEPPED) {
+      const next = page.locator(`#${f.id} [data-steps-next]`);
+      for (let k = 1; k < f.steps!; k++) await next.click();
+    }
+    const last = await new AxeBuilder({ page }).include("main#main").analyze();
+    expect(last.violations.map((v) => `${v.id}: ${v.nodes.length} (${v.nodes[0]?.target})`)).toEqual([]);
   });
 }
-
-test("phone: every link in the text is a target of 24px or more", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(ROUTE);
-  const small = await page.locator("main#main .primer a[href], main#main .primer summary").evaluateAll((els) => els
-    .filter((el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== "none" && s.visibility !== "hidden" && r.width > 0 && r.height > 0; })
-    .map((el) => ({ text: (el.textContent ?? "").trim().slice(0, 24), h: Math.round(el.getClientRects()[0]!.height * 10) / 10 }))
-    .filter((t) => t.h < 24));
-  expect(small).toEqual([]);
-});

@@ -20,9 +20,9 @@
 // in `shrincs_sign`, 3233-3237. The figure marks them "computed".
 // Not shown, on purpose: a largest stateful budget, custom shapes, depth 0, any prototype's wallet depth.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-e.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
 import { HASH_BYTES, SF_MAX, SF_MIN, balancedLeaf, fmt, sfSize, unbalancedLeaf } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -159,9 +159,10 @@ const cols = [
     <span><span class="fig-sw fig-sw--plain fe-sw--small" aria-hidden="true"></span>Empty square: an inner node or the root</span>
   </Fragment>
   <Fragment slot="caption">
-    The two shapes <a href={spec("tree-shapes")}>the specification defines</a> for the stateful tree, drawn small, with leaves numbered by the counter that
-    uses them. Budgets and key generation costs are from its <a href={spec("key-generation")}>Key Generation</a> table, the quoted words and the uses from
-    <a href={spec("why-does-the-stateful-path-use-flexible-xmss")}>its rationale</a>; the two balanced sizes are computed from the layout in
-    <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
+    The shape of the stateful tree is the signer's choice at key generation: unbalanced for small first signatures, balanced for
+    a larger budget at one size. Source: the two shapes <a href={spec("tree-shapes")}>the specification defines</a>, drawn small;
+    budgets and key generation costs from its <a href={spec("key-generation")}>Key Generation</a> table, the quoted words and the
+    uses from <a href={spec("why-does-the-stateful-path-use-flexible-xmss")}>its rationale</a>; the two balanced sizes are computed
+    from the layout in <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>.
   </Fragment>
 </Figure>

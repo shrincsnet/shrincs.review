@@ -20,10 +20,10 @@
 //   other messages ................................................................ B340, "Motivation" (paraphrase)
 // Not drawn, on purpose: which transaction bytes are signed and where the signature sits (the specification does not
 // say). Drawn in HTML and CSS. The flow is one drawing when the figure is wide and three cards when it is narrow
-// (container query in styles/shrincs-figs-c.css); only one of the two is ever displayed.
+// (container query in styles/shrincs-figs.css); only one of the two is ever displayed.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-c.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -167,7 +167,7 @@ const alt = "A signature scheme drawn as three procedures joined by four pieces 
   </Fragment>
   <Fragment slot="caption">
     A signature scheme is three procedures: make a key pair, sign, verify. The specification of SHRINCS defines these
-    three and nothing else: no transaction format and no script rules. Sources: the Bitcoin paper (2008), section 2,
+    three and nothing else: no transaction format and no script rules. Source: the Bitcoin paper (2008), section 2,
     listed under <a href="#publications">Publications</a>; the specification's <a href={spec("abstract")}>Abstract</a> and
     <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>.
   </Fragment>

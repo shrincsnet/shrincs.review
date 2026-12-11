@@ -30,8 +30,8 @@
 // Not shown, on purpose: hash rate or difficulty numbers, who designed SHA-256, any claim that miners secure a
 // signature, and green ticks on the "same" rows.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-c.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -184,8 +184,8 @@ const callsAlt = `Two calls of SHA-256 drawn to one byte scale. Proof of work: t
   </Fragment>
   <Fragment slot="caption">
     The same hash function, called differently and doing a different job. The specification itself never mentions
-    proof of work; where Bitcoin uses SHA-256 is taken from the Bitcoin paper (2008), the Bitcoin developer reference,
-    and BIPs 340 and 341, all listed under <a href="#publications">Publications</a>. The specification says that
+    proof of work. Source: where Bitcoin uses SHA-256 is taken from the Bitcoin paper (2008), the Bitcoin developer reference,
+    and BIPs 340 and 341, all listed under <a href="#publications">Publications</a>; the specification says that
     <a href={spec("why-sha-256-and-not-some-newer-hash-function")}>SHA-256 is already part of Bitcoin's consensus rules</a>,
     and defines <a href={spec("hash-and-pseudorandom-functions")}>SHRINCS's functions</a>.
   </Fragment>

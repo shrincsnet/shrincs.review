@@ -39,8 +39,8 @@
 // squares) and its root is in the output; the SHRINCS tree has 16-byte nodes (small squares) and its root is sf_root.
 // Complete without JavaScript: nine cards, all drawn.
 import Stepper from "./Stepper.astro";
-import "../../styles/shrincs-figs-f.css";
-import { agents, spec, stateGuide } from "./figs-b-links.ts";
+import { agents, spec, stateGuide } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -296,7 +296,7 @@ const ROWS = [{ head: "Set up", first: 1 }, { head: "Sign", first: 4 }, { head: 
   <Fragment slot="caption">
     One spend from key generation to verification. Solid cards are the specification. Dashed cards are SHRINCSNET, one
     prototype on a test network: the specification defines no transaction format, and the prototype implements an
-    older draft. Sources: <a href={S.keygen}>shrincs_keygen</a>, <a href={S.sign}>shrincs_sign</a>,
+    older draft. Source: <a href={S.keygen}>shrincs_keygen</a>, <a href={S.sign}>shrincs_sign</a>,
     <a href={S.verify}>shrincs_verify</a> and <a href={S.state}>On Managing State</a> in the specification;
     its <a href={S.store}>state guide</a>; <a href={A21}>AGENTS.md, sections 2.1 and 2.2</a>.
   </Fragment>

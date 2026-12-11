@@ -16,9 +16,8 @@
 // "8 of 15 nodes are never sent or computed" is counted here from the inputs of `fxmss_pubkey_from_sig`, not printed
 // in the specification. Drawn in HTML and CSS (the only SVG is the edges). Complete without JavaScript: the final step.
 import Stepper from "./Stepper.astro";
-import "../../styles/shrincs-figs-a.css"; // FigMerkle's tree geometry (.fa, .mkt-*, .fa-node), reused unchanged
-import "../../styles/shrincs-kit.css";
-import { spec } from "./figs-b-links.ts";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -177,10 +176,10 @@ const alt = `A balanced Merkle tree with ${LEAVES} leaves under one root, as a v
   <Fragment slot="caption">
     The verifier never rebuilds the tree: it recomputes one leaf, hashes it with one sibling hash per level, and compares the
     result with <code>sf_root</code> in the public key. Every call to H also takes the public seed and the position of the node
-    being computed, which the drawing leaves out. The steps follow
+    being computed, which the drawing leaves out. Source: the steps follow
     <a href={spec("fxmss_pubkey_from_sig")}><code>fxmss_pubkey_from_sig</code></a> and the last check of
-    <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>; the tree is redrawn from
-    <a href={spec("xmss")}>the specification</a>, and H is defined under
+    <a href={spec("shrincs_verify")}><code>shrincs_verify</code></a>; the tree is redrawn from the specification's
+    <a href={spec("xmss")}>XMSS</a> section; H is defined under
     <a href={spec("hash-and-pseudorandom-functions")}>Hash and Pseudorandom Functions</a>.
   </Fragment>
 </Stepper>

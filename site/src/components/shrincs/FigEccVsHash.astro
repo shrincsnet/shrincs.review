@@ -35,8 +35,8 @@
 // Not shown, on purpose: any verdict, any reason for leaving elliptic curves, the second figure of the Abstract's
 // security sentence, a ratio between the two families' sizes, and the words faster or slower.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-c.css";
-import { agents, spec } from "./figs-b-links.ts";
+import { agents, spec } from "./links.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -295,9 +295,9 @@ const famName = (b: Bar) => (b.fam === "ec" ? "Elliptic curve" : SH);
   </Fragment>
   <Fragment slot="caption">
     The same three procedures, built from different things. This figure compares what each scheme is; it does not rank
-    them. Elliptic curve facts are from BIP&nbsp;340, "Schnorr Signatures for secp256k1", and BIP&nbsp;341, both listed under
-    <a href="#publications">Publications</a>; SHRINCS facts are from the specification's
+    them. Source: elliptic curve facts from BIP&nbsp;340, "Schnorr Signatures for secp256k1", and BIP&nbsp;341, both listed under
+    <a href="#publications">Publications</a>; SHRINCS facts from the specification's
     <a href={spec("overview")}>Overview</a>, <a href={spec("verification")}>Verification</a> and
-    <a href={spec("why-combine-stateful-and-stateless-signatures")}>rationale</a> sections.
+    <a href={spec("why-combine-stateful-and-stateless-signatures")}>rationale</a>.
   </Fragment>
 </Figure>

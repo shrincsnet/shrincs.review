@@ -14,13 +14,13 @@
 //   the largest stateful signature must stay below the stateless size ................. "Stateful Constants", 437
 // Every plotted point except 548, 4,619 and 5,777 is computed here from that layout (figs-e-data.ts); the figure says so.
 // The lines are SVG in data units (x: counter 0..256, one tread per counter; y: bytes 0..6,000, from 0). Labels are
-// HTML, placed by the .fgr-at--* and .fgr-x--* classes in shrincs-figs-e.css; site/test/figs-e.test.ts checks those
+// HTML, placed by the .fgr-at--* and .fgr-x--* classes in shrincs-figs.css; site/test/figs-e.test.ts checks those
 // percentages against the data.
 // Not shown, on purpose: any prototype's wallet depth, elliptic curve sizes, fees or weight, a smoothed line.
 import Figure from "../Figure.astro";
-import "../../styles/shrincs-figs-e.css";
-import { spec } from "./figs-b-links.ts";
+import { spec } from "./links.ts";
 import { FXMSS_HEIGHT, SF_MAX, SF_MIN, SL_SIZE, fmt, sfSize, unbalancedLeaf, unbalancedSize } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -139,8 +139,9 @@ const alt = `Line chart. Horizontal axis: state counter, 0 to ${DEPTH}. Vertical
     </details>
   </div>
   <Fragment slot="caption">
-    Signature size by counter for an unbalanced tree of depth {DEPTH}, against two balanced depths and the stateless size. Computed from the signature
-    layout in <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>; the specification prints
+    An unbalanced tree starts smallest and grows with every signature; a balanced tree stays at one size; every stateful size
+    stays under the stateless one. Source: computed from the signature layout in
+    <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>; the specification prints
     <a href={spec("overview")}>the smallest and the largest</a> and <a href={spec("fxmss_shape_unbalanced")}>the growth rule</a>.
   </Fragment>
 </Figure>

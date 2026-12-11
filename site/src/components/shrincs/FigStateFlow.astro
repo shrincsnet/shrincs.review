@@ -28,9 +28,9 @@
 // Not shown, on purpose: a reason for "store first" beyond the guide's own; a restore as something a correct signer
 // does; loss of the key (the stateless path always remains); red; any storage product.
 import Stepper from "./Stepper.astro";
-import "../../styles/shrincs-figs-e.css";
-import { spec, stateGuide } from "./figs-b-links.ts";
+import { spec, stateGuide } from "./links.ts";
 import { SL_SIZE, fmt, unbalancedLeaf } from "./figs-e-data.ts";
+import "../../styles/shrincs-figs.css";
 
 interface Props {
   /** Figure number, chosen by the page. */
@@ -183,9 +183,10 @@ if (cards.length !== 8 || groups.reduce((sum, g) => sum + g.to - g.from, 0) !== 
     <span>Example values: counters 3 and 4, messages A and B, the older copy. Cards 5 and 6 show what the rules forbid.</span>
   </Fragment>
   <Fragment slot="caption">
-    The state rules as a sequence. Cards 1 to 4 follow the state guide's order, <a href={stateGuide("store-then-sign")}>store, then sign</a>; the
-    specification requires the new counter to be in persistent storage before a signature is returned. Cards 5 and 6 show, with example values,
-    <a href={spec("isnt-statefulness-unsafe")}>the reuse the rules exist to prevent</a>. Cards 7 and 8 are the two cases in which a signer signs
-    statelessly instead. The rules: <a href={spec("on-managing-state")}>On Managing State</a>.
+    One counter value signs one message: the next value is stored before signing, and a signer that cannot trust its counter
+    signs statelessly. Source: cards 1 to 4 follow the state guide's order, <a href={stateGuide("store-then-sign")}>store, then sign</a>;
+    cards 5 and 6 show, with example values, <a href={spec("isnt-statefulness-unsafe")}>the reuse the rules exist to prevent</a>;
+    cards 7 and 8 are the two cases in which a signer signs statelessly instead; the rules are in
+    <a href={spec("on-managing-state")}>On Managing State</a>.
   </Fragment>
 </Stepper>

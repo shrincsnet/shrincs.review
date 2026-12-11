@@ -2,7 +2,7 @@
 // "A one-time signature from hash chains": the specification's own example (four hash chains of length four signing
 // an 8-bit message, digits 3 1 0 2) redrawn and stepped through: make the key, turn the message into digits, reveal
 // one value per chain, let the verifier finish the chains, compare; then the hole in it and the fixed-total rule
-// that closes it. The stepped successor of FigOneTime.astro, with the same digits (chain-toy.ts).
+// that closes it. The digits are in chain-toy.ts.
 // Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
 //   steps 1-2  the secret key is an array of secret values; each is hashed again and again into a chain; the tips
 //              are the public key ................................ "WOTS Schemes" > "Informal Description", 1262-1265
@@ -29,9 +29,8 @@
 // Drawn in HTML and CSS (the only SVG is the arrows). Complete without JavaScript: the final step, all steps listed.
 import Stepper from "./Stepper.astro";
 import ChainGrid, { type Layer } from "./ChainGrid.astro";
-import "../../styles/shrincs-figs-a.css"; // the square node and its roles (.fa-node, .fa-node--key|path|ok), reused unchanged
-import "../../styles/shrincs-figs-d.css";
-import { spec } from "./figs-b-links.ts";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
 import { CHAINS, FIRST, HIGHER, TOP, bitPairs, hashesToTop, reachable, sum } from "./chain-toy.ts";
 
 interface Props {
@@ -182,10 +181,10 @@ const panel: Row[] = [
     <span><svg class="fa-sw-arrow" viewBox="0 0 14 22" width="10" height="16" aria-hidden="true" focusable="false"><path class="fg-edge" d="M7 21V2.5M3 6.5 7 2.5l4 4" /></svg>One hash, one way only</span>
   </Fragment>
   <Fragment slot="caption">
-    One value from each chain is a signature, and anyone can hash the rest of the way up to the public key. Redrawn from
-    <a href={spec("informal-description")}>the specification's example</a> of four hash chains of length four; in SHRINCS every
+    One value from each chain is a signature, and anyone can hash the rest of the way up to the public key. In SHRINCS every
     hash step also takes <a href={spec("tweakable-hash-functions")}>the public seed and the position</a> of the step, which the
-    drawing leaves out. The fixed total is the rule of the stateful path's one-time scheme,
+    drawing leaves out. Source: redrawn from <a href={spec("informal-description")}>the specification's example</a> of four hash
+    chains of length four; the fixed total is the rule of the stateful path's one-time scheme,
     <a href={spec("wotsc")}>WOTS+C</a>.
   </Fragment>
 </Stepper>
