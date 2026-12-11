@@ -1172,3 +1172,23 @@ Inputs: `main-latest.bundle` sha256 `5c86a665…1cc8` matches `main-latest.sha25
 |---|---|
 | ~02:25 | Merged `main` on `integration` (`f74e16e`). Conflicts README.md (session 12 key rows kept, main's hash) and BUILD-LOG.md (both kept). MCP ADR 0024 → 0029, references updated. Check green. |
 | ~02:33 | Protocol 0.3.0 steps 2-3 amended: custodial key `EB9481D5488883E6`, signed by the project's infrastructure on the owner's instruction. New hash `b70f9740…5d5c`. Custodial script guard passes for 0.3.0; tests use a synthetic 0.2.9 text for the mismatch path. |
+
+## Hand-off (session 12b, 2026-12-11)
+
+Checkpoint **ckpt-26** = `a346e46` (fresh-clone verify passed). This hand-off commit sits after the tag (log only).
+`PR-BODY.md` (working tree, not committed) now covers sessions 10, 11, 10b, 12 and 12b.
+
+### Commits
+- `f74e16e` Merge main (8439071, PR #243 subagents). ADR 0024 (MCP, session 10) → `docs/adr/0029-mcp-server.md`.
+- `a346e46` Protocol 0.3.0 steps 2-3 name custodial key `EB9481D5488883E6`; **0.3.0 hash
+  `b70f974096f0918b03210591779a639728c2e0ba5e664234a2771b2f67875d5c`**; ADR 0028 records the amend-not-0.3.1 decision;
+  custodial script guard passes for 0.3.0.
+
+### Operator steps (changes from session 12)
+- Step 4: for 0.3.0 the custodial script no longer refuses; run `sign-protocol-custodial.sh 0.3.0 --dry-run`, then
+  without, only when the owner says "sign 0.3.0". The retired key must not sign the amended text.
+- Other steps unchanged.
+
+### Known gaps
+- Historical log entries and ADR 0028's option list still mention ADR 0024 / the retired-key 0.3.0 text as they were.
+- Session-12 gaps unchanged (IAM/CloudTrail, unverified integration ID, stub-only script tests).
