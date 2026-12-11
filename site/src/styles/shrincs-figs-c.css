@@ -1,0 +1,404 @@
+/* Figures for the wide "What is SHRINCS?" primer, set c: FigAnatomy, FigEccVsHash, FigSeedDerive and
+   FigSha256InBitcoin (components/shrincs/), inside the shared frame (components/Figure.astro, styles/figure.css) and,
+   for the stepped one, the step kit (styles/steps.css). Drawings are HTML and CSS with small SVG pieces, so text keeps
+   its size on a phone. Tokens only, so dark and light both work; no gradients, glows or shadows. Each figure lays itself
+   out from its own width (container queries), not the viewport's. Green is used for "the check passed" only; red is
+   not used. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* ---------- shared ---------- */
+  .fc-draw { container: fc / inline-size; min-width: 0; padding: 10px 14px 12px; }
+  .fc-draw p, .fc-draw ul, .fc-draw ol, .fc-draw dl, .fc-draw dd { margin: 0; max-width: none; }
+  .fc .fig-readout > p { max-width: 110ch; }
+  .fc-draw ul, .fc-draw ol { padding: 0; list-style: none; }
+  .fc-label { font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+  .fc-num { font-family: var(--font-mono); font-size: 0.94em; font-weight: 600; color: var(--color-ink); }
+  .fc-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  .fc-src { font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
+  .fc-src code, .fc .fig-cap code { font-size: 13px; }
+  .fc a { color: var(--color-accent-text); }
+  .fc a:hover { color: var(--color-ink); }
+  .fc .fig-cap a, .fc-draw a { padding-block: 4px; }
+  /* Square swatch: the HTML twin of .fg-node, with the roles every primer figure uses. */
+  .fc-sq { box-sizing: border-box; display: inline-block; flex: none; width: 12px; height: 12px; background: var(--color-panel); border: 1.5px solid var(--color-graphic); }
+  .fc-sq--secret { background: var(--color-ink); border-color: var(--color-ink); }
+  .fc-sq--key { background: var(--color-accent); border-color: var(--color-accent); }
+  .fc-sq--path { background: var(--fig-accent-soft); border: 2px solid var(--color-accent); }
+  .fc-sq--ok { background: var(--color-good); border-color: var(--color-good); }
+  .fc-sq--ghost { background: transparent; border: 1.5px dashed var(--color-graphic); }
+  .fc-sw--secret { background: var(--color-ink); }
+  .fc-sw--ghost { border: 1.5px dashed var(--color-graphic); }
+  .fc-sw--graphic { background: var(--color-graphic); }
+  /* Connectors. A wire is a 1.5px line; --to ends in an arrowhead. A stub is the same, upright. */
+  .fc-wire { position: relative; display: block; flex: 1 1 14px; min-width: 14px; height: 1.5px; background: var(--color-graphic); }
+  .fc-wire--to::after, .fc-stub--up::after, .fc-stub--down::after { content: ""; position: absolute; box-sizing: border-box; width: 8px; height: 8px; border: solid var(--color-graphic); border-width: 1.5px 1.5px 0 0; }
+  .fc-wire--to::after { right: 1px; top: 50%; transform: translateY(-50%) rotate(45deg); }
+  .fc-stub { position: relative; display: block; flex: none; width: 1.5px; height: 18px; background: var(--color-graphic); }
+  .fc-stub--up::after { left: 50%; top: 1px; transform: translateX(-50%) rotate(-45deg); }
+  .fc-stub--down::after { left: 50%; bottom: 1px; transform: translateX(-50%) rotate(135deg); }
+
+  /* ---------- FigAnatomy ---------- */
+  /* Wide: one grid. Rows: the public key's lane, the main row, the message's lane. Narrow: three cards. */
+  .fan-wide { display: none; }
+  .fan-box { display: grid; align-content: center; justify-items: start; gap: 2px; min-width: 0; padding: 12px 14px; background: var(--color-paper); border: 1.5px solid var(--color-graphic); }
+  .fan-box > b { font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fan-box > span { font-size: 13.5px; line-height: 1.4; color: var(--color-muted); }
+  .fan-tok, .fan-out { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+  .fan-tok { flex: 0 1 auto; padding: 7px 10px 8px; background: var(--color-panel); border: 1px solid var(--color-line-strong); }
+  .fan-tok > .fc-sq, .fan-out > .fc-sq, .fan-chip > .fc-sq { margin-top: 4px; }
+  .fan-tok-t { display: grid; min-width: 0; }
+  .fan-tok-t > b { font-size: 14.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fan-tok-t > span { font-size: 13.5px; line-height: 1.4; color: var(--color-muted); }
+  .fan-lane { display: flex; align-items: center; min-width: 0; }
+
+  .fan-cards { display: grid; gap: 22px; }
+  .fan-card { position: relative; display: grid; gap: 8px; padding: 12px 12px 13px; background: var(--color-paper); border: 1.5px solid var(--color-graphic); }
+  .fan-card + .fan-card::before { content: ""; position: absolute; left: 50%; bottom: 100%; width: 1.5px; height: 22px; margin-bottom: 1.5px; background: var(--color-graphic); }
+  .fan-card-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; }
+  .fan-card-h > b { font-size: 16px; font-weight: 600; color: var(--color-ink); }
+  .fan-card-h > span { font-size: 13.5px; color: var(--color-muted); }
+  .fan-io { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr); gap: 4px 8px; align-items: baseline; padding-top: 8px; border-top: 1px solid var(--color-line); }
+  .fan-io-l { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+  .fan-chip { display: inline-flex; align-items: flex-start; gap: 7px; font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fan-chip--new { flex-basis: 100%; color: var(--color-muted); }
+  .fan-chip--new b { color: var(--color-ink); }
+
+  /* The four pieces of data: one row each. Cards on a phone. */
+  .fan-table { margin-top: 18px; font-size: 14.5px; line-height: 1.45; }
+  .fan-table th, .fan-table td { padding: 9px 12px 9px 0; }
+  .fan-table thead th { font-family: var(--font-mono); font-size: 13px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
+  .fan-table tbody th { font-weight: 600; white-space: nowrap; color: var(--color-ink); }
+  .fan-table tbody th > .fc-sq { margin-right: 9px; }
+  .fan-table tbody tr:hover > * { background: transparent; }
+  .fan-table sup { font-size: 11.5px; line-height: 0; }
+  .fan .fc-src { margin-top: 8px; }
+  @container fc (max-width: 519px) {
+    .fan-table, .fan-table tbody, .fan-table tr, .fan-table th, .fan-table td { display: block; }
+    .fan-table thead { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+    .fan-table tbody tr { padding: 10px 0; border-top: 1px solid var(--color-line); }
+    .fan-table tbody th, .fan-table tbody td { padding: 0; border: 0; }
+    .fan-table tbody td { display: grid; grid-template-columns: 6.4rem minmax(0, 1fr); gap: 0 8px; margin-top: 4px; }
+    .fan-table tbody td::before { content: attr(data-th); color: var(--color-muted); }
+  }
+  @container fc (min-width: 520px) {
+    .fan-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
+    .fan-card { align-content: start; }
+    .fan-card + .fan-card::before { left: auto; right: 100%; bottom: auto; top: 24px; width: 22px; height: 1.5px; margin: 0 1.5px 0 0; }
+  }
+  @container fc (min-width: 700px) {
+    .fan-cards { display: none; }
+    .fan-wide { display: grid; grid-template-columns: minmax(8.4rem, 1.1fr) minmax(8.6rem, 1.35fr) minmax(7.6rem, 1fr) minmax(8.6rem, 1.35fr) minmax(6.4rem, 0.9fr);
+      grid-template-rows: auto auto auto 22px auto;
+      grid-template-areas: "gen pk pk pk ver" "gen sk sign sig ver" ". . msg msg ver" ". . . . arr" "res res res res res"; }
+    .fan-gen { grid-area: gen; }
+    .fan-sign { grid-area: sign; }
+    .fan-ver { grid-area: ver; }
+    .fan-pk { grid-area: pk; padding: 2px 0 12px; }
+    .fan-sk { grid-area: sk; }
+    .fan-sig { grid-area: sig; }
+    .fan-sk, .fan-sig { padding: 10px 0; }
+    .fan-msg { grid-area: msg; display: grid; grid-template-columns: subgrid; grid-template-rows: 20px auto; align-items: center; }
+    .fan-msg > .fc-stub { grid-column: 1; grid-row: 1; justify-self: center; height: 20px; }
+    .fan-msg > .fan-tok { grid-column: 1; grid-row: 2; justify-self: center; }
+    .fan-msg > .fc-wire { grid-column: 2; grid-row: 2; }
+    .fan-arr { grid-area: arr; justify-self: center; position: relative; width: 1.5px; background: var(--color-graphic); }
+    .fan-arr::after { content: ""; position: absolute; box-sizing: border-box; left: 50%; bottom: 1px; width: 8px; height: 8px; border: solid var(--color-graphic); border-width: 1.5px 1.5px 0 0; transform: translateX(-50%) rotate(135deg); }
+    .fan-res { grid-area: res; justify-self: end; display: flex; background: var(--color-panel); border: 1px solid var(--color-line-strong); }
+    .fan-out { flex: 0 1 19rem; padding: 8px 12px 9px; }
+    .fan-out + .fan-out { border-left: 1px solid var(--color-line-strong); }
+  }
+  /* Room for the answers beside Verify. */
+  @container fc (min-width: 1060px) {
+    .fan-wide { grid-template-columns: minmax(8.4rem, 1.1fr) minmax(8.6rem, 1.35fr) minmax(7.6rem, 1fr) minmax(8.6rem, 1.35fr) minmax(6.4rem, 0.9fr) 38px minmax(15rem, 1.7fr);
+      grid-template-rows: auto auto auto;
+      grid-template-areas: "gen pk pk pk ver arr res" "gen sk sign sig ver arr res" ". . msg msg ver arr res"; }
+    .fan-arr { align-self: center; justify-self: stretch; width: auto; height: 1.5px; }
+    .fan-arr::after { left: auto; right: 1px; bottom: auto; top: 50%; transform: translateY(-50%) rotate(45deg); }
+    .fan-res { align-self: center; justify-self: stretch; flex-direction: column; }
+    .fan-out { flex: none; }
+    .fan-out + .fan-out { border-left: 0; border-top: 1px solid var(--color-line-strong); }
+  }
+
+  /* ---------- FigEccVsHash ---------- */
+  /* Narrow: one card per question, the two answers stacked, each under its family's name. Wide: three columns
+     (question, elliptic curve, SHRINCS) that every row shares; the two answer columns are equal. */
+  .fev-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .fev-heads { display: grid; gap: 12px; padding: 4px 0 16px; }
+  .fev-corner { display: none; }
+  .fev-head { display: grid; gap: 3px; align-content: start; font-size: 14.5px; line-height: 1.5; color: var(--color-muted); }
+  .fev-fam { font-size: 18px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fev-row { display: grid; gap: 12px; padding: 16px 0 18px; border-top: 1px solid var(--color-line-strong); }
+  .fev-k { color: var(--color-ink); font-weight: 600; }
+  .fev-cell { display: grid; gap: 5px; align-content: start; min-width: 0; }
+  .fev-who { font-size: 13.5px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
+  .fev-big { font-size: 17.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fev-n { font-family: var(--font-mono); font-size: 17px; }
+  .fev-t { font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fev-t sup, .fev-chip sup { font-size: 11.5px; line-height: 0; }
+  .fev-math { font-family: var(--font-mono); font-size: 0.93em; white-space: nowrap; }
+  .fev-ref { font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
+  .fev-ref a { display: inline-block; padding-block: 3px; }
+  .fev-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-bottom: 2px; }
+  .fev-chip { padding: 5px 10px; background: var(--color-paper); border: 1.5px solid var(--color-graphic); font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fev-chip--hash { border-color: var(--color-ink); }
+  .fev-plus { font-size: 13.5px; color: var(--color-muted); }
+  /* Bars to scale: each SVG is as many units wide as the strip's largest size in bytes. */
+  .fev-strip { display: grid; gap: 10px; min-width: 0; padding: 12px 14px 14px; background: var(--color-paper); border: 1px solid var(--color-line); }
+  .fev-strip-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+  .fev-scale { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .fev-bars { display: grid; gap: 10px; }
+  .fev-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 12px; }
+  .fev-bar-l { font-size: 14.5px; line-height: 1.4; color: var(--color-ink); }
+  .fev-bar-f { font-weight: 600; }
+  .fev-bar-v { font-family: var(--font-mono); font-size: 14px; font-weight: 600; text-align: right; white-space: nowrap; color: var(--color-ink); }
+  .fev-bar-g { grid-column: 1 / -1; display: block; width: 100%; height: 14px; }
+  .fev-bar-track { fill: var(--color-panel); }
+  .fev-bar--ec .fev-bar-fill { fill: var(--color-graphic); }
+  .fev-bar--sh .fev-bar-fill { fill: var(--color-accent); }
+  .fev-note { font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
+  .fev-both { display: grid; gap: 4px 0; padding: 14px 0 4px; border-top: 1px solid var(--color-line-strong); font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  .fev-both > .fc-label { color: var(--color-ink); font-weight: 600; }
+  @container fc (min-width: 760px) {
+    .fev-grid { grid-template-columns: 10.5rem minmax(0, 1fr) minmax(0, 1fr); }
+    .fev-heads, .fev-rows, .fev-row, .fev-both { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+    .fev-heads { gap: 0; padding: 4px 0 14px; }
+    .fev-corner { display: block; }
+    .fev-head, .fev-cell { padding: 0 22px; border-left: 1px solid var(--color-line); }
+    .fev-row { gap: 12px 0; padding: 0; }
+    .fev-k, .fev-cell { padding-top: 16px; padding-bottom: 16px; }
+    .fev-k { grid-column: 1; }
+    .fev-who { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .fev-row > .fev-extra { grid-column: 2 / -1; margin: 0 0 18px 22px; }
+    .fev-row > .fev-note { margin-top: -6px; }
+    .fev-bar { grid-template-columns: minmax(0, 17rem) 6.5rem minmax(0, 1fr); align-items: center; gap: 0 14px; }
+    .fev-bar-v { grid-column: 2; grid-row: 1; }
+    .fev-bar-g { grid-column: 3; grid-row: 1; }
+    .fev-both { padding: 14px 0 6px; }
+    .fev-both > span:last-child { grid-column: 2 / -1; padding-left: 22px; }
+  }
+
+  /* ---------- FigSha256InBitcoin ---------- */
+  .fsb-band + .fsb-band { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--color-line-strong); }
+  .fc-draw .fsb-band-h { margin-bottom: 12px; }
+  .fsb-band-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 16px; }
+  .fsb-band-h > .fc-label { color: var(--color-ink); font-weight: 600; }
+  .fsb-scale { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  /* Band 1: the function in the middle, the two lists of jobs hanging off it. */
+  .fsb-same { display: grid; gap: 16px; }
+  .fsb-core { display: grid; gap: 2px; justify-items: center; padding: 12px 16px 13px; background: var(--color-paper); border: 1.5px solid var(--color-ink); font-size: 13.5px; line-height: 1.45; text-align: center; color: var(--color-muted); }
+  .fsb-core-n { font-family: var(--font-mono); font-size: 20px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fc-draw .fsb-list-h { margin-bottom: 8px; }
+  .fsb-list-h { font-size: 15.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fsb-list > ul { display: grid; gap: 9px; padding-left: 18px; border-left: 1.5px solid var(--color-graphic); }
+  .fsb-list li { position: relative; }
+  .fsb-list li::before { content: ""; position: absolute; left: -18px; top: 0.72em; width: 12px; height: 1.5px; background: var(--color-graphic); }
+  .fsb-item { display: block; font-size: 14px; line-height: 1.45; color: var(--color-muted); }
+  .fsb-lead { display: block; font-size: 14.5px; font-weight: 600; color: var(--color-ink); }
+  .fsb-item code, .fsb-count code { font-family: var(--font-mono); font-size: 13px; color: var(--color-ink); }
+  @container fc (min-width: 600px) {
+    .fsb-same { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 32px; }
+    .fsb-core { grid-column: 1 / -1; justify-self: center; min-width: 20rem; }
+  }
+  @container fc (min-width: 960px) {
+    .fsb-same { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-areas: "btc core sh"; gap: 0; align-items: center; }
+    .fsb-core { grid-area: core; position: relative; min-width: 0; margin: 0 30px; padding: 18px 20px 19px; }
+    .fsb-core::before, .fsb-core::after { content: ""; position: absolute; top: 50%; width: 30px; height: 1.5px; background: var(--color-graphic); }
+    .fsb-core::before { right: 100%; margin-right: 1.5px; }
+    .fsb-core::after { left: 100%; margin-left: 1.5px; }
+    .fsb-list--btc { grid-area: btc; }
+    .fsb-list--sh { grid-area: sh; }
+    .fsb-list--btc > ul { padding-left: 0; padding-right: 18px; border-left: 0; border-right: 1.5px solid var(--color-graphic); }
+    .fsb-list--btc li::before { left: auto; right: -18px; }
+    .fsb-list--btc { text-align: right; }
+    .fsb-list--btc > .fsb-list-h { padding-right: 18px; }
+    .fsb-list--sh > .fsb-list-h { padding-left: 18px; }
+  }
+  /* Band 2: two calls on one byte scale. A segment's width is its byte count (flex-grow, no padding or border of its
+     own, so nothing but the count sets it); the input and output tracks are 102 and 32 parts of the same unit. */
+  .fsb-calls { display: grid; gap: 22px; }
+  .fsb-call { display: grid; gap: 10px; min-width: 0; }
+  .fsb-call-n { font-size: 15.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fsb-in, .fsb-out-bar { display: flex; min-width: 0; }
+  .fsb-seg { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .fsb-w16 { flex: 16 1 0; }
+  .fsb-w22 { flex: 22 1 0; }
+  .fsb-w32 { flex: 32 1 0; }
+  .fsb-w48 { flex: 48 1 0; }
+  .fsb-w80 { flex: 80 1 0; }
+  .fsb-b { box-sizing: border-box; display: grid; place-items: center; height: 30px; background: var(--color-panel); border: 1.5px solid var(--color-ink); font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; color: var(--color-ink); }
+  .fsb-seg + .fsb-seg > .fsb-b { border-left-width: 0; }
+  .fsb-seg--drop > .fsb-b { background: transparent; border: 1.5px dashed var(--color-graphic); font-weight: 400; color: var(--color-muted); }
+  .fsb-seg + .fsb-seg--drop > .fsb-b { border-left-width: 0; }
+  .fsb-nm { font-size: 13px; line-height: 1.3; text-align: center; overflow-wrap: break-word; color: var(--color-muted); }
+  .fsb-fn { display: flex; align-items: center; gap: 6px; }
+  .fsb-fn > .fc-wire { flex: 0 0 18px; }
+  .fsb-hash { flex: none; padding: 5px 9px; background: var(--color-paper); border: 1.5px solid var(--color-ink); font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; line-height: 1.3; color: var(--color-ink); }
+  .fsb-out { display: grid; grid-template-columns: calc(100% * 32 / 102) minmax(0, 1fr); gap: 4px 12px; align-items: center; }
+  .fsb-out-n, .fsb-then { font-size: 14px; line-height: 1.4; color: var(--color-ink); }
+  .fsb-then { color: var(--color-muted); }
+  .fc-draw .fsb-count { margin-top: 16px; }
+  .fsb-count { font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
+  @container fc (min-width: 760px) {
+    .fsb-calls { grid-template-columns: minmax(0, 102fr) auto minmax(0, 32fr); gap: 18px 12px; }
+    .fsb-call { grid-column: 1 / -1; grid-template-columns: subgrid; gap: 8px 12px; }
+    .fsb-call-n, .fsb-then { grid-column: 1 / -1; }
+    .fsb-then { justify-self: end; text-align: right; }
+    .fsb-fn { align-self: start; height: 30px; }
+    .fsb-fn > .fc-wire { flex: 1 0 14px; }
+    .fsb-out { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-items: start; }
+    .fsb-out-n { text-align: center; font-size: 13px; color: var(--color-muted); }
+  }
+  @container fc (min-width: 1100px) {
+    .fsb-calls { grid-template-columns: 13rem minmax(0, 102fr) auto minmax(0, 32fr) 12.5rem; gap: 18px 14px; }
+    .fsb-call { gap: 8px 14px; }
+    .fsb-call-n { grid-column: 1; align-self: start; padding-top: 4px; }
+    .fsb-then { grid-column: 5; justify-self: start; align-self: start; padding-top: 5px; text-align: left; }
+  }
+  /* Band 3: a tag, the thing compared, one sentence. Solid tag: the same. Dashed tag: not the same, or no link. */
+  .fsb-verdicts { display: grid; }
+  .fsb-v { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; align-items: baseline; padding: 11px 0 12px; border-top: 1px solid var(--color-line); }
+  .fsb-v:first-child { border-top: 0; padding-top: 2px; }
+  .fsb-tag { box-sizing: border-box; display: inline-block; justify-self: start; padding: 2px 8px; border: 1.5px solid var(--color-ink); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1.4; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; color: var(--color-ink); }
+  .fsb-tag--not { border-style: dashed; border-color: var(--color-graphic); }
+  .fsb-tag--sw { width: 22px; height: 12px; margin-right: 6px; padding: 0; vertical-align: -1px; }
+  .fsb-what { font-size: 15px; font-weight: 600; line-height: 1.4; color: var(--color-ink); }
+  .fsb-say { grid-column: 1 / -1; font-size: 14.5px; line-height: 1.5; color: var(--color-ink); }
+  @container fc (min-width: 760px) {
+    .fsb-verdicts { grid-template-columns: auto 15rem minmax(0, 1fr); }
+    .fsb-v { grid-column: 1 / -1; grid-template-columns: subgrid; gap: 0 18px; }
+    .fsb-say { grid-column: 3; }
+  }
+
+  /* ---------- FigSeedDerive ---------- */
+  /* Five parts joined by arrows, and a lane under them. Narrow: stacked, arrows point down. Middle: the seed on top,
+     then two pairs. Wide: one row. The step script only adds classes; positions never change between steps. */
+  .fsd-flow { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .fsd-col { position: relative; display: grid; gap: 10px; align-content: start; min-width: 0; }
+  .fsd-h { padding-bottom: 6px; border-bottom: 1.5px solid var(--color-line-strong); font-family: var(--font-mono); font-size: 13px; font-weight: 600; line-height: 1.4; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-ink); }
+  .fsd-h.is-on, .fsd-col.is-on > .fsd-h { border-bottom-color: var(--color-accent); color: var(--color-accent-text); }
+  .fsd-body { display: grid; gap: 8px; justify-items: start; align-content: start; min-width: 0; }
+  .fsd-sub, .fsd-note, .fsd-cap { font-size: 13.5px; line-height: 1.4; color: var(--color-muted); }
+  .fsd-cap { color: var(--color-ink); }
+  .fsd-flow code, .fsd-costs code, .fsb-item code, .fsb-count code { padding: 0; background: none; border: 0; }
+  .fsd-flow code, .fsd-costs code { font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; color: var(--color-ink); }
+  .fsd-flow .fc-num { font-size: 1em; }
+  .fsd-arr { position: relative; display: block; justify-self: center; width: 1.5px; height: 22px; margin: 12px 0 6px; background: var(--color-graphic); }
+  .fsd-arr::after { content: ""; position: absolute; box-sizing: border-box; left: 50%; bottom: 1px; width: 8px; height: 8px; border: solid var(--color-graphic); border-width: 0 1.5px 1.5px 0; transform: translateX(-50%) rotate(45deg); }
+  /* A: the seed. The outline is step 1; the cuts and the three names lie over it from step 2. */
+  .fsd-a > .fsd-body { justify-items: stretch; }
+  .fsd-seedcol { display: grid; gap: 6px; min-width: 0; }
+  .fsd-seedwrap { display: grid; }
+  .fsd-seed, .fsd-cut { grid-area: 1 / 1; min-width: 0; }
+  .fsd-seed { background: var(--color-panel); border: 1.5px solid var(--color-ink); }
+  .fsd-cut { display: grid; grid-template-rows: repeat(3, minmax(0, 1fr)); }
+  .fsd-cut > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 8px; align-items: center; padding: 7px 10px 8px; border-top: 1.5px solid transparent; }
+  .fsd-cut > li + li { border-top-color: var(--color-ink); }
+  .fsd-cut.is-on > li + li { border-top-color: var(--color-accent); }
+  .fsd-cut > li > .fsd-sub { grid-column: 2; }
+  .fsd-struct { display: grid; gap: 1px; align-self: end; padding: 7px 10px 8px; background: var(--color-panel); border: 1.5px solid var(--color-graphic); font-size: 13.5px; line-height: 1.4; color: var(--color-ink); }
+  /* A function box, as in every primer figure: what is applied, in words. */
+  .fsd-fn { padding: 8px 10px 9px; background: var(--color-paper); border: 1.5px solid var(--color-ink); font-size: 14px; font-weight: 500; line-height: 1.35; color: var(--color-ink); }
+  .fsd-col.is-on .fsd-fn { border-color: var(--color-accent); background: var(--fig-accent-soft); }
+  .fsd-stub { margin-left: 22px; }
+  /* B: the keyed hash and what comes out of it. */
+  .fsd-vals { display: grid; gap: 4px; justify-items: start; }
+  .fsd-sqs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .fsd-more, .fsd-chains-more { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
+  .fsd-brace { justify-self: stretch; height: 6px; border: solid var(--color-graphic); border-width: 0 1.5px 1.5px; }
+  /* C: six of the 32 chains, left to right, one tick per hash; one hash over all the tips; the leaf. */
+  .fsd-otk { grid-template-columns: minmax(0, 1fr) 9px minmax(0, 7.2rem); gap: 0 7px; justify-items: stretch; align-items: center; }
+  .fsd-chains { display: grid; gap: 9px; }
+  .fsd-chains > li { display: flex; align-items: center; gap: 3px; }
+  .fsd-chain { flex: 1 1 0; min-width: 0; height: 10px; }
+  .fsd-chain-l, .fsd-chain-t { stroke: var(--color-graphic); stroke-width: 1.25; vector-effect: non-scaling-stroke; }
+  .fsd-col.is-on .fsd-chain-l, .fsd-col.is-on .fsd-chain-t { stroke: var(--color-accent); }
+  .fsd-join { align-self: stretch; margin-bottom: 26px; border: solid var(--color-graphic); border-width: 1.5px 1.5px 1.5px 0; }
+  .fsd-tip { display: grid; gap: 4px; justify-items: start; margin-bottom: 26px; }
+  .fsd-leaf { display: inline-flex; align-items: center; gap: 7px; margin-left: 17px; font-family: var(--font-mono); font-size: 13px; color: var(--color-ink); }
+  /* D: two small trees. Fixed size, so their two labels keep their size. */
+  .fsd-trees { gap: 18px; }
+  .fsd-tree { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+  .fsd-tree-h { font-size: 14.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fsd-tsvg { display: block; max-width: 100%; height: auto; overflow: visible; }
+  .fsd-rootn { stroke: var(--color-ink); stroke-width: 2; }
+  .fsd-d.is-on .fg-edge { stroke: var(--color-accent); }
+  .fsd-dot { fill: var(--color-graphic); }
+  .fsd-ttext { font-family: var(--font-mono); font-size: 13px; fill: var(--color-muted); }
+  .fsd-ttext--name { font-weight: 600; text-anchor: middle; fill: var(--color-ink); }
+  .fsd-ghost-l { stroke: var(--color-graphic); stroke-width: 1.25; stroke-dasharray: 2 3; }
+  .fsd-ghost-n { fill: none; stroke: var(--color-graphic); stroke-width: 1.25; stroke-dasharray: 2.5 2; }
+  .fsd-ghost { display: flex; align-items: flex-start; gap: 8px; }
+  .fsd-ghost > .fc-sq { margin-top: 3px; }
+  /* E: the two keys as lists of fields, byte offsets on the left. Rows are not to scale. */
+  .fsd-keys { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; justify-items: stretch; }
+  .fsd-key { display: grid; gap: 6px; align-content: start; min-width: 0; }
+  .fsd-key-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; padding-left: 2.4rem; font-size: 14.5px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
+  .fsd-bytes > li { display: grid; grid-template-columns: 1.8rem minmax(0, 1fr); gap: 0 0.6rem; }
+  .fsd-off { margin-top: -0.6em; font-family: var(--font-mono); font-size: 13px; line-height: 1.2; text-align: right; color: var(--color-muted); }
+  .fsd-cell { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 8px 6px; background: var(--color-panel); border: solid var(--color-ink); border-width: 1.5px 1.5px 0; }
+  .fsd-bytes > li:nth-last-child(2) > .fsd-cell { border-bottom-width: 1.5px; }
+  .fsd-e.is-on .fsd-cell { border-color: var(--color-accent); }
+  .fsd-end { height: 0.6em; }
+  /* The bracket and the lane: step 7. */
+  .fsd-recomp { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 13.5px; line-height: 1.4; color: var(--color-muted); }
+  .fc-draw .fsd-recomp { margin-top: 14px; }
+  .fsd-recomp::before, .fsd-recomp::after { content: ""; flex: 1 1 12px; height: 7px; border: solid var(--color-graphic); border-width: 1.5px 0 0 1.5px; align-self: end; }
+  .fsd-recomp::before { display: none; }
+  .fsd-recomp::after { border-width: 1.5px 1.5px 0 0; }
+  .fsd-recomp.is-on { color: var(--color-accent-text); }
+  .fsd-recomp.is-on::before, .fsd-recomp.is-on::after { border-color: var(--color-accent); }
+  .fsd-lane { display: grid; gap: 10px; margin-top: 22px; padding: 10px 12px 11px; border: 1.5px dashed var(--color-graphic); }
+  .fsd-lane-c { display: grid; gap: 2px; align-content: start; padding: 7px 10px 8px; border: 1.5px solid transparent; font-size: 14px; line-height: 1.45; color: var(--color-ink); }
+  .fsd-lane-h { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+  .fsd-ctr { background: var(--color-panel); border-color: var(--color-ink); }
+  .fsd-lane.is-on > .fsd-ctr { border-color: var(--color-accent); background: var(--fig-accent-soft); }
+  .fsd-sw-tick { display: inline-block; width: 1.5px; height: 12px; margin: 0 5px; background: var(--color-graphic); }
+  /* Counts and cost: outside the drawing, so its links are real links. */
+  .fsd-costs { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line-strong); }
+  .fsd-costs > dl { display: grid; margin: 8px 0 0; }
+  .fsd-costs > dl > div { display: grid; gap: 1px; padding: 7px 0 8px; border-top: 1px solid var(--color-line); }
+  .fsd-costs > dl > div:first-child { border-top: 0; }
+  .fsd-costs dt { font-size: 14px; font-weight: 600; line-height: 1.45; color: var(--color-ink); }
+  .fsd-costs dd { font-size: 14px; line-height: 1.5; color: var(--color-muted); }
+  .fsd-costs a code { color: inherit; font-weight: 500; }
+  @container fc (min-width: 520px) {
+    .fsd-costs > dl > div { grid-template-columns: 17rem minmax(0, 1fr); gap: 0 16px; }
+    .fsd-lane { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  }
+  @container fc (min-width: 640px) {
+    .fsd-flow { grid-template-columns: 250px minmax(0, 1fr); column-gap: 34px; }
+    .fsd-a, .fsd-recomp, .fsd-lane { grid-column: 1 / -1; }
+    .fsd-a > .fsd-body { grid-template-columns: minmax(0, 13rem) minmax(0, 20rem); gap: 8px 16px; align-items: end; }
+    .fsd-otk { max-width: 36rem; }
+    .fsd-keys { max-width: 32rem; }
+    .fsd-recomp::before { display: block; }
+    .fsd-c > .fsd-arr, .fsd-e > .fsd-arr { position: absolute; right: 100%; top: 84px; width: 22px; height: 1.5px; margin: 0 6px; }
+    .fsd-c > .fsd-arr::after, .fsd-e > .fsd-arr::after { left: auto; right: 1px; bottom: auto; top: 50%; border-width: 1.5px 1.5px 0 0; transform: translateY(-50%) rotate(45deg); }
+    .fsd-c, .fsd-e { padding-top: 50px; }
+  }
+  @container fc (min-width: 1080px) {
+    .fsd-flow { grid-template-columns: 184px 196px minmax(0, 1fr) 250px 196px; column-gap: 34px; row-gap: 0; }
+    .fsd-a { grid-column: 1; grid-row: 2; }
+    .fsd-a > .fsd-body { grid-template-columns: minmax(0, 1fr); align-items: start; }
+    .fsd-recomp { grid-column: 2 / -1; grid-row: 1; }
+    .fc-draw .fsd-recomp { margin: 0 0 12px; }
+    .fsd-b, .fsd-c, .fsd-d, .fsd-e { grid-row: 2; padding-top: 0; }
+    .fsd-col > .fsd-arr { position: absolute; right: 100%; top: 84px; width: 22px; height: 1.5px; margin: 0 6px; }
+    .fsd-col > .fsd-arr::after { left: auto; right: 1px; bottom: auto; top: 50%; border-width: 1.5px 1.5px 0 0; transform: translateY(-50%) rotate(45deg); }
+    .fsd-keys { grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: none; }
+    .fsd-otk { max-width: none; }
+    .fsd-lane { grid-column: 1 / -1; grid-row: 3; }
+  }
+}
+
+/* Demo page only (pages/shrincs/p2-a.astro). */
+@layer components {
+  .fc-demo > section { margin-top: 36px; }
+  .fc-demo > section > h2 { margin-bottom: 12px; }
+  .fc-demo > section > h3 { margin: 28px 0 10px; font-size: 15px; font-weight: 500; color: var(--color-muted); }
+  .fc-demo-lede { max-width: 72ch; color: var(--color-muted); }
+  .fc-demo-lede a { padding-block: 3px; }
+  .fc-demo-7 { max-width: 783px; }
+  .fc-demo-pubs { max-width: 72ch; padding-left: 1.2em; font-size: 15px; color: var(--color-muted); }
+}

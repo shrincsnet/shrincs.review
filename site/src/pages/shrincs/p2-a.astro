@@ -1,0 +1,51 @@
+---
+// Demo page for the set c figures (FigAnatomy, FigEccVsHash, FigSeedDerive, FigSha256InBitcoin), so they can be
+// looked at on their own before the primer places them. Not linked from the navigation and not indexed; the composer
+// deletes it. Figure numbers are the ones the storyboard gives these figures on /shrincs/.
+import Base from "../../layouts/Base.astro";
+import FigAnatomy from "../../components/shrincs/FigAnatomy.astro";
+import FigEccVsHash from "../../components/shrincs/FigEccVsHash.astro";
+import FigSeedDerive from "../../components/shrincs/FigSeedDerive.astro";
+import FigSha256InBitcoin from "../../components/shrincs/FigSha256InBitcoin.astro";
+import "../../styles/shrincs-figs-c.css";
+---
+<Base title="Figures, set c" description="Working page for four figures of the What is SHRINCS? primer." noindex scripts={["/js/shrincs-steps.js"]}>
+  <div class="fc-demo">
+    <h1>Figures, set c</h1>
+    <p class="fc-demo-lede">Four figures for <a href="/shrincs/">What is SHRINCS?</a>, shown here on their own at the full width of the page.</p>
+
+    <section aria-labelledby="demo-anatomy">
+      <h2 id="demo-anatomy">What a signature is</h2>
+      <FigAnatomy n={1} />
+      <h3 id="demo-anatomy-split">The same figure at 7 of 12 columns, as the primer places it</h3>
+      <div class="fc-demo-7"><FigAnatomy n={1} id="fig-anatomy-split" /></div>
+    </section>
+
+    <section aria-labelledby="demo-ecc">
+      <h2 id="demo-ecc">How Bitcoin signs today, and what changes</h2>
+      <FigEccVsHash n={2} />
+    </section>
+
+    <section aria-labelledby="demo-seed">
+      <h2 id="demo-seed">Keys and the secrets inside them</h2>
+      <FigSeedDerive n={7} />
+    </section>
+
+    <section aria-labelledby="demo-sha">
+      <h2 id="demo-sha">The hash function Bitcoin already runs</h2>
+      <FigSha256InBitcoin n={17} />
+    </section>
+
+    <section aria-labelledby="publications">
+      <h2 id="publications">Publications</h2>
+      <p class="fc-demo-lede">The primer lists these under this heading; the figures' captions point here. Titles and years only.</p>
+      <ul class="fc-demo-pubs">
+        <li>BIP 340, "Schnorr Signatures for secp256k1".</li>
+        <li>BIP 341, "Taproot: SegWit version 1 spending rules".</li>
+        <li>"Bitcoin: A Peer-to-Peer Electronic Cash System", 2008.</li>
+        <li>Bitcoin developer reference, "Block Chain" and "Transactions".</li>
+        <li>FIPS 180-2, "Secure Hash Standard", 2002.</li>
+      </ul>
+    </section>
+  </div>
+</Base>
