@@ -15,6 +15,8 @@ const ROUTES = [
   "/leaderboards/", "/leaderboards/reviews/30d/", "/leaderboards/reviewers/all/", "/people/", "/people/alice-fixture/", "/graveyard/",
   "/baseline/", "/status/", "/audit/", "/orchestrator/", "/about/", "/about/independence/", "/about/governance/", "/about/licenses/",
   "/data/", "/learn/", "/shrincs/", "/notices/", "/notices/NTC-2026-12-08-fixture/", "/audit/op/lease.issue/", "/board/state/open/",
+  // The two fixture records that carry an automatic review (ADR 0035): a finding and a graph node.
+  "/findings/FND-000002/", "/node/CON-one-time-signature/",
 ];
 
 for (const route of ROUTES) {
@@ -490,6 +492,73 @@ test("finding page shows the Implementer section beside the outcome, with envelo
   await expect(sec.locator("[data-second-look-round='TASK-000901']")).toContainText("Please check the reproduction once more");
   await expect(page.locator("main [data-implementer-section] script, main [data-implementer-section] b")).toHaveCount(0);
   expect(dialog).toBe(false);
+});
+
+test("finding page shows a provisional automatic review; its text is escaped (ADR 0035)", async ({ page }) => {
+  let dialog = false;
+  page.on("dialog", (d) => {
+    dialog = true;
+    void d.dismiss();
+  });
+  await page.goto("/findings/FND-000002/");
+  const sec = page.locator("[data-auto-review='FND-000002']");
+  await expect(sec).toHaveCount(1);
+  await expect(sec.locator("h2")).toHaveText("Automatic review");
+  await expect(sec).toHaveAttribute("data-auto-review-state", "provisional");
+  await expect(sec.locator("[data-auto-review-label]")).toHaveText("provisional");
+  await expect(sec).toContainText("automatic review");
+  await expect(sec.locator("[data-auto-verdict]")).toHaveText("valid");
+  await expect(sec.locator("[data-auto-severity]")).toHaveText("high");
+  await expect(sec.locator("[data-auto-confidence]")).toHaveText("0.72");
+  await expect(sec.locator("[data-auto-model]")).toHaveText("us.anthropic.claude-opus-5-5");
+  await expect(sec.locator("[data-auto-reasoning] [data-untrusted='true']")).toContainText("<script>alert(1)</script> <b>bold</b>");
+  await expect(page.locator("main [data-auto-review] script, main [data-auto-review] b")).toHaveCount(0);
+  expect(dialog).toBe(false);
+});
+
+test("node page shows an advisory (proof-related) automatic review; pages without one have none", async ({ page }) => {
+  await page.goto("/node/CON-one-time-signature/");
+  const sec = page.locator("[data-auto-review='CON-one-time-signature']");
+  await expect(sec).toHaveAttribute("data-auto-review-state", "advisory");
+  await expect(sec.locator("[data-auto-review-note]")).toContainText("undecided until a prover verification is recorded");
+  await expect(sec.locator("[data-auto-verdict]")).toHaveText("needs-info");
+  await page.goto("/node/CON-merkle-tree/");
+  await expect(page.locator("[data-auto-review]")).toHaveCount(0);
+  await page.goto("/findings/FND-000001/");
+  await expect(page.locator("[data-auto-review]")).toHaveCount(0);
+});
+
+// The automatic review in this site's design: the same definition rows, tags and widths as the rest of a record page.
+test("the automatic review is laid out as the other sections of a record page, on a desktop and on a phone", async ({ page }) => {
+  for (const [route, id, state] of [["/findings/FND-000002/", "FND-000002", "provisional"], ["/node/CON-one-time-signature/", "CON-one-time-signature", "advisory"]] as const) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(route);
+    const sec = page.locator(`[data-auto-review='${id}']`);
+    // Inside the record, after the record's own content and before the sections that follow it.
+    await expect(page.locator(`.record [data-auto-review='${id}']`)).toHaveCount(1);
+    const rows = sec.locator("dl.kv > div");
+    expect(await rows.locator("dt").allInnerTexts()).toEqual(["State", "What that means", "Verdict", "Severity", "Confidence", "Model", "Date"]);
+    expect(await sec.locator("dl.kv .tag").allInnerTexts()).toEqual(["automatic review", state]);
+    await expect(sec.locator("dl.kv time")).toHaveText(/^2026-12-09 1[01]:00 UTC$/);
+    await expect(sec.locator("h3")).toHaveText("Reasoning");
+    await expect(sec.locator("[data-auto-reasoning] .untrusted-box")).toHaveCount(1);
+    // The rows and the reasoning stop at the width every such block of a record has.
+    const wide = await page.locator(".record > section > dl.kv").evaluateAll((dls) => dls.map((d) => Math.round(d.getBoundingClientRect().width)));
+    expect(wide.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(wide).size, `${route}: ${wide.join(" ")}`).toBe(1);
+    expect((await sec.locator(".untrusted-box").boundingBox())!.width).toBeLessThanOrEqual(wide[0]!);
+    // Term left, value right; on a phone the value sits under its term and nothing leaves the window.
+    const pair = async () => ({ dt: (await rows.nth(2).locator("dt").boundingBox())!, dd: (await rows.nth(2).locator("dd").boundingBox())! });
+    let b = await pair();
+    expect(b.dd.x).toBeGreaterThan(b.dt.x + 40);
+    expect(Math.abs(b.dd.y - b.dt.y)).toBeLessThan(6);
+    await page.setViewportSize({ width: 390, height: 844 });
+    b = await pair();
+    expect(Math.round(b.dd.x)).toBe(Math.round(b.dt.x));
+    expect(b.dd.y).toBeGreaterThan(b.dt.y + 10);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+    for (const box of await sec.locator("dl.kv, .untrusted-box, h2, h3, p.note").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().right))) expect(box).toBeLessThanOrEqual(390);
+  }
 });
 
 test("findings without implementer entries have no Implementer section", async ({ page }) => {

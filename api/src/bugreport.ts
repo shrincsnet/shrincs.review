@@ -2,11 +2,13 @@
 // Validate and cap -> redact -> format markdown -> dedupe against open `bug` issues -> file (or +1) through the
 // issue filer, or return a ready `gh issue create` command and a prefilled form URL when no filer with
 // `issues: write` is configured. Filing only ever targets ctx.config.contentRepo (shrincsnet/shrincs.review, F4).
+import { releaseVersion } from "./release.ts";
 import { all, get, run, tx } from "./db.ts";
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { protocolInfo } from "./snapshot.ts";
 import { ApiError, iso, randomToken } from "./util.ts";
+import { ISSUE_FILING_BUDGET_MS } from "./issuefiler.ts";
 
 export const BUG_COMPONENTS = ["site", "api", "mcp", "gate", "merge-queue", "leases", "auth", "docs", "protocol", "other"] as const;
 export const BUG_SEVERITIES = ["blocker", "major", "minor", "cosmetic"] as const;
@@ -32,7 +34,7 @@ export const BUG_FIELDS: Record<string, Field> = {
   agent_client: { type: "string", max: 100, description: "Agent client and version, e.g. 'claude-code 2.3'." },
   agent_model: { type: "string", max: 100, description: "Model ID, e.g. 'claude-opus-5-5'." },
   environment: { type: "string", max: 1000, description: "OS, browser, network notes; nothing secret." },
-  protocol_version_seen: { type: "string", max: 20, description: "Protocol version you were working under, e.g. '0.3.1'." },
+  protocol_version_seen: { type: "string", max: 20, description: "Protocol version you were working under, e.g. '0.3.2'." },
   frequency: { type: "string", max: 10, enum: BUG_FREQUENCIES, description: "always, sometimes, once or unknown." },
   workaround: { type: "string", max: 2000, description: "Any workaround you found (or 'none')." },
 };
@@ -147,7 +149,7 @@ function serverFacts(ctx: Ctx, b: BugInput, reporter: string | null): ServerFact
     const rows = all<{ op: string; at: string; new_state: string | null }>(ctx.db, "SELECT op, at, new_state FROM audit WHERE request_id = ? ORDER BY seq LIMIT 5", id);
     return { id, recorded: rows.length ? rows.map((r) => `${r.op}${r.new_state ? ` → ${r.new_state}` : ""} at ${r.at}`).join("; ") : "no state change recorded (a rejected request leaves none)" };
   });
-  return { reported_at: iso(ctx.now()), protocol_version: ctx.config.protocolVersion, protocol_sha256: proto?.sha256 ?? "", release: process.env.RELEASE_VERSION ?? "dev", reporter, requests };
+  return { reported_at: iso(ctx.now()), protocol_version: ctx.config.protocolVersion, protocol_sha256: proto?.sha256 ?? "", release: releaseVersion(), reporter, requests };
 }
 
 // ---- filing -------------------------------------------------------------------------------------------------
@@ -188,7 +190,16 @@ export function previewBug(ctx: Ctx, body: Record<string, unknown>) {
   return { filed: false, reason: "not-signed-in: reports are never filed anonymously; file this one by hand", title, body: md, redacted: removed, ...manualFiling(ctx, title, md, clean.component as string) };
 }
 
-export async function fileBug(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string, filer: IssueFiler | undefined): Promise<Record<string, unknown>> {
+/** Why no filer is wired: ISSUE_FILER=0 (`disabled`) or no broker configured (`unconfigured`). */
+export type FilerAbsence = "disabled" | "unconfigured";
+
+class FilingTimeout extends Error {}
+function deadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<never>((_, rej) => { t = setTimeout(() => rej(new FilingTimeout(`issue filing exceeded ${ms} ms`)), ms); })]).finally(() => clearTimeout(t));
+}
+
+export async function fileBug(ctx: Ctx, person: number, body: Record<string, unknown>, requestId: string, filer: IssueFiler | undefined, opts: { budgetMs?: number; absence?: FilerAbsence } = {}): Promise<Record<string, unknown>> {
   const { clean, removed } = redact(validateBug(body));
   const login = get<{ login: string }>(ctx.db, "SELECT login FROM people WHERE id = ?", person)?.login ?? `u${person}`;
   const d = day(ctx);
@@ -205,10 +216,29 @@ export async function fileBug(ctx: Ctx, person: number, body: Record<string, unk
     run(ctx.db, "INSERT INTO bug_reports (id, reporter, day, component, severity, title, outcome, issue_url, at) VALUES (?,?,?,?,?,?,?,?,?)", id, person, d, component, clean.severity as string, title, outcome, issue, now);
     appendAudit(ctx.db, { at: now, actor: `u${person}`, op: `report.bug.${outcome}`, object: id, new_state: outcome, request_id: requestId, data: { component, severity: clean.severity, issue, redacted: removed.length } });
   });
-  if (!filer || !(await filer.hasIssuesWrite())) {
+  const manual = (reason: string, operator_step: string) => {
     record("manual", null);
-    return { report: id, filed: false, reason: "github-app-lacks-issues-write", operator_step: `grant the shrincs.review GitHub App 'issues: write' on ${ctx.config.contentRepo}`, title, body: md, redacted: removed, ...manualFiling(ctx, title, md, component) };
+    return { report: id, filed: false, reason, operator_step, title, body: md, redacted: removed, ...manualFiling(ctx, title, md, component) };
+  };
+  const lacks = () => manual("github-app-lacks-issues-write", `grant the shrincs.review GitHub App 'issues: write' on ${ctx.config.contentRepo}`);
+  if (!filer) {
+    if (opts.absence === "disabled") return manual("issue-filer-disabled", "the operator turned the issue filer off (ISSUE_FILER=0); file this report by hand");
+    return manual("issue-filer-unconfigured", "no reporter broker is configured (BROKER_REPORTER_FUNCTION_NAME); file this report by hand");
   }
+  // One hard deadline over the whole path (invoke, search, create/comment), well under CloudFront's origin timeout.
+  // `done` stops a late filer result from writing a second row after the fallback has been recorded.
+  let done = false;
+  try {
+    return await deadline((async () => {
+      if (!(await filer.hasIssuesWrite())) return done ? {} : lacks();
+      return await fileThrough(filer, () => done);
+    })(), opts.budgetMs ?? ISSUE_FILING_BUDGET_MS);
+  } catch {
+    done = true;
+    // Broker unreachable or refused, or GitHub said no: nothing was filed through this path, so the reporter files by hand.
+    return manual("issue-filer-unavailable", "the reporter broker or GitHub did not answer; file this report by hand");
+  }
+  async function fileThrough(filer: IssueFiler, late: () => boolean): Promise<Record<string, unknown>> {
   const open = await filer.searchOpenBugs();
   const match = open.find((i) => i.labels.includes("bug") && i.labels.includes(`component:${component}`) && similar(i.title, title));
   if (match) {
@@ -221,10 +251,13 @@ export async function fileBug(ctx: Ctx, person: number, body: Record<string, unk
       if (clean.agent_model) details.push(`**Model:** ${clean.agent_model}`);
       comment = (await filer.comment(match.number, details.join("\n"))).url;
     }
+    if (late()) return {};
     record("plus-one", match.url);
     return { report: id, filed: false, duplicate_of: match.url, issue_number: match.number, comment_url: comment, comment_skipped: comment ? null : "rate-limited: one +1 per issue per day, at most 10 a day", redacted: removed };
   }
   const issue = await filer.create(title, md, ["bug", "reported-via-api", `component:${component}`]);
+  if (late()) return {};
   record("filed", issue.url);
   return { report: id, filed: true, issue_url: issue.url, issue_number: issue.number, title, redacted: removed };
+  }
 }

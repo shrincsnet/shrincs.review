@@ -3,6 +3,7 @@ import { loadGovernance, loadPolicy, type GovernanceRoster, type Policy, type Re
 import type { Db } from "./db.ts";
 import type { GitHubClient } from "./github.ts";
 import type { IssueFiler } from "./bugreport.ts";
+import type { AutoReviewRuntime } from "./autoreview.ts";
 import type { Clock } from "./util.ts";
 
 export interface ApiConfig {
@@ -48,6 +49,12 @@ export interface Deps {
   policy?: Policy;
   /** GitHub App issue filer for bug reports (broker path); absent -> manual-filing fallback. */
   issueFiler?: IssueFiler;
+  /** Why issueFiler is absent: ISSUE_FILER=0 -> "disabled", no broker named -> "unconfigured" (the default). */
+  issueFilerAbsence?: "disabled" | "unconfigured";
+  /** Hard budget for the whole filing path in ms (tests); defaults to ISSUE_FILING_BUDGET_MS. */
+  issueFilingBudgetMs?: number;
+  /** Automatic AI review (ADR 0035); absent = off (AUTO_REVIEW=0 or no AUTO_REVIEW_FUNCTION_NAME). */
+  autoReview?: AutoReviewRuntime;
 }
 
 export interface Ctx extends Deps {
@@ -78,7 +85,7 @@ export function defaultConfig(over: Partial<ApiConfig> = {}): ApiConfig {
   return {
     siteOrigin: "https://shrincs.review",
     apiBase: "https://shrincs.review/api/v1",
-    protocolVersion: "0.3.1",
+    protocolVersion: "0.3.2",
     adminHttpControls: false,
     contentRepo: "shrincsnet/shrincs.review",
     exceptionTemplate: "eligibility-exception.yml",

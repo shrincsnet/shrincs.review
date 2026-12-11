@@ -297,7 +297,7 @@ describe("ledger, reports, badge actions, admin", () => {
 describe("public reads", () => {
   it("protocol, status, tasks with live counts, leases, snapshot are cached 15 s", async () => {
     const env = makeEnv();
-    const p = (await (await env.req("GET", "/api/v1/protocol/0.3.1")).json()) as any;
+    const p = (await (await env.req("GET", "/api/v1/protocol/0.3.2")).json()) as any;
     expect(p.sha256).toBe(sha256(p.text));
     expect((await env.req("GET", "/api/v1/protocol/9.9.9")).status).toBe(404);
     const t = await contributor(env, 470, "pub");
@@ -314,7 +314,7 @@ describe("public reads", () => {
     const snap = (await (await env.req("GET", "/api/v1/snapshot")).json()) as any;
     expect(snap.schema).toBe("shrincs-api-snapshot/1");
     expect(snap.people[0]).not.toHaveProperty("capability");
-    expect(Object.keys(snap)).toEqual(["schema", "generated_at", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs", "follow_ups", "implementer"]);
+    expect(Object.keys(snap)).toEqual(["schema", "generated_at", "status", "tasks", "leases", "audit", "ledger", "people", "intake", "orchestrator_runs", "follow_ups", "implementer", "designations"]);
   });
   it("follow-ups from merged deliverables appear enveloped in the snapshot and GET /follow-ups (ADR 0016)", async () => {
     const env = makeEnv();
