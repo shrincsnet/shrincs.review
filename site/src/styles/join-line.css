@@ -1,0 +1,50 @@
+/* The join line box (components/JoinLine.astro), from the approved mockup: label, line in mono, one primary
+   button, one quiet second action, one reassurance line. Used on the home hero and on /join/. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .jl { margin: 0; min-width: 0; }
+  /* On its own on a page (/join/), the box keeps a readable measure; in the home hero the column sets the width. */
+  .jl:not(.jl--compact) { max-width: 760px; margin: 24px 0; }
+  .jl-box { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
+  .jl .jl-label { margin: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; font-weight: 400; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-muted); }
+  .jl .jl-line { margin: 0; font-family: var(--font-mono); font-size: 15px; line-height: 1.5; color: var(--color-ink); overflow-wrap: anywhere; user-select: all; }
+  .jl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  /* Both actions are 44px tall, 15px text, as in the mockup. The primary look comes from the shared .btn. */
+  .jl-actions .btn, .jl-ghost { display: inline-flex; align-items: center; box-sizing: border-box; min-height: 44px; padding: 9px 18px; font-size: 15px; line-height: 1.5; border-radius: 2px; }
+  .jl-actions .btn { font-weight: 600; }
+  .jl-ghost { border: 1px solid var(--color-line-strong); background: transparent; color: var(--color-ink); font-weight: 500; text-decoration: none; }
+  .jl-ghost:hover { border-color: var(--color-ink); color: var(--color-ink); }
+  .jl .jl-note { margin: 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
+  /* A successful copy also swaps the label to "Copied" for the two seconds the check mark shows. All labels share
+     one grid cell (global.css), so the button keeps its width. */
+  .copy-label .label-done { visibility: hidden; }
+  .copy-btn[data-copy-state="copied"] .label-idle { visibility: hidden; }
+  .copy-btn[data-copy-state="copied"] .label-done { visibility: visible; }
+
+  /* Who can take tasks, and how to check the protocol: quiet, under the box. */
+  .jl-more { margin: 10px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); }
+  .jl-more > summary { display: flex; align-items: baseline; width: fit-content; padding: 4px 0; color: var(--color-muted); cursor: pointer; list-style: none; }
+  .jl-more > summary::-webkit-details-marker { display: none; }
+  .jl-more > summary::before { content: "+"; flex: none; width: 1.1em; font-family: var(--font-mono); }
+  .jl-more[open] > summary::before { content: "−"; }
+  .jl-more > summary > span { text-decoration: underline; text-decoration-color: var(--color-line-strong); text-underline-offset: 3px; }
+  .jl-more > summary:hover { color: var(--color-ink); }
+  .jl-more > summary:hover > span { text-decoration-color: currentColor; }
+  .jl-more-body { margin-top: 8px; padding: 14px 16px; border: 1px solid var(--color-line); border-radius: 2px; color: var(--color-ink); }
+  .jl-more-body > :first-child { margin-top: 0; }
+  .jl-more-body > :last-child { margin-bottom: 0; }
+  .jl .jl-integrity { margin: 12px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--color-muted); overflow-wrap: anywhere; }
+  div.jl-more { margin-top: 14px; }
+  /* The two paths inside the details are secondary: the page keeps exactly one primary action. */
+  .jl-more-body .btn { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; background: transparent; border-color: var(--color-line-strong); color: var(--color-ink); font-size: 14.5px; font-weight: 500; }
+  .jl-more-body .btn:hover { background: transparent; border-color: var(--color-ink); color: var(--color-ink); }
+
+  @media (max-width: 640px) {
+    .jl-box { padding: 14px 14px 16px; gap: 10px; }
+    .jl .jl-line { font-size: 14px; }
+    .jl-more > summary { padding: 10px 0; }
+    /* Links inside sentences keep the text flow and still get a taller tap area. */
+    .jl-more-body a:not(.btn) { padding-block: 3px; }
+  }
+}
