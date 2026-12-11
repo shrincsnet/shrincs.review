@@ -1,0 +1,217 @@
+/* Join, About and the pages behind them (status, notices, audit log, orchestrator, data export, baseline, the
+   explainer placeholder). Builds only on the tokens and shared classes of global.css; every class here starts
+   with "pi-" so nothing collides with another page family. */
+/* Pin Tailwind's layer order: this sheet can load before global.css, and a bare @layer here would otherwise rank
+   "components" below "base". */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* ---- Page rhythm -------------------------------------------------------------------------------------- */
+
+  /* A section of an inner page: a 1px rule, air, then its heading. The same gap on every page of the family. */
+  .pi-section { margin-top: 44px; padding-top: 36px; border-top: 1px solid var(--color-line); }
+  .pi-section > :first-child { margin-top: 0; }
+  .pi-section > :last-child { margin-bottom: 0; }
+  .pi-section h3 { margin-top: 30px; }
+  .pi-section h4 { margin-top: 22px; }
+  @media (max-width: 640px) { .pi-section { margin-top: 36px; padding-top: 28px; } }
+
+  /* The line under a title that says where the data comes from: a date, a snapshot time, a file name. */
+  .pi-meta { margin: 10px 0 0; max-width: none; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); }
+  .pi-meta code { font-size: inherit; }
+  /* Smaller supporting text under a table or a list. */
+  .pi-note { font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  /* The count above a table: the number in ink, the rest quiet. */
+  .pi-count { margin: 16px 0 10px; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  .pi-count > strong:first-child { color: var(--color-ink); }
+  /* "Nothing here" in one line. */
+  .pi-empty { margin: 12px 0; max-width: 72ch; font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+
+  /* Definition rows and narrow tables keep a readable width inside the 1360px container. */
+  /* (Doubled selectors: these must beat .table-scroll's own max-width whichever sheet loads first.) */
+  .pi-measure, .table-scroll.pi-measure { max-width: 920px; }
+  .pi-measure-narrow, .table-scroll.pi-measure-narrow { max-width: 640px; }
+
+  /* Definition rows with one fixed term column, so two lists under each other line up. Stacked on phones (global). */
+  @media (min-width: 641px) { .kv.pi-kv { grid-template-columns: 15rem minmax(0, 1fr); } }
+
+  /* ---- Lists -------------------------------------------------------------------------------------------- */
+
+  /* A numbered list in the home page's manner: a mono number in the gutter, a 1px rule between rows. */
+  .pi-numlist { list-style: none; counter-reset: pi-n; margin: 16px 0 20px; padding: 0; max-width: 72ch; border-top: 1px solid var(--color-line); }
+  .pi-numlist > li { counter-increment: pi-n; display: grid; grid-template-columns: 44px minmax(0, 1fr); padding: 12px 0; border-bottom: 1px solid var(--color-line); }
+  .pi-numlist > li::before { content: counter(pi-n, decimal-leading-zero); font-family: var(--font-mono); font-size: 15px; line-height: 1.8; color: var(--color-muted); }
+  .pi-numlist > li > * { grid-column: 2; margin: 0; }
+
+  /* Rows of "name, one line about it": the Operations list on /about/. */
+  .pi-rows { list-style: none; margin: 16px 0 0; padding: 0; max-width: 920px; border-top: 1px solid var(--color-line); }
+  .pi-rows > li { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 2px 24px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--color-line); }
+  .pi-rows > li > a { font-weight: 600; }
+  .pi-rows > li > span { color: var(--color-muted); }
+  @media (max-width: 640px) {
+    .pi-rows > li { grid-template-columns: minmax(0, 1fr); padding: 10px 0 12px; }
+    .pi-rows > li > a { display: inline-flex; align-items: center; min-height: 44px; }
+  }
+
+  /* Two panels side by side ("It is" / "It is not"); one under the other when the column is narrow. */
+  .pi-pair { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); margin: 16px 0 0; }
+  .pi-pair > * { min-width: 0; }
+  .pi-pair h3, .pi-pair h4 { margin-top: 0; }
+  .pi-pair ul { list-style: disc; margin: 0; padding-left: 1.3rem; }
+  .pi-pair li { margin: 6px 0; }
+
+  /* ---- Join: the three numbered steps ----------------------------------------------------------------------- */
+
+  .pi-steps { margin-top: 40px; }
+  .pi-step { padding: 28px 0 24px; border-top: 1px solid var(--color-line); }
+  .pi-step > h2 { display: flex; align-items: baseline; margin: 0 0 10px; }
+  .pi-step-n { flex: none; width: 56px; font-family: var(--font-mono); font-size: 17px; font-weight: 400; letter-spacing: 0; color: var(--color-muted); }
+  .pi-step-body { padding-left: 56px; }
+  .pi-step-body > :first-child { margin-top: 0; }
+  .pi-step-body > :last-child { margin-bottom: 0; }
+  /* What the agent says, word for word: one quoted line per row, with the note under it. */
+  .pi-step-body .pi-says { list-style: none; margin: 12px 0 0; padding: 0; max-width: 72ch; border-top: 1px solid var(--color-line); }
+  .pi-step-body .pi-says > li { margin: 0; padding: 10px 0; border-bottom: 1px solid var(--color-line); }
+  .pi-says q { display: block; font-family: var(--font-mono); font-size: 15px; line-height: 1.5; quotes: none; overflow-wrap: anywhere; }
+  .pi-says span { display: block; margin-top: 2px; font-size: 15px; color: var(--color-muted); }
+  @media (max-width: 640px) {
+    .pi-steps { margin-top: 32px; }
+    .pi-step { padding: 22px 0 20px; }
+    .pi-step-n { width: 40px; }
+    .pi-step-body { padding-left: 0; }
+  }
+
+  /* The join line on its own page keeps a readable width whatever the component sets. It may break after a
+     slash or at a space, never inside a word. */
+  .pi-join { max-width: 760px; margin: 24px 0 0; }
+
+  /* ---- Folded detail and long text ---------------------------------------------------------------------- */
+
+  .pi-fold { margin: 16px 0; max-width: 920px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .pi-fold > summary { padding: 11px 16px; font-size: 15px; font-weight: 500; }
+  .pi-fold > summary:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .pi-fold[open] > summary { border-bottom: 1px solid var(--color-line); }
+  .pi-fold > :not(summary) { margin: 0; }
+  .pi-fold > ul, .pi-fold > p { padding: 12px 16px 14px; max-width: none; }
+  .pi-fold > ul { list-style: none; }
+  .pi-fold > ul > li { padding: 4px 0; overflow-wrap: anywhere; }
+  .pi-fold > .table-scroll { border: 0; }
+  @media (max-width: 640px) { .pi-fold > summary { padding-top: 12px; padding-bottom: 12px; } }
+
+  /* The full protocol text: wraps, and scrolls inside its own box. */
+  .pi-protocol-text { max-height: 36rem; overflow: auto; margin: 0; border: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+
+  /* ---- Tables --------------------------------------------------------------------------------------------- */
+
+  /* A full hash in a table cell or a definition row: mono, and it wraps instead of widening the table. */
+  /* (components/HashText.astro gives a 64-character hash one break point, in the middle; nothing else may break
+     it, so a table column never squeezes it into slivers.) */
+  .pi-hash { font-family: var(--font-mono); font-size: 13px; line-height: 1.55; white-space: normal; overflow-wrap: normal; word-break: normal; }
+  /* The second line of a cell: a title under an id, a commit under a repository. */
+  .pi-sub { display: block; margin-top: 2px; font-size: 14px; line-height: 1.45; color: var(--color-muted); }
+  .pi-sub.pi-hash { font-size: 13px; }
+  th .pi-sub { font-weight: 400; }
+  /* A pin id with its title, and a repository with its full commit: wide enough that neither is squeezed. */
+  th.pi-pin { min-width: 12rem; }
+  /* The note of a table row, on a row of its own under it (what changed in a pin since the previous one): the
+     row above loses its rule so the two read as one record. */
+  tr.pi-has-note > * { border-bottom: 0; padding-bottom: 4px; }
+  tr.pi-note-row > td { padding-top: 0; padding-bottom: 14px; font-size: 14.5px; line-height: 1.55; }
+  .pi-note-label { display: block; font-size: 13.5px; font-weight: 600; color: var(--color-muted); }
+  tr.pi-note-row .prose-ugc { max-width: 100ch; }
+  tr.pi-note-row .prose-ugc > * { max-width: none; margin: 2px 0 0; }
+  .pi-keep { white-space: nowrap; }
+  /* A table with many columns: header cells may wrap and cells sit a little closer, so it fits a desktop window. */
+  .pi-dense thead th { white-space: normal; }
+  .pi-dense th, .pi-dense td { padding-left: 10px; padding-right: 10px; }
+  .pi-dense th:first-child, .pi-dense td:first-child { padding-left: 14px; }
+  /* Row headers that are identifiers: mono, and lighter than a prose row header. */
+  .table-scroll tbody th.mono { font-size: 14px; font-weight: 500; white-space: nowrap; }
+  td.pi-num, th.pi-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* Cells that hold a sentence get room; cells that hold a word do not wrap. */
+  td.pi-wide, th.pi-wide { min-width: 16rem; }
+  /* A cell that holds a sentence or two: wide enough that a row stays a few lines tall when the table is scrolled
+     sideways on a phone. */
+  td.pi-text { min-width: 26rem; }
+  td.pi-mid { min-width: 12rem; }
+  tbody th.pi-wide { font-weight: 500; }
+  .table-scroll .prose-ugc > :first-child { margin-top: 0; }
+  .table-scroll .prose-ugc > :last-child { margin-bottom: 0; }
+
+  /* A filter above a table: a quiet label, then chips. Not navigation. */
+  .pi-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 6px; }
+  .pi-filter-label { margin: 0; font-size: 15px; font-weight: 500; color: var(--color-muted); }
+  .pi-filter .chip.mono { font-size: 13.5px; }
+
+  /* ---- Notices ---------------------------------------------------------------------------------------------- */
+
+  /* Title, then its date on a line of its own (in a column of its own on wide screens), then the summary. */
+  .pi-notices { list-style: none; margin: 16px 0 0; padding: 0; max-width: 1000px; border-top: 1px solid var(--color-line); }
+  .pi-notices > li { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); gap: 4px 24px; padding: 16px 0; border-bottom: 1px solid var(--color-line); }
+  .pi-notices > li > * { grid-column: 2; margin: 0; max-width: 72ch; }
+  .pi-notice-title { font-size: 17px; font-weight: 600; line-height: 1.4; }
+  .pi-notices > li > .pi-notice-date { grid-column: 1; grid-row: 1; padding-top: 3px; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; color: var(--color-muted); }
+  .pi-notice-summary { font-size: 15px; line-height: 1.55; color: var(--color-muted); }
+  @media (max-width: 760px) {
+    .pi-notices > li { grid-template-columns: minmax(0, 1fr); }
+    .pi-notices > li > *, .pi-notices > li > .pi-notice-date { grid-column: 1; grid-row: auto; padding-top: 0; }
+  }
+
+  /* The body of one notice: text in the reading column (Md), code blocks no wider than this. */
+  .pi-notice-body { max-width: 920px; }
+
+  /* ---- About: one long page with a quiet "On this page" list ---------------------------------------------- */
+
+  .pi-about { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .pi-about-main { min-width: 0; }
+  /* Each merged section starts like a page section; anchors clear the pinned header through scroll-padding. */
+  .pi-about-main > section { margin-top: 48px; padding-top: 40px; border-top: 1px solid var(--color-line); }
+  .pi-about-main > section > :first-child { margin-top: 0; }
+  .pi-about-main > section h3 { margin-top: 34px; }
+  .pi-about-main > section h4 { margin-top: 22px; }
+  /* The same section on its old address (/about/governance/ and the like): the title is the page's h1. */
+  .pi-alone > :first-child { margin-top: 16px; }
+  .pi-alone h2 { margin-top: 40px; }
+
+  /* The side list: plain links in a column beside the text. Not tabs: no boxes, no row, no selected state. */
+  .pi-otp { display: none; }
+  .pi-otp-title { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; line-height: 1.5; color: var(--color-muted); }
+  .pi-otp ul, .pi-otp-fold ul { list-style: none; margin: 0; padding: 0; }
+  .pi-otp a { display: block; padding: 5px 0; font-size: 15px; line-height: 1.4; color: var(--color-muted); text-decoration: none; }
+  .pi-otp a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  /* The same list folded away on narrow screens. */
+  .pi-otp-fold { margin: 0 0 4px; max-width: 72ch; border: 1px solid var(--color-line); border-radius: 2px; }
+  .pi-otp-fold > summary { padding: 10px 14px; font-size: 15px; font-weight: 500; color: var(--color-muted); }
+  .pi-otp-fold > nav { padding: 0 14px 8px; }
+  .pi-otp-fold a { display: flex; align-items: center; min-height: 44px; color: var(--color-ink); text-decoration: none; border-top: 1px solid var(--color-line); }
+  @media (min-width: 1100px) {
+    .pi-about { grid-template-columns: minmax(0, 1fr) 216px; column-gap: 64px; align-items: start; }
+    .pi-otp { display: block; position: sticky; top: calc(var(--hdr-h) + 40px); margin-top: 28px; padding-left: 20px; border-left: 1px solid var(--color-line); }
+    .pi-otp-fold { display: none; }
+  }
+
+  /* ---- Decisions, orchestrator runs: one bordered record per row ---------------------------------------------- */
+
+  .pi-records { list-style: none; display: grid; gap: 12px; margin: 16px 0 0; padding: 0; max-width: 1000px; }
+  .pi-about-main .pi-records { max-width: none; }
+  .pi-records > li { scroll-margin-top: calc(var(--hdr-h) + 20px); }
+  .pi-record-head { margin: 0 0 8px; font-size: 15px; line-height: 1.7; color: var(--color-muted); max-width: none; }
+  .pi-record-head strong { color: var(--color-ink); }
+  .pi-records h3 { margin: 0 0 6px; font-size: 17px; }
+  .pi-records h4 { margin: 14px 0 4px; font-size: 15px; font-weight: 600; color: var(--color-muted); }
+  .pi-records ul { list-style: disc; margin: 0; padding-left: 1.3rem; max-width: 72ch; }
+  .pi-records li li { margin: 4px 0; }
+  .pi-records p { margin: 4px 0; }
+
+  /* Spend against the monthly cap: a flat bar under the sentence. */
+  .pi-meter { display: block; width: 100%; max-width: 28rem; height: 10px; margin-top: 12px; appearance: none; -webkit-appearance: none; background: var(--color-paper); border: 1px solid var(--color-line-strong); border-radius: 0; }
+  .pi-meter::-webkit-meter-bar { height: 8px; background: var(--color-paper); border: 0; border-radius: 0; }
+  .pi-meter::-webkit-meter-optimum-value, .pi-meter::-webkit-meter-suboptimum-value, .pi-meter::-webkit-meter-even-less-good-value { background: var(--color-accent); border-radius: 0; }
+  .pi-meter::-moz-meter-bar { background: var(--color-accent); border-radius: 0; }
+
+  /* ---- Status: the one-line summary under the title ----------------------------------------------------------- */
+
+  /* (No separator characters between the items: one that starts a wrapped line on a phone reads as a stray dot.) */
+  .pi-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 28px; margin: 16px 0 0; max-width: none; }
+  .pi-status-line > span { display: inline-flex; align-items: center; gap: 8px; }
+}
