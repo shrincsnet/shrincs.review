@@ -101,7 +101,7 @@ const alt = "The same four hash chains: four columns of four squares, the secret
 const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[] = [
   { drawn: "Who can forge", real: "Anyone who observes the two signatures", src: [["Isn't statefulness unsafe?", spec("isnt-statefulness-unsafe")], ["State guide, Problems", stateGuide("problems")]] },
   { drawn: "What counts as reuse", real: "The same state counter value signing two different messages (or two different contexts)", src: [["shrincs_sign", spec("shrincs_sign"), true]] },
-  { drawn: "What does not", real: "Signing the same message again under the same counter: stateful signing is deterministic and returns the identical signature", src: [["PRF_msg_sf", spec("prf_msg_sf"), true]] },
+  { drawn: "What does not", real: "Signing the same message and context again under the same counter: stateful signing is deterministic and returns the identical signature", src: [["PRF_msg_sf", spec("prf_msg_sf"), true]] },
   { drawn: "The smallest-counter rule", real: "The signer must use the smallest grinding counter that works, so that one message under one state can never yield two different sets of chain values", src: [["WOTS+C", spec("wotsc")]] },
   { drawn: "What prevents it", real: stateFig !== undefined ? `The state rule of Fig. ${stateFig}` : "The state rule: a counter that goes up by one with every stateful signature and never comes down", src: [["On Managing State", spec("on-managing-state")]] },
 ];

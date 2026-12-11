@@ -113,7 +113,7 @@ const alt = `Line chart. Horizontal axis: state counter, 0 to ${DEPTH}. Vertical
 
     </div>
     <ul class="fgr-read" role="list">
-      <li><b class="fe-mono">{fmt(SF_MIN)}</b><span>bytes: the first signature from an unbalanced tree. Each later one is 16 or 17 bytes larger; the last two are the same size.</span></li>
+      <li><b class="fe-mono">{fmt(SF_MIN)}</b><span>bytes: the first signature from an unbalanced tree. Each later one is 16 or 17 bytes larger, except the last: the last two are the same size.</span></li>
       <li><b class="fe-mono">{CROSS} and {CROSS20}</b><span>the counters at which the rising line meets the two balanced sizes, {fmt(B8.size)} and {fmt(B20.size)} bytes. From the next counter on, the unbalanced signature is the larger one.</span></li>
       <li><b class="fe-mono">{fmt(SF_MAX)} &lt; {fmt(SL_SIZE)}</b><span>the largest stateful signature is still {fmt(SL_SIZE - SF_MAX)} bytes smaller than a stateless one.</span></li>
     </ul>
@@ -139,7 +139,7 @@ const alt = `Line chart. Horizontal axis: state counter, 0 to ${DEPTH}. Vertical
     </details>
   </div>
   <Fragment slot="caption">
-    An unbalanced tree starts smallest and grows with every signature; a balanced tree stays at one size; every stateful size
+    An unbalanced tree starts smallest and grows with every signature but the last; a balanced tree stays at one size; every stateful size
     stays under the stateless one. Source: computed from the signature layout in
     <a href={spec("shrincs_sign")}><code>shrincs_sign</code></a>; the specification prints
     <a href={spec("overview")}>the smallest and the largest</a> and <a href={spec("fxmss_shape_unbalanced")}>the growth rule</a>.

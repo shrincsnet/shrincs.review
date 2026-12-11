@@ -145,7 +145,7 @@ const steps = [
   { title: "Second signature: one level deeper",
     text: "Leaf 0 is now spent; counter 1 selects the leaf at depth 2, whose signature carries two sibling hashes." },
   { title: "Third signature: deeper again",
-    text: "Counter 2 selects depth 3 and carries three sibling hashes; each signature is 16 or 17 bytes larger than the one before." },
+    text: "Counter 2 selects depth 3: three sibling hashes, and each signature except the last is 16 or 17 bytes larger than the one before." },
   { title: "The last two leaves",
     text: `The tree ends at depth ${DEPTH} with two leaves of the same size; after them the stateful path is used up.` },
 ];

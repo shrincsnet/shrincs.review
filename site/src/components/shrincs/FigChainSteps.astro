@@ -214,7 +214,8 @@ const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[]
   <Fragment slot="caption">
     One value from each chain is a signature, and anyone can hash the rest of the way up to the public key.
     Source: redrawn from <a href={spec("informal-description")}>the specification's example</a> of four chains of length four;
-    the fixed total and the counter are <a href={W}>WOTS+C</a>; every hash step also takes
+    the fixed total and the counter are <a href={W}>WOTS+C</a>, its numbers from <a href={spec("stateful-parameters")}>Stateful Parameters</a> and
+    <a href={spec("stateful-constants")}>Stateful Constants</a>; every hash step also takes
     <a href={spec("tweakable-hash-functions")}>the public seed and its position</a>, not drawn.
   </Fragment>
 </Stepper>

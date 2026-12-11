@@ -5,7 +5,8 @@
 // Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
 //   two shapes, flags 0 and 1; 2 to 255 reserved; one verifier; verification is agnostic to the shape . "Tree Shapes", 2198-2212
 //   unbalanced: left-leaning, a leaf to the right of every level, two at the bottom ............ `FXMSS_SHAPE_UNBALANCED`, 2219-2235
-//   unbalanced: depth + 1 signatures; grows 16 or 17 bytes per signature; 255 recommended; depth not zero . 2239-2245
+//   unbalanced: depth + 1 signatures; grows 16 or 17 bytes per signature, except the last, which equals the one
+//   before it (footnote last_two_sigs, 3443); 255 recommended; depth not zero ................... 2239-2245
 //   balanced: all leaves at one depth, so one size; 16 bytes of path per level ................. `FXMSS_SHAPE_BALANCED`, 2250-2269
 //   balanced: each level doubles the budget; any depth up to 64; typical 8 (256) to 20 (about 1 million) . 2270-2274; 406
 //   which leaf a counter uses, in both shapes ................................................... `shrincs_sf_leaf_select`, 3123-3131
@@ -60,13 +61,13 @@ const rows = [
     u: "One leaf hangs off every level of a left-leaning spine, two at the bottom",
     b: "All leaves at the same depth" },
   { label: "Which leaf a counter uses",
-    u: "Counter 0 the shallowest, each next one a level deeper, the last one the bottom-left leaf",
+    u: "Counter 0 the shallowest, each next one a level deeper; the last one is the bottom-left leaf, level with the one before it",
     b: "Counter c uses leaf c, counted from the left" },
   { label: "Stateful signatures per key",
     u: "<b>depth + 1</b>: 32 at depth 31, 256 at depth 255",
     b: "<b>2<sup>depth</sup></b>: 256 at depth 8, about 1 million at depth 20" },
   { label: "Signature size",
-    u: `<b>Grows with use</b>: ${fmt(SF_MIN)} bytes first, then 16 or 17 more each time, up to ${fmt(SF_MAX)} at depth 255`,
+    u: `<b>Grows with use</b>: ${fmt(SF_MIN)} bytes first, then 16 or 17 more each time except the last, up to ${fmt(SF_MAX)} at depth 255`,
     b: `<b>The same every time</b>, set by the depth, ${HASH_BYTES} bytes of sibling hash per level: ${fmt(sfSize(8))} at depth 8, ${fmt(sfSize(20))} at depth 20 (computed)` },
   { label: "Depth",
     u: "1 to 255; 255 recommended for most uses",

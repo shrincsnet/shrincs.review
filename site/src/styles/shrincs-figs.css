@@ -1810,3 +1810,23 @@
     .fst-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 }
+
+/* ==== Phones: a source link that stands alone is a 44px target ==== */
+@layer components {
+  /* A source link outside a sentence (a row of a folded table, the source line of a card, the last line of a panel)
+     is 44px tall on a phone: a 20px line with 12px of padding above and below. The negative margin takes 8px of each
+     back, so every line stays where it was. Where two such links can land on consecutive lines, the lines are set
+     44px apart instead, so no two links share any of their tap area. Two classes in each selector, to come before
+     the primer's own rule for links in its text (.primer a). */
+  @media (max-width: 640px) {
+    .ff .ff-src, .chp .chp-src a { display: inline-block; padding-block: 12px; line-height: 20px; }
+    .ff .ff-src { margin-block: -8px; }
+    /* The folded table: a row's sources are a row of their own under its text, side by side where they fit and
+       44px apart where they wrap; the gap stands in for the comma between them. */
+    .chp .chp-src { display: flex; flex-wrap: wrap; column-gap: 16px; margin-block: -8px; }
+    .chp .chp-sep { display: none; }
+    /* The transaction cards: links that wrap inside one source line, and a second source line under the first. */
+    .fst .fst-src { row-gap: 16px; }
+    .fst .fst-src + .fst-src { margin-top: 13px; }
+  }
+}

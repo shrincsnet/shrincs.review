@@ -46,6 +46,7 @@ const BUG_FORM = /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/new\?template=bu
 const BANNED = new RegExp(`${["quan", "tum"].join("")}|${["P", "QC"].join("")}`, "i");
 
 const hrefsOf = (loc: Locator) => loc.evaluateAll((as) => as.map((a) => a.getAttribute("href") ?? ""));
+const texts = (loc: Locator) => loc.evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
 const overflowX = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
 // ---------------------------------------------------------------- the page
@@ -349,33 +350,158 @@ test("\"What is under review\" comes from the pins, links to every pinned versio
   await expect(sec).toContainText("governed, section-by-section explainer");
 });
 
+// Eight statements a review found wrong on the first version of this page, each held here to its source in the
+// pinned specification (or AGENTS.md) in two ways: the right statement is on the page, with its source link, and the
+// wrong one is not, in its old words or in their near variants.
 test("accuracy: the reuse rule, the growth rule, the standards and the baseline are stated as their sources state them", async ({ page }) => {
   await page.goto(ROUTE);
   const main = page.locator("main#main");
+  const norm = (t: string | null) => (t ?? "").replace(/\s+/g, " ").trim();
+  const text = norm(await main.textContent());
+  const section = (id: string) => main.locator(`section[aria-labelledby='${id}']`);
+  const sectionText = async (id: string) => norm(await section(id).textContent());
+  const anchors = (loc: Locator) => loc.evaluateAll((as) => as.map((a) => (a.getAttribute("href") ?? "").split("#")[1] ?? ""));
+
+  // 1. The reuse rule (WOTS+C: the digits sum to a constant, so a second message lowers some digits, never all).
+  const oneTime = await sectionText("one-time");
+  expect(oneTime).toContain("because the total is fixed at least one of them is lower: in that chain it gives away a value further down");
+  expect(await anchors(section("one-time").locator(".primer-col p", { hasText: "at least one of them is lower" }).locator("a.src"))).toEqual(expect.arrayContaining(["wots-schemes", "wotsc"]));
+  // The figure says which chains, and they are the ones its own digits give: some of the four, not all.
+  const digits = await texts(page.locator("#fig-reuse .chg-v:not(.chg-vt)"));
+  const [first, second] = [digits.slice(0, 4).map(Number), digits.slice(4, 8).map(Number)];
+  const lowered = first.flatMap((d, c) => (second[c]! < d ? [c + 1] : []));
+  expect(lowered.length).toBeGreaterThan(0);
+  expect(lowered.length).toBeLessThan(4);
+  await expect(page.locator("#fig-reuse .steps-list > li").nth(1)).toContainText(`in chains ${lowered.slice(0, -1).join(", ")} and ${lowered.at(-1)} they are lower than anything the first signature showed`);
+  expect(text).not.toMatch(/reveals? (?:more|lower values?|a lower value) (?:of|on|in) (?:every|each|all)\b/i);
+  expect(text).not.toMatch(/\b(?:more of|lower (?:values? )?(?:on|in)) (?:every|each|all)(?: of)?(?: the)? chains?\b/i);
+
+  // 2. The unbalanced tree grows by 16 or 17 bytes per signature, except the last (FXMSS_SHAPE_UNBALANCED and its
+  //    footnote). Every statement of the rule on the page, in text or in a text alternative, carries the exception,
+  //    or is a range of counters that stops before the last one.
+  const rule = await main.evaluate((root) => {
+    const tidy = (t: string) => t.replace(/\s+/g, " ").trim();
+    const out: string[] = [];
+    for (const el of root.querySelectorAll("*")) {
+      const label = el.getAttribute("aria-label") ?? "";
+      if (label.includes("16 or 17")) out.push(tidy(label));
+      if (!(el.textContent ?? "").includes("16 or 17") || [...el.children].some((c) => (c.textContent ?? "").includes("16 or 17"))) continue;
+      out.push(tidy(el.textContent ?? ""));
+    }
+    return out;
+  });
+  const lastCounter = Number((await texts(page.locator("#fig-stateful-walk .fsw-bar .fsw-bar-l"))).at(-1)?.replace("Counter ", ""));
+  expect(lastCounter).toBe(255);
+  expect(rule.length).toBeGreaterThanOrEqual(6);
+  let ranges = 0;
+  for (const statement of rule) {
+    const range = /^Counters (\d+) to (\d+): each 16 or 17 bytes more than the one before$/.exec(statement);
+    if (range) { ranges++; expect(Number(range[2]), statement).toBeLessThan(lastCounter); continue; }
+    for (const sentence of statement.match(/[^.]*16 or 17[^.]*/g) ?? []) expect(sentence, statement).toContain("except the last");
+  }
+  expect(ranges).toBe(1);
+  // Where it is said: the text of the section, with its source, and the four figures of the stateful path.
+  const grows = section("stateful").locator(".primer-col p", { hasText: "16 or 17 bytes larger" });
+  await expect(grows).toContainText("is 16 or 17 bytes larger, except the last, which is the same size as the one before it");
+  expect(await anchors(grows.locator("a.src"))).toContain("fxmss_shape_unbalanced");
+  await expect(page.locator("#fig-two-paths .fbp-fact", { hasText: "16 or 17" })).toContainText("16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it. Never more than 4,619.");
+  await expect(page.locator("#fig-shapes .fsh-row", { hasText: "16 or 17" }).first()).toContainText("then 16 or 17 more each time except the last, up to 4,619 at depth 255");
+  await expect(page.locator("#fig-growth .fgr-read")).toContainText("Each later one is 16 or 17 bytes larger, except the last: the last two are the same size.");
+  await expect(page.locator("#fig-growth figcaption")).toContainText("grows with every signature but the last");
+  await expect(page.locator("#fig-stateful-walk .steps-list")).toContainText("each signature except the last is 16 or 17 bytes larger than the one before");
+  // The drawing agrees with the words: the last two signatures have one size.
+  const sizes = await texts(page.locator("#fig-stateful-walk .fsw-bar .fsw-bar-v"));
+  expect(sizes.length).toBeGreaterThanOrEqual(4);
+  expect(sizes.at(-1)).toBe("4,619 bytes");
+  expect(sizes.at(-2)).toBe(sizes.at(-1));
+  await expect(page.locator("#fig-growth")).toContainText("4,619 at counters 254 and 255");
+  expect(text).not.toMatch(/grows? with every signature(?! but the last)/i);
+  expect(text).not.toMatch(/later ones grow\b/i);
+
+  // 3. RFC 8391 is an informational RFC: it specifies XMSS, and this page does not call it a standard.
+  await expect(main.locator("[data-publications]")).toContainText("RFC 8391, “XMSS: eXtended Merkle Signature Scheme”, May 2018: an informational RFC of the Internet Research Task Force.");
+  const history = await sectionText("history");
+  expect(history).toContain("the stateful tree scheme XMSS, specified in 2018 in RFC 8391, an informational RFC, and the stateless scheme SLH-DSA, standardised in 2024 (FIPS 205)");
+  await expect(page.locator("#fig-timeline")).toContainText("RFC 8391 specifies XMSS");
+  for (const wrong of [/newer parts are standards/i, /XMSS (?:was |is |were )?standardi[sz]ed/i, /standardi[sz]e[sd]? (?:XMSS|in RFC|by RFC|as RFC)/i, /RFC 8391[,)]? (?:is |as |was )?(?:a|an|the) (?:\w+ )?standard\b/i,
+    /XMSS in 2018 \(RFC 8391\)/, /(?:the XMSS standard|standard XMSS)\b/i]) expect(text, String(wrong)).not.toMatch(wrong);
+
+  // 4. The stateless path uses the SLH-DSA algorithms with a parameter set of its own, not a standardised one
+  //    (Relation to SLH-DSA). Said in both places that name the standard, never without the qualification.
+  const qualified = "with a parameter set that is not one of the standardised ones";
+  expect(history).toContain(`its stateless path uses the SLH-DSA algorithms ${qualified}`);
+  const stateless = section("stateless").locator(".primer-col p", { hasText: "FIPS" });
+  await expect(stateless).toContainText(`The algorithms are those of the SLH-DSA standard, FIPS 205, ${qualified}`);
+  expect(await anchors(stateless.locator("a.src"))).toEqual(expect.arrayContaining(["relation-to-slh-dsa", "why-not-use-a-standardized-slh-dsa-parameter-set"]));
+  expect(await anchors(section("history").locator(".primer-col p", { hasText: qualified }).locator("a.src"))).toContain("relation-to-slh-dsa");
+  const uses = [...text.matchAll(/(?:uses the SLH-DSA algorithms|algorithms are those of the SLH-DSA standard, FIPS 205,?)([^.(]*)/g)].map((m) => m[1]!);
+  expect(uses.length).toBeGreaterThanOrEqual(2);
+  for (const rest of uses) expect(rest).toContain(qualified);
+  expect(text).not.toMatch(/stateless path (?:is|uses) (?:a |the )?(?:standardi[sz]ed|standard) /i);
+
+  // 5. SHRINCSNET is the integration this review looks at, a prototype nobody has reviewed: not "the one place".
+  const tx = section("transaction").locator(".primer-col p", { hasText: "It defines no transaction format" });
+  await expect(tx).toContainText("this section follows SHRINCSNET, the integration this review looks at: a test network that runs a prototype whose own specification says nobody has reviewed it");
+  expect(await anchors(tx.locator("a.src"))).toEqual(expect.arrayContaining(["2-what-shrincsnet-is", "12-the-active-baseline-r1-and-the-as-deployed-lane"]));
+  expect(text).not.toMatch(/\bthe (?:one|only|sole) (?:place|network|integration|implementation|chain)\b/i);
+  expect(text).not.toMatch(/SHRINCSNET is the only\b|\bonly (?:on|in) SHRINCSNET\b/i);
+
+  // 6. Findings filed against an earlier baseline keep it (AGENTS.md, section 1.2).
+  const review = main.locator("[data-under-review]");
+  await expect(review).toContainText("Findings filed against an earlier baseline keep that baseline and are not invalidated");
+  const [kept] = await hrefsOf(review.locator("a.src"));
+  expect(kept).toMatch(AGENTS);
+  expect(kept).toMatch(/#12-the-active-baseline-r1-and-the-as-deployed-lane$/);
+  const underReview = await sectionText("under-review");
+  for (const wrong of [/\bno others\b/i, /\bcite (?:only )?these versions\b/i, /\bonly (?:against|to|the) (?:the )?active baseline\b/i]) expect(underReview, String(wrong)).not.toMatch(wrong);
+
+  // 7 and 8. The captions of the one-time signature figure and of the two paths name the section every number in
+  //    the figure comes from. Each pair is a number the figure shows and the section that must then be linked.
+  const sourced = async (id: string, pairs: [shown: string | RegExp, anchor: string][], also: string[]) => {
+    const fig = page.locator(`#${id}`);
+    const linked = await anchors(fig.locator("figcaption a"));
+    for (const [shown, anchor] of pairs) {
+      await expect(fig, `${id}: ${shown}`).toContainText(shown);
+      expect(linked, `${id}: ${shown} is from ${anchor}`).toContain(anchor);
+    }
+    expect(linked).toEqual(expect.arrayContaining(also));
+  };
+  // The old id of the one-time figure still lands on it.
+  expect(await page.locator("#fig-one-time").evaluate((a) => a.nextElementSibling?.id)).toBe("fig-chain-steps");
+  await sourced("fig-chain-steps", [["32 chains and digits 0 to 15", "stateful-parameters"], ["with a total of 240", "stateful-constants"], ["add up to a fixed total", "wotsc"]], ["informal-description"]);
+  await sourced("fig-two-paths", [
+    ["548 bytes", "overview"], ["5,777 bytes", "overview"], ["16 or 17 bytes more", "fxmss_shape_unbalanced"], ["about 1 million (depth 20)", "fxmss_shape_balanced"],
+    ["5 layers of trees of height 9", "stateless-parameters"], ["about 1.1 trillion", "why-not-use-a-standardized-slh-dsa-parameter-set"],
+    ["about 10.54 times smaller", "why-combine-stateful-and-stateless-signatures"], ["It is stored durably and never reused", "on-managing-state"],
+    ["The leaf's height, 0 to 254", "shrincs_verify"], ["660 bytes at depth 8, 854 at depth 20, computed", "shrincs_sign"], ["few-time key", "slh-dsa"],
+  ], ["hypertree-signing"]);
+});
+
+// Smaller corrections of the same review, held the same way.
+test("accuracy: determinism needs the same context, the reason for SHA-256 is the specification's own, and a signature is mostly hash values", async ({ page }) => {
+  await page.goto(ROUTE);
+  const main = page.locator("main#main");
   const text = ((await main.textContent()) ?? "").replace(/\s+/g, " ");
-  // A second signature lowers the revealed value on some chains, never on all of them (digit rule, WOTS+C).
-  expect(text).toContain("reveals lower values on some of the chains");
-  expect(text).not.toContain("more of every chain");
-  // The unbalanced tree: 16 or 17 bytes per signature, except the last (FXMSS_SHAPE_UNBALANCED). Said the same way everywhere.
-  const growth = text.match(/16 or 17 bytes [^.]*\./g) ?? [];
-  expect(growth.length).toBeGreaterThanOrEqual(3);
-  for (const sentence of growth) expect(sentence, sentence).toContain("except the last");
-  await expect(page.locator("#fig-two-paths [role='img']")).toHaveAttribute("aria-label", /16 or 17 bytes more per signature in this shape, except the last/);
-  // RFC 8391 is an informational RFC, and SHRINCS's own parameter set is not a standardised one.
-  expect(text).not.toContain("The newer parts are standards");
-  expect(text).toContain("a parameter set that is not one of the standardised ones");
-  await expect(main.locator("[data-publications]")).toContainText("RFC 8391, “XMSS: eXtended Merkle Signature Scheme”, May 2018: an informational RFC");
-  // SHRINCSNET is the integration under review, not "the one place"; earlier findings keep their baseline.
-  expect(text).not.toContain("The one place a SHRINCS signature travels");
-  expect(text).not.toContain("and no others");
-  await expect(main.locator("[data-under-review] a.src")).toHaveAttribute("href", AGENTS);
-  // Fig. 1 and Fig. 5 name the section each number comes from.
-  const captionAnchors = (id: string) => page.locator(`#${id} figcaption a`).evaluateAll((as) => as.map((a) => (a.getAttribute("href") ?? "").split("#")[1] ?? ""));
-  expect(await captionAnchors("fig-one-time")).toEqual(expect.arrayContaining(["stateful-parameters", "stateful-constants"]));
-  expect(await captionAnchors("fig-two-paths")).toEqual(expect.arrayContaining([
-    "overview", "stateless-parameters", "fxmss_shape_balanced", "why-combine-stateful-and-stateless-signatures",
-    "why-not-use-a-standardized-slh-dsa-parameter-set", "on-managing-state",
-  ]));
+  // Repeating a stateful call returns the same signature only for the same message and context (PRF_msg_sf).
+  expect(text).toContain("Signing the same message and context again with the same counter is not reuse");
+  await expect(page.locator("#fig-reuse details.fx-more")).toContainText("Signing the same message and context again under the same counter");
+  expect(text).not.toMatch(/Signing the same message again/);
+  // The specification's reason for SHA-256 is Bitcoin's consensus rules; it never mentions proof of work.
+  expect(text).toContain("The specification's own reason for the choice does not mention proof of work");
+  expect(text).not.toContain("gives this as its reason");
+  const sha = page.locator("#fig-sha256-in-bitcoin");
+  await expect(sha.locator("figcaption")).toContainText("the specification itself never mentions proof of work");
+  // Wherever a sentence about proof of work carries a source, the source is not the specification's reason alone.
+  const row = sha.locator("details.fx-more .fev-full-row").first();
+  await expect(row).toContainText("SHRINCS uses SHA-256, which is already part of Bitcoin's consensus rules (Why SHA-256?). That Bitcoin runs it for proof of work, identifiers and Merkle roots is from the Bitcoin paper");
+  expect(await row.locator("a").evaluateAll((as) => as.map((a) => (a.getAttribute("href") ?? "").split("#")[1]))).toEqual(["why-sha-256-and-not-some-newer-hash-function", "publications"]);
+  // FIPS 180-2 is the edition of the standard that added SHA-256.
+  await expect(main.locator("[data-publications]")).toContainText("published by NIST in August 2002: the edition of the standard that added SHA-256.");
+  // A signature also holds an indicator byte, a leaf index and a counter: mostly hash values, not only.
+  const cmp = page.locator("#fig-ecc-vs-hash");
+  await expect(cmp.locator(".fev-sig-n")).toHaveText("mostly a list of 16-byte hash values");
+  await expect(cmp.locator(".fev-pics[role='img']")).toHaveAttribute("aria-label", /bytes, mostly 16-byte hash values\.$/);
+  await expect(cmp).not.toContainText(/bytes of 16-byte hash values/);
 });
 
 // ---------------------------------------------------------------- layout

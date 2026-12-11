@@ -167,5 +167,12 @@
     .primer-aside { padding-left: 16px; }
     .primer-next span { flex-basis: 100%; }
     .primer-col > .primer-more > a { display: inline-block; padding-block: 10px; }
+    /* Links that stand alone are 44px targets: a 20px line and 12px of padding above and below. The negative margin
+       takes 8px of each back, so the rows keep their height. */
+    .primer .primer-next a { display: inline-block; padding-block: 12px; margin-block: -8px; line-height: 20px; }
+    /* A line that is only a list of sources: its lines are 44px apart, so two links on consecutive lines share no
+       tap area, and the margin takes the difference back above and below. */
+    .primer .primer-note--src { margin-block: 1px -11px; line-height: 44px; }
+    .primer .primer-note--src a { display: inline-block; padding-block: 12px; line-height: 20px; }
   }
 }

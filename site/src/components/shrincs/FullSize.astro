@@ -21,7 +21,7 @@ const { summary, head = ["Drawn", "In SHRINCS"], rows, class: cls } = Astro.prop
       {rows.map((row) => (
         <div class="chp-row">
           <dt>{row.drawn}</dt>
-          <dd><span class="chp-t">{row.real}</span><span class="chp-src">{row.src.map(([text, href, code], i) => <>{i > 0 && ", "}<a href={href}>{code ? <code>{text}</code> : text}</a></>)}</span></dd>
+          <dd><span class="chp-t">{row.real}</span><span class="chp-src">{row.src.map(([text, href, code], i) => <>{i > 0 && <span class="chp-sep">, </span>}<a href={href}>{code ? <code>{text}</code> : text}</a></>)}</span></dd>
         </div>
       ))}
     </dl>

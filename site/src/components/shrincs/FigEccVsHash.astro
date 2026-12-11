@@ -160,7 +160,7 @@ const sup = (t: string) => t.split(/(\^(?:depth|\d+))/).map((part) => (part.star
 const alt = "Two drawings side by side. Elliptic curve: a 32-byte secret number is multiplied by the curve's base point G to give a point, whose 32-byte x coordinate is the public key; "
   + "a signature is 64 bytes, the x coordinate of a point R and a number s. "
   + `SHRINCS: a ${SEED}-byte seed is run through hash chains and two hash trees to give a ${PK}-byte public key, a seed and two roots of ${HASH} bytes each; `
-  + `a signature is ${num(SF_MIN)} to ${num(SL)} bytes of ${HASH}-byte hash values.`;
+  + `a signature is ${num(SF_MIN)} to ${num(SL)} bytes, mostly ${HASH}-byte hash values.`;
 ---
 <Figure id={id} n={n} title="Elliptic curve signatures and SHRINCS, side by side" class="fc fev">
   <div class="fc-draw">
@@ -191,7 +191,7 @@ const alt = "Two drawings side by side. Elliptic curve: a 32-byte secret number 
         <div class="fev-sig">
           <span class="fev-sig-l">signature, {num(SF_MIN)} to {num(SL)} bytes</span>
           <span class="fev-vals" aria-hidden="true">{[...Array(24).keys()].map(() => <i></i>)}<span>…</span></span>
-          <span class="fev-sig-n">a list of {HASH}-byte hash values</span>
+          <span class="fev-sig-n">mostly a list of {HASH}-byte hash values</span>
         </div>
       </div>
     </div>
