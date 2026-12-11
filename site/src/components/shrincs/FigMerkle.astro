@@ -1,0 +1,128 @@
+---
+// "Many one-time keys under one public key": the specification's balanced XMSS tree with eight leaves, redrawn with one
+// authentication path marked. Leaf 2 signs; leaves 0 and 1 are spent (a balanced tree uses its leaves in counter order).
+// Sources (SHRINCS.md at the active baseline's `bip` pin; same text as bip-XXXX.md):
+//   tree, root, leaves        "XMSS" (a Merkle tree whose leaves are one-time key pairs; the root is the public key)
+//   leaf value                `wots_c_pubkey_gen` (the chain ends compressed to one 16-byte hash)
+//   parent = hash of children `fxmss_node`
+//   sibling per level         `fxmss_sign` (authentication path) and "On Merkle Tree Positions" (sibling index)
+//   verifier                  `fxmss_pubkey_from_sig` (recompute the leaf, then hash with each sibling up to the root)
+//   16 bytes per level, typical depths 8 to 20   "FXMSS_SHAPE_BALANCED"; leaf order: `shrincs_sf_leaf_select`
+//   the signer chooses the shape                 "FXMSS" and "FXMSS_SHAPE_UNBALANCED"
+//   sf_root in the public key "Overview"
+// Drawn in HTML and CSS (the only SVG is the edges), so text keeps its size on a phone. Complete without JavaScript.
+import Figure from "../Figure.astro";
+import "../../styles/shrincs-figs.css";
+import { spec } from "./links.ts";
+
+interface Props {
+  /** Figure number, chosen by the page. */
+  n?: number | string;
+  id?: string;
+}
+const { n, id = "fig-merkle" } = Astro.props;
+
+
+const DEPTH = 3; // 2**3 = 8 leaves
+const LEAVES = 2 ** DEPTH;
+const LEAF = 2; // the leaf that signs; counters 0 and 1 came before it
+const HASH_BYTES = 16;
+
+// Level 0 is the root, level DEPTH the leaves. Node i at a level has children 2i and 2i+1 one level down.
+type Kind = "plain" | "key" | "spent" | "auth" | "path" | "ok";
+interface Node { level: number; index: number; kind: Kind; text?: string }
+const onPath = (level: number, index: number) => LEAF >> (DEPTH - level) === index;
+const isSibling = (level: number, index: number) => level > 0 && (LEAF >> (DEPTH - level)) === (index ^ 1);
+const nodes: Node[] = [];
+for (let level = 0; level <= DEPTH; level++) {
+  for (let index = 0; index < 2 ** level; index++) {
+    let kind: Kind = "plain";
+    let text: string | undefined;
+    if (level === 0) kind = "ok";
+    else if (onPath(level, index)) kind = level === DEPTH ? "key" : "path";
+    else if (isSibling(level, index)) { kind = "auth"; text = String(DEPTH - level + 1); } // order in the signature: leaf level first
+    else if (level === DEPTH && index < LEAF) kind = "spent";
+    nodes.push({ level, index, kind, text });
+  }
+}
+// Edge from each non-root node to its parent, in half-column units: a node spans 16 / 2**level units.
+const cx = (level: number, index: number) => (16 / 2 ** level) * (index + 0.5);
+const cy = (level: number) => 2 * level + 1;
+const edges = nodes.filter((nd) => nd.level > 0).map((nd) => ({
+  x1: cx(nd.level - 1, nd.index >> 1), y1: cy(nd.level - 1), x2: cx(nd.level, nd.index), y2: cy(nd.level), on: onPath(nd.level, nd.index),
+}));
+// What the leaves are doing, as brackets under the leaf row: the ones before the signing leaf, it, and the ones after.
+const status = [
+  { span: LEAF, text: "spent", key: false },
+  { span: 1, text: "signs", key: true },
+  { span: LEAVES - LEAF - 1, text: "not used yet", key: false },
+].filter((st) => st.span > 0);
+const alt = `A balanced Merkle tree with ${LEAVES} leaves under one root. Leaf ${LEAF} is filled: it signs. Leaves ${[...Array(LEAF).keys()].join(" and ")} are marked spent. `
+  + `Three dashed squares numbered 1, 2 and 3 are the sibling hashes in the signature: leaf ${LEAF ^ 1}, the node above leaves 0 and 1, and the node above leaves 4 to 7. `
+  + "The path from the signing leaf through two inner nodes to the root is highlighted, and the root is marked as equal to the public key.";
+---
+<Figure id={id} n={n} title="Many one-time keys under one public key" class="sfig">
+  <div class="fa">
+    <div class="mkt">
+      <div class="mkt-draw" role="img" aria-label={alt}>
+        <div class="mkt-tree">
+          <svg class="mkt-edges" viewBox={`0 0 16 ${2 * (DEPTH + 1)}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            {edges.filter((e) => !e.on).map((e) => <line class="fg-edge" x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+            {edges.filter((e) => e.on).map((e) => <line class="fg-edge fg-edge--on" x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+          </svg>
+          {nodes.map((nd) => (
+            <span class:list={["mkt-n", `mkt-l${nd.level}`]}>
+              <span class:list={["fa-node", nd.kind !== "plain" && `fa-node--${nd.kind}`, nd.level === 0 && "mkt-root"]}>{nd.text}</span>
+              {nd.level === 0 && <span class="mkt-rl"><span>root</span><span class="mkt-rs">= public key</span></span>}
+            </span>
+          ))}
+        </div>
+        <div class="mkt-leaves">
+          {[...Array(LEAVES).keys()].map((i) => <span class="mkt-ll">#{i}</span>)}
+        </div>
+        <div class="mkt-status">
+          {status.map((st) => <span class:list={["mkt-st", `mkt-s${st.span}`, st.key && "is-key"]}>{st.text}</span>)}
+        </div>
+        <p class="mkt-brace">{LEAVES} leaves, each a one-time public key</p>
+      </div>
+      <div class="mkt-notes">
+        <p class="mkt-nh">How the tree is built</p>
+        <ul class="mkt-list" role="list">
+          <li>Each leaf is one one-time public key: its chain ends hashed into a single value.</li>
+          <li>Each node above is the hash of its two children.</li>
+          <li>The root commits to all {LEAVES} keys.</li>
+        </ul>
+        <p class="mkt-nh">What a signature carries</p>
+        <ul class="mkt-list" role="list">
+          <li>The one-time signature made with leaf #{LEAF}.</li>
+          <li>The sibling hashes <span class="mkt-k">1</span> <span class="mkt-k">2</span> <span class="mkt-k">3</span>, one per level.</li>
+        </ul>
+        <p class="mkt-nh">What the verifier does</p>
+        <ol class="mkt-list mkt-steps" role="list">
+          <li>Recomputes leaf #{LEAF} from the one-time signature.</li>
+          <li>Hashes it with sibling 1, the result with sibling 2, then with sibling 3.</li>
+          <li>Accepts if the last hash equals the root in the public key.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+  <Fragment slot="readout">
+    <p>Authentication path · leaf #{LEAF} · {DEPTH} sibling hashes</p>
+    <p>One sibling per level, {HASH_BYTES} bytes each. One more level doubles the number of leaves and adds one hash to every signature.
+      Eight leaves keep the drawing small: the specification's typical balanced trees have 256 to about a million, and a signer may choose an unbalanced shape instead.</p>
+  </Fragment>
+  <Fragment slot="legend">
+    <span><span class="fig-sw fig-sw--key" aria-hidden="true"></span>One-time key that signs</span>
+    <span><span class="fig-sw fig-sw--auth" aria-hidden="true"></span>Sibling hash in the signature</span>
+    <span><span class="fig-sw fig-sw--path" aria-hidden="true"></span>Recomputed by the verifier</span>
+    <span><span class="fig-sw fig-sw--ok" aria-hidden="true"></span>Root, equals the public key</span>
+    <span><span class="fig-sw fig-sw--spent" aria-hidden="true"></span>Spent one-time key</span>
+  </Fragment>
+  <Fragment slot="caption">
+    One {HASH_BYTES}-byte root stands for all {LEAVES} one-time keys: a signature uses one leaf and carries the sibling hashes that tie
+    it to the root. Each leaf signs once, so the signer must keep track of the leaves it has spent. In SHRINCS this root is
+    <code>sf_root</code>, one of the three parts of the public key. Source: redrawn from the specification's tree in
+    <a href={spec("xmss")}>XMSS</a>; sizes and shapes are in <a href={spec("fxmss")}>FXMSS</a>, the key layout in
+    <a href={spec("overview")}>Overview</a>.
+  </Fragment>
+</Figure>

@@ -1,31 +1,33 @@
 ---
-import "../styles/pages-b.css";
+// The activity table: time, actor, action, object, detail; newest first. /board/ shows the latest few through
+// `limit`; /activity/ and its per-type pages show the list in full. Refutations, withdrawals, expiries and failures
+// are rows like any other: no colour and no order sets them apart from acceptances.
+import "../styles/pages-board.css";
 import Ref from "./Ref.astro";
-import SnapshotNote from "./SnapshotNote.astro";
-import { OBJECT_TYPES, personHref, type ActivityItem } from "../lib/data.ts";
+import Time from "./Time.astro";
+import { personHref, type ActivityItem } from "../lib/data.ts";
 
-interface Props { items: ActivityItem[]; type?: string }
-const { items, type } = Astro.props;
+interface Props {
+  items: ActivityItem[];
+  /** Show the newest `limit` events only. */
+  limit?: number;
+  /** Accessible name of the table's scroll box. */
+  label?: string;
+  /** What to say when there is nothing to list. */
+  empty?: string;
+}
+const { items, limit, label = "Activity", empty = "No activity yet." } = Astro.props;
+const shown = limit === undefined ? items : items.slice(0, limit);
 ---
-<p class="lede">Every state change, newest first: task-API audit entries, new finding pull requests, and records merged into the repo.
-  Refutations, withdrawals, expiries and failures are shown exactly like acceptances.</p>
-<hr class="glow-rule" />
-<SnapshotNote />
-<nav aria-labelledby="act-filter" class="facet card text-sm my-3">
-  <h2 id="act-filter" class="mt-0 text-base">Filter by object type</h2>
-  <p class="m-0"><a href="/activity/" aria-current={!type ? "page" : undefined}>Everything</a>{Object.entries(OBJECT_TYPES).map(([k, label]) => <> · <a href={`/activity/${k}/`} aria-current={type === k ? "page" : undefined}>{label}</a></>)}</p>
-  <p class="m-0">Atom feeds: <a href="/activity.xml">everything</a>{Object.entries(OBJECT_TYPES).map(([k, label]) => <> · <a href={`/activity/${k}.xml`}>{label.toLowerCase()}</a></>)}</p>
-</nav>
-<p class="count-line" data-activity-count><strong>{items.length}</strong> event{items.length === 1 ? "" : "s"}. Counts: audit entries in the API snapshot, intake items, and one event per merged record.</p>
-{items.length === 0 ? <p class="muted">No activity yet.</p> : (
-  <div class="table-panel">
-    <table>
-      <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Object</th><th scope="col">Detail</th></tr></thead>
+{shown.length === 0 ? <p class="bd-empty" data-activity-empty>{empty}</p> : (
+  <div class="table-scroll" tabindex="0" role="region" aria-label={label}>
+    <table class="bd-table" data-activity-table>
+      <thead><tr><th scope="col">Time</th><th scope="col">Actor</th><th scope="col">Action</th><th scope="col">Object</th><th scope="col">Detail</th></tr></thead>
       <tbody>
-        {items.slice(0, 1000).map((i) => (
+        {shown.map((i) => (
           <tr data-activity={i.object}>
-            <td><time datetime={i.at}>{i.at}</time></td>
-            <td>{i.actorId !== null ? <a href={personHref(i.actorId)}>{i.actor}</a> : i.actor}</td>
+            <td><Time iso={i.at} /></td>
+            <td class="bd-actor">{i.actorId !== null ? <a href={personHref(i.actorId)}>{i.actor}</a> : i.actor}</td>
             <td>{i.action}</td>
             <td><Ref id={i.object} /></td>
             <td>{i.detail ?? ""}</td>
