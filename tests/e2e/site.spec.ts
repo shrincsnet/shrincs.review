@@ -388,6 +388,7 @@ test("findings filter works without JS via facet pages, and combines with JS", a
   for (const r of await rows.all()) await expect(r).toHaveAttribute("data-claimed", "critical");
   if (javaScriptEnabled) {
     await page.goto("/findings/");
+    await page.locator("[data-more-filters] > summary").click(); // the combine form is folded under "More filters"
     await page.locator("#findings-filter select[name='type']").selectOption("sec");
     for (const r of await page.locator("#findings-table tbody tr:visible").all()) await expect(r).toHaveAttribute("data-type", "sec");
   }
