@@ -1192,3 +1192,39 @@ Checkpoint **ckpt-26** = `a346e46` (fresh-clone verify passed). This hand-off co
 ### Known gaps
 - Historical log entries and ADR 0028's option list still mention ADR 0024 / the retired-key 0.3.0 text as they were.
 - Session-12 gaps unchanged (IAM/CloudTrail, unverified integration ID, stub-only script tests).
+
+## Session 15 (2026-12-11, preview stack; branch `build/preview-stack` from main `88fc0f6`)
+
+Done:
+- `45b3fcdc`: the new `infra/envs/preview` root. It holds a private SSE-S3 bucket with 30-day expiry, the ACM certificate
+  `*.preview.shrincs.review`, wildcard A/AAAA records with `allow_overwrite = false`, and CloudFront with OAC, a viewer
+  function and a noindex headers policy (TTL at most 60 s). It also creates the GitHub OIDC provider and the role
+  `shrincs-review-preview-deployer`.
+- `b723a07b`: `.github/workflows/preview.yml` with the slug and sync scripts. Every `uses:` reuses a SHA from `ci.yml`,
+  and credentials come from `curl` plus `sts assume-role-with-web-identity`.
+- `48632ed2`: ADR 5097 (PROPOSED) and `docs/runbooks/preview.md`.
+- Nothing in `infra/envs/prod` or `infra/modules/*` changed. The CSP and security headers are duplicated, and a test
+  keeps them equal to the web-host values.
+
+Results:
+- `tofu fmt` and `tofu validate -backend=false`: clean. lint and validate: clean.
+- vitest: 1296 passed, 1 failed (`api/test/mcp.test.ts`, not touched by this branch).
+
+Not done, or needs an owner decision:
+- **Delete job.** GitHub runs `delete` workflows from main, so their token subject is `refs/heads/main`. The role
+  trusts only `preview/*`, so the job warns and leaves the files to the 30-day expiry. Options: a second delete-only
+  role, or sweeping orphaned prefixes on later pushes.
+- **Policy tests changed on purpose** (CODEOWNERS review): `workflows.test.ts` now allows `id-token` in `preview.yml`;
+  `security.test.ts` and `mail-budget.test.ts` were relaxed for this root.
+- **404s.** Missing paths return a 403, not the site's 404 page.
+
+Apply (operator, never while a prod apply is running):
+```
+cp infra/envs/preview/preview.tfvars.example infra/envs/preview/preview.tfvars
+tofu -chdir=infra/envs/preview init
+tofu -chdir=infra/envs/preview plan -var-file=preview.tfvars -out=preview.plan
+tofu -chdir=infra/envs/preview apply preview.plan
+tofu -chdir=infra/envs/preview output -raw preview_role_arn   # then set repo variable PREVIEW_ROLE_ARN
+```
+
+Cost: about $9 of $10 for the session (an estimate). The war-room status is in the BUILD-LOG on `build/warroom`.
