@@ -274,6 +274,14 @@ test("baseline lists active pins with commit and licence", async ({ page }) => {
   await expect(page.locator("[data-pin='PIN-R0-csm']")).toContainText("sha256");
 });
 
+test("baseline shows the spec-version map with each commit and the pins that use it", async ({ page }) => {
+  await page.goto("/baseline/");
+  const map = page.locator("[data-spec-versions]");
+  await expect(map.locator("[data-spec-commit]")).toHaveCount(2);
+  await expect(map).toContainText("f6ec72b → (27 commits) → 5a6878a");
+  await expect(map.locator("[data-spec-commit='5a6878a03bb9e7be713b310f3d7ca31d8a05ec14']")).toContainText("PIN-R0-bip");
+});
+
 test("board has a column per task state and shows holders", async ({ page }) => {
   await page.goto("/board/");
   await expect(page.locator("[data-column]")).toHaveCount(8);

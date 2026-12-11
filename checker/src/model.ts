@@ -254,7 +254,11 @@ export interface PinFrontMatter {
   key: string;
   baseline: string;
   role: string;
+  lane?: "spec" | "as-deployed";
   repo: string; // owner/name
+  branch?: string;
+  upstream_pr?: string; // "owner/name PR <n>" (protocol F5: never owner/name#n), never linked
+  upstream_state?: string;
   commit: string; // 40 or 64 hex
   object_format: "sha1" | "sha256";
   paths: Record<string, string>; // path -> blob or sha256

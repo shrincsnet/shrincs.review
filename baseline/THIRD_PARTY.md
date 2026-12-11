@@ -7,6 +7,23 @@ Upstream code runs only inside isolated, no-network CI runners at build time.
 
 Attribution lines use the templates of docs/02 §3.3 (our own wording, MIT).
 
+## Baseline R1 (2026-12-11, ADR 0021)
+
+The active baseline is R1 (`baseline/R1/`); the attribution lines and licence notes of each R1 pin are in its pin
+file. The R0 record below is unchanged and still governs quotations cited at R0. Changes at R1:
+
+- At `SHRINCS/shrincs-bip` `4a01ad55578d83931ffa4b29f6a8931691725a12`, `SHRINCS.md` still declares `CC0-1.0 OR MIT`
+  (line 13), but its Copyright section (line 3402) now covers "This document" only and no longer names the reference
+  code. `impl/shrincs.py` has no licence header. **`PIN-R1-bip-impl` is therefore treated as unlicensed (50/150
+  words)** until the owner decides otherwise; `SHRINCS.md` keeps the 300/800 limits.
+- `bitcoin/bips` PR 2407 (`PIN-R1-bip-pr`): `bip-XXXX.md` declares `CC0-1.0 OR MIT`; its copied implementation and
+  state guide follow the canonical pin.
+- As-deployed lane: `shrincsnet/bitcoin-dev` MIT (Template C); `shrincsnet/rust-miniscript-dev` CC0-1.0 (Template C);
+  `shrincsnet/bdk-dev` and `shrincsnet/mempool` have no licence asserted by GitHub (`NOASSERTION`), so 50/150 words
+  and Template A; the mempool fork is never vendored or adapted (upstream mempool is AGPL-3.0).
+
+## R0
+
 ## Recognised in-document grant: `CC0-1.0 OR MIT`
 
 `SHRINCS.md` in `SHRINCS/shrincs-bip` at `5a6878a03bb9e7be713b310f3d7ca31d8a05ec14` declares the licence

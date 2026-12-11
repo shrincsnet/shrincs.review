@@ -23,9 +23,10 @@ const seedMatches = (path: string, text: string) => expect(sha(text), `${path}: 
 
 describe("baseline R0", () => {
   it("has one pin per docs/02 key with full hex commits", () => {
-    expect(repo.baselineCurrent).toBe("R0");
-    expect(repo.pins).toHaveLength(29);
-    for (const p of repo.pins) {
+    // R0 is immutable; R1 (ADR 0021) is current and lives beside it (scripts/test/baseline-r1.test.ts).
+    const r0 = repo.pins.filter((p) => p.data.baseline === "R0");
+    expect(r0).toHaveLength(29);
+    for (const p of r0) {
       expect(p.path).toBe(`baseline/R0/${p.data.id}.md`);
       expect(p.data.commit).toMatch(p.data.object_format === "sha256" ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{40}$/);
       for (const v of Object.values(p.data.paths)) expect(v).toMatch(/^([0-9a-f]{40}|[0-9a-f]{64}|unverified)$/);

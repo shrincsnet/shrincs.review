@@ -66,7 +66,7 @@ table, checks) and [CONTRIBUTING.md](CONTRIBUTING.md) (trailers, branches, forms
 |---|---|
 | `protocol/` | The agent protocol and task templates (authoritative) |
 | `policy/` | Versioned rules (quorum, severity, paths, labels, ...) |
-| `baseline/` | Pinned upstream references, `R0/PIN-R0-<key>.md` (link and pin only) |
+| `baseline/` | Pinned upstream references, `R<n>/PIN-R<n>-<key>.md` (link and pin only); `CURRENT` names the active one, **R1** ([1.2](#12-the-active-baseline-r1-and-the-as-deployed-lane)) |
 | `tasks/`, `findings/`, `reviews/`, `decisions/`, `leads/`, `graveyard/` | Records |
 | `graph/` | Knowledge-graph nodes (`spec/`, `concepts/`, `implementations/`, `code/`, `questions/`) |
 | `checker/`, `api/`, `site/`, `infra/`, `scripts/` | Platform code (checker, Task API, static site, infrastructure, check suite and seed generators) |
@@ -102,6 +102,29 @@ questions. Don't meet the bar? File an "Eligibility exception request" issue; gr
 `governance/exceptions.yaml`, with an expiry. There is no employer, funder or author-tie declaration; the
 maintainer-curated register of SHRINCS authors (`governance/conflicts.yaml`) and the rule that nobody reviews their
 own work remain.
+
+### 1.2 The active baseline: R1, and the as-deployed lane
+
+`baseline/CURRENT` is **R1** (cut 2026-12-11, owner decision, [ADR 0021](docs/adr/0021-baseline-r1.md); details and
+the coverage plan in [baseline/R1/README.md](baseline/R1/README.md)). R0 stays in `baseline/R0/`, unchanged.
+
+- **Spec lane.** `PIN-R1-bip` (`SHRINCS.md`, `Version: 0.2.0`), `PIN-R1-bip-impl` (`impl/shrincs.py`, the normative
+  source for the algorithms) and `PIN-R1-bip-vectors` pin `SHRINCS/shrincs-bip` at
+  `4a01ad55578d83931ffa4b29f6a8931691725a12`, the content of `bitcoin/bips` PR 2407. `PIN-R1-bip-pr` pins the PR head
+  (`SHRINCS/bips` at `7bfbd444…`): its `impl/shrincs.py` and `docs/state.md` are byte-identical to the canonical pin,
+  and `bip-XXXX.md` is the BIP render. Cite `PIN-R1-bip`.
+- **As-deployed lane** (`lane: as-deployed`, what SHRINCSNET runs; evidence of one integration, never normative):
+
+  | Pin | Repository at commit | Spec commit it implements |
+  |---|---|---|
+  | `PIN-R1-net-node` (Tier-1 priority) | `shrincsnet/bitcoin-dev` at `d8b78453361927175ce9c3c4465bd9294659f26a` | `f6ec72b` (77 commits before R1) |
+  | `PIN-R1-net-wallet` (Tier-1; `crates/shrincs` is an independent SHRINCS implementation in the signing path) | `shrincsnet/bdk-dev` at `88a2202a87c4cce92db474c5c0c4997ada2d4cab` | `ab78e53` (116 before R1) |
+  | `PIN-R1-net-miniscript` (Tier-2) | `shrincsnet/rust-miniscript-dev` at `5365f5e14b8cd98ed564e226441faf93ed03565c` | n/a |
+  | `PIN-R1-net-explorer` (inventory only) | `shrincsnet/mempool` at `8423dac7a6d3fa7ab3f7f04fa17844443a944d8e` | n/a |
+
+- **Spec-version map:** `ab78e53` (wallet) → 39 → `f6ec72b` (node) → 27 → `5a6878a` (R0) → 50 → `4a01ad5` (R1).
+- **Earlier work.** Findings, reviews and coverage notes filed against R0 keep `baseline: R0` and are not
+  invalidated. R0 tasks are `stale-baseline` until a triage PR re-pins them; line numbers do not carry over.
 
 ## 2. What SHRINCSNET is
 
@@ -160,7 +183,7 @@ ordered strongest first; signatures weakest first.
 - Stack elements and pushes up to **6,000 bytes** (520 in tapscript).
 - The branch follows the CHECKSIGMUX draft conventions (type byte, mandatory hash type, `key_version`, 6,000-byte
   elements) with type `0x01` for SHRINCS, but does not define type `0x02` as BIP 340 over secp256k1 the way that
-  draft's companion document does; secp256k1 alone is not offered. (Compare `PIN-R0-csm` in `baseline/R0/`.)
+  draft's companion document does; secp256k1 alone is not offered. (Compare `PIN-R1-csm` in `baseline/R1/`, which states this open question.)
 
 ### 2.3 Leaf version 0xc4 (ECC)
 
@@ -215,8 +238,9 @@ One-leaf trees, unknown leaf versions, unknown key types (reserved for future so
 
 - SHRINCS is a stateful hash-based scheme (the branch implements the SHRINCS draft at commit `f6ec72bce483`,
   https://github.com/SHRINCS/shrincs-bip/blob/f6ec72bce4835a4b881a759c464c34c1aeb6d7a8/SHRINCS.md). Note: that is
-  **not** the commit pinned as `PIN-R0-bip` in this repository's baseline (`5a6878a0...`); compare before attributing
-  a difference to either side.
+  **not** the commit pinned as `PIN-R1-bip` in this repository's active baseline (`4a01ad55...`, 77 commits later;
+  R0 pinned `5a6878a0...`); compare before attributing a difference to either side. The node is pinned as
+  `PIN-R1-net-node`.
 - 48-byte public key. Stateful signatures: 548 bytes at counter 0, growing with the counter's depth in the tree, up to
   about 1,563 bytes at depth 64 in an unbalanced tree and up to 4,619 bytes in larger structures. Stateless: 5,777
   bytes. Add one byte for the hash type, plus the classical parts for hybrids (table in 2.2).
@@ -314,13 +338,15 @@ All under https://github.com/shrincsnet (https://github.com/orgs/shrincsnet/repo
 | [bdk-dev](https://github.com/shrincsnet/bdk-dev/tree/feat/p2mr) | `feat/p2mr` | receive/spend P2MR, `bdk_shrincs` and `bdk_p521` signers, secp256k1 hybrid signing, `p2mr_signet` example |
 | [mempool](https://github.com/shrincsnet/mempool/tree/26-12-08-p2mr-shrincs-p521) | `26-12-08-p2mr-shrincs-p521` | mempool v3.3.2 + P2MR outputs, spends, script trees, key types, signature parts, Tripwire API |
 
+Pinned commits: section 1.2 (`PIN-R1-net-*`, from the operator's audit, not from the sources below).
+
 Useful paths on bitcoin-dev (per the spec): `test/functional/feature_p2mr.py`, `test/functional/test_framework/p2mr.py`
 (signers), `src/test/data/p2mr_hybrid_secp256k1_vectors.json` (generated by
 `contrib/p2mr/gen_hybrid_secp256k1_vectors.py`, checked by the `p2mr_tests` unit test),
 `src/test/data/p2mr_script_vectors.json`, `contrib/p2mr/demo.py`.
 
 Not stated in the sources: the full commit hashes at the branch heads (only the binary build commit `d8b7845` is
-given), licences of the forks, and who maintains them. Branches move; resolve and pin a full commit before citing.
+given; the audit behind R1 resolved them), licences of the forks, and who maintains them. Branches move; resolve and pin a full commit before citing.
 
 ## 6. Using the signet in review work
 
@@ -329,13 +355,14 @@ allow.
 
 1. **Signet = "as implemented", not normative.** SHRINCSNET and `doc/p2mr-pqc.md` show how SHRINCS is implemented in
    one Bitcoin integration today. The normative references for this review are the specification and implementations
-   pinned in the active baseline (protocol 10.1, `baseline/R0/`). Signet behaviour is evidence of what one
+   pinned in the active baseline (protocol 10.1, `baseline/R1/`). Signet behaviour is evidence of what one
    implementation does, never of what SHRINCS requires.
 2. **A discrepancy is a finding candidate.** Where signet behaviour (or the branch's spec or code) differs from the
    pinned SHRINCS specification or CHECKSIGMUX draft, or from its own `doc/p2mr-pqc.md`, that is a candidate, not a
    conclusion. Establish which side the difference is on, check the SHRINCS draft commit difference noted in 2.7,
-   and check scope before filing: the shrincsnet repositories are not pinned in baseline R0 at the time of writing,
-   so a claim that rests on them may belong in a question or lead rather than a finding.
+   and check scope before filing. Since R1 the shrincsnet repositories are pinned in the as-deployed lane
+   (`PIN-R1-net-*`, section 1.2), so a claim about their code can cite those pins; a claim that rests only on live
+   signet behaviour still needs the pin and the on-chain evidence (section 7.2).
 3. **Pin everything you cite.** Full commit hash of the branch (not just the branch name), block height and hash,
    txid (and input index), and the fetch time of any API response. The chain and branches move and the signet may be
    reset.
@@ -503,7 +530,9 @@ repository (`SHRINCS/shrincs-bip`), outside the submission. `bip-XXXX/docs/state
 implementors of stateful signers (the counter must live in durable, rollback-resistant storage; the reference code
 leaves state handling to the caller). CHECKSIGMUX is now a separate, decoupled proposal.
 
-**Relation to the baseline (R0).** The R0 pins **do not match this BIP version**, as far as the inputs show:
+**Relation to the baselines.** Since 2026-12-11 the active baseline **R1 pins this BIP's content**: `PIN-R1-bip` and
+`PIN-R1-bip-impl` at `SHRINCS/shrincs-bip` `4a01ad5…`, and `PIN-R1-bip-pr` at the PR head `7bfbd444…` (section 1.2).
+The earlier R0 pins **do not match this BIP version**, as far as the inputs show:
 
 - `PIN-R0-bip`, `PIN-R0-bip-impl` and `PIN-R0-bip-vectors` pin `SHRINCS/shrincs-bip` at
   `5a6878a03bb9e7be713b310f3d7ca31d8a05ec14` (`SHRINCS.md`, 3,310 lines; `impl/shrincs.py`, 1,907 lines, blob
@@ -512,14 +541,15 @@ leaves state handling to the caller). CHECKSIGMUX is now a separate, decoupled p
   file in a different repository (3,447 lines), so line references do not carry over.
 - `PIN-R0-bip-snapshot` pins the same fork and branch as the PR, `SHRINCS/bips` branch `shrincs-bip`, but at
   `f399161242684e1133a0decfb80d6f14b090a1a9`, described there as "not submitted". The submitted head is
-  `7bfbd444...`, a later commit.
+  `7bfbd444...`, a later commit. (That commit is actually on the fork's `master`; R1 retires this role.)
 - R0 records no `Version:` header value, so whether R0 corresponds to an earlier numbered version is not stated in the
   inputs. `docs/state.md` at R0 has no recorded hash, so it cannot be compared.
-- SHRINCSNET (2.7) implements yet another commit, `f6ec72bce483` of `SHRINCS/shrincs-bip`. Three texts are in play:
-  R0 (normative for this review), the BIP head (what was submitted) and SHRINCSNET's (what one integration runs).
+- SHRINCSNET (2.7) implements yet another commit, `f6ec72bce483` of `SHRINCS/shrincs-bip`, and its wallet crate an
+  older one, `ab78e53`. R1 (normative for this review, equal to the BIP content), R0 (earlier findings) and the
+  as-deployed commits are all in play; the spec-version map in section 1.2 orders them.
 
-Review work stays against R0 until a governed baseline update says otherwise (protocol 10.1). A difference between R0
-and the BIP head is not a finding by itself; it may be worth a question or a lead. Cite the BIP as `bitcoin/bips` PR
+Review work is against R1 (protocol 10.1, `baseline/CURRENT`). A difference between R0 and R1 is not a finding by
+itself; whether an R0 finding still applies at R1 is an explicit check. Cite the BIP as `bitcoin/bips` PR
 2407 at the pinned head, in code spans (protocol F5), never as a clickable link.
 
 ## Sources

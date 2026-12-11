@@ -252,7 +252,13 @@ const PIN: Record<string, FieldSpec> = {
   key: req(pattern(new RegExp(`^${PIN_KEY_SRC}$`), "a key such as bip or famB-spec")),
   baseline: req(BASELINE),
   role: req(str),
+  // R1 on (ADR 0021): review lane, the branch the commit was taken from, and an upstream PR the commit sits on.
+  lane: opt(oneOf(["spec", "as-deployed"])),
   repo: req(pattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "owner/name")),
+  branch: opt(line),
+  // "owner/name PR <n>", never "owner/name#n" (protocol F5).
+  upstream_pr: opt(pattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+ PR \d+$/, "owner/name PR <number>")),
+  upstream_state: opt(line),
   commit: req(HEX),
   object_format: req(oneOf(["sha1", "sha256"])),
   // Values: blob/tree OID, sha256 digest, or the literal `unverified` where docs/02 gives none (lead decision).
