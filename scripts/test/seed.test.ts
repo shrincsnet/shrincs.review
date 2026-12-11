@@ -73,11 +73,13 @@ describe("Day-1 seed task pack", () => {
     ids.forEach((id, i) => expect(id).toBe(`TASK-${String(i + 1).padStart(6, "0")}`));
     for (const t of tasks) expect(t.path).toBe(`tasks/${t.data.id}.md`);
   });
-  it("targets exist, pins exist in baseline/R0, links are about the targets", () => {
+  // Session 10b (ADR 0026): unchanged seed tasks are re-pinned in place to R1; the rest stay on R0.
+  it("targets exist, pins exist in their baseline, links are about the targets", () => {
     for (const t of tasks) {
       expect(t.data.targets.length).toBeGreaterThan(0);
-      for (const target of t.data.targets) expect(nodeIds.has(target), `${t.data.id} target ${target}`).toBe(true);
-      expect(t.data.baseline).toBe("R0");
+      for (const target of t.data.targets) expect(nodeIds.has(target) || pinById.has(target), `${t.data.id} target ${target}`).toBe(true);
+      expect(["R0", "R1"]).toContain(t.data.baseline);
+      for (const ref of t.data.pins ?? []) expect(String(ref.pin).startsWith(`PIN-${t.data.baseline}-`), `${t.data.id} ${ref.pin}`).toBe(true);
       expect((t.data.pins ?? []).length).toBeGreaterThan(0);
       for (const ref of t.data.pins ?? []) expect(pinById.has(ref.pin), ref.pin).toBe(true);
       expect((t.data.links ?? []).map((l) => l.target).sort()).toEqual([...t.data.targets].sort());
@@ -85,7 +87,7 @@ describe("Day-1 seed task pack", () => {
     }
   });
   it("covers the launch-scope areas and newcomer curation", () => {
-    const all = tasks.flatMap((t) => t.data.targets);
+    const all = tasks.flatMap((t) => t.data.targets).map((x) => x.replace(/^PIN-R1-/, "PIN-R0-"));
     for (const id of ["SPC-checksigmux-0xc2", "SPC-docs-state-md", "CON-qrom", "CON-buff-security", "IMP-bip-impl", "IMP-impl-appliedpqc", "IMP-impl-yuvadm", "IMP-libshrincs", "PIN-R0-sa-lean-1", "PIN-R0-sa-lean-2"]) expect(all).toContain(id);
     expect(tasks.filter((t) => t.data.skill_track === "general" && t.data.kind === "graph-curation").length).toBeGreaterThanOrEqual(30);
   });

@@ -39,7 +39,7 @@ const CALLS: [string, Record<string, unknown>][] = [
   ["get", { id: "FND-000004" }],
   ["get", { id: "COV-LSE-000003" }],
   ["get", { id: "PIN-R1-net-node" }],
-  ["get", { id: "TASK-000116" }],
+  ["get", { id: "TASK-000301" }],
   ["graph_neighbors", { id: "IMP-bip-impl", depth: 2 }],
   ["list_findings", {}],
   ["list_leads", {}],
