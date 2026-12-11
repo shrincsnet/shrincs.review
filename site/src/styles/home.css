@@ -89,7 +89,10 @@
     /* Tap targets: the What-is link is a full 44px; links inside sentences keep the text flow and get a taller tap area. */
     .home-what-link { display: inline-block; padding: 10px 0; margin: -4px 0 -8px; }
     .home-src a, .home-item-meta a { padding-block: 3px; }
-    .home .home-lede { font-size: 16px; line-height: 1.5; }
+    /* The join box follows the What-is link, so the line and its button are on a phone's first screen even with
+       the browser's toolbars showing; the intro paragraph moves under the box. It holds no links, so the tab
+       order still matches what is seen. */
+    .home .home-lede { order: 1; font-size: 16px; line-height: 1.5; }
     .home-sec { padding: 36px 0; }
     .home-sec--last { padding-bottom: 32px; }
     .home .section-head { margin-bottom: 16px; }

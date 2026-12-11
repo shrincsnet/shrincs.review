@@ -3,7 +3,7 @@
 // It only switches classes and text: positions never change. Same model as merkle.ts, kept in step by
 // site/test/merkle.test.ts.
 // prefers-reduced-motion: no autoplay; the button becomes "Step" and advances one stage per press.
-// Otherwise a Pause/Play button (WCAG 2.2.2).
+// Otherwise a Pause/Play button (WCAG 2.2.2); the timer also stops while the tab is hidden or the figure is off screen.
 (function (root) {
   var LEAVES = 8, DEPTH = LEAVES - 1, BUILD = 9, TICK_MS = 500;
   var STATES = ["hidden", "spent", "auth", "path", "key", "ok"];
@@ -54,7 +54,7 @@
     else if (phase === "sign") {
       var d = P.length - 1;
       if (rootOk) { r1 = "VERIFY · counter " + cur + " · VALID"; r2 = "Recomputed root matches the committed root. Counter " + cur + " is spent."; }
-      else if (sub === 0) { r1 = "SIGN · counter " + cur + " · one-time key #" + cur; r2 = "Next unused leaf. Its counter is stored first, then it signs."; }
+      else if (sub === 0) { r1 = "SIGN · counter " + cur + " · one-time key #" + cur; r2 = "The next counter is stored before the signature is released."; }
       else { r1 = "AUTH PATH · depth " + d + " · " + d + " sibling hash" + (d === 1 ? "" : "es"); r2 = "Hashing up from leaf #" + cur + " to the root."; }
     } else { r1 = "ALL " + LEAVES + " LEAVES SPENT"; r2 = "Only the stateless path is left: 5,777 bytes per signature."; }
     return { cls: cls, edgeOn: edgeOn, leafText: leafText, r1: r1, r2: r2, phase: phase };
@@ -98,10 +98,29 @@
       if (btn) { btn.hidden = false; btn.addEventListener("click", step); }
       return;
     }
-    function play() { if (timer) return; timer = root.setInterval(step, TICK_MS); fig.setAttribute("data-playing", "true"); label("Pause", "Pause the animation"); }
-    function pause() { if (timer) root.clearInterval(timer); timer = null; fig.setAttribute("data-playing", "false"); label("Play", "Play the animation"); }
-    if (btn) { btn.hidden = false; btn.addEventListener("click", function () { if (timer) pause(); else play(); }); }
-    play();
+    // The timer runs only while it has a reader: not paused, the tab visible, and the figure on screen. Pause/Play
+    // is the reader's choice (data-playing, the button's label); a hidden tab or a figure scrolled out of view only
+    // suspends the timer (data-running) and it picks up where it stopped. Where the browser can tell whether the
+    // figure is on screen, the timer waits for that answer, so a figure below the fold starts when it is scrolled to.
+    var wanted = true, onScreen = !root.IntersectionObserver;
+    function sync() {
+      var run = wanted && onScreen && !document.hidden;
+      if (run && !timer) timer = root.setInterval(step, TICK_MS);
+      if (!run && timer) { root.clearInterval(timer); timer = null; }
+      fig.setAttribute("data-running", run ? "true" : "false");
+    }
+    function want(on) {
+      wanted = on;
+      fig.setAttribute("data-playing", on ? "true" : "false");
+      if (on) label("Pause", "Pause the animation"); else label("Play", "Play the animation");
+      sync();
+    }
+    if (btn) { btn.hidden = false; btn.addEventListener("click", function () { want(!wanted); }); }
+    document.addEventListener("visibilitychange", sync);
+    if (root.IntersectionObserver) {
+      new root.IntersectionObserver(function (entries) { onScreen = entries[entries.length - 1].isIntersecting; sync(); }).observe(fig);
+    }
+    want(true);
   }
 
   root.MerkleHeroFrame = frame;
