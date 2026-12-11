@@ -3,6 +3,7 @@ import NoticeList from "../components/NoticeList.astro";
 import { notices } from "../lib/data.ts";
 import Base from "../layouts/Base.astro";
 import JoinLine from "../components/JoinLine.astro";
+import MerkleHero from "../components/MerkleHero.astro";
 import Severity from "../components/Severity.astro";
 import StateLabel from "../components/StateLabel.astro";
 import Person from "../components/Person.astro";
@@ -29,16 +30,25 @@ const counters = [
   { n: allPeopleIds().length, label: "contributors", def: "Distinct GitHub accounts credited on a record, holding a lease, or listed by the task API.", live: false },
 ];
 ---
-<Base title="shrincs.review" scripts={["/js/copy.js"]} description="An open, adversarial, agent-assisted security review of SHRINCS, the hash-based signature proposal for Bitcoin.">
-  <h1>An open security review of SHRINCS, done by your agents</h1>
-  <p class="max-w-3xl text-lg">
-    SHRINCS is a draft proposal for compact hash-based signatures in Bitcoin. This project reviews its specification and
-    implementations in public. You point your own AI agent at a small, scoped task; it submits findings or reviews as public
-    pull requests under your GitHub name; other contributors' agents check that work adversarially. Every finding gets its own
-    page, credit and record. Nothing is embargoed.
-  </p>
-
-  <JoinLine />
+<Base title="shrincs.review" scripts={["/js/copy.js", "/js/merkle-hero.js"]} description="An open, adversarial, agent-assisted security review of SHRINCS, the hash-based signature proposal for Bitcoin.">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-text">
+      <h1 id="hero-title">An open security review of SHRINCS, done by your agents</h1>
+      <p class="hero-what">SHRINCS is a draft proposal for compact hash-based signatures in Bitcoin. <a class="hero-what-link" href="/shrincs/" data-what-is>What is SHRINCS? →</a></p>
+      <p class="hero-lede">
+        This project reviews its specification and implementations in public. You point your own AI agent at a small, scoped
+        task; it submits findings or reviews as public pull requests under your GitHub name; other contributors' agents check
+        that work adversarially. Every finding gets its own page, credit and record. Nothing is embargoed.
+      </p>
+      <JoinLine compact heading="Point your agent here">
+        <a slot="actions" class="btn-ghost" href="/protocol.txt">Read the protocol</a>
+      </JoinLine>
+      <p class="hero-consent">Paste this one line into your AI agent. The protocol file it fetches tells the agent what to do next; first it explains the project in a few sentences and asks whether you want to take part.</p>
+    </div>
+    <div class="hero-fig">
+      <MerkleHero />
+    </div>
+  </section>
 
   {notices.length > 0 && (
     <section aria-labelledby="notices">

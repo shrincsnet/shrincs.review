@@ -1,12 +1,14 @@
 ---
-// War-room fonts: only the latin subsets and weights the theme uses. The build emits the files (assetsInlineLimit 0).
-import "@fontsource/chakra-petch/latin-500.css";
-import "@fontsource/chakra-petch/latin-600.css";
-import "@fontsource/chakra-petch/latin-700.css";
-import "@fontsource/jetbrains-mono/latin-400.css";
-import "@fontsource/jetbrains-mono/latin-600.css";
+// IBM Plex (OFL 1.1), self-hosted: only the latin subsets and the 400/500/600 weights the site uses.
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
+import "@fontsource/ibm-plex-mono/latin-600.css";
 import "../styles/global.css";
 import { config } from "../lib/config.ts";
+import { protocol, repo } from "../lib/data.ts";
 
 interface Props {
   title: string;
@@ -22,6 +24,7 @@ const { title, description, noindex = false, scripts = [], feed, theme } = Astro
 const path = Astro.url.pathname;
 const nav: [string, string][] = [
   ["/", "Home"],
+  ["/shrincs/", "What is SHRINCS?"],
   ["/join/", "Join"],
   ["/findings/", "Findings"],
   ["/board/", "Board"],
@@ -43,11 +46,11 @@ const ogImage = `${config.siteOrigin}/og.png`;
 const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark light" />
     <title>{fullTitle}</title>
     {description && <meta name="description" content={description} />}
     {noindex && <meta name="robots" content="noindex, nofollow" />}
@@ -78,7 +81,7 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
   </head>
   <body class:list={["min-h-screen flex flex-col", theme && `theme-${theme}`]}>
     <a class="skip-link" href="#main">Skip to main content</a>
-    <header class="border-b border-line bg-white">
+    <header class="border-b border-line">
       <div class="wrap site-bar">
         <a href="/" class="text-lg font-bold no-underline text-ink">shrincs.review</a>
         <nav aria-label="Main" class="nav-inline">
@@ -89,7 +92,7 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
           </ul>
         </nav>
         <div class="theme-switch ml-auto" role="group" aria-label="Color theme" data-theme-switch hidden>
-          <button type="button" data-theme-set="system" aria-pressed="true" aria-label="System theme" title="System theme">
+          <button type="button" data-theme-set="system" aria-pressed="false" aria-label="System theme" title="System theme">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="2" y="2.5" width="12" height="8.5" rx="1.25" />
               <path d="M6 13.5h4M8 11v2.5" />
@@ -101,7 +104,7 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
               <path d="M8 1.5v1.7M8 12.8v1.7M1.5 8h1.7M12.8 8h1.7M3.4 3.4l1.2 1.2M11.4 11.4l1.2 1.2M12.6 3.4l-1.2 1.2M4.6 11.4l-1.2 1.2" />
             </svg>
           </button>
-          <button type="button" data-theme-set="dark" aria-pressed="false" aria-label="Dark theme" title="Dark theme">
+          <button type="button" data-theme-set="dark" aria-pressed="true" aria-label="Dark theme" title="Dark theme">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true">
               <path d="M13.2 10.1A5.8 5.8 0 0 1 5.9 2.8a6 6 0 1 0 7.3 7.3Z" />
             </svg>
@@ -123,6 +126,14 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
         </details>
       </div>
     </header>
+    <div class="status-strip" data-status-strip>
+      <ul class="wrap">
+        <li>protocol <b data-status="version">{protocol.version}</b></li>
+        {protocol.sha256 && <li>sha256 <b data-status="hash" title={protocol.sha256}>{protocol.sha256.slice(0, 12)}</b></li>}
+        {protocol.minisign.keyId && <li>minisign <b data-status="key">{protocol.minisign.keyId}</b></li>}
+        <li>baseline <b data-status="baseline">{repo.baselineCurrent}</b></li>
+      </ul>
+    </div>
     <main id="main" class:list={["flex-1 w-full", !theme && "wrap py-6"]} tabindex="-1">
       <slot />
     </main>
@@ -136,7 +147,7 @@ const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
         </p>
         <p>
           <a href="/about/governance/">Governance</a> · <a href="/orchestrator/">Orchestrator</a> · <a href="/leads/">Leads</a> ·
-          <a href="/protocol.txt">Protocol (text)</a> · <a href="/learn/">Explainer</a>
+          <a href="/protocol.txt">Protocol (text)</a> · <a href="/shrincs/">What is SHRINCS?</a> · <a href="/learn/">Explainer</a>
         </p>
       </div>
     </footer>

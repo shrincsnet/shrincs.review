@@ -129,9 +129,8 @@ with its integrity hash, is used unmodified under its own license, and is emitte
 
 | Asset | Version | License | How it is shipped |
 |---|---|---|---|
-| three.js (`three`) | 0.181.0 | MIT, Copyright © 2010-2025 three.js authors | Dependency of `site` (`site/package.json`, pinned in `bun.lock`). Vite bundles it from `site/src/hero3d/` into a separate chunk under `/_astro/`, which keeps the MIT notice. Nothing is committed. |
-| Chakra Petch | @fontsource/chakra-petch 5.3.1 | SIL Open Font License 1.1, Copyright 2018 The Chakra Petch Project Authors | Not committed: `@fontsource/chakra-petch` is an exact pin in `site/package.json` with its integrity hash in `bun.lock`. `site/src/layouts/Base.astro` imports the latin 500, 600, 700 weights and the site build emits those font files into `dist`. The OFL text ships in the package as `LICENSE`. |
-| JetBrains Mono | @fontsource/jetbrains-mono 5.3.1 | SIL Open Font License 1.1, Copyright 2020 The JetBrains Mono Project Authors | Not committed: `@fontsource/jetbrains-mono` is an exact pin in `site/package.json` with its integrity hash in `bun.lock`. `site/src/layouts/Base.astro` imports the latin 400, 600 weights and the site build emits those font files into `dist`. The OFL text ships in the package as `LICENSE`. |
+| IBM Plex Sans | @fontsource/ibm-plex-sans 5.3.1 | SIL Open Font License 1.1, Copyright 2019 IBM Corp. | Not committed: `@fontsource/ibm-plex-sans` is an exact pin in `site/package.json` with its integrity hash in `bun.lock`. `site/src/layouts/Base.astro` imports the latin 400, 500, 600 weights and the site build emits those font files into `dist`. The OFL text ships in the package as `LICENSE`. |
+| IBM Plex Mono | @fontsource/ibm-plex-mono 5.3.2 | SIL Open Font License 1.1, Copyright 2017 IBM Corp. | Not committed: `@fontsource/ibm-plex-mono` is an exact pin in `site/package.json` with its integrity hash in `bun.lock`. `site/src/layouts/Base.astro` imports the latin 400, 500, 600 weights and the site build emits those font files into `dist`. The OFL text ships in the package as `LICENSE`. |
 
 ## Platform dependencies
 

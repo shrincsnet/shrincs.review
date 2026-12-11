@@ -1,4 +1,4 @@
-// Theme preference: "system" (default, follows prefers-color-scheme), "light", or "dark".
+// Theme preference: "dark" (default when nothing is stored), "light", or "system" (follows prefers-color-scheme).
 // Loaded synchronously from <head> to prevent flash of the wrong theme under strict CSP (no inline scripts).
 (function () {
   var KEY = "shrincs-theme";
@@ -6,29 +6,21 @@
   function readPref() {
     try {
       var v = window.localStorage.getItem(KEY);
-      if (v === "light" || v === "dark") return v;
+      if (v === "light" || v === "dark" || v === "system") return v;
     } catch {
       // Storage unavailable (e.g. private browsing restrictions).
     }
-    return "system";
+    return "dark";
   }
 
   function applyTheme(mode) {
     var root = document.documentElement;
-    if (mode === "light" || mode === "dark") {
-      root.setAttribute("data-theme", mode);
-    } else {
-      root.removeAttribute("data-theme");
-    }
+    root.setAttribute("data-theme", mode === "light" || mode === "system" ? mode : "dark");
   }
 
   function savePref(mode) {
     try {
-      if (mode === "light" || mode === "dark") {
-        window.localStorage.setItem(KEY, mode);
-      } else {
-        window.localStorage.removeItem(KEY);
-      }
+      window.localStorage.setItem(KEY, mode);
     } catch {
       // Storage unavailable; keep in-memory DOM attribute for this page load.
     }
