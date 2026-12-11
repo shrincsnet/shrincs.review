@@ -43,7 +43,7 @@ exit \${BUN_RC:-0}`);
 describe("sign-protocol-custodial.sh", () => {
   it("refuses under CI and touches nothing", () => {
     const { run } = setup();
-    for (const env of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+    for (const env of [{ CI: "true" }, { GITHUB_ACTIONS: "true" }] as Record<string, string>[]) {
       const r = run(["0.3.1"], env);
       expect(r.code).toBe(3);
       expect(r.log).toBe("");
