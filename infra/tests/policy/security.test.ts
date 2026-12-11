@@ -68,7 +68,7 @@ describe("providers pinned exactly", () => {
   it("never uses ~> or open ranges in provider versions", () => {
     for (const f of tf) expect(f.code, f.path).not.toMatch(/~>/);
   });
-  for (const root of ["bootstrap/versions.tf", "envs/prod/versions.tf", "envs/mail/versions.tf"]) {
+  for (const root of ["bootstrap/versions.tf", "envs/prod/versions.tf", "envs/mail/versions.tf", "envs/preview/versions.tf"]) {
     it(`${root} pins every provider to = x.y.z`, () => {
       const f = tf.find((t) => t.path === root);
       expect(f).toBeDefined();
@@ -84,12 +84,13 @@ describe("providers pinned exactly", () => {
 
 describe("repository slug is configuration (03 §2.3 D, ADR 0001)", () => {
   const SLUG = "shrincsnet/shrincs.review";
-  it("appears only as variable defaults in envs/prod/variables.tf", () => {
+  // envs/preview/variables.tf: the OIDC trust's repository (ADR 5097), also only as a variable default.
+  it("appears only as variable defaults in envs/prod/variables.tf and envs/preview/variables.tf", () => {
     // Docs and the host api.env.sample (an illustration of the contract) may show the default slug.
     for (const f of allText.filter((t) => !t.path.endsWith(".md") && !t.path.endsWith(".sample"))) {
       const lines = f.text.split("\n").filter((l) => l.includes(SLUG));
       if (lines.length === 0) continue;
-      expect(f.path).toBe("envs/prod/variables.tf");
+      expect(["envs/prod/variables.tf", "envs/preview/variables.tf"]).toContain(f.path);
       for (const l of lines) expect(l, f.path).toMatch(/^\s*default\s*=\s*"shrincsnet\/shrincs\.review"\s*$/);
     }
   });

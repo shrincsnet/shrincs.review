@@ -1,0 +1,11 @@
+# Preview root (docs/runbooks/preview.md). Copy to preview.tfvars (gitignored) only if a value must differ from the
+# defaults in variables.tf. Nothing here is secret.
+
+account_id        = "097610387654"
+region            = "us-east-1"
+zone_id           = "Z05318173R0IA1CU2LA1P" # existing shrincs.review zone; only new names are added
+preview_domain    = "preview.shrincs.review"
+# github_repository defaults to this repository (variables.tf); set it here only for a fork of the platform.
+
+object_expiry_days = 30
+max_ttl_seconds    = 60

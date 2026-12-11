@@ -340,7 +340,7 @@ describe("provider pins and lock files", () => {
     "hashicorp/cloudinit": "2.4.1",
     "hashicorp/local": "2.9.1",
   };
-  for (const root of ["bootstrap", "envs/prod", "envs/mail"]) {
+  for (const root of ["bootstrap", "envs/prod", "envs/mail", "envs/preview"]) {
     const v = code(`${root}/versions.tf`);
     const declared = [...v.matchAll(/source\s*=\s*"([^"]+)"\s*\n\s*version\s*=\s*"= ([^"]+)"/g)].map((m) => [m[1] ?? "", m[2] ?? ""] as const);
     it(`${root}: providers pinned exactly to the owner's versions; OpenTofu 1.13`, () => {

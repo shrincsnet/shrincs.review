@@ -1,11 +1,13 @@
 # Workflows
 
 All hosted workflows use only the read-only `GITHUB_TOKEN`. There are no Actions secrets and no cloud credentials
-(03 §2.3 D, §2.3 E). `scripts/test/workflows.test.ts` enforces these rules as part of `bun run check`.
+(03 §2.3 D, §2.3 E), with one exception: `preview.yml` assumes the `shrincs-review-preview-deployer` role over GitHub
+OIDC, which can only write one disposable preview bucket (ADR 5097). `scripts/test/workflows.test.ts` enforces these rules as part of `bun run check`.
 
 | File | Trigger | Jobs |
 |---|---|---|
 | `ci.yml` | `pull_request`, `merge_group`, `push` to `main` and `build/**` | `check` (the full suite, as in `scripts/check-all.sh`; not on `merge_group`), `ci-merge-group` (fast batch verification, `merge_group` only), `infra` (`tofu fmt -check`, `init -backend=false`, `validate` for `infra/bootstrap` and `infra/envs/prod`) |
+| `preview.yml` | `push` to `preview/**`; `delete` of a `preview/` branch | `deploy` (fixture build as `scripts/e2e-build.sh`, upload to `s3://shrincs-review-preview-097610387654/<slug>/`, commit status `preview`), `delete` (removes the slug's prefix; see ADR 5097 for the OIDC limit) |
 | `site.yml` | `push` to `main`; `workflow_dispatch` (both jobs refuse any ref but `main`) | `build` (read-only, uploads `site.tgz`), `site-publish` (runs no repo code; attests `site.tgz` and updates the rolling `site-current` release) |
 
 ## Rules
@@ -13,7 +15,8 @@ All hosted workflows use only the read-only `GITHUB_TOKEN`. There are no Actions
 - Every `uses:` is a full 40-character commit SHA from the reviewed list below, with the version as a comment.
   Bumps are normal PRs and need CODEOWNERS approval on `.github/**` (T-24).
 - `permissions: contents: read` at the top. Only `site-publish` gets `contents: write`, `id-token: write` and
-  `attestations: write`.
+  `attestations: write`; `preview.yml` `deploy` gets `id-token: write` and `statuses: write`, `delete` gets
+  `id-token: write` (ADR 5097). No `aws-actions/*`: credentials come from `aws sts assume-role-with-web-identity`.
 - `persist-credentials: false` on every checkout. No `pull_request_target`. A `timeout-minutes` on every job.
   No `${{ github.event.* }}` inside `run:`.
 - No secret scan job: gitleaks would need an action or binary outside the pin list. GitHub Secret Scanning and
@@ -30,6 +33,10 @@ All hosted workflows use only the read-only `GITHUB_TOKEN`. There are no Actions
 | actions/attest-build-provenance | v4.2.2 | `4d101475d8b20a2381f78447822ac1eab6504dd8` |
 | oven-sh/setup-bun | v2.2.0 | `0c5077e51419868618aeaa5fe8019c62421857d6` |
 | opentofu/setup-opentofu | v2.0.2 | `a1320f892987e89d278cc92dc5adc984fb93aca4` |
+
+## Repository variables used by `preview.yml`
+
+`PREVIEW_ROLE_ARN`: the `preview_role_arn` output of `infra/envs/preview` (`docs/runbooks/preview.md`). Not a secret.
 
 ## Repository variables used by `site.yml`
 

@@ -80,7 +80,8 @@ describe("DNS never touches mail records (ADR 5081)", () => {
     for (const f of tf) expect(f.code, f.path).not.toMatch(/null_mx|"0 \."/);
   });
   it("allow_overwrite only on the apex alias, www and apex CAA", () => {
-    const over = records.filter((r) => /allow_overwrite/.test(r.body)).map((r) => `${r.path}:${r.name}`);
+    // `allow_overwrite = false` (envs/preview, ADR 5097) is the default spelled out, not an overwrite.
+    const over = records.filter((r) => /allow_overwrite/.test(r.body) && !/allow_overwrite\s*=\s*false\b/.test(r.body)).map((r) => `${r.path}:${r.name}`);
     expect(over.sort()).toEqual(["modules/dns/main.tf:alias", "modules/dns/main.tf:caa", "modules/dns/main.tf:www", "modules/web-host/main.tf:acm_validation"]);
     // ACM validation records are the `_<token>.<name>` CNAMEs ACM hands out, never a mail record.
     expect(block("modules/web-host/main.tf", "aws_route53_record", "acm_validation")).toMatch(/resource_record_name/);

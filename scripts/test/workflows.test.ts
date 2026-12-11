@@ -19,10 +19,15 @@ const PINS: Record<string, { sha: string; version: string }> = {
   "opentofu/setup-opentofu": { sha: "a1320f892987e89d278cc92dc5adc984fb93aca4", version: "v2.0.2" },
 };
 
-/** The only job allowed more than `contents: read`, and exactly what it may hold. */
+/** The only jobs allowed more than `contents: read`, and exactly what they may hold. */
 const ELEVATED: Record<string, Record<string, string>> = {
   "site.yml#site-publish": { contents: "write", "id-token": "write", attestations: "write" },
+  // Preview sites (ADR 5097): OIDC to the preview-deployer role (one disposable bucket) and the `preview` status.
+  "preview.yml#deploy": { contents: "read", "id-token": "write", statuses: "write" },
+  "preview.yml#delete": { contents: "read", "id-token": "write" },
 };
+/** The only workflow that may hold AWS credentials, and only through OIDC to the preview role (ADR 5097). */
+const AWS_WORKFLOWS = new Set(["preview.yml"]);
 
 type Step = { uses?: string; run?: string; with?: Record<string, unknown>; [k: string]: unknown };
 type Job = { permissions?: unknown; "timeout-minutes"?: unknown; steps?: Step[]; concurrency?: unknown; uses?: string; [k: string]: unknown };
@@ -100,7 +105,7 @@ describe("workflow files", () => {
       expect(text, f).not.toMatch(/\bsecrets\./);
       expect(text, f).not.toMatch(/secrets:\s*inherit/);
       expect(text, f).not.toMatch(/aws-actions\//);
-      expect(text, f).not.toMatch(/\bAWS_/);
+      if (!AWS_WORKFLOWS.has(f)) expect(text, f).not.toMatch(/\bAWS_/);
       expect(text, f).not.toMatch(/role-to-assume|azure\/login|google-github-actions/);
     }
   });
@@ -136,10 +141,10 @@ describe("workflow files", () => {
         if (allowed[scope] === "read") expect(level, `${key}: ${scope}`).toBe("read");
       }
     }
-    // id-token: write appears only in the attestation job.
+    // id-token: write appears only in the attestation job and the preview jobs (ADR 5097).
     for (const [f, id, job] of allJobs()) {
       const p = perms(job.permissions) as Record<string, string>;
-      if (p["id-token"] === "write") expect(`${f}#${id}`).toBe("site.yml#site-publish");
+      if (p["id-token"] === "write") expect(["site.yml#site-publish", "preview.yml#deploy", "preview.yml#delete"]).toContain(`${f}#${id}`);
     }
   });
 
@@ -204,6 +209,41 @@ describe("workflow files", () => {
     // assets only and never writes a git ref, so it does not depend on a bypass for GITHUB_TOKEN.
     expect(script).not.toMatch(/git\/refs|git push|gh api -X (PATCH|POST|DELETE)|--method (PATCH|POST|DELETE)/);
     expect(script).toMatch(/gh release create site-current[\s\S]*\|\| \{[^}]*exit 1; \}/);
+  });
+
+  it("preview.yml: preview/** pushes and deletes only, OIDC to PREVIEW_ROLE_ARN, credentials after the build (ADR 5097)", () => {
+    const wf = parsed.get("preview.yml")!;
+    const text = raw.get("preview.yml")!;
+    const on = wf.on as Record<string, { branches?: string[] } | null>;
+    expect(Object.keys(on).sort()).toEqual(["delete", "push"]);
+    expect(on.push!.branches).toEqual(["preview/**"]);
+    expect(Object.keys(wf.jobs!).sort()).toEqual(["delete", "deploy"]);
+    const deploy = wf.jobs!.deploy!;
+    const del = wf.jobs!.delete!;
+    expect(deploy.if).toContain("startsWith(github.ref, 'refs/heads/preview/')");
+    expect(del.if).toContain("startsWith(github.event.ref, 'preview/')");
+    expect(del.if).toContain("github.event.ref_type == 'branch'");
+    expect(deploy.concurrency).toEqual({ group: "preview-${{ github.ref_name }}", "cancel-in-progress": true });
+    expect(del.concurrency).toEqual({ group: "preview-${{ github.event.ref }}", "cancel-in-progress": true });
+    // Role from a repository variable; no secrets; the only AWS path is assume-role-with-web-identity.
+    expect([...text.matchAll(/ROLE_ARN: (.*)$/gm)].map((m) => m[1])).toEqual(["${{ vars.PREVIEW_ROLE_ARN }}", "${{ vars.PREVIEW_ROLE_ARN }}"]);
+    const allRuns = [...(wf.jobs!.deploy!.steps ?? []), ...(wf.jobs!.delete!.steps ?? [])].map((s) => s.run ?? "").join("\n");
+    expect([...allRuns.matchAll(/aws sts assume-role-with-web-identity/g)].length).toBe(2);
+    expect(text).not.toMatch(/aws configure|AWS_PROFILE|role-to-assume/);
+    expect(allRuns).toContain('aws s3 rm "s3://$PREVIEW_BUCKET/$slug/" --recursive');
+    expect(text).toContain("PREVIEW_BUCKET: shrincs-review-preview-097610387654");
+    // Slug from the tested rule; the build is scripts/e2e-build.sh; credentials appear only after it.
+    const steps = deploy.steps ?? [];
+    const runs = steps.map((s) => s.run ?? "");
+    expect(runs.join("\n")).toContain('bun scripts/preview/slug.ts "$GITHUB_REF"');
+    const build = runs.findIndex((r) => r.includes("bash scripts/e2e-build.sh"));
+    const creds = runs.findIndex((r) => r.includes("assume-role-with-web-identity"));
+    expect(build).toBeGreaterThan(-1);
+    expect(creds).toBeGreaterThan(build);
+    expect(runs.filter((r) => /AWS_|assume-role/.test(r)).length).toBe(1);
+    expect(runs[creds]).toContain('bun scripts/preview/sync.ts site/dist-e2e "$PREVIEW_BUCKET" "$SLUG"');
+    expect(steps[build]!.env).toEqual({ SITE_ORIGIN: "https://${{ steps.slug.outputs.slug }}.preview.shrincs.review" });
+    expect(runs.join("\n")).toMatch(/statuses\/\$GITHUB_SHA" -f state=\S+ -f context=preview/);
   });
 
   it("site-deployer expectations match what site.yml produces", async () => {
