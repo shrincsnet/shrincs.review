@@ -10,8 +10,22 @@ import { tierLabel } from "../lib/limits.ts";
 
 const tiers = policy.tiers.tiers;
 const pubkey = protocol.minisign.pubkey;
+// "On this page": the eight parts under the join line, in page order. A plain list of anchors beside the text on a
+// wide screen and folded away on a narrow one, as on /about/.
+const sections = [
+  { id: "consent", label: "1. Consent question" },
+  { id: "signin", label: "2. Sign-in and eligibility" },
+  { id: "setup", label: "3. Setup" },
+  { id: "rules", label: "Rules your agent follows" },
+  { id: "bar", label: "Entry bar and limits" },
+  { id: "mcp", label: "MCP servers" },
+  { id: "bugs", label: "Report a bug" },
+  { id: "proto", label: "The protocol document" },
+];
 ---
 <Base title="Join" scripts={["/js/copy.js"]} description="How to point your agent at shrincs.review, what it does next, and how to check the protocol it follows.">
+  <div class="pi-long pi-join">
+  <div class="pi-long-main">
   <header class="page-head">
     <h1>Join the review</h1>
     <p class="lede">
@@ -22,6 +36,11 @@ const pubkey = protocol.minisign.pubkey;
 
   {/* The one primary action of this page: copy the join line. Every other control is a plain link or an outlined button. */}
   <JoinLine headingId="join-line-heading" />
+
+  <details class="fold otp-fold pi-otp-fold" data-on-this-page="fold">
+    <summary>On this page</summary>
+    <nav aria-label="On this page"><ul>{sections.map((s) => <li><a href={`#${s.id}`}>{s.label}</a></li>)}</ul></nav>
+  </details>
 
   <div class="pi-steps" data-steps>
     <section class="pi-step" aria-labelledby="consent" data-step="1">
@@ -128,6 +147,7 @@ const pubkey = protocol.minisign.pubkey;
     <p>The tagged copy in <a href={`https://github.com/${config.contentRepo}`}>{config.contentRepo}</a> is the original; this site only mirrors it.</p>
     <dl class="kv pi-kv pi-measure" data-protocol-facts>
       <div><dt>Version</dt><dd data-protocol-version>{protocol.version}{protocol.date && ` (dated ${protocol.date})`}</dd></div>
+      {/* One unbroken string, no break point inside: agents and the mirror check read the hash from this page's source. */}
       <div><dt>SHA-256</dt><dd class="mono" data-protocol-sha>{protocol.sha256 || "not published yet"}</dd></div>
       <div><dt>Signing key</dt><dd>{pubkey ? <><span class="mono">{pubkey}</span>{protocol.minisign.keyId && <> (key ID <span class="mono">{protocol.minisign.keyId}</span>)</>}</> : "minisign public key not published in this build"}</dd></div>
       {protocol.minisign.retired.length > 0 && <div><dt>Retired keys</dt><dd data-retired-keys>{protocol.minisign.retired.map((k, i) => <>{i > 0 && "; "}<span class="mono">{k.pubkey}</span> (key ID <span class="mono">{k.keyId}</span>, valid {k.validFrom ?? "?"} to {k.validUntil ?? "?"}{k.file && <>, <a href={blobUrl(k.file)}><span class="mono">{k.file}</span></a></>})</>)}. A retired key still verifies the versions dated inside its window, and nothing else.</dd></div>}
@@ -157,4 +177,10 @@ const pubkey = protocol.minisign.pubkey;
       )
       : <p class="empty" data-protocol-missing>The protocol document has not been published in this repository yet. The join line above will work once version {protocol.version} is tagged.</p>}
   </section>
+  </div>
+  <nav class="otp pi-otp" aria-labelledby="otp-title" data-on-this-page="side">
+    <p class="otp-title" id="otp-title">On this page</p>
+    <ul>{sections.map((s) => <li><a href={`#${s.id}`}>{s.label}</a></li>)}</ul>
+  </nav>
+  </div>
 </Base>

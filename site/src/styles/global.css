@@ -30,6 +30,9 @@
      .rule            1px section divider
      .muted .mono .nowrap
      .verbatim        no style: marks text copied from a record (a title, a value) so tests can tell data from site copy
+   Three widths, and no others: the container (.wrap) for tables of five or more columns, boards and figures;
+   var(--measure-wide) for every narrower block (definition rows, small tables, panels, code, record lists);
+   72ch for prose.
    The header, footer and back link are rendered by layouts/Base.astro from lib/nav.ts; pages add none of their own. */
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
@@ -81,8 +84,9 @@
 }
 
 @layer base {
-  /* --hdr-h is the height of the pinned header; anchors clear it. On small screens the header is not pinned. */
-  :root { --hdr-h: 65px; scroll-padding-top: calc(var(--hdr-h) + 20px); }
+  /* --hdr-h is the height of the pinned header; anchors clear it. On small screens the header is not pinned.
+     --measure-wide is the one width of a block that is narrower than the container and is not prose. */
+  :root { --hdr-h: 65px; --measure-wide: 920px; scroll-padding-top: calc(var(--hdr-h) + 20px); }
   html { color: var(--color-ink); background: var(--color-paper); font-family: var(--font-sans); font-size: 17px; line-height: 1.6;
     color-scheme: dark; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   :root[data-theme="light"] { color-scheme: light; }
@@ -183,7 +187,8 @@
   /* Phones: two tidy rows of three, in columns. */
   @media (max-width: 599px) {
     .site-nav ul { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 12px; }
-    .site-nav a { display: flex; align-items: flex-start; }
+    /* A short entry ("Join", "Board") is still a 44px target. */
+    .site-nav a { display: flex; align-items: flex-start; min-width: 44px; }
   }
   @media (max-width: 359px) { .site-nav ul { grid-template-columns: repeat(2, auto); } }
 
@@ -203,6 +208,7 @@
   .footer-meta a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-underline-offset: 4px; }
   @media (max-width: 599px) {
     .footer-nav ul { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: 0 12px; }
+    .footer-nav a { min-width: 44px; }
     .footer-meta > li:first-child { padding: 8px 0 4px; }
   }
   @media (max-width: 359px) { .footer-nav ul { grid-template-columns: repeat(2, auto); } }
@@ -316,7 +322,7 @@
   .fold[open] > summary::before { content: "\2212"; }
   .fold > summary:hover, .fold[open] > summary { color: var(--color-ink); text-decoration-color: currentColor; }
   /* The same fold as a panel, for long content: the protocol text, a list of files. */
-  .fold-box { margin: 16px 0; max-width: 920px; border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
+  .fold-box { margin: 16px 0; max-width: var(--measure-wide); border: 1px solid var(--color-line); border-radius: 2px; background: var(--color-panel); }
   .fold-box > summary { width: auto; padding: 11px 16px; font-weight: 500; }
   .fold-box[open] > summary { border-bottom: 1px solid var(--color-line); }
   .fold-box > :not(summary) { margin: 0; }
@@ -346,8 +352,9 @@
   :is(.otp, .otp-fold) :is(ul, ol) { list-style: none; margin: 0; padding: 0; max-width: none; }
   .otp a { display: block; padding: 5px 0; font-size: 15px; line-height: 1.4; color: var(--color-muted); text-decoration: none; }
   .otp a:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  .otp-fold { max-width: 72ch; border: 1px solid var(--color-line); border-radius: 2px; }
-  .otp-fold > summary { width: auto; padding: 10px 14px; font-weight: 500; }
+  /* (The box takes the body size, so its 72ch is the reading column's 72ch; the label keeps the fold's 15px.) */
+  .otp-fold { max-width: 72ch; font-size: 1rem; border: 1px solid var(--color-line); border-radius: 2px; }
+  .otp-fold > summary { width: auto; padding: 10px 14px; font-size: 15px; font-weight: 500; }
   .otp-fold > nav { padding: 0 14px 8px; }
   .otp-fold a { display: flex; align-items: center; min-height: 44px; font-size: 15px; line-height: 1.35; color: var(--color-ink); text-decoration: none; border-top: 1px solid var(--color-line); }
 
