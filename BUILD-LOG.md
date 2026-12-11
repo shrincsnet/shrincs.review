@@ -1340,3 +1340,32 @@ matches `main-latest.sha256`; `refs/remotes/origin/main` = `714bb7a`. Other `bui
 - Not checked on the real host: whether the instance-role credential lookup (IMDS, 169.254.169.254) needs
   `NO_PROXY`. Credential providers do not use this handler, and IMDS already worked (the broker test from the
   role succeeded).
+
+## Session 21 (2026-12-11, automatic review pipeline, partial)
+
+Next checkpoint tag: `ckpt-33`. Inputs: `main-latest.bundle` sha256 `72839a43…81d0` matches; `origin/main` = `7b3ca0a`.
+
+### Commits
+- `f8b0a5d` Merge main `7b3ca0a` (clean).
+- `26b9208` Auto-review designation (checker, API, MCP, snapshot, hostctl, Lambda), stuck leases and F10 refusal
+  (forked sub-agent, checked here), protocol 0.3.3 draft, ADR 0027 ACCEPTED. Checkpoint `ckpt-32`.
+
+### State
+- `bun run check`: 1 failure (`lambda-env.test.ts`: `auto-reviewer` has no OpenTofu module). 1302 passed, 1 todo.
+
+### Next session, in order
+1. `infra/modules/auto-reviewer` (outside the VPC, 600 s, IAM scoped to the inference profile and its FM ARNs), API-host
+   `lambda:InvokeFunction`, alarms on the two ALERT markers. This makes check green.
+2. ADR 0035; overturn test (fixture with a refuting quorum); site finding/node pages show `designations`.
+3. Item 4 (reviews before new work; review points ≥ area-review points).
+
+### Judgement calls
+- The API holds the day and month budget (SQLite, reserved per item before dispatch). The Lambda checks each call
+  against the item's $2. There is no DynamoDB ledger.
+- Overturn: counted reviews created by `designation.at + appeal_window_days` that reach a decided tally win.
+- Stuck leases: the timing is measured from when a lease becomes stuck (a blocked note, or 60 min with no progress).
+  Attention comes 30 min after that and release 90 min after it, so a silent lease is released about 150 min after
+  its last progress. Re-check against the owner's intent.
+- `governance/org-admins.yaml` lists Rob1Ham as owner; verify it.
+- Rebuild into a DB whose content has decided findings collides on `ledger.seq` (existing behaviour, seen in the
+  test; the test uses the plain fixture).
