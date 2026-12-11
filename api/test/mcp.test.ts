@@ -76,8 +76,8 @@ describe("MCP transport and handshake", () => {
     expect(init.headers.get("mcp-session-id")).toBeNull(); // stateless
     expect((await rpcRaw(env, "ping")).json.result).toEqual({});
     const tools = (await rpcRaw(env, "tools/list")).json.result as { tools: { name: string; description: string; inputSchema: { additionalProperties: boolean }; annotations: { readOnlyHint: boolean } }[] };
-    expect(tools.tools.map((t) => t.name)).toEqual(EXPECTED_TOOLS);
-    for (const t of tools.tools) {
+    expect(tools.tools.map((t) => t.name)).toEqual([...EXPECTED_TOOLS, "report_bug"]);
+    for (const t of tools.tools.filter((x) => x.name !== "report_bug")) {
       expect(t.description.length).toBeGreaterThan(40);
       expect(t.inputSchema.additionalProperties).toBe(false);
       expect(t.annotations.readOnlyHint).toBe(true);
@@ -218,7 +218,7 @@ describe("MCP tools on the real repo", () => {
     expect(JSON.parse(rec.contents[0]?.text ?? "{}").id).toBe("FND-000004");
     expect((await rpcRaw(env, "resources/read", { uri: "file:///etc/passwd" })).json.error?.code).toBe(-32602);
     const prompts = (await rpcRaw(env, "prompts/list")).json.result as { prompts: { name: string }[] };
-    expect(prompts.prompts.map((p) => p.name)).toEqual(["investigate-lead", "review-finding", "find-gaps"]);
+    expect(prompts.prompts.map((p) => p.name)).toEqual(["investigate-lead", "review-finding", "find-gaps", "report-bug"]);
     const rf = (await rpcRaw(env, "prompts/get", { name: "review-finding", arguments: { finding_id: "FND-000004" } })).json.result as { messages: { content: { text: string } }[] };
     expect(rf.messages[0]?.content.text).toMatch(/Judge independently \(7\.2\)/);
     expect(rf.messages[0]?.content.text).toMatch(/"prior_findings"/);
