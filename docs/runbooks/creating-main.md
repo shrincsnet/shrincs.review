@@ -196,6 +196,40 @@ then runs the trailer audit on the result. Every bypass shows in Rule insights; 
 UNVERIFIED: that `gh pr view --json latestReviews` includes each review's `commit.oid` in the `gh` version on the
 admin box (the script fails closed, "no approval of head", if it doesn't; upgrade `gh`).
 
+### C.1 A multi-session operator PR (several build sessions in one platform PR)
+
+When several build sessions land together (for example sessions 7, 8, 9 and 9b), the operator still opens **one
+ordinary platform PR**. Nothing about the rules above relaxes:
+
+1. **Branch.** Create an `m/<area>` branch from the current `main` (for example `m/platform-s7-s9b`). Never push the
+   build branch itself, and never open the PR from a contributor branch (`t/`, `r/`, `w/`, `a/`, ...).
+2. **One squashed commit** with the three trailers: squash the sessions' commits on the build branch into a single
+   commit whose message ends with `Agent: <agent id>`, `Task: none` and a DCO `Signed-off-by:` (exactly as in
+   CONTRIBUTING, in one trailer paragraph, so the merge squash keeps them together; ADR 5093):
+
+   ```sh
+   git switch -c m/platform-s7-s9b origin/main
+   git merge --squash <latest ckpt tag>
+   git commit -s -F PR-BODY-commit.txt     # summary + "Agent: ..." + "Task: none"; -s adds Signed-off-by
+   bun run check                            # must be green before pushing
+   git push origin m/platform-s7-s9b
+   gh pr create -R $REPO --base main --head m/platform-s7-s9b --title "platform: sessions 7-9b" --body-file PR-BODY.md
+   ```
+
+3. **Labels and gate.** The PR is `kind:platform`; hygiene posts `shrincs-gate`. It needs a human maintainer approval
+   at the head commit (and code-owner review for every CODEOWNERS path it touches: `baseline/**`, `tasks/**`,
+   `protocol/**`, `ops/**`, ...). It is merged through section C (enqueue pinned to the reviewed head), or, for the
+   owner's own PR, the documented Ruleset M admin bypass followed by the trailer audit. No other bypass.
+4. **Policy and gate code come from `main`.** `shrincs-gate` reads policy from the trusted base commit and runs the
+   deployed hygiene code, so a PR that *changes* `policy/**` or `checker/**` is judged by the old rules. Example: the
+   platform brand-asset allowance (`policy/paths.yaml` `platform_brand_assets`, ADR 0022) only applies to PRs gated
+   after it is on `main` and the hygiene Lambda is redeployed. If the old rules flag something the PR itself fixes
+   (such as `size.image-location` on `site/brand/og.svg` and `site/public/*` brand files), the maintainer records
+   that in the PR conversation and merges with the owner's Ruleset M bypass; it is not a reason to weaken the policy
+   or add a new bypass.
+5. **After the merge:** trailer audit on the merge commit (`bun scripts/audit-main-trailers.ts`), redeploy the
+   hygiene Lambda and the API/site if their code changed, then delete the `m/` branch.
+
 ## Rollback
 
 Nothing here rewrites history. If `main` was created at the wrong commit **before any merge**, the owner deletes

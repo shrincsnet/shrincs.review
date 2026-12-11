@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { matchGlob } from "../src/glob.ts";
 import { ORG_ONLY_TICK, checkCommits, checkFileSizes, checkOrgOnlyTick, checkPaths, checkPr, checkPrNaming, classifyPaths, isPlatformPath, parseBranch, parseTrailers } from "../src/pr.ts";
 import { policy } from "./fixtures.ts";
@@ -91,6 +91,44 @@ describe("file sizes (REQ-771)", () => {
     expect(rules(checkFileSizes([{ path: "explainer/modules/img.png", bytes: 300_000 }], policy))).toEqual(["size.image"]);
     expect(rules(checkFileSizes([{ path: "graph/img.png", bytes: 10 }], policy))).toEqual(["size.image-location"]);
     expect(rules(checkFileSizes([{ path: "findings/FND-000001/evidence/x.olean", bytes: 10 }], policy))).toEqual(["size.binary"]);
+  });
+});
+
+describe("platform brand assets (ADR 0022)", () => {
+  const caps = (policy.paths as unknown as { platform_brand_assets: Record<string, number> }).platform_brand_assets;
+  const real = (path: string) => ({ path, bytes: statSync(path).size });
+
+  it("lists exactly the generated assets in site/brand/SHA256SUMS, each under its cap", () => {
+    const listed = readFileSync("site/brand/SHA256SUMS", "utf8").trim().split("\n").map((l) => l.split(/\s+/)[1]).sort();
+    expect(Object.keys(caps).sort()).toEqual(listed);
+    for (const [p, cap] of Object.entries(caps)) {
+      expect(cap).toBeGreaterThan(0);
+      expect(cap).toBeLessThanOrEqual(100 * 1024);
+      expect(statSync(p).size).toBeLessThanOrEqual(cap);
+    }
+  });
+
+  it("allows them in a platform PR from an m/ branch, bounded by size", () => {
+    const files = Object.keys(caps).map(real);
+    const pr = (branch: string, fs: { path: string; bytes: number }[]) =>
+      checkPr({ branch, title: "site: brand", commits: [{ message: msg("none") }], files: fs }, policy);
+    expect(pr("m/site", files).issues).toEqual([]);
+    expect(rules(pr("m/site", [{ path: "site/public/og.png", bytes: caps["site/public/og.png"]! + 1 }]).issues)).toEqual(["size.brand-asset"]);
+    // Not on the list: the contributor rule still applies, also on an m/ branch.
+    expect(rules(pr("m/site", [{ path: "site/public/other.png", bytes: 10 }]).issues)).toEqual(["size.image-location"]);
+    expect(rules(pr("m/site", [{ path: "site/public/og.png.svg", bytes: 10 }]).issues)).toEqual(["size.image-location"]);
+  });
+
+  it("keeps the contributor rule for every other PR and for the bare size check", () => {
+    expect(rules(checkFileSizes([real("site/public/og.png")], policy))).toEqual(["size.image-location"]);
+    const c = checkPr(
+      { branch: "t/TASK-000001/12/FND-000003", title: "FND-000003 sec: a claim", commits: [{ message: msg() }], files: [real("site/public/favicon.svg")], taskKind: "area-review" },
+      policy,
+    );
+    expect(rules(c.issues)).toContain("size.image-location");
+    expect(rules(c.issues)).toContain("paths.not-allowed");
+    const o = checkPr({ branch: "w/FND-000003", title: "FND-000003 withdraw", commits: [{ message: msg() }], files: [real("site/public/og.png")] }, policy);
+    expect(rules(o.issues)).toContain("size.image-location");
   });
 });
 

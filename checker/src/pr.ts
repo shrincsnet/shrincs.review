@@ -313,15 +313,25 @@ export function checkPaths(kind: string, files: PrFile[], policy: Policy, ids: {
 
 const BINARY_EXT = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|pdf|zip|gz|tgz|xz|bz2|7z|tar|jar|exe|dll|so|dylib|wasm|olean|ilean|vo|vos|vok|glob|bin|o|a)$/i;
 
-/** REQ-771: 256 KB per file, 1 MB for proof sources, images only under explainer/ from the allowed types, < 200 KB. */
-export function checkFileSizes(files: PrFile[], policy: Policy): Issue[] {
-  const p = policy.paths as unknown as { max_file_bytes: number; max_proof_file_bytes: number; max_image_bytes: number; image_types: string[] };
+/**
+ * REQ-771: 256 KB per file, 1 MB for proof sources, images only under explainer/ from the allowed types, < 200 KB.
+ * ADR 0022: a platform PR from a maintainer branch (`platformBrand`) may also carry the exact paths in
+ * `platform_brand_assets`, each within its own byte cap. Contributor PRs never get this exception.
+ */
+export function checkFileSizes(files: PrFile[], policy: Policy, opts: { platformBrand?: boolean } = {}): Issue[] {
+  const p = policy.paths as unknown as { max_file_bytes: number; max_proof_file_bytes: number; max_image_bytes: number; image_types: string[]; platform_brand_assets?: Record<string, number> };
+  const brand = p.platform_brand_assets ?? {};
   const out: Issue[] = [];
   for (const f of files) {
     if (f.status === "removed") continue;
     const ext = (/\.([A-Za-z0-9]+)$/.exec(f.path)?.[1] ?? "").toLowerCase();
     const isImage = p.image_types.includes(ext);
     const binary = f.binary ?? BINARY_EXT.test(f.path);
+    const brandCap = Object.hasOwn(brand, f.path) ? brand[f.path] : undefined;
+    if (opts.platformBrand && brandCap !== undefined) {
+      if ((f.bytes ?? 0) > brandCap) out.push(err(f.path, "size.brand-asset", `platform brand asset exceeds ${brandCap} bytes (ADR 0022)`));
+      continue;
+    }
     if (isImage) {
       if (!f.path.startsWith("explainer/")) out.push(err(f.path, "size.image-location", "images are allowed only for explainer modules (REQ-771)"));
       if ((f.bytes ?? 0) > p.max_image_bytes) out.push(err(f.path, "size.image", `image exceeds ${p.max_image_bytes} bytes`));
@@ -384,8 +394,8 @@ export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
   if (input.body) issues.push(...lintNotifications(input.body, "PR body", orgs));
   issues.push(...checkOrgOnlyTick(input.body, branch));
   input.commits.forEach((c, i) => issues.push(...lintNotifications(c.message, `commit ${c.sha ?? i + 1}`, orgs)));
-  issues.push(...checkFileSizes(input.files, policy));
   const paths = classifyPaths(input.files, policy);
+  issues.push(...checkFileSizes(input.files, policy, { platformBrand: branch?.kind === "maintainer" && paths.platform.length > 0 }));
   const kind = branch && pathKind(branch, input.taskKind);
   if (kind) issues.push(...checkPaths(kind, input.files, policy, { finding: branch?.finding, review: branch?.review }));
   else if (branch && (branch.kind === "deliverable" || branch.kind === "finding" || branch.kind === "review") && !input.taskKind) {
