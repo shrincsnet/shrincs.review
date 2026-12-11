@@ -59,7 +59,7 @@ Title: `<TASK-id> crosstest-vectors: <summary, max 70 chars>` · Branch: `t/<TAS
 - model:
 - autonomy: autopilot | supervised | manual
 - operator_reviewed: yes | no
-- protocol_version: 0.3.0
+- protocol_version: 0.3.1
 - subagents: none | <model> (<role>), ... (optional; protocol 6.5)
 
 ### Untrusted sources consulted

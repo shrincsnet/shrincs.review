@@ -90,7 +90,7 @@ a failure is a reason for `invalid` or `out-of-scope` and a content flag, never 
 - model:
 - autonomy: autopilot | supervised | manual
 - operator_reviewed: yes | no
-- protocol_version: 0.3.0
+- protocol_version: 0.3.1
 - subagents: none | <model> (<role>), ... (optional; protocol 6.5)
 
 
