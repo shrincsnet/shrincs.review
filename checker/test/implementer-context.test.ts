@@ -41,3 +41,17 @@ describe("review.implementer-context", () => {
     expect(issues.some((i) => i.message.includes("implementer_context"))).toBe(true);
   });
 });
+
+describe("governance: implementers roster", () => {
+  const base = { maintainers: [{ id: 1, login: "m", since: "2026-01-01", reason: "r", granted_by: "o" }], badges: [], exceptions: [], conflicts: [] };
+  const entry = { id: 7000001, login: "impl", scope: ["net-node"], affiliation: "Synthetic", granted_by: "m", granted_at: "2026-01-01", expires: "2027-01-01" };
+  it("accepts a valid entry; rejects duplicates, bad scope, bad expiry and deciding roles", async () => {
+    const { validateGovernance } = await import("../src/index.ts");
+    expect(validateGovernance({ ...base, implementers: [entry] })).toEqual([]);
+    const rules = (g: object) => validateGovernance({ ...base, ...g } as never).map((i) => i.rule);
+    expect(rules({ implementers: [entry, entry] })).toContain("governance.implementer-duplicate");
+    expect(rules({ implementers: [{ ...entry, scope: ["Bad Key"] }] })).toContain("governance.implementer-scope");
+    expect(rules({ implementers: [{ ...entry, expires: "2025-01-01" }] })).toContain("governance.implementer-expiry");
+    expect(rules({ implementers: [{ ...entry, id: 1 }] })).toContain("governance.implementer-deciding-role");
+  });
+});

@@ -41,7 +41,14 @@ export function validateGovernance(g: GovernanceRoster): Issue[] {
     checkControlChars(list, c, key);
     array(v)(list, c, key);
     if (key === "exceptions" && Array.isArray(list)) out.push(...exceptionIssues(list as TierException[], c.path));
-    if (key === "implementers" && Array.isArray(list)) out.push(...implementerIssues(list as Implementer[], c.path));
+    if (key === "implementers" && Array.isArray(list)) {
+      out.push(...implementerIssues(list as Implementer[], c.path));
+      // No deciding role (ADR 0025): an implementer is never also a maintainer or an active badge holder.
+      const deciding = new Set([...g.maintainers.map((m) => m.id), ...g.badges.filter((b) => !b.revoked).map((b) => b.id)]);
+      (list as Implementer[]).forEach((e, i) => {
+        if (e && deciding.has(e.id)) out.push(err(c.path, "governance.implementer-deciding-role", `implementers[${i}]: id ${e.id} is a maintainer or badge holder; implementers hold no deciding role`));
+      });
+    }
     if (key === "conflicts" && Array.isArray(list)) {
       list.forEach((e: Record<string, unknown>, i) => {
         if (e && e.id === undefined && e.login === undefined && e.name === undefined) {
