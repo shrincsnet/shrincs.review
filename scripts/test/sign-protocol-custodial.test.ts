@@ -17,6 +17,8 @@ function setup() {
   copyFileSync(join(root, "scripts/maintainer/sign-protocol-custodial.sh"), join(repo, "scripts/maintainer/sign-protocol-custodial.sh"));
   for (const f of ["protocol/signing-keys.json", "protocol/allowed_signers", "protocol/versions/protocol-v0.3.0.txt"]) copyFileSync(join(root, f), join(repo, f));
   writeFileSync(join(repo, "protocol/versions/protocol-v0.3.1.txt"), "SHRINCS.REVIEW AGENT PROTOCOL\nVersion: 0.3.1\nDate: 2026-12-12\n\n  minisign key\n     with key ID EB9481D5488883E6, published as protocol/shrincs-protocol.pub\n\nPART 0. X\n");
+  // A text that names the retired key, for the text/key guard (0.3.0 itself names the custodial key since session 12b).
+  writeFileSync(join(repo, "protocol/versions/protocol-v0.2.9.txt"), "SHRINCS.REVIEW AGENT PROTOCOL\nVersion: 0.2.9\nDate: 2026-12-12\n\n  minisign key\n     with key ID C1DA24EE77117EA2, published as protocol/shrincs-protocol.pub\n\nPART 0. X\n");
   const stub = (name: string, body: string) => { writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
   stub("aws", `echo "aws $*" >> "${log}"; case "$*" in *minisign-secret*) printf '%s\\n' '${SECRET_M.replace(/\n/g, "\\n")}' | sed 's/\\\\n/\\n/g';; *tag-ssh-secret*) printf '%s\\n' '${SECRET_S.replace(/\n/g, "\\n")}' | sed 's/\\\\n/\\n/g';; esac`);
   stub("minisign", `echo "minisign $*" >> "${log}"`);
@@ -55,9 +57,16 @@ describe("sign-protocol-custodial.sh", () => {
     expect(run(["latest"]).code).toBe(2);
     expect(run(["0.3.1", "--key", "x"]).code).toBe(2);
   });
-  it("refuses 0.3.0, whose text names the retired key, before fetching anything", () => {
+  it("accepts the amended 0.3.0, whose text names the custodial key EB9481D5488883E6 (ADR 0028)", () => {
     const { run } = setup();
-    const r = run(["0.3.0"]);
+    const r = run(["0.3.0", "--dry-run"]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain("WARNING");
+    expect(r.out).not.toContain("refusing");
+  });
+  it("refuses a version whose text names the retired key, before fetching anything", () => {
+    const { run } = setup();
+    const r = run(["0.2.9"]);
     expect(r.code).toBe(4);
     expect(r.out).toContain("names minisign key ID C1DA24EE77117EA2");
     expect(r.log).not.toContain("aws ");
@@ -96,10 +105,10 @@ describe("sign-protocol-custodial.sh", () => {
     expect(r.code).toBe(4);
     expect(readdirSync(shm)).toEqual([]);
   });
-  it("--accept-text-key-mismatch lets the owner override the 0.3.0 guard, with a warning", () => {
+  it("--accept-text-key-mismatch lets the owner override the text/key guard, with a warning", () => {
     const { run } = setup();
-    const r = run(["0.3.0", "--dry-run", "--accept-text-key-mismatch"]);
+    const r = run(["0.2.9", "--dry-run", "--accept-text-key-mismatch"]);
     expect(r.code, r.out).toBe(0);
-    expect(r.out).toContain("WARNING: protocol 0.3.0 names key ID C1DA24EE77117EA2");
+    expect(r.out).toContain("WARNING: protocol 0.2.9 names key ID C1DA24EE77117EA2");
   });
 });

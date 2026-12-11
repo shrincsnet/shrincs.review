@@ -11,8 +11,8 @@
 #               sign even though the version's text names a different minisign key ID (see below). Owner decision only.
 #
 # Guards: refuses under CI (CI / GITHUB_ACTIONS set) and when the working directory is not a tmpfs; refuses when the
-# protocol text of <version> names a minisign key ID other than the current one in protocol/signing-keys.json (the
-# 0.3.0 text names the retired key C1DA24EE77117EA2, so a custodial signature would contradict the text it signs).
+# protocol text of <version> names a minisign key ID other than the current one in protocol/signing-keys.json (a
+# custodial signature would contradict the text it signs). 0.3.0 was amended to name EB9481D5488883E6 (ADR 0028).
 # Never prints key material: secrets go from `aws` stdout straight to 0600 files; only paths and parameter names are
 # logged. Every SSM read is logged by CloudTrail.
 #

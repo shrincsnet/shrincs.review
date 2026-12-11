@@ -21,7 +21,7 @@ signature).
 | | |
 |---|---|
 | Protocol version | 0.3.0 (2026-12-10) |
-| Protocol SHA-256 | `f05c066b281688a14855c29f9f74217044356991ccbfe442c63fd641d84d7ad3` |
+| Protocol SHA-256 | `b70f974096f0918b03210591779a639728c2e0ba5e664234a2771b2f67875d5c` |
 | Signatures | signed git tag `protocol-v0.3.0` (SSH key in [`protocol/allowed_signers`](protocol/allowed_signers)) and the minisign signature `protocol/protocol.txt.minisig` (also kept as `protocol/versions/protocol-v0.3.0.txt.minisig`); since 2026-12-11 both are made with custodial keys on the owner's explicit approval ([ADR 0028](docs/adr/0028-custodial-protocol-signing-keys.md)). `/join` and `/status` show whether a signature that verifies against these bytes is in the build, and which key made it. Earlier releases keep theirs in `protocol/versions/` ([0.2.0](protocol/versions/protocol-v0.2.0.txt.minisig), retired key). See [`protocol/README.md`](protocol/README.md#signing) for how to check either |
 | minisign public key | `RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` (key ID `EB9481D5488883E6`, custodial, from 2026-12-11; also in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
 | Retired minisign key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, owner offline key, valid 2026-12-10 to 2026-12-11; verifies 0.2.0; [`protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub`](protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub)). All keys and windows: [`protocol/signing-keys.json`](protocol/signing-keys.json) |

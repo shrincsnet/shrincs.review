@@ -31,7 +31,14 @@ stored the secret halves as SecureString parameters in this AWS account (us-east
   with key ID C1DA24EE77117EA2". A custodial signature on it would contradict the text it signs. The owner chooses:
   (a) sign 0.3.0 one last time with the retired offline key (its window covers 2026-12-11), or (b) release 0.3.1 whose
   header names `EB9481D5488883E6` and the custodial signer, then sign that, or (c) override with
-  `--accept-text-key-mismatch`. This session changed no protocol text.
+  `--accept-text-key-mismatch`. Session 12 changed no protocol text.
+- **Owner decision (2026-12-11, session 12b): amend 0.3.0, no 0.3.1.** 0.3.0 was still unsigned and untagged, so,
+  as with the earlier in-place amendments (ADR 0023, ADR 0024), the owner chose to amend it rather than release
+  0.3.1. The verification steps 2 and 3 now say the project's infrastructure signs the tag and the file on the owner's
+  instruction, with the custodial key ID `EB9481D5488883E6`. Nothing else in the text changed. New 0.3.0 hash
+  `b70f974096f0918b03210591779a639728c2e0ba5e664234a2771b2f67875d5c` (replaces `f05c066b…7ad3`, which itself
+  replaced `534b4710…115f` with PR #243's subagents change). Options (a)-(c) above are moot: the guard now passes for
+  0.3.0 without `--accept-text-key-mismatch`.
 
 ## Trade-off (stated plainly)
 A signature now attests that **the project's own infrastructure signed with the owner's approval**, not that the owner

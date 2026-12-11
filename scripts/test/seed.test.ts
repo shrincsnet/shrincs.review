@@ -122,7 +122,7 @@ describe("protocol", () => {
   });
   it("the protocol states its own integrity checks and short mirror", () => {
     const head = readFileSync(join(root, "protocol/protocol.txt"), "utf8").split("PART 0.")[0]!;
-    for (const s of [`git tag protocol-v${VERSION}`, "https://shrincs.review/protocol.txt", "protocol/SHA256SUMS", "README.md", "C1DA24EE77117EA2", "protocol/shrincs-protocol.pub", "protocol/protocol.txt.minisig", `git tag -v protocol-v${VERSION}`]) {
+    for (const s of [`git tag protocol-v${VERSION}`, "https://shrincs.review/protocol.txt", "protocol/SHA256SUMS", "README.md", "EB9481D5488883E6", "protocol/shrincs-protocol.pub", "protocol/protocol.txt.minisig", `git tag -v protocol-v${VERSION}`]) {
       expect(head, s).toContain(s);
     }
   });

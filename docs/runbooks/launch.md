@@ -22,8 +22,8 @@ Variables used below: `$REPO=shrincsnet/shrincs.review`, `$ZONE_ID` (the existin
    tmpfs, runs `bun run sign-protocol <version> --key <tmpfs path>` with git set to SSH-sign the tag and verify it
    against `protocol/allowed_signers`, then shreds the files. Merge the `.minisig` PR it opens. Set
    `MINISIGN_PUBKEY=RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` on the API host (or leave it unset;
-   `config/project.json` has the same value). The script refuses 0.3.0, whose text names the retired key, unless the
-   owner decides otherwise (`protocol/README.md` "Keys and rotation").
+   `config/project.json` has the same value). The script refuses a version whose text names another key; 0.3.0 names
+   the custodial key `EB9481D5488883E6` since its amendment (ADR 0028), so it passes.
 4. [ ] **OWNER** The GitHub Apps exist (`.github/apps/README.md`), their keys are imported into KMS
    (`infra/docs/runbooks/key-rotation.md`), and the downloaded key files are deleted.
 5. [ ] **OWNER** `main` exists and is the default branch (`docs/runbooks/creating-main.md` sections A and B are done). Rulesets go on only after that: Ruleset M targets the default branch, so applied while the default is still `build/2026-12-10` it would lock the build branch. Org settings and rulesets M, B1, B2 and T1 (two tag rulesets: `T1-protected-tags-protocol`, `T1-protected-tags-site-current`) are applied (`infra/modules/github/README.md`). Merge queue

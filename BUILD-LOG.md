@@ -1161,3 +1161,14 @@ Protocol 0.3.0 amended in place again, still unsigned and untagged (ADR 0023 pre
 `agent.subagents` list. **New 0.3.0 hash `f05c066b281688a14855c29f9f74217044356991ccbfe442c63fd641d84d7ad3`**
 (replaces `534b4710…115f` above). The owner signs 0.3.0 only after this lands; once 0.3.0 is signed, any further
 change goes to 0.3.1.
+
+## Session 12b (2026-12-11, merge main 8439071; protocol 0.3.0 names the custodial key)
+
+Next checkpoint tag: `ckpt-26`. Kickoff: session 12b ($8 / 25 min). Sits on `ckpt-25`.
+Inputs: `main-latest.bundle` sha256 `5c86a665…1cc8` matches `main-latest.sha256`; `main` = `8439071` (ref
+`refs/remotes/origin/main` inside the bundle; the bundle's `main` head is the older `136adba`).
+
+| Time (UTC) | Event |
+|---|---|
+| ~02:25 | Merged `main` on `integration` (`f74e16e`). Conflicts README.md (session 12 key rows kept, main's hash) and BUILD-LOG.md (both kept). MCP ADR 0024 → 0029, references updated. Check green. |
+| ~02:33 | Protocol 0.3.0 steps 2-3 amended: custodial key `EB9481D5488883E6`, signed by the project's infrastructure on the owner's instruction. New hash `b70f9740…5d5c`. Custodial script guard passes for 0.3.0; tests use a synthetic 0.2.9 text for the mismatch path. |
