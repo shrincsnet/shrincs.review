@@ -1369,3 +1369,37 @@ Next checkpoint tag: `ckpt-33`. Inputs: `main-latest.bundle` sha256 `72839a43…
 - `governance/org-admins.yaml` lists Rob1Ham as owner; verify it.
 - Rebuild into a DB whose content has decided findings collides on `ledger.seq` (existing behaviour, seen in the
   test; the test uses the plain fixture).
+
+## Session 22 (2026-12-11, automatic review pipeline finished: OpenTofu, prover rule, overturn, site)
+
+Next checkpoint tag: `ckpt-33`. Sits on `ckpt-32` (session 21). `origin/main` = `7b3ca0a` (unchanged).
+
+### Done
+- `infra/modules/auto-reviewer` and prod wiring behind `enable_auto_reviewer` (default `false`):
+  - Lambda `<prefix>-auto-reviewer`: outside the VPC, 600 s, arm64, reserved concurrency 2, async retries 0.
+  - Role: `bedrock:InvokeModel` on `inference-profile/us.anthropic.claude-opus-5-5` and its FM ARNs, the HMAC secret, its log group.
+  - Metric filters (API host log group and Lambda log group) and alarms for `ALERT auto-review-failed` and
+    `ALERT auto-review-budget-exhausted`, plus a Lambda `Errors` alarm.
+  - A separate `aws_iam_role_policy` `auto-reviewer-invoke` on the API host role.
+  - Enabling it only adds resources: `web-host` gains an output (`role_name`) and nothing else.
+  - Tests: `infra/tests/policy/auto-reviewer.test.ts`; `lambda-env.test.ts` and `structure.test.ts` cover it.
+- Prover rule (owner decision 2026-12-11):
+  - Detection: `isProofRelated` (PRF- targets or links, `PIN-*-sa-lean-*`, `PIN-*-libshrincs` at proof paths), plus the model's `proof_related` flag.
+  - The designation is advisory until `shrincs-admin auto-review prover-verified FND-… --evidence "…"`.
+  - DB migration v8; audit op `auto-review.prover-verified`, replayed on rebuild.
+  - Covered by tests and a draft paragraph (7.8a).
+- Overturn test: counted reviews inside the appeal window overturn a refuted designation, the ledger re-settles, and late reviews do not.
+- ADR 0035 written. Site finding and node pages show the designation (forked sub-agent; e2e covers it, including
+  hostile text as text only).
+- Prices: kept at 5 / 25 / 0.5 / 6.25, now labelled upper bounds against the Opus 5.5 list price (4 / 20 / 0.20). A test checks
+  they equal the policy and are at or above list.
+- Item 4, done by a forked sub-agent and checked here:
+  - `api/src/release.ts`: the release is read from `RELEASE_VERSION`, then `RELEASE_FILE` (set in the unit), then `<CONTENT_ROOT>/../release.json`.
+  - `DELETE /api/v1/auth/sessions/current`, plus `/auth/sessions…` aliases, documented in llms.txt.
+  - F10 refusal is behind `refuse_org_admin_claims` (default false) in `policy/leases.yaml`.
+
+### Judgement calls
+- The API host learns `AUTO_REVIEW_FUNCTION_NAME` by hand (api.env), not user data, so the instance is not replaced.
+- After a prover verification, high and critical still need `confirm`.
+- The 404 on session revoke was not reproduced; the likely cause was a path without `/api/v1`, now an alias.
+- No real `tofu plan` was run (no AWS here). "Adds only" rests on the structure: a new module plus one output, checked by the policy test.

@@ -10,7 +10,12 @@ import { BedrockProvider, type ConverseOutput } from "../orchestrator/providers.
 import { handle } from "./handler.ts";
 
 export const REQUIRED_ENV = ["TASK_API_BASE", "INTERNAL_HMAC_SECRET_ARN", "AWS_REGION"] as const;
-/** USD per million tokens; keep in step with policy/orchestrator.yaml (UNVERIFIED placeholder prices there too). */
+/**
+ * USD per million tokens: UPPER BOUNDS, kept at or above the Opus 5.5 list price ($4 input, $20 output, $0.20 cache read;
+ * cache write not listed, taken as 1.25x input of the bound). Bedrock's own rate is not verified, so every worst-case
+ * check over-reserves. Keep in step with policy/orchestrator.yaml (a unit test checks they are equal and >= list).
+ */
+export const LIST_PRICE_OPUS_5_5 = { input: 4, output: 20, cache_read: 0.2 } as const;
 export const PRICES: Record<string, { input: number; output: number; cache_read: number; cache_write: number }> = {
   "bedrock:us.anthropic.claude-opus-5-5": { input: 5, output: 25, cache_read: 0.5, cache_write: 6.25 },
 };

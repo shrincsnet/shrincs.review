@@ -1,8 +1,8 @@
 // ADR 0035: automatic AI review and designation.
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { deriveFinding, deriveNodeStatus, loadRepo, parseAutoReviewOutput, type AutoReviewJob, type RecordFile, type ReviewFrontMatter } from "@shrincs/checker";
-import { applyResult, backfill, confirmDesignation, dispatch, type AutoReviewRuntime } from "../src/autoreview.ts";
+import { deriveFinding, deriveNodeStatus, isProofRelated, loadRepo, parseAutoReviewOutput, type AutoReviewJob, type RecordFile, type ReviewFrontMatter } from "@shrincs/checker";
+import { applyResult, backfill, confirmDesignation, dispatch, proverVerified, resettleForTest, type AutoReviewRuntime } from "../src/autoreview.ts";
 import { allAudit } from "../src/audit.ts";
 import { all, get, openDb } from "../src/db.ts";
 import { makeCtx } from "../src/context.ts";
@@ -55,6 +55,10 @@ async function queueAndDispatch(s: ReturnType<typeof setup>, kind?: "finding" | 
   return s.jobs;
 }
 
+const designationAt = (env: ReturnType<typeof setup>["env"], id = "FND-000004") => get<{ at: string }>(env.ctx.db, "SELECT at FROM designations WHERE object = ?", id)!.at;
+/** Re-settle the ledger the way every designation change does (a no-op clear+replay would also work). */
+const confirmOrResettle = (env: ReturnType<typeof setup>["env"]) => resettleForTest(env.ctx, "t");
+
 const outcome = (env: ReturnType<typeof setup>["env"], id = "FND-000004") => deriveFinding(env.ctx.repo!.findings.find((b) => b.finding.data.id === id)!, deriveCtx(env.ctx));
 
 describe("auto-review queue and backfill", () => {
@@ -83,9 +87,37 @@ describe("auto-review designation", () => {
     const posted = all<{ centipoints: number }>(s.env.ctx.db, "SELECT centipoints FROM ledger WHERE subject = 'FND-000004'");
     expect(posted.length).toBeGreaterThan(0);
   });
-  // TODO(session 22): the overturn path in deriveFinding is implemented (reviews within the appeal window win), but this
-  // fixture's five refuting T3 reviews do not reach a refuted tally at claimed severity high; build a fixture that does.
-  it.todo("a later counted review overturns the designation and the ledger reverses");
+  it("counted reviews within the appeal window overturn the designation and the ledger reverses", async () => {
+    const s = setup();
+    const [job] = await queueAndDispatch(s, "finding");
+    await runJob(s.env, job!, [verdict(job!, { verdict: "invalid", severity: null })]);
+    expect(outcome(s.env).state).toBe("refuted");
+    const ledger = () => all<{ person: number; centipoints: number }>(s.env.ctx.db, "SELECT person, centipoints FROM ledger WHERE subject = 'FND-000004'")
+      .reduce<Record<number, number>>((a, r) => ({ ...a, [r.person]: (a[r.person] ?? 0) + r.centipoints }), {});
+    const before = ledger();
+    // Two more badge-backed valid reviews at the claimed severity (high), filed inside the appeal window, make three.
+    const bundle = s.env.ctx.repo!.findings.find((b) => b.finding.data.id === "FND-000004")!;
+    const base = bundle.reviews[0]!;
+    const inWindow = new Date(Date.parse(designationAt(s.env)) + 2 * 86_400_000).toISOString().slice(0, 10);
+    const extra = (n: number, person: number, created: string): RecordFile<ReviewFrontMatter> =>
+      ({ ...base, path: base.path.replace("REV-000007", `REV-00090${n}`), data: { ...base.data, id: `REV-00090${n}`, authors: [person], lease: `LSE-00090${n}`, created, updated: created } });
+    const original = bundle.reviews;
+    // Outside the window: no overturn.
+    const late = new Date(Date.parse(designationAt(s.env)) + 30 * 86_400_000).toISOString().slice(0, 10);
+    bundle.reviews = [...original, extra(1, 9000001, late), extra(2, 9000003, late)];
+    expect(outcome(s.env).state).toBe("refuted");
+    expect(outcome(s.env).designation?.overturned).toBe(false);
+    // Inside the window: the reviews win.
+    bundle.reviews = [...original, extra(1, 9000001, inWindow), extra(2, 9000003, inWindow)];
+    const o = outcome(s.env);
+    expect(o.state).toBe("accepted");
+    expect(o.designation?.overturned).toBe(true);
+    expect(o.designation?.applied).toBe(false);
+    // The ledger follows the new outcome: re-settling reverses what the refuted designation posted.
+    confirmOrResettle(s.env);
+    expect(ledger()).not.toEqual(before);
+    expect(all(s.env.ctx.db, "SELECT * FROM ledger WHERE subject = 'FND-000004' AND centipoints < 0").length).toBeGreaterThan(0);
+  });
 
   it("high severity stays provisional until a maintainer confirms it", async () => {
     const s = setup();
@@ -133,6 +165,49 @@ describe("auto-review designation", () => {
     await runJob(s.env, job, [verdict(job, { severity: null })]);
     const node = s.env.ctx.repo!.nodes.find((n) => n.data.id === job.object)!;
     expect(deriveNodeStatus(node as never, [], deriveCtx(s.env.ctx))).toBe("accepted");
+  });
+});
+
+describe("auto-review prover rule (owner decision 2026-12-11)", () => {
+  it("detects proof-related findings from targets, links and pins", () => {
+    expect(isProofRelated({ targets: ["SPC-budget", "PRF-wotsc-leaf"] })).toBe(true);
+    expect(isProofRelated({ links: [{ type: "about", target: "PIN-R1-sa-lean-2" }] })).toBe(true);
+    expect(isProofRelated({ pins: [{ pin: "PIN-R1-sa-lean-1", path: "Shrincs/Fors.lean" }] })).toBe(true);
+    expect(isProofRelated({ pins: [{ pin: "PIN-R1-libshrincs", path: "proof/theorem.v" }] })).toBe(true);
+    expect(isProofRelated({ pins: [{ pin: "PIN-R1-libshrincs", path: "src/wots.c" }] })).toBe(false);
+    expect(isProofRelated({ targets: ["SPC-budget", "IMP-bip-impl"], pins: [{ pin: "PIN-R1-bip", path: "SHRINCS.md" }] })).toBe(false);
+  });
+
+  it("a proof-related finding gets an advisory designation that decides nothing until a prover verification is recorded", async () => {
+    const s = setup();
+    const f = s.env.ctx.repo!.findings.find((b) => b.finding.data.id === "FND-000004")!.finding;
+    f.data = { ...f.data, targets: [...f.data.targets, "PIN-R1-sa-lean-1"] };
+    const [job] = await queueAndDispatch(s, "finding");
+    await runJob(s.env, job!, [verdict(job!, {})]); // valid + medium would decide, but not here
+    const o = outcome(s.env);
+    expect(o.state).toBe("in-review");
+    expect(o.designation?.advisory).toBe(true);
+    expect(o.explanation).toMatch(/advisory/);
+    expect(get<{ n: number }>(s.env.ctx.db, "SELECT COUNT(*) AS n FROM ledger WHERE subject = 'FND-000004'")?.n).toBe(0);
+    expect(() => proverVerified(s.env.ctx, "FND-000004", "operator:test", "  ", "p")).toThrow(/evidence/);
+    proverVerified(s.env.ctx, "FND-000004", "operator:test", "PRF-x development at abc123 compiles in CI run 42; verifier agrees", "p");
+    expect(outcome(s.env).state).toBe("accepted");
+    expect(outcome(s.env).designation?.prover_verified).toBe(true);
+    expect(allAudit(s.env.ctx.db).some((e) => e.op === "auto-review.prover-verified")).toBe(true);
+  });
+
+  it("the model's proof_related flag alone makes it advisory; non-proof designations refuse prover-verified", async () => {
+    const s = setup();
+    const [job] = await queueAndDispatch(s, "finding");
+    await runJob(s.env, job!, [verdict(job!, { verdict: "invalid", severity: null, proof_related: true })]);
+    expect(outcome(s.env).state).toBe("in-review");
+    expect(get<{ proof_related: number }>(s.env.ctx.db, "SELECT proof_related FROM designations WHERE object = 'FND-000004'")?.proof_related).toBe(1);
+    expect(parseAutoReviewOutput(JSON.stringify({ ...JSON.parse(verdict(job!, {})), proof_related: "yes" }), "finding", job!.citations).ok).toBe(false);
+
+    const s2 = setup();
+    const [job2] = await queueAndDispatch(s2, "finding");
+    await runJob(s2.env, job2!, [verdict(job2!, {})]);
+    expect(() => proverVerified(s2.env.ctx, "FND-000004", "operator:test", "x", "p")).toThrow(/not proof-related/);
   });
 });
 

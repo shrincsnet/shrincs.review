@@ -36,6 +36,8 @@ const leaseState = (env: TestEnv, id: string) => env.ctx.db.prepare("SELECT stat
 describe("F10: organisation owners and admins are refused leases", () => {
   it("refuses claim and next with a message pointing to a separate declared account", async () => {
     const env = makeEnv();
+    // Flag on for this test only (copy, so the shared loaded policy keeps the default off).
+    env.ctx.policy = { ...env.ctx.policy, leases: { ...env.ctx.policy.leases, refuse_org_admin_claims: true } };
     env.ctx.governance.org_admins = [{ id: 700, login: "OrgOwner", role: "owner", source: "test", date: "2026-12-11" }];
     const t = await contributor(env, 700, "orgowner");
     for (const [path, body] of [["/api/v1/leases/claim", { agent: AGENT, task: "TASK-000002" }], ["/api/v1/leases/next", { agent: AGENT }]] as const) {
@@ -51,6 +53,15 @@ describe("F10: organisation owners and admins are refused leases", () => {
     // Anyone else still claims.
     const other = await contributor(env, 701, "plain");
     await claim(env, other);
+  });
+
+  it("flag off (the default in policy/leases.yaml, owner decision 2026-12-11): an org admin can claim", async () => {
+    const env = makeEnv();
+    expect(env.ctx.policy.leases.refuse_org_admin_claims ?? false).toBe(false);
+    env.ctx.governance.org_admins = [{ id: 700, login: "OrgOwner", role: "owner", source: "test", date: "2026-12-11" }];
+    const t = await contributor(env, 700, "orgowner");
+    await claim(env, t);
+    expect((env.ctx.db.prepare("SELECT COUNT(*) AS n FROM leases").get() as { n: number }).n).toBe(1);
   });
 
   it("governance/org-admins.yaml loads and validates", () => {

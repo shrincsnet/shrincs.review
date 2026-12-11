@@ -139,6 +139,12 @@ const MIGRATIONS: string[] = [
      severity TEXT, confidence REAL NOT NULL, duplicate_of TEXT, citations TEXT NOT NULL, reasoning TEXT NOT NULL,
      model TEXT NOT NULL, cost_micros INTEGER NOT NULL, effect TEXT NOT NULL, confirmed_by TEXT, confirmed_at TEXT, at TEXT NOT NULL
    );`,
+  // v8: prover rule (owner decision 2026-12-11). Proof-related designations are advisory until a prover verification
+  // (a compiling proof development the verifier agrees is valid) is recorded by an operator.
+  `ALTER TABLE designations ADD COLUMN proof_related INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE designations ADD COLUMN prover_verified_by TEXT;
+   ALTER TABLE designations ADD COLUMN prover_verified_at TEXT;
+   ALTER TABLE designations ADD COLUMN prover_evidence TEXT;`,
 ];
 
 export function openDb(path = ":memory:"): Db {

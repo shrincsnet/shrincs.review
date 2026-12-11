@@ -8,7 +8,7 @@ import type {
 import { activeException, activeImplementers } from "./governance.ts";
 import { GRAVEYARD_REASONS, SEVERITIES } from "./model.ts";
 import type { Policy } from "./policy.ts";
-import { designationState, type Designation } from "./auto-review.ts";
+import { designationAdvisory, designationState, type Designation } from "./auto-review.ts";
 
 export interface ReviewerInfo {
   tier: Tier;
@@ -79,7 +79,7 @@ export interface FindingOutcome {
   /** The round went through escalation (additive). */
   escalated?: boolean;
   /** ADR 0035: the automatic designation and whether it set the state (additive). */
-  designation?: { verdict: string; severity: Severity | null; effect: string; confirmed: boolean; at: string; applied: boolean; overturned: boolean };
+  designation?: { verdict: string; severity: Severity | null; effect: string; confirmed: boolean; at: string; applied: boolean; overturned: boolean; advisory: boolean; proof_related: boolean; prover_verified: boolean };
 }
 
 export interface DerivedGraveyardEntry {
@@ -333,10 +333,12 @@ export function deriveFinding(bundle: FindingBundle, ctx: DeriveContext): Findin
         explanation: `automatic designation ${des.verdict}${des.severity ? ` (${des.severity})` : ""} on ${des.at.slice(0, 10)}${des.effect === "provisional" ? ", confirmed by a maintainer" : ""}`,
       };
       applied = true;
+    } else if (designationAdvisory(des)) {
+      decided = { ...decided, explanation: `${decided.explanation}; automatic designation ${des.verdict} is advisory: proof-related findings are decided only after a prover verification is recorded` };
     } else if (des.effect === "provisional" && !des.confirmed && des.verdict === "valid") {
       decided = { ...decided, explanation: `${decided.explanation}; automatic designation valid (${des.severity}) is provisional until a maintainer confirms it` };
     }
-    designationInfo = { verdict: des.verdict, severity: des.severity, effect: des.effect, confirmed: des.confirmed, at: des.at, applied, overturned: reviewsDecided && dstate !== null && byReviews.state !== dstate };
+    designationInfo = { verdict: des.verdict, severity: des.severity, effect: des.effect, confirmed: des.confirmed, at: des.at, applied, overturned: reviewsDecided && dstate !== null && byReviews.state !== dstate, advisory: designationAdvisory(des), proof_related: des.proof_related === true, prover_verified: des.prover_verified === true };
   }
   // Decisions in the current round override the review tally (maintainer-decision, appeal, rescope).
   for (const dec of decisions.slice(lastRoundDecision + 1)) {
@@ -445,6 +447,7 @@ const DAY_MS = 86_400_000;
 const TERMINAL_BY_REVIEW = new Set<FindingState>(["accepted", "refuted", "duplicate", "rescoped"]);
 
 function designationNodeStatus(d: Designation): NodeStatus | null {
+  if (designationAdvisory(d)) return null;
   if (d.verdict === "valid") return "accepted";
   if (d.verdict === "invalid" || d.verdict === "out-of-scope" || d.verdict === "duplicate") return "rejected";
   return null;

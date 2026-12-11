@@ -14,7 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  designationEffect, deriveFinding, deriveNodeStatus, envelope, parseAutoReviewOutput, type AutoReviewJob, type AutoReviewKind,
+  designationEffect, isProofRelated, deriveFinding, deriveNodeStatus, envelope, parseAutoReviewOutput, type AutoReviewJob, type AutoReviewKind,
   type CitationRef, type Designation, type RecordFile, type RepoContent, type Severity,
 } from "@shrincs/checker";
 import { appendAudit } from "./audit.ts";
@@ -79,6 +79,10 @@ export interface DesignationRow {
   confirmed_by: string | null;
   confirmed_at: string | null;
   at: string;
+  proof_related: number;
+  prover_verified_by: string | null;
+  prover_verified_at: string | null;
+  prover_evidence: string | null;
 }
 
 const log = (ctx: Ctx, line: string) => (ctx.autoReview?.log ?? ((l: string) => console.log(l)))(line);
@@ -95,7 +99,8 @@ export function designationLookup(ctx: Ctx): (id: string) => Designation | undef
   return (id) => {
     const r = rows.get(id);
     if (!r) return undefined;
-    return { object: r.object, verdict: r.verdict, severity: r.severity, duplicate_of: r.duplicate_of, effect: r.effect, confirmed: r.confirmed_by !== null, at: r.at };
+    return { object: r.object, verdict: r.verdict, severity: r.severity, duplicate_of: r.duplicate_of, effect: r.effect, confirmed: r.confirmed_by !== null, at: r.at,
+      proof_related: r.proof_related === 1, prover_verified: r.prover_verified_by !== null };
   };
 }
 
@@ -105,8 +110,11 @@ export function publicDesignation(r: DesignationRow | undefined) {
   return {
     object: r.object, kind: r.kind, verdict: r.verdict, severity: r.severity, confidence: r.confidence, duplicate_of: r.duplicate_of,
     citations: JSON.parse(r.citations) as unknown[], reasoning: r.reasoning, model: r.model, cost_usd: r.cost_micros / M,
-    effect: r.effect, status: r.effect === "provisional" ? (r.confirmed_by ? "confirmed" : "provisional") : "decided",
+    effect: r.effect,
+    status: r.proof_related === 1 && !r.prover_verified_by ? "advisory" : r.effect === "provisional" ? (r.confirmed_by ? "confirmed" : "provisional") : "decided",
     confirmed_by: r.confirmed_by, confirmed_at: r.confirmed_at, at: r.at, automatic: true,
+    advisory: r.proof_related === 1 && !r.prover_verified_by, proof_related: r.proof_related === 1,
+    prover_verification: r.prover_verified_by ? { by: r.prover_verified_by, at: r.prover_verified_at, evidence: r.prover_evidence } : null,
   };
 }
 
@@ -329,6 +337,9 @@ function failJob(ctx: Ctx, j: JobRow, error: string, marker: string, actualMicro
 // ---------------------------------------------------------------- result (HMAC /internal/events)
 
 /** Recompute outcomes, ledger and tiers after a designation changed (points and tiers re-check every time). */
+/** Tests only: the ledger re-settle every designation change runs. */
+export const resettleForTest = (ctx: Ctx, requestId: string): number => resettle(ctx, requestId);
+
 function resettle(ctx: Ctx, requestId: string): number {
   if (!ctx.repo) return 0;
   const n = settleLedger(ctx, ctx.repo, requestId);
@@ -362,21 +373,23 @@ export function applyResult(ctx: Ctx, ev: Record<string, unknown>, requestId: st
   const now = iso(ctx.now());
   const model = typeof ev.model === "string" ? ev.model.slice(0, 200) : (ctx.autoReview?.model ?? DEFAULT_AUTO_REVIEW_MODEL);
   const effect = designationEffect(j.kind, v.severity, v.verdict);
+  const proofRelated = (j.kind === "finding" && proofRelatedRecord(ctx, j.object)) || v.proof_related;
   const prior = designationRow(ctx, j.object);
   tx(ctx.db, () => {
     run(ctx.db, "UPDATE auto_review_jobs SET state = 'done', actual_micros = ?, updated_at = ? WHERE id = ?", cost, now, j.id);
-    run(ctx.db, `INSERT INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?) ON CONFLICT(object) DO UPDATE SET kind=excluded.kind, job=excluded.job, content_hash=excluded.content_hash,
+    run(ctx.db, `INSERT INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at, proof_related)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?) ON CONFLICT(object) DO UPDATE SET kind=excluded.kind, job=excluded.job, content_hash=excluded.content_hash,
       verdict=excluded.verdict, severity=excluded.severity, confidence=excluded.confidence, duplicate_of=excluded.duplicate_of, citations=excluded.citations,
-      reasoning=excluded.reasoning, model=excluded.model, cost_micros=excluded.cost_micros, effect=excluded.effect, confirmed_by=NULL, confirmed_at=NULL, at=excluded.at`,
-      j.object, j.kind, j.id, j.content_hash, v.verdict, v.severity, v.confidence, v.duplicate_of, JSON.stringify(v.citations), v.reasoning, model, cost, effect, now);
+      reasoning=excluded.reasoning, model=excluded.model, cost_micros=excluded.cost_micros, effect=excluded.effect, confirmed_by=NULL, confirmed_at=NULL, at=excluded.at,
+      proof_related=excluded.proof_related, prover_verified_by=NULL, prover_verified_at=NULL, prover_evidence=NULL`,
+      j.object, j.kind, j.id, j.content_hash, v.verdict, v.severity, v.confidence, v.duplicate_of, JSON.stringify(v.citations), v.reasoning, model, cost, effect, now, proofRelated ? 1 : 0);
     appendAudit(ctx.db, {
       at: now, actor: "system:auto-review", op: "auto-review.designate", object: j.object, prior_state: prior ? prior.verdict : null, new_state: v.verdict, request_id: requestId,
-      data: { job: j.id, kind: j.kind, content_hash: j.content_hash, verdict: v.verdict, severity: v.severity, confidence: v.confidence, duplicate_of: v.duplicate_of, citations: v.citations, reasoning: v.reasoning, model, cost_micros: cost, effect, at: now },
+      data: { job: j.id, kind: j.kind, content_hash: j.content_hash, verdict: v.verdict, severity: v.severity, confidence: v.confidence, duplicate_of: v.duplicate_of, citations: v.citations, reasoning: v.reasoning, model, cost_micros: cost, effect, at: now, proof_related: proofRelated },
     });
   });
   const posted = resettle(ctx, requestId);
-  return { job: j.id, state: "done", object: j.object, verdict: v.verdict, effect, ledger_posted: posted };
+  return { job: j.id, state: "done", object: j.object, verdict: v.verdict, effect, advisory: proofRelated, ledger_posted: posted };
 }
 
 /** `shrincs-admin auto-review confirm <object>`: a maintainer confirms a provisional (high/critical) designation. */
@@ -392,6 +405,32 @@ export function confirmDesignation(ctx: Ctx, object: string, actor: string, reas
     appendAudit(ctx.db, { at: now, actor, op: "auto-review.confirm", object, prior_state: "provisional", new_state: "confirmed", reason: reason.slice(0, 500), request_id: requestId, data: { confirmed_by: actor, confirmed_at: now } });
   });
   return { object, confirmed: true, ledger_posted: resettle(ctx, requestId) };
+}
+
+/** Prover rule detection from the current content (targets, links, pins); see checker isProofRelated. */
+function proofRelatedRecord(ctx: Ctx, object: string): boolean {
+  const f = ctx.repo?.findings.find((b) => b.finding.data.id === object)?.finding;
+  return f ? isProofRelated(f.data as unknown as Record<string, unknown>) : false;
+}
+
+/**
+ * `shrincs-admin auto-review prover-verified <FND> --evidence "…"`: record that a completed proof development compiles
+ * and the verifier agrees it is valid. Only then does a proof-related (advisory) designation take effect; high and
+ * critical still need `confirm`. The evidence (CI run, commit, verifier) is public in the audit log.
+ */
+export function proverVerified(ctx: Ctx, object: string, actor: string, evidence: string, requestId: string): Record<string, unknown> {
+  const d = designationRow(ctx, object);
+  if (!d) throw new ApiError("invalid-input", `not-found: designation ${object}`, undefined, 404);
+  if (d.proof_related !== 1) throw new ApiError("invalid-input", `${object}: designation is not proof-related`);
+  if (!evidence.trim()) throw new ApiError("invalid-input", "evidence is required (the proof development, its compiling CI run and the verifier's verdict)");
+  if (d.prover_verified_by) return { object, prover_verified: true, already: true };
+  const now = iso(ctx.now());
+  const ev = evidence.trim().slice(0, 2000);
+  tx(ctx.db, () => {
+    run(ctx.db, "UPDATE designations SET prover_verified_by = ?, prover_verified_at = ?, prover_evidence = ? WHERE object = ?", actor, now, ev, object);
+    appendAudit(ctx.db, { at: now, actor, op: "auto-review.prover-verified", object, prior_state: "advisory", new_state: "prover-verified", reason: ev.slice(0, 500), request_id: requestId, data: { by: actor, at: now, evidence: ev } });
+  });
+  return { object, prover_verified: true, ledger_posted: resettle(ctx, requestId) };
 }
 
 /** `shrincs-admin auto-review clear <object>`: withdraw a designation (its effect and ledger entries reverse). */
@@ -415,6 +454,7 @@ export function autoReviewStatus(ctx: Ctx): Record<string, unknown> {
     enabled: !!ctx.autoReview, model: ctx.autoReview?.model ?? null, jobs: Object.fromEntries(states.map((r) => [r.state, r.n])),
     spend_usd: { day: s.day_micros / M, month: s.month_micros / M }, limits_usd: l,
     provisional: all<{ object: string }>(ctx.db, "SELECT object FROM designations WHERE effect = 'provisional' AND confirmed_by IS NULL ORDER BY object").map((r) => r.object),
+    advisory: all<{ object: string }>(ctx.db, "SELECT object FROM designations WHERE proof_related = 1 AND prover_verified_by IS NULL ORDER BY object").map((r) => r.object),
   };
 }
 
@@ -425,14 +465,17 @@ export function replayAutoReview(ctx: Ctx, e: { op: string; object: string; acto
   const d = (e.data ?? {}) as Record<string, unknown>;
   switch (e.op) {
     case "auto-review.designate":
-      run(ctx.db, `INSERT OR REPLACE INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)`, e.object, String(d.kind), String(d.job), String(d.content_hash), String(d.verdict), (d.severity as string | null) ?? null,
-        Number(d.confidence), (d.duplicate_of as string | null) ?? null, JSON.stringify(d.citations ?? []), String(d.reasoning ?? ""), String(d.model ?? ""), Number(d.cost_micros ?? 0), String(d.effect), String(d.at ?? e.at));
+      run(ctx.db, `INSERT OR REPLACE INTO designations (object, kind, job, content_hash, verdict, severity, confidence, duplicate_of, citations, reasoning, model, cost_micros, effect, confirmed_by, confirmed_at, at, proof_related)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?)`, e.object, String(d.kind), String(d.job), String(d.content_hash), String(d.verdict), (d.severity as string | null) ?? null,
+        Number(d.confidence), (d.duplicate_of as string | null) ?? null, JSON.stringify(d.citations ?? []), String(d.reasoning ?? ""), String(d.model ?? ""), Number(d.cost_micros ?? 0), String(d.effect), String(d.at ?? e.at), d.proof_related === true ? 1 : 0);
       run(ctx.db, `INSERT INTO auto_review_jobs (id, kind, object, content_hash, state, actual_micros, day, month, created_at, updated_at) VALUES (?,?,?,?, 'done', ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET state = 'done', actual_micros = excluded.actual_micros`, String(d.job), String(d.kind), e.object, String(d.content_hash), Number(d.cost_micros ?? 0), e.at.slice(0, 10), e.at.slice(0, 7), e.at, e.at);
       return true;
     case "auto-review.confirm":
       run(ctx.db, "UPDATE designations SET confirmed_by = ?, confirmed_at = ? WHERE object = ?", String(d.confirmed_by ?? e.actor), String(d.confirmed_at ?? e.at), e.object);
+      return true;
+    case "auto-review.prover-verified":
+      run(ctx.db, "UPDATE designations SET prover_verified_by = ?, prover_verified_at = ?, prover_evidence = ? WHERE object = ?", String(d.by ?? e.actor), String(d.at ?? e.at), String(d.evidence ?? ""), e.object);
       return true;
     case "auto-review.clear":
       run(ctx.db, "DELETE FROM designations WHERE object = ?", e.object);

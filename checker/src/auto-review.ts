@@ -7,6 +7,11 @@
 //   finding, designated severity high|critical            -> "provisional" until a maintainer confirms it
 //   graph object                                         -> "decides" (counts as the accepting/rejecting review)
 // Counted reviews filed within the appeal window after the designation overturn it (applied in derive.ts).
+// Prover rule (owner decision 2026-12-11): a finding that depends on a formal proof, or claims a proof is wrong,
+// incomplete or unrepresentative, is never decided by the designation. It is detected from its targets, links and
+// pins (isProofRelated) or the model's `proof_related` flag; its designation is ADVISORY and sets no outcome until a
+// prover verification is recorded (a completed proof development that compiles and that the verifier agrees is
+// valid; `shrincs-admin auto-review prover-verified`). After that the normal rules above apply.
 import { envelope, type Envelope } from "./envelope.ts";
 import type { Severity } from "./model.ts";
 
@@ -68,6 +73,8 @@ export interface AutoReviewOutput {
   citations: AutoReviewCitation[];
   duplicate_of: string | null;
   reasoning: string;
+  /** The record depends on a formal proof or claims one is wrong, incomplete or unrepresentative (prover rule). */
+  proof_related: boolean;
 }
 
 export interface AutoReviewResult extends AutoReviewOutput {
@@ -93,7 +100,7 @@ export function parseAutoReviewOutput(text: string, kind: AutoReviewKind, citati
   }
   if (typeof v !== "object" || v === null || Array.isArray(v)) return { ok: false, error: "not an object" };
   const o = v as Record<string, unknown>;
-  const allowed = new Set(["verdict", "severity", "confidence", "citations", "duplicate_of", "reasoning"]);
+  const allowed = new Set(["verdict", "severity", "confidence", "citations", "duplicate_of", "reasoning", "proof_related"]);
   for (const k of Object.keys(o)) if (!allowed.has(k)) return { ok: false, error: `unknown key ${k}` };
   if (!AUTO_REVIEW_VERDICTS.includes(o.verdict as AutoReviewVerdict)) return { ok: false, error: "verdict" };
   const verdict = o.verdict as AutoReviewVerdict;
@@ -124,7 +131,8 @@ export function parseAutoReviewOutput(text: string, kind: AutoReviewKind, citati
   }
   if (verdict === "duplicate" && !dup) return { ok: false, error: "duplicate verdict needs duplicate_of" };
   if (typeof o.reasoning !== "string" || !o.reasoning.trim() || words(o.reasoning) > REASONING_MAX_WORDS) return { ok: false, error: "reasoning" };
-  return { ok: true, value: { verdict, severity, confidence: o.confidence, citations: cits, duplicate_of: dup, reasoning: o.reasoning.trim() } };
+  if (o.proof_related !== undefined && typeof o.proof_related !== "boolean") return { ok: false, error: "proof_related" };
+  return { ok: true, value: { verdict, severity, confidence: o.confidence, citations: cits, duplicate_of: dup, reasoning: o.reasoning.trim(), proof_related: o.proof_related === true } };
 }
 
 export const AUTO_REVIEW_SYSTEM = `You are the automatic reviewer for shrincs.review, a public security review of SHRINCS (a hash-based signature scheme for Bitcoin).
@@ -138,9 +146,10 @@ Method:
 3. Duplicates: if one of the listed existing findings makes the same claim about the same target, the verdict is "duplicate" with duplicate_of set to its ID.
 4. Scope: claims outside the severity policy's scope (including its out_of_scope list) are "out-of-scope".
 5. Severity (findings only, when valid): judge it yourself with the severity policy below; do not copy the claimed severity.
+6. proof_related: true when the record depends on a formal proof (Lean, Rocq or another proof development), or claims that a proof is wrong, incomplete or does not represent the specification or code; otherwise false. Such a record is decided only after a prover checks it; your verdict is advisory.
 
 Output: ONLY one JSON object, no prose, no code fence, exactly these keys:
-{"verdict":"valid|invalid|duplicate|needs-info|out-of-scope","severity":"informational|low|medium|high|critical"|null,"confidence":0..1,"citations":[{"pin":"...","path":"...","lines":"a-b","check":"supports|contradicts|not-found","note":"..."}],"duplicate_of":"FND-nnnnnn"|null,"reasoning":"at most 300 words"}
+{"verdict":"valid|invalid|duplicate|needs-info|out-of-scope","severity":"informational|low|medium|high|critical"|null,"confidence":0..1,"citations":[{"pin":"...","path":"...","lines":"a-b","check":"supports|contradicts|not-found","note":"..."}],"duplicate_of":"FND-nnnnnn"|null,"reasoning":"at most 300 words","proof_related":true|false}
 Every citation listed in the input must appear once in "citations". severity is null for graph objects and for non-valid findings.`;
 
 /** The user message. Record and neighbours stay inside their envelopes; excerpts are wrapped too (upstream text is data). */
@@ -173,6 +182,28 @@ export function designationEffect(kind: AutoReviewKind, severity: Severity | nul
   return "decides";
 }
 
+/** A pinned proof path: `.v` / `.lean` files or a proof directory. */
+const PROOF_PATH = /(^|\/)(proofs?|lean|rocq|coq|theories)(\/|$)|\.(v|lean)$/i;
+const SA_LEAN_PIN = /^PIN-[A-Za-z0-9]+-sa-lean-/;
+const LIBSHRINCS_PIN = /^PIN-[A-Za-z0-9]+-libshrincs\b/;
+
+/**
+ * Prover rule detection from the record alone: any target or link to a proof node (PRF-*), any reference to a
+ * `PIN-*-sa-lean-*` pin, or a `PIN-*-libshrincs` pin cited at a proof path. The model's flag is ORed in by the caller.
+ */
+export function isProofRelated(data: { targets?: unknown; links?: unknown; pins?: unknown }): boolean {
+  const ids: string[] = [];
+  if (Array.isArray(data.targets)) for (const t of data.targets) if (typeof t === "string") ids.push(t);
+  if (Array.isArray(data.links)) for (const l of data.links as { target?: unknown }[]) if (l && typeof l.target === "string") ids.push(l.target);
+  if (ids.some((id) => id.startsWith("PRF-") || SA_LEAN_PIN.test(id))) return true;
+  for (const p of (Array.isArray(data.pins) ? data.pins : []) as { pin?: unknown; path?: unknown }[]) {
+    if (!p || typeof p.pin !== "string") continue;
+    if (SA_LEAN_PIN.test(p.pin)) return true;
+    if (LIBSHRINCS_PIN.test(p.pin) && typeof p.path === "string" && PROOF_PATH.test(p.path)) return true;
+  }
+  return false;
+}
+
 /** Designation as derive.ts sees it. `outcome: null` = no effect on the outcome (needs-info, or not yet confirmed). */
 export interface Designation {
   object: string;
@@ -183,10 +214,19 @@ export interface Designation {
   confirmed: boolean;
   /** ISO time of the designation (start of the overturn window). */
   at: string;
+  /** Prover rule: advisory until prover_verified. */
+  proof_related?: boolean;
+  prover_verified?: boolean;
+}
+
+/** Advisory = shown, but sets no outcome (prover rule, before a prover verification is recorded). */
+export function designationAdvisory(d: Pick<Designation, "proof_related" | "prover_verified">): boolean {
+  return d.proof_related === true && d.prover_verified !== true;
 }
 
 /** The finding state a designation sets, or null when it sets none. */
 export function designationState(d: Designation): "accepted" | "refuted" | "duplicate" | null {
+  if (designationAdvisory(d)) return null;
   if (d.effect === "provisional" && !d.confirmed) return null;
   if (d.verdict === "valid") return "accepted";
   if (d.verdict === "invalid" || d.verdict === "out-of-scope") return "refuted";

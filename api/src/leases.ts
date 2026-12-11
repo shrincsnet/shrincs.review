@@ -323,7 +323,8 @@ export const ORG_ADMIN_REFUSAL =
   "Sign in with a separate non-admin GitHub account and declare it in governance/conflicts.yaml (relationship: second account of this login) before claiming tasks.";
 
 function preflight(ctx: Ctx, p: PersonRow, wantResearch: boolean): void {
-  if (orgAdminEntry(ctx, p)) throw new ApiError("not-eligible", ORG_ADMIN_REFUSAL);
+  // Behind policy leases.refuse_org_admin_claims, default off (owner decision 2026-12-11; protocol 0.3.3 draft).
+  if (ctx.policy.leases.refuse_org_admin_claims === true && orgAdminEntry(ctx, p)) throw new ApiError("not-eligible", ORG_ADMIN_REFUSAL);
   const m = mode(ctx);
   if (m === "paused") throw new ApiError("paused", "global-pause");
   if (m === "degraded-no-leases" && wantResearch) throw new ApiError("paused", "degraded-no-leases");

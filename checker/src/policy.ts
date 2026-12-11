@@ -61,6 +61,9 @@ export interface LeasePolicy {
   /** Stuck-lease rule (session 21). Optional: absent = off. */
   stuck?: { no_progress_minutes: number; attention_after_minutes: number; release_after_minutes: number; blocked_note_pattern: string };
   attention_block_hours: number;
+  /** Protocol F10 claim-time refusal of governance/org-admins.yaml accounts (session 21). Default off (owner decision
+   *  2026-12-11: the owner's agent keeps working from the owner account for now). Absent = off. */
+  refuse_org_admin_claims?: boolean;
 }
 
 export interface LinkTypeRule {
