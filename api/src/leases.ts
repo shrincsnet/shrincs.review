@@ -397,6 +397,13 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
       }
     }
   }
+  if (t.subject) {
+    // ADR 0025: implementer context on the subject, enveloped and labelled; the review must acknowledge each entry.
+    const sid = t.subject.split("#")[0] as string;
+    subject.implementer_context = all<{ id: string; category: string; version: number; supersedes: string | null; author: number; body: string; link: string | null; at: string }>(ctx.db,
+      "SELECT * FROM implementer_entries WHERE subject = ? AND kind = 'context' ORDER BY at, id", sid)
+      .map((e) => ({ id: e.id, label: "Implementer", category: e.category, version: e.version, supersedes: e.supersedes, link: e.link, at: e.at, body: envelope(e.body, e.id, e.author, boundary) }));
+  }
   const reserved = all<{ id: string }>(ctx.db, "SELECT id FROM lease_ids WHERE lease = ? ORDER BY id", l.id).map((r) => r.id);
   return {
     boundary,
