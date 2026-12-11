@@ -74,6 +74,13 @@
   /* The scoring table: one row per severity, one column per outcome. Four narrow columns: it fits a phone without
      scrolling, so it drops the shared minimum width, and it does not stretch across a wide screen. */
   .lb-scores { max-width: 760px; }
+  /* The table and the note that explains it: side by side on a wide screen, on the same two columns as the recent
+     windows above; the note under the table on a narrow one. The 9px above the note puts its first line on the
+     baseline of the table's header row when the two are side by side; stacked, it and the 5px row gap make the
+     usual 14px between a table and its note. */
+  .lb-scoring { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 5px 40px; align-items: start; }
+  .lb-scoring > div.table-scroll, .lb-scoring > p.note { min-width: 0; margin: 0; }
+  .lb-scoring > p.note { padding-top: 9px; }
   .table-scroll.lb-scores > table.bd-table { min-width: 0; }
   .lb-scores th[scope="row"] { font-weight: 500; }
   .lb-scores thead th.num { white-space: normal; }
@@ -90,9 +97,11 @@
   .lb-roll-meta { display: block; font-family: var(--font-mono); font-size: 13px; line-height: 1.5; color: var(--color-muted); }
   .lb-roll + .more-link { margin-top: -8px; }
 
-  /* The one line for a newcomer: what to do, and the way in. */
-  .lb-join { margin-top: 44px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 32px; padding: 18px 22px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
-  .lb-join > p { margin: 0; max-width: 72ch; }
+  /* The one line for a newcomer, under the rules at the top of the page: what to do, and the way in. */
+  .page-head > div.lb-join { margin: 20px 0 8px; }
+  /* The inset is that of a table cell, so the sentence starts on the text edge of the ranking below it. */
+  .lb-join { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 32px; padding: 14px; border: 1px solid var(--color-line-strong); border-radius: 2px; background: var(--color-panel); }
+  .lb-join > p { flex: 1 1 20rem; margin: 0; max-width: none; }
 
   /* ---- Person page ------------------------------------------------------------------------------------------- */
 
@@ -104,6 +113,8 @@
     .bd-col-more a { min-height: 44px; }
     .bd-col-more { padding-top: 0; padding-bottom: 0; }
     .bd-card a, .lb-roll a, .bd-how a, .pp-facts a { display: inline-block; padding: 11px 0; margin: -11px 0; }
+    /* The meta line of a card is set smaller: a pixel more on each side keeps its links at 44px. */
+    .bd-card .bd-card-meta a { padding: 12px 0; margin: -12px 0; }
     .lb-join > .btn { width: 100%; }
     /* The scoring table shows all four columns at 390px: tighter cells between the columns. */
     .lb-scores :is(th, td) { padding-left: 7px; padding-right: 7px; }

@@ -258,10 +258,64 @@ test("on a phone the findings list is stacked rows: state, severity and date sta
     expect(b.state.top).toBeLessThan(b.id.bottom);
     expect(b.sev.top).toBeGreaterThan(b.id.bottom - 1); // last line: severity, with the date at the right
     expect(b.date.top).toBeGreaterThan(b.id.bottom - 1);
+    // The state and the date share the right-hand column and both end on the row's right edge, whatever their widths.
+    expect(Math.abs(b.state.right - b.row.right)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(b.date.right - b.row.right)).toBeLessThanOrEqual(0.5);
   }
   // It is still a table for assistive technology.
   await expect(page.getByRole("table", { name: "Findings" })).toHaveCount(1);
   expect(await page.getByRole("table", { name: "Findings" }).getByRole("row").count()).toBe(boxes.length + 1);
+});
+
+test("on a phone a link outside prose is a 44px target: table cells, row lists, header fields, definition rows, link lists", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Links that stand alone in a cell, a field or a row. Links inside running prose are not covered here.
+  const ALONE = [".table-scroll td a", ".rowlist a", ".record-fields dd a", ".kv dd a", ".link-list a", ".entry a", ".review > h3 a", ".review > p a", "[data-implementer-entry] > p a",
+    ".more-link a", ".list-count a", ".filter-row a"].join(", ");
+  let seen = 0;
+  for (const route of [...FAMILIES, "/findings/FND-000002/", "/node/REV-000001/", "/node/PIN-R0-bip/"]) {
+    await page.goto(route);
+    // An inline link that wraps has one box per line; the smallest box is the one that counts.
+    const links = await page.locator("main").evaluate((m, sel) => [...m.querySelectorAll<HTMLElement>(sel)]
+      .filter((a) => a.getClientRects().length > 0)
+      .map((a) => ({ text: a.innerText.trim().slice(0, 32), height: Math.min(...[...a.getClientRects()].map((r) => r.height)) })), ALONE);
+    seen += links.length;
+    expect(links.filter((l) => l.height < 44), route).toEqual([]);
+  }
+  expect(seen).toBeGreaterThan(200);
+});
+
+test("the taller targets move no text: a record page is laid out the same with and without them", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The links that stay inline and get vertical padding only (pages-b.css).
+  const INLINE = ".record-fields dd a, .kv dd a, .row-meta a, .entry-subject a, .entry-credit a, .review > h3 a, .review > p a";
+  for (const route of ["/findings/FND-000001/", "/node/SPC-state-management/", "/graveyard/"]) {
+    await page.goto(route);
+    const layout = () => page.locator("main").evaluate((m, sel) => [...m.querySelectorAll<HTMLElement>(sel)].map((a) => {
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      return Math.round(range.getBoundingClientRect().top + window.scrollY);
+    }).concat(document.documentElement.scrollHeight), INLINE);
+    const heights = () => page.locator("main").evaluate((m, sel) => [...m.querySelectorAll<HTMLElement>(sel)].map((a) => a.getClientRects()[0]!.height), INLINE);
+    const padded = await layout();
+    expect(padded.length, route).toBeGreaterThan(3);
+    expect(Math.min(...await heights()), route).toBeGreaterThanOrEqual(44);
+    // The same links with the padding taken away: they shrink back to the text, and every line and the page height stay put.
+    await page.locator("main").evaluate((m, sel) => { for (const a of m.querySelectorAll<HTMLElement>(sel)) a.style.setProperty("padding-block", "0", "important"); }, INLINE);
+    expect(Math.max(...await heights()), route).toBeLessThanOrEqual(30);
+    expect(await layout(), route).toEqual(padded);
+  }
+});
+
+test("an anchor on a record page lands just under the pinned header, not twice the offset below it", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const [route, id] of [["/findings/FND-000001/", "detail-h"], ["/findings/FND-000001/", "REV-000001"], ["/graveyard/", "GRV-auto-FND-000006"]] as const) {
+    await page.goto(`${route}#${id}`);
+    const gap = () => page.evaluate((target) => document.getElementById(target)!.getBoundingClientRect().top - document.querySelector(".site-header")!.getBoundingClientRect().bottom, id);
+    // The root scroll padding is the header height plus 20px: the target sits 20px under the header's rule.
+    await expect.poll(gap, { message: `${route}#${id}` }).toBeGreaterThanOrEqual(15);
+    expect(await gap(), `${route}#${id}`).toBeLessThanOrEqual(25);
+  }
 });
 
 test("every data table sits in its own keyboard-focusable scroll box", async ({ page }) => {
