@@ -255,6 +255,8 @@ export interface PinFrontMatter {
   baseline: string;
   role: string;
   lane?: "spec" | "as-deployed";
+  /** ADR 0023: only for FIRST_PARTY_REPOS (shrincsnet/bitcoin-dev). */
+  first_party?: boolean;
   repo: string; // owner/name
   branch?: string;
   upstream_pr?: string; // "owner/name PR <n>" (protocol F5: never owner/name#n), never linked

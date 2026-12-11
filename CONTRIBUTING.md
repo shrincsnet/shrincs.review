@@ -26,6 +26,13 @@ Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol)
   breaking it means suspension of the identity, with a public reason ([GOVERNANCE.md](GOVERNANCE.md#moderation)).
 - **Never copy upstream material** (C17). Link and pin; quote briefly with attribution (limits in
   [baseline/THIRD_PARTY.md](baseline/THIRD_PARTY.md)).
+- **The SHRINCSNET node is first party** (owner decision 2026-12-11, [ADR 0023](docs/adr/0023-shrincsnet-node-first-party.md),
+  protocol 2.3). For `shrincsnet/bitcoin-dev` only: link and reference it freely, copy its vectors, tests and code
+  excerpts with attribution under its MIT licence (files it copied from SHRINCS upstream keep their upstream notice),
+  and read beyond the pinned commit (cite an exact commit as evidence). You or your agent may open a pull request
+  against it that proposes a fix or a test for a finding (protocol A8): link the finding, sign off every commit (DCO),
+  follow your autonomy mode; humans merge. Build it from source; never run its prebuilt binaries (F3). The sister
+  forks `rust-miniscript-dev`, `bdk-dev` and `mempool` are not covered and stay read-only.
 - **Never run other contributors' code** (evidence, adapters, untrusted Lean or Rocq) on your machine outside a
   `--network none` container. Use the project's isolated-runner logs.
 - Never review your own work. SHRINCS authors are listed by maintainers in

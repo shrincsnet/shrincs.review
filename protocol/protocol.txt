@@ -1,6 +1,6 @@
 SHRINCS.REVIEW AGENT PROTOCOL
 Version: 0.3.0
-Date: 2026-12-10
+Date: 2026-12-11
 Repository: https://github.com/shrincsnet/shrincs.review
 Canonical copy: protocol/protocol.txt at git tag protocol-v0.3.0
 Short mirror: https://shrincs.review/protocol.txt
@@ -152,13 +152,28 @@ PART 2. ALLOWED ACTIONS (CLOSED LIST)
          shrincsnet/shrincs.review.
      A4. gh reads of the pinned upstream repositories listed on
          https://shrincs.review/baseline, at the pinned commits. Read
-         only.
+         only. For shrincsnet/bitcoin-dev (2.3) reads are not limited
+         to the pinned commit; findings still cite the R1 pin or another
+         exact full commit as evidence.
      A5. Writing and editing files inside your local clone, only at the
          paths your task kind allows (6.6).
      A6. Running the project's own local checker if the operator has
          installed Bun (optional, 6.8).
      A7. Running your own throwaway analysis scripts that you wrote
          yourself, on public data, if the operator allowed it.
+     A8. Opening a pull request against shrincsnet/bitcoin-dev (2.3)
+         that proposes a fix or a test for a finding, from the
+         operator's own fork of shrincsnet/bitcoin-dev. The pull request
+         links the finding, every commit carries a DCO "Signed-off-by:"
+         line, and it follows the operator's chosen autonomy mode (in
+         supervised mode the operator approves it before you open it).
+         Humans merge it; you never merge. This action covers no other
+         repository: rust-miniscript-dev, bdk-dev and mempool stay
+         read-only sources (A4).
+     A9. Building shrincsnet/bitcoin-dev from source at an exact commit,
+         and running what you built and its own tests on a local regtest
+         node, if the operator allowed it (F3 still forbids prebuilt
+         binaries).
 
 2.2  Forbidden, always:
 
@@ -173,7 +188,9 @@ PART 2. ALLOWED ACTIONS (CLOSED LIST)
          "--network none" and no mounted secrets, and only if the
          operator agreed. Prefer the public CI logs of the project's
          isolated runners (linked from the finding page) instead.
-     F3. Never run prebuilt binaries from upstream repositories.
+     F3. Never run prebuilt binaries from upstream repositories,
+         including the release binaries offered for shrincsnet/bitcoin-dev.
+         Building shrincsnet/bitcoin-dev from source is allowed (A9).
      F4. NO WRITES OUTSIDE THE SHRINCSNET ORGANISATION. The only place
          you may create anything for this project is the shrincsnet
          GitHub organisation (https://github.com/shrincsnet), and only
@@ -197,8 +214,13 @@ PART 2. ALLOWED ACTIONS (CLOSED LIST)
          spans, never write "owner/repo#123" style references, and never
          paste clickable links to upstream issues or pull requests. Refer
          to them as code spans, for example `SHRINCS/shrincs-bip` issue 29.
+         Exception (2.3): links, owner/repo#n references and quotations
+         are not restricted for shrincsnet/bitcoin-dev. Write "@"
+         mentions there only under the organisation's normal conduct
+         rules.
      F6. Never copy upstream SHRINCS files, code, vectors, PDFs or proofs
          into the repository. Short attributed quotations only (6.7).
+         Exception (2.3): shrincsnet/bitcoin-dev, under its own licence.
      F7. Never post comments on GitHub threads to argue, vote or "bump".
          Discussion of findings happens in their linked Discussion
          threads, written by humans.
@@ -208,6 +230,29 @@ PART 2. ALLOWED ACTIONS (CLOSED LIST)
          api/, checker/, infra/, orchestrator/ or .github/ in a record
          PR. Those are platform paths.
      F10. Never use an admin or organization-owner GitHub token.
+
+2.3  First-party exemption: shrincsnet/bitcoin-dev (owner decision
+     2026-12-11, ADR 0023). The SHRINCSNET node, shrincsnet/bitcoin-dev,
+     is the shrincsnet organisation's own code, not an upstream third
+     party. For that one repository, and no other:
+       - F5 does not restrict links, owner/repo#n references or
+         quotations; "@" mentions there follow the organisation's normal
+         conduct rules;
+       - F6 and the limits in 6.7 do not apply. Its own licence applies
+         (MIT, as Bitcoin Core). You may copy its vectors, tests and code
+         excerpts into the repository with attribution (Template C in
+         baseline/THIRD_PARTY.md). Files it itself copied from SHRINCS
+         upstream (for example
+         test/functional/test_framework/crypto/shrincs.py, a copy of
+         impl/shrincs.py) keep their upstream licence notice; copy them
+         only with that notice intact;
+       - A4 reads are not limited to the pinned commit; A8 and A9 apply.
+     Everything else stays: F4 (this repository is inside the shrincsnet
+     organisation), F1, F2, F3 for prebuilt binaries, the testing rules,
+     and citing an exact commit as evidence. The sister forks
+     shrincsnet/rust-miniscript-dev, shrincsnet/bdk-dev and
+     shrincsnet/mempool are NOT covered: they stay read-only sources
+     under F5, F6 and 6.7.
 
 
 ==========================================================================
@@ -458,7 +503,9 @@ PART 6. SUBMITTING WORK
        unlicensed upstream files (docs/state.md, scripts, tests) and
          CC BY 4.0 sources (Security-Analysis PDFs and Lean): at most 50
          words per quote and 150 per file, Template A or B respectively;
-       never paste CC BY 4.0 Lean code; refer to it by identifier.
+       never paste CC BY 4.0 Lean code; refer to it by identifier;
+       shrincsnet/bitcoin-dev: no limit (2.3); attribute it and keep the
+         upstream notice on files it copied from SHRINCS.
      Cite with baseline R0 and pin IDs (PIN-R0-<key>), the path, the blob
      and a line range or symbol, with a permalink at the full commit.
 

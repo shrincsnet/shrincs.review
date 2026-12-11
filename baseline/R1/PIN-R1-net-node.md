@@ -7,6 +7,7 @@ key: "net-node"
 baseline: "R1"
 role: "As deployed: SHRINCSNET node (consensus, policy, SHRINCS and P-521 verifiers); Tier-1 priority"
 lane: "as-deployed"
+first_party: true
 repo: "shrincsnet/bitcoin-dev"
 branch: "26-12-08-p2mr-shrincs-p521"
 commit: "d8b78453361927175ce9c3c4465bd9294659f26a"
@@ -197,10 +198,10 @@ Paths: the security-relevant files changed against `master` (consensus, policy, 
 
 Upstream license as stated: `MIT` (GitHub API). The test-framework copy of the SHRINCS Python implementation says it is `CC0-1.0 OR MIT` from upstream.
 
-Nothing from this repository is copied into shrincs.review (link-and-pin, C17, REQ-1319).
+**First party (`first_party: true`, owner decision 2026-12-11, ADR 0023, protocol 2.3).** This is the shrincsnet organisation's own code, not an upstream third party. The clean-room limits (protocol F5, F6, 6.7) do not apply: its vectors, tests and code excerpts may be copied with attribution under its MIT licence, and reads are not limited to this commit (A4). Files it copied from SHRINCS upstream, such as `test/functional/test_framework/crypto/shrincs.py` (a copy of `impl/shrincs.py`), keep their upstream licence notice (`CC0-1.0 OR MIT`). Findings still cite this pin, or another exact full commit, as evidence. Fix or test PRs against it follow protocol A8; humans merge.
 
 ## Attribution (Template C, docs/02 §3.3)
 
-> `shrincsnet/bitcoin-dev` at commit `d8b78453361927175ce9c3c4465bd9294659f26a`, https://github.com/shrincsnet/bitcoin-dev/tree/d8b78453361927175ce9c3c4465bd9294659f26a, licensed under the MIT License. Not copied into this repository.
+> `shrincsnet/bitcoin-dev` at commit `d8b78453361927175ce9c3c4465bd9294659f26a`, https://github.com/shrincsnet/bitcoin-dev/tree/d8b78453361927175ce9c3c4465bd9294659f26a, licensed under the MIT License. First party (ADR 0023): excerpts copied with this attribution; files it copied from SHRINCS upstream keep their own notice.
 
 Fields marked unverified: `constant_time_claim`. They need checking against upstream before any finding relies on them.

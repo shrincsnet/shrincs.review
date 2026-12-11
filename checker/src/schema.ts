@@ -1,4 +1,5 @@
 // Front-matter schemas per record type (01 §3, §11.2, §11.4; 02 §7.1, §7.4). Hand-written, no runtime deps.
+import { FIRST_PARTY_REPOS, isFirstPartyRepo } from "./first-party.ts";
 import { basename, dirname } from "node:path";
 import {
   anyOf, array, bool, checkControlChars, checkFields, date, int, line, literal, maxLen, object, oneOf, opt, pattern, prob, record, req, str,
@@ -254,6 +255,8 @@ const PIN: Record<string, FieldSpec> = {
   role: req(str),
   // R1 on (ADR 0021): review lane, the branch the commit was taken from, and an upstream PR the commit sits on.
   lane: opt(oneOf(["spec", "as-deployed"])),
+  // ADR 0023: the shrincsnet organisation's own code (only FIRST_PARTY_REPOS); clean-room limits do not apply to it.
+  first_party: opt(bool),
   repo: req(pattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "owner/name")),
   branch: opt(line),
   // "owner/name PR <n>", never "owner/name#n" (protocol F5).
@@ -474,6 +477,10 @@ function semanticChecks(kind: RecordKind, d: Record<string, unknown>, path: stri
       for (const [p, v] of Object.entries(d.paths as Record<string, unknown>)) {
         if (p.endsWith("/") && v !== "unverified") out.push(err(path, "pin.directory-path", `paths.${p}: directory entries must have the value unverified`));
       }
+    }
+    if (d.first_party !== undefined && d.first_party !== false) {
+      if (!isFirstPartyRepo(String(d.repo ?? ""))) out.push(err(path, "pin.first-party", `first_party: true is allowed only for ${FIRST_PARTY_REPOS.join(", ")} (ADR 0023)`));
+      if (d.lane !== "as-deployed") out.push(err(path, "pin.first-party", "first_party: true needs lane: as-deployed (ADR 0023)"));
     }
     const commit = String(d.commit ?? "");
     if (d.object_format === "sha1" && commit.length !== 40) out.push(err(path, "pin.object-format", "commit must be 40 hex digits for object_format sha1"));
