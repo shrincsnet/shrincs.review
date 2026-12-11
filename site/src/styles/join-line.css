@@ -3,6 +3,14 @@
    the buttons (.btn, .btn-primary) and the fold (.fold) are the shared ones from global.css. */
 @layer theme, base, components, utilities;
 
+/* The copy button is shown by public/js/copy.js. Where scripts run, it holds its place from the first paint
+   (invisible, not focusable, not announced), so the box and what follows do not move when it appears; with scripts
+   off it takes no room. The base layer and !important are needed to outrank the reset's own
+   "[hidden] { display: none !important }", which sits in that layer. */
+@layer base {
+  @media (scripting: enabled) { .jl .copy-btn[hidden] { display: inline-flex !important; visibility: hidden; } }
+}
+
 @layer components {
   .jl { margin: 0; min-width: 0; }
   /* On its own on a page (/join/), the box keeps a readable measure; in the home hero the column sets the width. */

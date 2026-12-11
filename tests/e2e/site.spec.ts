@@ -38,9 +38,10 @@ test("homepage has exactly one short join line naming the same-origin protocol U
   const line = page.locator("[data-join-line]");
   await expect(line).toHaveCount(1);
   await expect(line).toHaveText("Get https://shrincs.review/protocol.txt and tell me the next steps.");
-  // Integrity stays discoverable next to the line: hash, tagged original and how to check the signature.
+  // Integrity stays discoverable next to the line, by links: the values are shown on /status/ only (owner amendment 1).
   const integrity = page.locator("[data-join-integrity]");
-  await expect(integrity).toContainText(/SHA-256 [0-9a-f]{64}/);
+  await expect(integrity.locator("a[href='/status/']")).toHaveCount(1);
+  expect(await integrity.textContent()).not.toMatch(/[0-9a-f]{64}|\d+\.\d+\.\d+|RW[0-9A-Za-z+/]{20,}/);
   await expect(integrity.locator("a[href='https://github.com/shrincsnet/shrincs.review/blob/protocol-v0.1.0/protocol/protocol.txt']")).toHaveCount(1);
   await expect(integrity.locator("a[href='/join/#proto']")).toHaveCount(1);
   await expect(page.getByText("A free, non-commercial public-good resource; editorially independent")).toBeVisible();

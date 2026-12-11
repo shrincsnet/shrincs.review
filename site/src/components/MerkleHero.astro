@@ -5,8 +5,9 @@
 // prefers-reduced-motion, the frame stays as rendered.
 // Sources, linked from the caption: the pinned specification's Overview (a stateful signature is one one-time
 // signature plus the authentication path; it is checked against the stateful root, one of three parts of the
-// 48-byte public key) and "WOTS Schemes" (two signatures from one one-time key allow forgeries); AGENTS.md
-// section 2.7 for the two signature sizes.
+// 48-byte public key), "WOTS Schemes" (two signatures from one one-time key allow forgeries) and "On Managing
+// State" (the counter only moves forward, and the next one is stored before a signature is returned: the readout's
+// line at the signing step); AGENTS.md section 2.7 for the two signature sizes.
 import Figure from "./Figure.astro";
 import "../styles/merkle.css";
 import { R1_LONGEST, R2_LONGEST, STATIC_TICK, VIEW, frame, nodes } from "../lib/merkle.ts";
@@ -64,7 +65,8 @@ const alt = "An unbalanced Merkle tree with 8 leaves. Each level has one leaf on
   <Fragment slot="caption">
     {caption
       ? <>Each signature uses one leaf, a one-time key, plus <a href={spec("overview")}>the sibling hashes on its path to the root</a>:
-          <a href={sizes}>548 bytes at counter 0, about 1,563 bytes at depth 64</a>. A counter is never used twice: two
+          <a href={sizes}>548 bytes at counter 0, about 1,563 bytes at depth 64</a>.
+          <a href={spec("on-managing-state")}>A counter is never used twice</a>: two
           signatures from one one-time key <a href={spec("wots-schemes")}>let anyone forge new ones</a>.</>
       : <>An unbalanced Merkle tree: one leaf plus the sibling hashes on its path to the root.</>}
   </Fragment>
