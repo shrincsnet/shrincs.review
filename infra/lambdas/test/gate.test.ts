@@ -123,3 +123,64 @@ describe("shrincs-gate", () => {
     expect(JSON.stringify(d.summary)).not.toContain("evil");
   });
 });
+
+// Review PRs use `r/<REV-id>` with `Task: none` (protocol 6.3, 6.4); the handler supplies the verified review lease.
+describe("shrincs-gate: review branches", () => {
+  const TICK = "- [x] No writes outside the `shrincsnet` organisation: neither I nor my agent created anything outside it.\n";
+  const commit = (task = "none") => [{ sha: "c".repeat(40), message: `REV-000031 review of FND-000010: valid\n\nbody\n\nAgent: claude-code/claude-opus-5-5\nTask: ${task}\nSigned-off-by: A <a@users.noreply.github.com>\n` }];
+  const review = (over: Partial<GateInput> = {}): GateInput => base({
+    pr: { ...base().pr, branch: "r/REV-000031", title: "REV-000031 review of FND-000010: valid", body: `form\n${TICK}` },
+    commits: commit(),
+    files: [{ path: "findings/FND-000010/reviews/REV-000031.md", status: "added", bytes: 900 }],
+    contents: { "findings/FND-000010/reviews/REV-000031.md": "A plain review." },
+    form: { task: "TASK-000132", lease: "LSE-000266", review: "REV-000031", subject: "FND-000010" },
+    lease: { status: "active", lease: "LSE-000266", task_kind: "finding-review" },
+    ...over,
+  });
+
+  it("passes a finding review whose lease the handler verified, with `Task: none`", () => {
+    const d = evaluateGate(review(), policy);
+    expect(d.issues).toEqual([]);
+    expect(d.reasons).toEqual(["ok"]);
+    expect(d.close).toBeNull();
+    expect(d.intake).toBeNull();
+    expect(evaluateGate(review({ lease: { status: "grace", lease: "LSE-000266", task_kind: "finding-review" } }), policy).conclusion).toBe("success");
+  });
+  it("passes an object review under reviews/", () => {
+    const d = evaluateGate(review({
+      pr: { ...review().pr, title: "REV-000031 review of PIN-R1-bip: valid" },
+      files: [{ path: "reviews/REV-000031.md", status: "added", bytes: 900 }], contents: { "reviews/REV-000031.md": "A plain review." },
+      form: { lease: "266", review: "REV-000031", subject: "PIN-R1-bip" }, lease: { status: "active", lease: "LSE-000266", task_kind: "object-review" },
+    }), policy);
+    expect(d.issues).toEqual([]);
+    expect(d.conclusion).toBe("success");
+  });
+  it("closes a review PR with no verified lease (none in the form, someone else's, or one that did not reserve the REV ID)", () => {
+    const none = evaluateGate(review({ lease: { status: "none" } }), policy);
+    expect(none.close).toBe("no-lease");
+    expect(none.reasons).toEqual(expect.arrayContaining(["no-lease", "paths"]));
+    expect(none.issues).toContainEqual({ path: "files", rule: "paths.kind" });
+    const refused = evaluateGate(review({ lease: { status: "none", lease: "LSE-000266", task_kind: "finding-review" } }), policy);
+    expect(refused.close).toBe("no-lease");
+    expect(refused.reasons).toEqual(["no-lease"]);
+  });
+  it("limits the path to the branch's REV ID and to the lease kind's rule", () => {
+    const other = evaluateGate(review({ files: [{ path: "findings/FND-000010/reviews/REV-000032.md", status: "added", bytes: 900 }], contents: {} }), policy);
+    expect(other.issues).toEqual([{ path: "findings/FND-000010/reviews/REV-000032.md", rule: "paths.not-allowed" }]);
+    expect(other.conclusion).toBe("failure");
+    const wrongPlace = evaluateGate(review({ files: [{ path: "reviews/REV-000031.md", status: "added", bytes: 900 }], contents: {} }), policy);
+    expect(wrongPlace.issues).toEqual([{ path: "reviews/REV-000031.md", rule: "paths.not-allowed" }]);
+    const finding = evaluateGate(review({ lease: { status: "active", lease: "LSE-000266", task_kind: "area-review" } }), policy);
+    expect(finding.issues).toEqual([{ path: "findings/FND-000010/reviews/REV-000031.md", rule: "paths.not-allowed" }]);
+  });
+  it("keeps the naming and trailer rules: `Task: none`, and form and title agree with the branch", () => {
+    expect(evaluateGate(review({ commits: commit("TASK-000132") }), policy).issues).toContainEqual({ path: `commit ${"c".repeat(40)}`, rule: "pr.trailer-task" });
+    expect(evaluateGate(review({ form: { lease: "LSE-000266", review: "REV-000099" } }), policy).issues).toContainEqual({ path: "form.review", rule: "pr.id-mismatch" });
+  });
+  it("marks but never closes a review PR when the Task API is unreachable (REQ-564)", () => {
+    const d = evaluateGate(review({ lease: { status: "unreachable" } }), policy);
+    expect(d.close).toBeNull();
+    expect(d.labels.add).toContain("hygiene:lease-unverified");
+    expect(d.conclusion).toBe("failure"); // the lease kind is unknown, so the path rule cannot be applied
+  });
+});

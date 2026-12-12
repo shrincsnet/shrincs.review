@@ -94,8 +94,15 @@ export function parsePrForm(body: string): PrForm {
   return out;
 }
 
+/** A lease as the PR form writes it (`266`, `LSE-266` or `LSE-000266`), in the Task API's ID form. */
+export function formLeaseId(value: string | undefined): string | undefined {
+  const m = /^(?:LSE-)?(\d+)$/.exec(value ?? "");
+  return m ? `LSE-${(m[1] ?? "").padStart(6, "0")}` : undefined;
+}
+
 async function verify(deps: HygieneDeps, pr: PrDetails): Promise<LeaseVerification> {
   const b = parseBranch(pr.head_ref);
+  if (b?.kind === "review" && b.review) return verifyReview(deps, pr, b.review);
   if (!b?.lease) return { status: "none" };
   let r: LeaseVerifyResponse;
   try {
@@ -107,6 +114,25 @@ async function verify(deps: HygieneDeps, pr: PrDetails): Promise<LeaseVerificati
   if (r.reason === "finding-id-not-reserved") return { status: "active", lease: b.lease, owns_finding_id: false, task_kind: kind };
   if (!r.valid) return { status: "none", lease: b.lease, task_kind: kind };
   return { status: r.in_grace ? "grace" : "active", lease: b.lease, owns_finding_id: b.finding ? true : undefined, task_kind: kind };
+}
+
+/**
+ * Review PRs (`r/<REV-id>`, protocol 6.4) carry no lease in the branch: the lease is the PR form's `lease:` field.
+ * It counts only when the Task API confirms that it is the author's and that it reserved the branch's REV ID; the
+ * lease's kind then selects the path rule. Anything else is `none`, so the gate reports `no-lease`.
+ */
+async function verifyReview(deps: HygieneDeps, pr: PrDetails, review: string): Promise<LeaseVerification> {
+  const lease = formLeaseId(parsePrForm(pr.body ?? "").lease);
+  if (!lease) return { status: "none" };
+  let r: LeaseVerifyResponse;
+  try {
+    r = await deps.api.verifyLease({ lease, holder: pr.author_id });
+  } catch {
+    return { status: "unreachable" };
+  }
+  const kind = r.kind as TaskKind | undefined;
+  if (!r.valid || !(r.reserved_ids ?? []).includes(review)) return { status: "none", lease, task_kind: kind };
+  return { status: r.in_grace ? "grace" : "active", lease, task_kind: kind };
 }
 
 const TEXT = /\.(?:md|ya?ml|json|txt|lean|v|toml|csv)$/;
