@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { loadGovernance } from "../../../checker/src/loader.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { CHECK_NAME, handleHygiene, parsePrForm, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
@@ -182,6 +183,28 @@ describe("hygiene re-evaluates on review events", () => {
     expect(after.calls.checks).toHaveLength(1);
     expect(after.calls.checks[0]).toMatchObject({ name: CHECK_NAME, head_sha: "b".repeat(40) });
     expect(reasons(after.calls.checks[0])).not.toContain("platform-approval-required");
+  });
+
+  // ADR 0010, update 2026-12-12: three maintainers. The roster is governance/maintainers.yaml on main, as the
+  // gate's adapter reads it (`isMaintainer` = roster membership by numeric id).
+  it("with the real roster: another maintainer's approval clears a maintainer's platform PR; the author's own or an outsider's does not", async () => {
+    const roster = loadGovernance(new URL("../../..", import.meta.url).pathname).maintainers;
+    expect(roster.map((m) => [m.id, m.login])).toEqual([[6456095, "Rob1Ham"], [3104223, "portlandhodl"], [86306035, "nhamilton1"]]);
+    const ids = new Set(roster.map((m) => m.id));
+    const run = async (author: number, approver: number) => {
+      const { deps, calls } = fake({
+        pr: { head_ref: "m/fix-x", title: "infra: fix x", state: "open", author_id: author, author_login: "author" },
+        gh: { listFiles: async () => PLATFORM_FILES, listApprovals: async () => [{ user_id: approver }], isMaintainer: async (id) => ids.has(id) },
+        api: { approvers: async (_pr, a) => a.map((user_id) => ({ user_id, tier: "T3" as const, involved: false })) },
+      });
+      await handleHygiene(review("submitted", "approved"), deps);
+      return reasons(calls.checks[0]).includes("platform-approval-required");
+    };
+    for (const author of ids) {
+      for (const approver of ids) expect(await run(author, approver), `${author} approved by ${approver}`).toBe(author === approver);
+      expect(await run(author, 42), `${author} approved by a non-maintainer`).toBe(true);
+    }
+    expect(await run(42, 3104223)).toBe(false); // a contributor's platform PR, approved by a new maintainer
   });
 
   it("dismissing the approval re-evaluates too (the reason comes back)", async () => {

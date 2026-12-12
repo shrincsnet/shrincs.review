@@ -28,10 +28,15 @@ The `merge-queue` Lambda only enqueues PRs (ADR 5034), and `site-publish` never 
 `bypass_mode = "always"`. The sole maintainer authors most platform PRs and cannot give the Code Owners review on
 their own PR, nor be "a maintainer who is not the author". `pull_request` mode was tried first: with a merge queue
 required, GitHub did not offer the bypass merge option. Security trade-off: an admin can merge to `main` without
-`shrincs-gate`, review or the queue. Mitigations: the repo has one admin (the owner); every bypass shows in the
+`shrincs-gate`, review or the queue. Mitigations: every bypass shows in the
 ruleset's Rule insights (Settings → Rules → Insights, filter "Bypassed") and the org audit log;
 the post-merge trailer audit (`docs/runbooks/creating-main.md` step 10) flags a `main` commit without the trailers.
-Contributors never get the Admin role. Remove the bypass when a second maintainer can review.
+Contributors never get the Admin role.
+
+**Update 2026-12-12 (ADR 0010).** There are three maintainers (`governance/maintainers.yaml`), and each holds the
+Admin role. A platform PR is approved by a maintainer other than its author and goes through the merge queue. The
+bypass stays as the fallback only (no other maintainer available in time, or the gate or queue itself is broken),
+with the reason stated in the PR.
 
 ## Manual checklist, in this order
 

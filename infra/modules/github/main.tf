@@ -39,8 +39,10 @@ resource "github_issue_label" "this" {
 # ---------------------------------------------------------------- Ruleset M (main): repo admins bypass (always)
 # Owner decision 2026-12-10 (ADR 0010, 5092 "Update"): the sole maintainer can't satisfy Code Owners review on their
 # own PRs, so the repository Admin role bypasses M always. `bypass_mode = "pull_request"` did not offer the merge
-# option while a merge queue is required. Trade-off: an admin can merge without checks. Mitigations: one admin,
-# the org audit log, and the post-merge trailer audit (docs/runbooks/creating-main.md).
+# option while a merge queue is required. Trade-off: an admin can merge without checks. Mitigations: the org audit
+# log and the post-merge trailer audit (docs/runbooks/creating-main.md).
+# Update 2026-12-12 (ADR 0010): three maintainers hold the Admin role. Platform PRs take another maintainer's
+# approval and the merge queue; this bypass is the fallback only.
 
 resource "github_repository_ruleset" "main" {
   name        = "M-main"

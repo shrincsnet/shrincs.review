@@ -199,9 +199,11 @@ GraphQL `enqueuePullRequest` mutation. `scripts/maintainer/enqueue-pr.sh` does t
 4. Confirm `shrincs-gate` and `ci-merge-group` succeed on the group as in step 9. After the squash merge, run the
    trailer audit (step 10): `bun scripts/audit-main-trailers.ts <merge commit>~1..<merge commit>`.
 
-**The owner's own PRs.** Nobody else can approve them while the owner is the sole maintainer, so the script refuses
-(no non-author approval). The owner merges those with the Ruleset M admin bypass (ADR 0010 and ADR 5092 updates),
-then runs the trailer audit on the result. Every bypass shows in Rule insights; use it for nothing else.
+**A maintainer's own PRs.** The script refuses without a non-author approval. Since 2026-12-12 there are three
+maintainers (`governance/maintainers.yaml`), so another maintainer approves and the PR goes through the queue as
+above. The Ruleset M admin bypass (ADR 0010 and ADR 5092 updates) is the fallback only: when no other maintainer
+is available in the time the change needs, or the gate or the queue is itself broken. State the reason in the PR,
+then run the trailer audit on the result. Every bypass shows in Rule insights.
 
 UNVERIFIED: that `gh pr view --json latestReviews` includes each review's `commit.oid` in the `gh` version on the
 admin box (the script fails closed, "no approval of head", if it doesn't; upgrade `gh`).

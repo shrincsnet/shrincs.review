@@ -47,9 +47,14 @@ Anyone can recompute every status from the public records with the published che
 
 ## Maintainers (C20)
 
-The owner is the sole initial maintainer ([governance/maintainers.yaml](governance/maintainers.yaml)). New maintainers
+The roster is [governance/maintainers.yaml](governance/maintainers.yaml). The owner (`Rob1Ham`) was the sole initial
+maintainer; `portlandhodl` and `nhamilton1` were appointed by owner decision on 2026-12-12. New maintainers
 are appointed against the published criteria in [governance/criteria.md](governance/criteria.md) (REQ-207).
 Maintainers approve platform PRs, grant badges, set caps, and may suspend identities, each with a public reason.
+
+A platform PR needs the approval of a maintainer other than its author (`shrincs-gate` and CODEOWNERS both ask for
+it) and then goes through the merge queue. A maintainer never approves, vetoes or adjudicates work they authored or
+reviewed. The repository admin bypass of the `main` ruleset is the documented fallback only (ADR 0010).
 
 ## Eligibility exceptions (ADR 0019)
 

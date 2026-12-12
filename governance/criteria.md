@@ -14,6 +14,11 @@ when **all** of these hold:
 3. The candidate has **no SHRINCS conflict**: not in `governance/conflicts.yaml` (REQ-204).
 4. The appointing maintainer records a **public reason** in the PR that adds the roster entry.
 
+**Owner appointments of 2026-12-12.** `portlandhodl` and `nhamilton1` were appointed by the owner two days after
+launch, when nobody could yet have held T3 for 60 days or have 50 matched reviews. These two appointments were made
+by owner decision outside criteria 1 and 2; criteria 3 and 4 hold (neither is in `governance/conflicts.yaml`; the
+reason is in the roster and in the PR). The criteria above are unchanged for later appointments.
+
 Maintainers approve platform PRs, veto or reopen decisions with a public reason (C15, REQ-208), grant badges, set
 caps and suspend identities with a public reason. They never veto, approve or adjudicate work they authored or
 reviewed.
