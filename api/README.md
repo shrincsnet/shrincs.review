@@ -16,7 +16,7 @@ Hono + SQLite (`node:sqlite`, WAL, `busy_timeout=5000`, `BEGIN IMMEDIATE` per mu
 | Variable | Required | Meaning |
 |---|---|---|
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | yes | Sign-in App 0 (device + web flow) |
-| `GITHUB_APP_READ_TOKEN` | no | Zero-permission credential for Recheck tier public queries |
+| `GITHUB_APP_READ_TOKEN` | no | Fixed read token for Recheck tier public queries and content sync (dev, emergency). Unset in production: Recheck tier then uses a short-lived installation token from `BROKER_REPORTER_FUNCTION_NAME` (ADR 4004 amendment) |
 | `INTERNAL_HMAC_KEY` | yes | `/internal/*` HMAC key (ADR 4002) |
 | `ADDRESS_HASH_KEY` | yes | Keyed hash of source addresses (REQ-1318) |
 | `BOT_REQUEST_KEY` | yes | Signs queued bot requests (accept-answer) |

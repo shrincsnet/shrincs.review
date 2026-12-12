@@ -856,6 +856,8 @@ data "aws_iam_policy_document" "api" {
     }
   }
   # Bug reports (POST /api/v1/reports/bug, MCP report_bug): broker-reporter only, fixed scope {issues: write}.
+  # Recheck tier (POST /api/v1/auth/recheck-tier) reads public data by login with the same short-lived token
+  # (ADR 4004 amendment): no long-lived GitHub token is stored for the host.
   statement {
     sid       = "BrokerReporter"
     actions   = ["lambda:InvokeFunction"]
