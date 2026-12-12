@@ -197,4 +197,25 @@ describe("squash commit on main keeps the REQ-541 trailers (ADR 1005, 5092)", ()
     // The PR rule is unchanged: a PR commit in the split shape fails shrincs-gate.
     expect(checkCommits([{ message: split("T") }]).map((i) => i.rule)).toEqual(["pr.trailer-agent", "pr.trailer-task"]);
   });
+
+  it("an accepted exemption lets one named commit through the post-main audit and nothing else", async () => {
+    const { audit, EXEMPTIONS } = await import("../audit-main-trailers.ts");
+    const sha = "c".repeat(40);
+    const ex = [{ sha, pr: 9, reason: "admin-bypass merge without trailers", accepted_by: "Rob1Ham", accepted_at: "2026-12-12" }];
+    const bad = { sha, message: "subject only (#9)" };
+    expect(audit([bad], [])[0]).toMatchObject({ ok: false, rules: ["main.trailers"] });
+    expect(audit([bad], ex)[0]).toMatchObject({ ok: true, rules: ["main.trailers"], exempt: "#9: admin-bypass merge without trailers" });
+    // Another commit, or a short hash prefix, is not covered.
+    expect(audit([{ sha: "d".repeat(40), message: "subject only (#9)" }], ex)[0]?.ok).toBe(false);
+    expect(audit([bad], [{ ...ex[0]!, sha: sha.slice(0, 12) }])[0]?.ok).toBe(false);
+    // The committed list: full hashes, a pull request, a reason and who accepted it, with no duplicates.
+    for (const e of EXEMPTIONS) {
+      expect(e.sha).toMatch(/^[0-9a-f]{40}$/);
+      expect(e.pr).toBeGreaterThan(0);
+      expect(e.reason.length).toBeGreaterThan(10);
+      expect(e.accepted_by).toMatch(/^[A-Za-z0-9-]+$/);
+      expect(e.accepted_at).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    }
+    expect(new Set(EXEMPTIONS.map((e) => e.sha)).size).toBe(EXEMPTIONS.length);
+  });
 });
