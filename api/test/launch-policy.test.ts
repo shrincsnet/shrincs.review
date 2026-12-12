@@ -61,7 +61,9 @@ describe("launch policy (ADR 0032)", () => {
   it("three accepted outputs promote to T2 at once, and every import re-checks tiers", async () => {
     const env = makeEnv();
     await contributor(env, 404, "fast");
-    for (let i = 1; i <= 3; i++) postLedger(env.ctx, { person: 404, centipoints: 100, event: "graph-accepted", subject: `CON-launch-${i}` }, "test", `r${i}`);
+    // An accepted-output event that settlement does not own: it would reverse a hand-posted `graph-accepted` for a
+    // node that is not accepted on main (issue #584; settle-objects.test.ts covers promotion by settled graph points).
+    for (let i = 1; i <= 3; i++) postLedger(env.ctx, { person: 404, centipoints: 100, event: "answer-accepted", subject: `QST-launch-${i}` }, "test", `r${i}`);
     expect(personRow(env.ctx, 404)?.tier_inputs).toContain('"accepted_outputs":3');
     expect(personRow(env.ctx, 404)?.tier).toBe("T2");
     // A stale stored tier is corrected by the next import, not by a once-a-day recheck.

@@ -164,7 +164,9 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
   const db = ctx.db;
   suppressed.add(db);
   try {
-    importRepo(ctx, "rebuild", "system:rebuild");
+    // No settlement here: the replay below restores every ledger entry with its original seq, and settling first
+    // would post entries of its own under those seqs. The next import settles and finds nothing to add.
+    importRepo(ctx, "rebuild", "system:rebuild", undefined, { settle: false });
   } finally {
     suppressed.delete(db);
   }

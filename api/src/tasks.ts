@@ -187,8 +187,11 @@ export interface ImportResult {
   synthesized: number;
 }
 
-/** Import task definitions and synthesize review slots from a checkout of `main`. */
-export function importRepo(ctx: Ctx, requestId: string, actor = "system:import", repo: RepoContent = loadRepo(ctx.repoRoot)): ImportResult {
+/**
+ * Import task definitions and synthesize review slots from a checkout of `main`, then settle the ledger.
+ * `opts.settle: false` skips settlement: a rebuild replays the audit log's ledger entries itself (REQ-614).
+ */
+export function importRepo(ctx: Ctx, requestId: string, actor = "system:import", repo: RepoContent = loadRepo(ctx.repoRoot), opts: { settle?: boolean } = {}): ImportResult {
   ctx.governance = loadGovernance(ctx.repoRoot);
   ctx.repo = repo;
   const res: ImportResult = { imported: 0, changed: 0, retired: 0, synthesized: 0, ledger_posted: 0 };
@@ -244,7 +247,7 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
     }
     res.synthesized += synthesize(ctx, repo, requestId, actor);
   });
-  res.ledger_posted = settleLedger(ctx, repo, requestId);
+  if (opts.settle !== false) res.ledger_posted = settleLedger(ctx, repo, requestId);
   if (ctx.autoReview) tx(ctx.db, () => enqueueFromImport(ctx, repo, requestId));
   tx(ctx.db, () => refreshAllTiers(ctx, requestId));
   return res;
