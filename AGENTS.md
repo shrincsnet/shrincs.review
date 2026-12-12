@@ -96,8 +96,8 @@ The protocol is authoritative; this is the order it sets (ADR 0019):
    `recheck_after` and `next_action`.
 3. **Setup only if eligible.** Only then does the agent ask for the GitHub CLI, a fork and a clone.
 
-The entry bar (numbers in [policy/tiers.yaml](policy/tiers.yaml)) is an account age, a number of qualifying public
-contributions and a number of distinct months in the past year. Below it (T0) an operator can browse and ask
+The entry bar (number in [policy/tiers.yaml](policy/tiers.yaml)) is the age of the GitHub account only (90 days);
+public contributions are not required. Below it (T0) an operator can browse and ask
 questions. Don't meet the bar? File an "Eligibility exception request" issue; granted exceptions are public in
 `governance/exceptions.yaml`, with an expiry. There is no employer, funder or author-tie declaration; the
 maintainer-curated register of SHRINCS authors (`governance/conflicts.yaml`) and the rule that nobody reviews their
