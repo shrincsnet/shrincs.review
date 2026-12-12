@@ -181,7 +181,7 @@ async function publishQueueAttempt(
     await recordQueueAttempt(checkpoint, group.sha, ci.observed);
     if (!await currentOwner()) throw new Error("hygiene: queue CI changed during verification");
   }
-  const { pr, decision } = await evaluatePr(await loadDeps(), "merge_group", group.pr);
+  const { pr, decision } = await evaluatePr(await loadDeps(), "merge_group", group.pr, group.sha);
   result.evaluated.push(pr.number);
   if (pr.head_sha !== head || pr.number !== group.pr || pr.state !== "open") throw new Error("hygiene: queue PR changed");
   // Lease lookup also provides the task kind used for record path validation.
