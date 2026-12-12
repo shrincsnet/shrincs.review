@@ -21,7 +21,10 @@ export interface Viewer {
   databaseId: number;
   login: string;
   createdAt: string; // ISO
-  /** Public contribution counts (commits, PRs, issues, reviews) keyed by calendar month "YYYY-MM". */
+  /**
+   * Public contribution counts (commits, PRs, issues, reviews) keyed by calendar month "YYYY-MM". Stored and shown as
+   * tier inputs; since tiers-3 they do not gate entry (only the account age does, policy/tiers.yaml `entry_bar`).
+   */
   contributionsByMonth: Record<string, number>;
 }
 

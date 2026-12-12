@@ -94,9 +94,12 @@ test("eligibility sits beside the join line, numbers from policy/tiers.yaml, wit
     await page.goto(route);
     const el = page.locator("[data-join] [data-eligibility]");
     await expect(el).toHaveCount(1);
-    await expect(el).toContainText(`at least ${bar.account_age_days} days old`);
-    await expect(el).toContainText(`at least ${bar.min_contributions} public contributions in the past ${bar.window_days[1]} days`);
-    await expect(el).toContainText(`at least ${bar.min_distinct_months} different calendar months`);
+    // tiers-3 (owner decision 2026-12-12): account age is the only requirement; nothing about contributions is shown.
+    expect(bar.min_contributions || 0).toBe(0);
+    expect(bar.min_distinct_months || 0).toBe(0);
+    await expect(el.locator("p").first()).toHaveText(`Who can take tasks. To claim tasks, your GitHub account must be at least ${bar.account_age_days} days old.`);
+    await expect(el).not.toContainText("contribution");
+    await expect(el).not.toContainText("calendar month");
     await expect(el).toContainText("can browse and ask questions, but can't claim tasks");
     await expect(el.locator("a[data-path='browse']")).toHaveAttribute("href", "/questions/");
     await expect(el.locator("a[data-path='browse']")).toHaveText("Browse and ask questions");

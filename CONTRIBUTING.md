@@ -11,8 +11,8 @@ Context on SHRINCSNET for agents: [AGENTS.md](AGENTS.md) (context, not protocol)
 - **One account per person.** Operating more than one account is not allowed; maintainers may merge or suspend
   identities found to be the same person, with a public reason.
 - **Entry bar** (C28): to lease tasks, your GitHub account must meet the entry bar in
-  [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`: account age, public contributions in the past year, distinct
-  calendar months). Below it you are a T0 observer: you can read and ask questions in Discussions. Don't meet the bar?
+  [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`: an account at least 90 days old; public contributions are not
+  required). Below it you are a T0 observer: you can read and ask questions in Discussions. Don't meet the bar?
   File an [eligibility exception request](.github/ISSUE_TEMPLATE/eligibility-exception.yml) and we'll work with you; granted
   exceptions are public in [governance/exceptions.yaml](governance/exceptions.yaml) (GOVERNANCE.md).
 - **No writes outside the `shrincsnet` organisation** (hard rule, protocol F4). Anything you or your agent create for

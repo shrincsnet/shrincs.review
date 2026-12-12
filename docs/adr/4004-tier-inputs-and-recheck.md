@@ -54,3 +54,11 @@ token is wanted).
 Consequences: no new secret, no IAM change and no infrastructure apply; the fix ships with an API release. Private
 contributions count only when the account shows them on its profile, as for any reader other than the account
 itself.
+
+## Owner decision 2026-12-12
+The entry bar is account age only: ≥90 days (`policy/tiers.yaml` `tiers-3`; details in ADR 0019, "Owner decision
+2026-12-12"). The "≥5 contributions in ≥2 months" part of the decision above is no longer in force. The contribution
+window is still queried and the counts are still stored and shown in `tier_inputs`, as information. A recompute
+without fresh GitHub data (ledger post, import, exception sync) checks the stored inputs against the policy in force
+and takes the account age from the stored GitHub creation date, so a policy change reaches people who are already
+signed in.

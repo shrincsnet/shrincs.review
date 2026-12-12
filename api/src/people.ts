@@ -67,11 +67,46 @@ export function isImplementerId(ctx: Ctx, id: number): boolean {
   return !!get<{ person: number }>(ctx.db, "SELECT person FROM implementer_accepted WHERE person = ?", id);
 }
 
-/** Entry bar (C28) from public GitHub data only. */
+/** The tier input each entry-bar requirement is measured by. */
+const ENTRY_REQUIREMENTS = [
+  ["account_age_days", "account_age_days"],
+  ["min_contributions", "contributions"],
+  ["min_distinct_months", "distinct_months"],
+] as const;
+
+type EntryRequirement = (typeof ENTRY_REQUIREMENTS)[number][0];
+
+/**
+ * The entry-bar requirements in force, from policy/tiers.yaml `entry_bar`. A requirement that is absent, 0 or not a
+ * positive number is not in force: it neither gates entry nor is reported as missing. Since tiers-3 (owner decision
+ * 2026-12-12) only `account_age_days` is in force.
+ */
+export function entryRequirements(ctx: Ctx): { requirement: EntryRequirement; input: string; required: number }[] {
+  const bar = (ctx.policy.tiers.entry_bar ?? {}) as Record<string, unknown>;
+  return ENTRY_REQUIREMENTS
+    .map(([requirement, input]) => ({ requirement, input, required: Number(bar[requirement]) }))
+    .filter((r) => Number.isFinite(r.required) && r.required > 0);
+}
+
+/** True when the given tier inputs meet every entry-bar requirement in force. */
+function meetsEntryBar(ctx: Ctx, inputs: Record<string, unknown>): boolean {
+  return entryRequirements(ctx).every((r) => Number(inputs[r.input] ?? 0) >= r.required);
+}
+
+/** Days of public contributions collected for the tier inputs (shown, not gating). */
+function contributionWindowDays(ctx: Ctx): number {
+  const w = (ctx.policy.tiers.entry_bar as { window_days?: [number, number] } | undefined)?.window_days;
+  return Array.isArray(w) && Number(w[1]) > 0 ? Number(w[1]) : 365;
+}
+
+/**
+ * Entry bar (C28) from public GitHub data only. The contribution counts are always collected and stored as tier
+ * inputs; whether they gate entry depends on the requirements in force (entryRequirements).
+ */
 export function entryBar(ctx: Ctx, viewer: Viewer, now: Date): { meets: boolean; inputs: Record<string, number | string | boolean> } {
-  const bar = ctx.policy.tiers.entry_bar as { account_age_days: number; min_contributions: number; min_distinct_months: number; window_days: [number, number] };
+  const windowDays = contributionWindowDays(ctx);
   const ageDays = Math.floor((now.getTime() - new Date(viewer.createdAt).getTime()) / DAY);
-  const windowStart = new Date(now.getTime() - bar.window_days[1] * DAY).toISOString().slice(0, 7);
+  const windowStart = new Date(now.getTime() - windowDays * DAY).toISOString().slice(0, 7);
   let total = 0;
   let months = 0;
   for (const [month, n] of Object.entries(viewer.contributionsByMonth)) {
@@ -79,8 +114,24 @@ export function entryBar(ctx: Ctx, viewer: Viewer, now: Date): { meets: boolean;
     total += n;
     months++;
   }
-  const meets = ageDays >= bar.account_age_days && total >= bar.min_contributions && months >= bar.min_distinct_months;
-  return { meets, inputs: { account_age_days: ageDays, contributions: total, distinct_months: months, window_days: bar.window_days[1], entry_bar_met: meets } };
+  const measured = { account_age_days: ageDays, contributions: total, distinct_months: months };
+  const meets = meetsEntryBar(ctx, measured);
+  return { meets, inputs: { ...measured, window_days: windowDays, entry_bar_met: meets } };
+}
+
+/**
+ * Stored entry-bar inputs, checked again against the policy in force (no GitHub call). Used when the tier is
+ * recomputed without fresh GitHub data (import, outcome, exception sync), so that a change of `entry_bar` reaches
+ * people who are already signed in. The account age moves forward from the stored GitHub creation date; the
+ * contribution counts stay as last collected. Rows without stored inputs (never checked against GitHub) are left
+ * as they are, and the stored inputs are only rewritten when the result changes.
+ */
+function reevaluateEntry(ctx: Ctx, p: PersonRow, entry: Record<string, unknown>, now: Date): Record<string, unknown> {
+  if (typeof entry.account_age_days !== "number") return entry;
+  const created = new Date(p.created_at).getTime();
+  const age = Number.isFinite(created) ? Math.max(entry.account_age_days, Math.floor((now.getTime() - created) / DAY)) : entry.account_age_days;
+  const meets = meetsEntryBar(ctx, { ...entry, account_age_days: age });
+  return meets === (entry.entry_bar_met === true) ? entry : { ...entry, account_age_days: age, entry_bar_met: meets };
 }
 
 /** Project-record inputs for T2/T3 (01 §2.3). */
@@ -145,7 +196,7 @@ export function refreshTier(ctx: Ctx, id: number, entryInputs?: Record<string, n
   const p = requirePerson(ctx, id);
   const now = ctx.now();
   const stored = parseJson<Record<string, unknown>>(p.tier_inputs, {});
-  const entry = entryInputs ?? Object.fromEntries(Object.entries(stored).filter(([k]) => ENTRY_KEYS.has(k)));
+  const entry = entryInputs ?? reevaluateEntry(ctx, p, Object.fromEntries(Object.entries(stored).filter(([k]) => ENTRY_KEYS.has(k))), now);
   const proj = projectInputs(ctx, id, now);
   const computed = computeTier(ctx, entry.entry_bar_met === true, proj);
   const ex = tierException(ctx, id);
@@ -194,22 +245,18 @@ export function tierSource(ctx: Ctx, p: PersonRow): TierSource {
 }
 
 export interface MissingRequirement {
-  requirement: "account_age_days" | "min_contributions" | "min_distinct_months";
+  requirement: EntryRequirement;
   current: number;
   required: number;
 }
 
-/** Entry-bar requirements not met, from the stored tier inputs (empty when eligible). */
+/** Entry-bar requirements in force and not met, from the stored tier inputs (empty when eligible). */
 export function missingRequirements(ctx: Ctx, p: PersonRow): MissingRequirement[] {
   if ((TIER_RANK[effectiveTier(ctx, p)] ?? 0) >= 1) return [];
-  const bar = ctx.policy.tiers.entry_bar as { account_age_days: number; min_contributions: number; min_distinct_months: number };
   const inp = parseJson<Record<string, unknown>>(p.tier_inputs, {});
-  const rows: MissingRequirement[] = [
-    { requirement: "account_age_days", current: Number(inp.account_age_days ?? 0), required: bar.account_age_days },
-    { requirement: "min_contributions", current: Number(inp.contributions ?? 0), required: bar.min_contributions },
-    { requirement: "min_distinct_months", current: Number(inp.distinct_months ?? 0), required: bar.min_distinct_months },
-  ];
-  return rows.filter((r) => r.current < r.required);
+  return entryRequirements(ctx)
+    .map((r) => ({ requirement: r.requirement, current: Number(inp[r.input] ?? 0), required: r.required }))
+    .filter((r) => r.current < r.required);
 }
 
 /** Tier used for eligibility: badge holders and maintainers rank as T3 (01 §2.3). */

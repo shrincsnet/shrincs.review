@@ -1,8 +1,11 @@
-version: tiers-2
+version: tiers-3
+# Entry bar (owner decision 2026-12-12, ADR 0019): only the age of the GitHub account gates task access.
+# min_contributions and min_distinct_months are 0 (0 or absent = not in force). The public contribution counts over
+# window_days are still collected and shown as tier inputs, but they do not gate entry.
 entry_bar:
   account_age_days: 90
-  min_contributions: 5
-  min_distinct_months: 2
+  min_contributions: 0
+  min_distinct_months: 0
   window_days: [60, 365]
 probation:
   points_below: -1000
