@@ -38,7 +38,7 @@ describe("device flow sign-in", () => {
     expect(me).toMatchObject({ id: 100, login: "alice", tier: "T1", badge: false });
   });
 
-  it("puts young or inactive accounts at T0 and refuses leases", async () => {
+  it("puts young accounts at T0 and refuses leases; an old account without public contributions is T1 (tiers-3)", async () => {
     const env = makeEnv();
     const t = await env.signIn(101, "newbie", { ageDays: 20 });
     const me = (await (await env.req("GET", "/api/v1/me", { token: t })).json()) as { tier: string };
@@ -47,7 +47,9 @@ describe("device flow sign-in", () => {
     expect(r.status).toBe(403);
     expect(await r.json()).toMatchObject({ error: "not-eligible", reason: "tier" });
     const t2 = await env.signIn(102, "quiet", { contributions: 2 });
-    expect(((await (await env.req("GET", "/api/v1/me", { token: t2 })).json()) as { tier: string }).tier).toBe("T0");
+    expect(((await (await env.req("GET", "/api/v1/me", { token: t2 })).json()) as { tier: string }).tier).toBe("T1");
+    const t3 = await env.signIn(103, "silent", { contributions: 0 });
+    expect(((await (await env.req("GET", "/api/v1/me", { token: t3 })).json()) as { tier: string }).tier).toBe("T1");
   });
 
   it("refresh rotates tokens, reuse revokes the session; sessions list and revoke", async () => {

@@ -53,8 +53,9 @@ Maintainers approve platform PRs, grant badges, set caps, and may suspend identi
 
 ## Eligibility exceptions (ADR 0019)
 
-Task access needs the entry bar in [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`: GitHub account age,
-qualifying public contributions, distinct calendar months). Accounts below it are T0 observers: they can browse and
+Task access needs the entry bar in [policy/tiers.yaml](policy/tiers.yaml) (`entry_bar`): the GitHub account must be
+at least `account_age_days` (90) days old. Nothing else gates entry: the public-contribution requirement was dropped
+by owner decision on 2026-12-12. Accounts below the bar are T0 observers: they can browse and
 ask questions but cannot claim tasks. Anyone below the bar may ask for an exception:
 
 - **Request:** the "Eligibility exception request" issue form

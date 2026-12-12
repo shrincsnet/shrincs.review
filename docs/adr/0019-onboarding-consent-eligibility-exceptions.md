@@ -158,3 +158,24 @@ cover the order, handoff, status lines, eligibility text on both pages and the p
 - Old API clients sending `employers`/`funders` get `400 invalid-input` and must drop the fields.
 - `scripts/sign-protocol/core.ts` still writes a `## Conflicts` section in the maintainer's signing PR body; it is a
   platform PR and nothing checks the section. Left unchanged to keep this change local.
+
+## Owner decision 2026-12-12: the entry bar is account age only
+"Lets drop the contribution role and only keep account age of 90 days." Of 42 people who had signed in, 11 were held
+at T0 by the public-contribution rule, among them accounts more than ten years old.
+
+- `policy/tiers.yaml` is `tiers-3`: `entry_bar.account_age_days: 90` is the only requirement in force.
+  `min_contributions` and `min_distinct_months` are `0`. A requirement that is `0` or absent is not in force: it does
+  not gate entry, is never listed in `missing_requirements`, and the site sentence (decision 2 above) leaves it out.
+  The keys stay at `0` and are not removed, because policy merged to main reaches the running API through content sync
+  (ADR 0031) before the next API release, and the code of the earlier release reads `0` as "always met".
+- `missing_requirements` (decision 6 above) can therefore only list `account_age_days` under `tiers-3`. The other
+  two names remain valid values if a later policy version puts them back in force.
+- The contribution counts are still collected at sign-in and recheck and shown as `tier_inputs` (`contributions`,
+  `distinct_months`, `window_days`). They are information only.
+- People already signed in: every tier recompute without fresh GitHub data (import, outcome, exception sync;
+  ADR 0032 decision 5) now checks the stored inputs against the policy in force, with the account age taken from the
+  stored GitHub creation date. T0 accounts that are 90 days old move to T1 at the first import after the API
+  release (`person.tier` audit, reason `import`); younger accounts move on the first import after they reach 90 days.
+- Eligibility exceptions (decision 3 above) stay, for accounts younger than 90 days.
+- The signed protocol text (0.3.2, section on eligibility) still states the old bar. It only changes with a new
+  signed version; protocol 0.3.3 will carry the new wording. Until then the site and the API are authoritative.
