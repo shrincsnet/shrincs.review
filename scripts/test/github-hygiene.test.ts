@@ -12,6 +12,9 @@ const REQ_701 = [
   "/proofs/**/lakefile*", "/proofs/**/lean-toolchain", "/proofs/**/flake.*", "/protocol/**", "/policy/**", "/governance/**", "/baseline/**", "/ops/**",
 ];
 
+/** Logins of the maintainer roster (governance/maintainers.yaml), in file order. */
+const ROSTER = (parse(readFileSync(join(ROOT, "governance", "maintainers.yaml"), "utf8")) as { maintainers: { id: number; login: string }[] }).maintainers.map((m) => m.login);
+
 function codeowners(): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const line of readFileSync(join(GH, "CODEOWNERS"), "utf8").split("\n")) {
@@ -29,8 +32,15 @@ describe("CODEOWNERS (REQ-701)", () => {
     for (const p of REQ_701) {
       expect(co.get(p), p).toBeDefined();
       expect(co.get(p)!.length, p).toBeGreaterThan(0);
-      // ADR 0010: the sole maintainer by name until the shrincsnet maintainers team exists.
-      for (const o of co.get(p)!) expect(["@Rob1Ham", "@shrincsnet/maintainers"], p).toContain(o);
+      // ADR 0010 (update 2026-12-12): roster maintainers by login, or the shrincsnet maintainers team.
+      for (const o of co.get(p)!) expect([...ROSTER.map((l) => `@${l}`), "@shrincsnet/maintainers"], p).toContain(o);
+    }
+  });
+  it("names every roster maintainer on every rule, so any maintainer but the author can give the code-owner review", () => {
+    expect(ROSTER).toEqual(["Rob1Ham", "portlandhodl", "nhamilton1"]);
+    for (const [p, owners] of co) {
+      if (owners.includes("@shrincsnet/maintainers")) continue;
+      expect([...owners].sort(), p).toEqual(ROSTER.map((l) => `@${l}`).sort());
     }
   });
   it("leaves tasks/, leads/ and content paths to shrincs-gate and the merge queue", () => {
