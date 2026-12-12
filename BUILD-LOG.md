@@ -1736,3 +1736,34 @@ against the findings and the pinned specification and kept.
   that need scripts, in the no-script project.
 - Screenshots of the changed places on a desktop and a phone, dark and light:
   `/home/ubuntu/shrincs-warroom/shots/last-fix/`.
+
+### Merge with main (`274a106`), the second
+`main` was 51 commits ahead of the first merge (`223743a`): 38 review records, cross-test vectors, graph nodes, a
+stricter pull-request gate (`checker/src/pr.ts`, the hygiene and merge-queue lambdas) and one change to the API's
+task import; 112 files, none under `site/` or `tests/`. Merged with `--no-ff`; no file conflicted. Outside `site/`
+and `tests/` every file is main's, except this log, whose beginning is main's text byte for byte, and the font
+entries of `bun.lock` and `baseline/THIRD_PARTY.md`. The protocol version is still 0.3.2.
+
+### Results (the merge commit, the last commit of the branch)
+- lint: clean. typecheck and `astro check`: 0 errors, 0 warnings, 1 hint (`document.execCommand` in `copy.js`).
+- validate: ok, 0 errors, 0 flags (311 tasks, 17 findings, 62 pins, 216 nodes; main brought 17 nodes).
+- vitest: 111 files, 1477 tests, all passed (main brought 1 file and 8 tests).
+- e2e: 1162 passed, 43 skipped, 0 failed, as before the merge.
+- Banned word: a search of `site/src` and of the fixture build for it names no file. Its abbreviation is in
+  `site/src` once, in the pin key of the licence table; the build also has it where a pin's, a record's or the
+  protocol's own text does, verbatim.
+- Scope: since `cfdb4c5` this branch has changed `site/`, `tests/`, this log, and the font entries of `bun.lock`
+  and `baseline/THIRD_PARTY.md`. Everything else is as on main `274a106`.
+
+### Left
+The list under "Left" in the section above still stands, with these changes.
+- **Amendment 1 on `/join/#proto`: the owner's position is that the block stays.** The signed protocol text says
+  its hash and key are published there. It is the one place where the letter of an amendment is not met, and the
+  pull-request text records it as an approved exception.
+- **The pin key in the licence table of `/about/` stays too**, by the same word.
+- **New, for the owner: the tall figures.** Fig. 19 never plays by itself: its drawing is 929px tall and a
+  1920x1080 window leaves 925px. Fig. 9, 15 and 17 play at 1440x900 and not at 1536x864, where they are 11 to
+  24px too tall; at 1366x768 Fig. 16 joins them. No figure plays by itself on a phone. Whether to shorten these
+  drawings is the owner's call; until then each shows its finished picture and a filled "Play the N steps".
+- **New, phones.** Steps 5 and 6 of Fig. 7 at 390x844 light up more than fits under the strip (see "What a step
+  brings into view" above).
