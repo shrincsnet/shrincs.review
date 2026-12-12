@@ -1651,8 +1651,8 @@ files. Merged with `--no-ff`; four files conflicted.
 ## Session 19, continued (2026-12-12, last fixes on `m/warroom`: 24 verifier findings answered, main merged again)
 
 Three verifiers read the branch at `6eb20f2` (primer accuracy, site design, merge and code) and filed 24 findings:
-1 blocker, 4 majors and 19 minors. This pass answers them. Not pushed. 22 are fixed, 1 was mistaken and 1 stays as
-it is on the owner's word. An earlier run of this pass was cut off; its uncommitted edits to eight files were checked
+1 blocker, 4 majors and 19 minors. This pass answers them. Not pushed. 22 are fixed, 1 was mistaken and 1 is left
+as it is until the owner rules on it. An earlier run of this pass was cut off; its uncommitted edits to eight files were checked
 against the findings and the pinned specification and kept.
 
 ### Accuracy, against the pinned specification
@@ -1757,10 +1757,10 @@ entries of `bun.lock` and `baseline/THIRD_PARTY.md`. The protocol version is sti
 
 ### Left
 The list under "Left" in the section above still stands, with these changes.
-- **Amendment 1 on `/join/#proto`: the owner's position is that the block stays.** The signed protocol text says
-  its hash and key are published there. It is the one place where the letter of an amendment is not met, and the
-  pull-request text records it as an approved exception.
-- **The pin key in the licence table of `/about/` stays too**, by the same word.
+- **Amendment 1 on `/join/#proto`: the block stays for now; the owner has not ruled on it.** The signed protocol
+  text says its hash and key are published there. It is the one place where the letter of an amendment is not met,
+  and the pull-request text lists it as an open item.
+- **The pin key in the licence table of `/about/` stays too**, also until the owner rules on it.
 - **New, for the owner: the tall figures.** Fig. 19 never plays by itself: its drawing is 929px tall and a
   1920x1080 window leaves 925px. Fig. 9, 15 and 17 play at 1440x900 and not at 1536x864, where they are 11 to
   24px too tall; at 1366x768 Fig. 16 joins them. No figure plays by itself on a phone. Whether to shorten these
