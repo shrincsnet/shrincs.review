@@ -33,11 +33,17 @@ export interface GitHubClient {
   exchangeWebCode(code: string): Promise<{ token: string } | null>;
   /** GraphQL viewer query with contributionsCollection over the given window. The token is discarded after. */
   fetchViewer(token: string, from: Date, to: Date): Promise<Viewer>;
-  /** Public data for a known login (Recheck tier), using the sign-in App's own zero-permission credential. */
+  /** Public data for a known login (Recheck tier), with a server-side read credential and no user token (ADR 4004). */
   fetchUser(login: string, from: Date, to: Date): Promise<Viewer>;
 }
 
 export const GITHUB_TIMEOUT_MS = 10_000;
+
+/**
+ * Credential for public reads by login (Recheck tier): a fixed token, or a function that returns a current one
+ * (in production a short-lived installation token from `broker-reporter`; ADR 4004 amendment).
+ */
+export type ReadCredential = string | (() => Promise<string>);
 
 /** Production client against github.com (sign-in App 0). */
 export class HttpGitHubClient implements GitHubClient {
@@ -48,7 +54,7 @@ export class HttpGitHubClient implements GitHubClient {
     private readonly clientId: string,
     private readonly clientSecret: string,
     private readonly callbackUrl: string,
-    private readonly appToken: string | null = null,
+    private readonly appToken: ReadCredential | null = null,
     opts: { timeoutMs?: number; fetch?: typeof fetch } = {},
   ) {
     this.timeoutMs = opts.timeoutMs ?? GITHUB_TIMEOUT_MS;
@@ -125,7 +131,15 @@ export class HttpGitHubClient implements GitHubClient {
 
   async fetchUser(login: string, from: Date, to: Date): Promise<Viewer> {
     if (!this.appToken) throw new ApiError("unavailable", "github-app-credential-unconfigured");
-    return this.query(this.appToken, "user(login: $login)", from, to, login);
+    let token: string;
+    try {
+      token = typeof this.appToken === "string" ? this.appToken : await this.appToken();
+    } catch {
+      // The broker did not answer or returned no token; nothing is known about the login.
+      throw new ApiError("unavailable", "github-app-credential-unavailable");
+    }
+    if (!token) throw new ApiError("unavailable", "github-app-credential-unavailable");
+    return this.query(token, "user(login: $login)", from, to, login);
   }
 
   async fetchViewer(token: string, from: Date, to: Date): Promise<Viewer> {

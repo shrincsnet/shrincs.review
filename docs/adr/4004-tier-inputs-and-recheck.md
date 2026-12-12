@@ -30,3 +30,27 @@ query public data by login with the sign-in App's own zero-permission credential
 
 ## Consequences
 Tier recomputes at sign-in, recheck, and every ledger post / review result.
+
+## Amendment (2026-12-12, issue 403): the recheck credential is a brokered installation token
+`POST /api/v1/auth/recheck-tier` always answered `unavailable` / `github-app-credential-unconfigured` in production:
+the code read a fixed token from `GITHUB_APP_READ_TOKEN`, and no such secret existed for the host.
+
+A sign-in App has no credential of its own that GitHub GraphQL accepts: the App JWT and the client ID and secret
+are refused there. A fixed token would have to be a personal access token of some account: a new long-lived
+secret on the host, tied to a person, with an expiry to track. 03 §2.1 principle 2 and §2.3 D keep long-lived
+GitHub credentials off the host (the App keys stay in KMS and only brokers sign with them).
+
+Decision: `fetchUser` uses a short-lived installation token of the bot App, taken from `broker-reporter`, which the
+API host already may invoke for bug reports (ADR 0029 amendment, ADR 0034). The token is cached in memory until 5
+minutes before it expires. The query (`user(login)` with `contributionsCollection`) reads public data only; the
+token's `issues: write` scope on the content repository is not used by it, and the host gains no power it did not
+have. `GITHUB_APP_READ_TOKEN` stays as an optional override (dev, emergency) and wins when set. A broker failure
+answers `unavailable` / `github-app-credential-unavailable`. `ISSUE_FILER=0` does not turn the recheck off.
+
+Not chosen: a Secrets Manager container for a fixed token (above); a new broker with scope `metadata: read` only
+(one more Lambda, role and egress path for no change in what the host can reach; open to the owner if a narrower
+token is wanted).
+
+Consequences: no new secret, no IAM change and no infrastructure apply; the fix ships with an API release. Private
+contributions count only when the account shows them on its profile, as for any reader other than the account
+itself.

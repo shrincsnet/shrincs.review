@@ -182,6 +182,25 @@ describe("HttpGitHubClient hardening", () => {
     const cNoApp = new HttpGitHubClient("id", "sec", "https://example.test/cb", null, { fetch: emptyGql });
     await expect(cNoApp.fetchUser("alice", new Date(), new Date())).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.category === "unavailable" && e.reason === "github-app-credential-unconfigured");
   });
+
+  it("fetchUser takes its read credential from a token function (broker path) and maps a broker failure to unavailable", async () => {
+    const auths: string[] = [];
+    const okGql = (async (_url: unknown, init?: RequestInit) => {
+      auths.push(String((init?.headers as Record<string, string>).Authorization));
+      const weeks = [{ contributionDays: [{ date: "2026-11-03", contributionCount: 4 }, { date: "2026-12-01", contributionCount: 2 }] }];
+      return Response.json({ data: { u: { databaseId: 77, login: "alice", createdAt: "2020-01-01T00:00:00Z", contributionsCollection: { contributionCalendar: { weeks } } } } });
+    }) as typeof fetch;
+    const cBroker = new HttpGitHubClient("id", "sec", "https://example.test/cb", async () => "ghs_minted", { fetch: okGql });
+    const v = await cBroker.fetchUser("alice", new Date("2025-12-12T00:00:00Z"), new Date("2026-12-12T00:00:00Z"));
+    expect(v).toEqual({ databaseId: 77, login: "alice", createdAt: "2020-01-01T00:00:00Z", contributionsByMonth: { "2026-11": 4, "2026-12": 2 } });
+    expect(auths).toEqual(["bearer ghs_minted"]);
+
+    const cDown = new HttpGitHubClient("id", "sec", "https://example.test/cb", async () => { throw new Error("AccessDeniedException"); }, { fetch: okGql });
+    await expect(cDown.fetchUser("alice", new Date(), new Date())).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.category === "unavailable" && e.httpStatus === 503 && e.reason === "github-app-credential-unavailable");
+    const cBlank = new HttpGitHubClient("id", "sec", "https://example.test/cb", async () => "", { fetch: okGql });
+    await expect(cBlank.fetchUser("alice", new Date(), new Date())).rejects.toSatisfy((e: unknown) => e instanceof ApiError && e.reason === "github-app-credential-unavailable");
+    expect(auths.length).toBe(1);
+  });
 });
 
 describe("server graceful shutdown", () => {
