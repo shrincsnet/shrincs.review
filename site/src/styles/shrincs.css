@@ -15,9 +15,11 @@
   .primer { --measure: 42.5rem; --col-gap: 24px; }
 
   /* ---- Page head: title, the three-sentence answer, one quiet status line; the list of sections beside it ---- */
-  .primer-head { margin: 16px 0 0; }
+  /* No margins of its own, and the title's margin of .page-head: the title and the lede start where they start on
+     the site's other entry pages. */
+  .primer-head { margin: 0; }
   .primer-head-main { min-width: 0; }
-  .primer-head h1 { margin-bottom: 16px; }
+  .primer-head h1 { margin-bottom: 12px; }
   .primer-lede { max-width: var(--measure); margin: 0; }
   .primer-status { max-width: var(--measure); margin: 22px 0 0; padding: 12px 0; border-top: 1px solid var(--color-line); border-bottom: 1px solid var(--color-line);
     font-size: 15px; line-height: 1.55; color: var(--color-muted); }
@@ -59,7 +61,8 @@
   .primer-sec:first-child { margin-top: 48px; }
   .primer-sec-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
   .primer-sec-n { flex: none; font-family: var(--font-mono); font-size: 15px; font-weight: 500; line-height: 1.3; color: var(--color-muted); }
-  .primer-sec-head > h2 { flex: 1 1 16rem; min-width: 0; margin: 0; font-size: 26px; line-height: 1.25; letter-spacing: -0.005em; text-wrap: balance; }
+  /* The site's h2 size (22px, 20px on phones): the section number is what marks these as the page's main heads. */
+  .primer-sec-head > h2 { flex: 1 1 16rem; min-width: 0; margin: 0; font-size: 22px; line-height: 1.3; text-wrap: balance; }
   .primer a.primer-up { flex: none; margin-left: auto; padding-block: 6px; font-size: 14px; color: var(--color-muted); text-decoration: none; white-space: nowrap; }
   .primer a.primer-up:hover { color: var(--color-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
   /* An old figure id that still has to resolve: a zero-size target just above the figure that replaced it. */
@@ -158,7 +161,7 @@
   @media (max-width: 640px) {
     .primer-sec { margin-top: 56px; padding-top: 20px; }
     .primer-sec:first-child { margin-top: 32px; }
-    .primer-sec-head > h2 { flex-basis: 100%; order: 3; font-size: 22px; }
+    .primer-sec-head > h2 { flex-basis: 100%; order: 3; font-size: 20px; }
     .primer a.primer-up { padding-block: 13px; margin-block: -10px; }
     .primer-row { margin-top: 20px; }
     .primer-sec > .fig { margin-top: 24px; }

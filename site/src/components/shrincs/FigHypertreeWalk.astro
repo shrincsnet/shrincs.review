@@ -84,7 +84,7 @@ const slotCentre = (layer: number, s: number) => slotStart(layer, s) + slotWidth
 const UNITS = slotWidth(LAYERS - 1, 0);
 const leafX = (layer: number, j: number) => slotCentre(layer, chain[layer]!.tree) - TREE_W / 2 + (TREE_W / FAN) * (j + 0.5);
 // Heights in px; styles/shrincs-figs.css uses the same numbers (--fhw-rh, --fhw-nh, --fhw-g).
-const RH = 38, NH = 18, GAP = 40;
+const RH = 34, NH = 18, GAP = 40;
 const LH = 3 * RH + NH;
 const top = (layer: number) => (LAYERS - 1 - layer) * (LH + GAP);
 const BOX = 26; // a ghost slot's box, centred in the root row

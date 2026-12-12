@@ -12,21 +12,30 @@
 //    data-steps-ms on a text is how long that step is shown during playback (default 6000 ms).
 //  9 Controls (optional, inside the root): buttons data-steps-restart (first step), data-steps-prev,
 //    data-steps-play (Play, Pause, Replay), data-steps-next, data-steps-last (the complete picture);
-//    data-steps-counter shows "3 / 7"; data-steps-live announces a manual step.
+//    data-steps-counter shows "3 / 7"; data-steps-live announces a manual step. Until the figure has played or the
+//    reader has touched it, Play is the one filled button (class fig-btn--primary) and reads "Play the 7 steps".
 // 10 Keyboard: the buttons are ordinary buttons; left and right arrows step while focus is inside the root.
-// 11 Where a figure rests. It fits in the window: at step 1, and it plays once, from step 1, when at least nine
-//    tenths of it are on screen, so every part that lights up is in view. It is taller than the window, or the
-//    reader prefers reduced motion: at the last step, the complete picture, and it waits for the reader. Measured
-//    again when the fonts have loaded and when the window is resized, until the reader or playback moves the figure.
+// 11 Where a figure rests. What has to be seen is the stage: the drawing from its top edge down to the lowest part
+//    that changes. The strip with the step text stays pinned above it; the legend, the caption and anything folded
+//    away under the drawing do not count. The stage fits between the strip and the bottom of the window: the figure
+//    rests at step 1 and plays once, from step 1, when the whole stage is on screen, so every part that lights up is
+//    in view. The stage is taller than that, or the reader prefers reduced motion: the figure rests at the last
+//    step, the complete picture, and waits for the reader. Measured again when the fonts have loaded and when the
+//    window is resized, until the reader or playback moves the figure.
 // 12 Playback stops on the last step; pauses while the tab is hidden or less than half the figure is in view; any
-//    control ends it. A step the reader takes (and playback the reader starts) scrolls the part that lights up into
-//    view when it is outside the window.
+//    control ends it. A step the reader takes (and playback the reader starts) brings every part that lights up
+//    into view when one is outside the window; parts too far apart to show together are shown from the top.
 // 13 prefers-reduced-motion: no autoplay, no Play button, no transitions, no smooth scrolling; manual stepping only.
 // 14 The root gets data-steps-ready, data-step, data-playing and a "steps:change" event (detail { step, count }).
 // 15 Page: <Base scripts={["/js/shrincs-steps.js"]}>, once. A missing control or text is skipped, never an error.
 (function (root) {
   "use strict";
   var DEFAULT_MS = 6000;
+  // Room the stage must leave in the window, so that there is a stretch of scroll positions where all of it shows.
+  var SLACK = 16;
+  // Space kept between a part scrolled into view and the edge it is measured against, and the least of it where
+  // the parts of a step would not fit with more.
+  var EDGE = 12, TIGHT = 2;
 
   // "3" -> [[3,3]]; "2-5" -> [[2,5]]; "3-" -> [[3,Infinity]]; "-2" -> [[1,2]]; "1,4-5" -> [[1,1],[4,5]]. Bad parts are dropped.
   function parse(spec) {
@@ -66,37 +75,72 @@
     var counter = fig.querySelector("[data-steps-counter]"), live = fig.querySelector("[data-steps-live]");
     var strip = fig.querySelector("[data-steps-controls]");
     strip = strip && strip.parentElement ? strip.parentElement : null;
+    var body = fig.querySelector(".fig-body") || fig;
     var mq = root.matchMedia ? root.matchMedia("(prefers-reduced-motion: reduce)") : null;
     var step = 1, timer = null, inView = false, resume = false, autoDone = false, played = false, byReader = false;
+    var stage = 0, near = !("IntersectionObserver" in root);
     function reduced() { return !!(mq && mq.matches); }
     function ms(k) { return times[k] || DEFAULT_MS; }
-    // The window below the pinned header, and how the figure sits in it.
+    function vh() { return root.innerHeight || document.documentElement.clientHeight || 0; }
+    // Where the stage can be seen from: the bottom of the strip when it is pinned under the site header.
+    function under() { return pinned() + (strip ? strip.getBoundingClientRect().height : 0); }
+    // Height of the stage (rule 11): from the top of the drawing to the bottom of the lowest part that changes.
+    function measure() {
+      var box = body.getBoundingClientRect(), low = -Infinity;
+      parts.forEach(function (p) {
+        var r = p.el.getBoundingClientRect();
+        if ((r.width > 0 || r.height > 0) && r.bottom > low) low = r.bottom;
+      });
+      stage = low > box.top ? low - box.top : box.height;
+    }
+    // How the figure and its stage sit in the window below the pinned header.
     function place() {
-      var vh = root.innerHeight || document.documentElement.clientHeight || 0, top = pinned(), r = fig.getBoundingClientRect();
-      var seen = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, top));
-      return { fits: r.height <= vh - top, share: r.height > 0 ? seen / r.height : 0, seen: seen, room: vh - top };
+      var h = vh(), top = pinned(), r = fig.getBoundingClientRect(), from = body.getBoundingClientRect().top, lid = under();
+      var seen = Math.max(0, Math.min(r.bottom, h) - Math.max(r.top, top));
+      var shown = Math.min(from + stage, h) - Math.max(from, lid);
+      return { fits: stage > 0 && stage + SLACK <= h - lid, whole: stage > 0 && shown >= stage - 1, share: r.height > 0 ? seen / r.height : 0, seen: seen, room: h - top };
     }
 
     function label() {
       if (!playBtn) return;
       var again = step >= count && played;
+      // Not played and not touched: the figure is waiting, and Play says what there is to see.
+      var fresh = !timer && !played && !autoDone;
       var text = timer ? "Pause" : (again ? "Replay" : "Play");
-      var aria = timer ? "Pause the steps" : (again ? "Replay the steps from the first" : "Play the steps");
-      if (playBtn.textContent !== text) playBtn.textContent = text;
+      var more = fresh ? " the " + count + " steps" : "";
+      var aria = timer ? "Pause the steps" : (again ? "Replay the steps from the first" : "Play the" + (fresh ? " " + count : "") + " steps");
+      if (playBtn.textContent !== text + more) {
+        playBtn.textContent = text;
+        if (more) {
+          // The words after "Play" are dropped where the buttons share one narrow row (steps.css, .steps-w).
+          var words = document.createElement("span");
+          words.className = "steps-w";
+          words.textContent = more;
+          playBtn.appendChild(words);
+        }
+      }
+      playBtn.classList.toggle("fig-btn--primary", fresh);
       playBtn.setAttribute("aria-label", aria);
       playBtn.hidden = reduced();
     }
-    // The first part that lights up at this step: scrolled into view when the reader cannot see it.
+    // The parts that light up at this step, taken together: brought into view when the reader cannot see all of them.
     function reveal() {
-      var vh = root.innerHeight || 0, top = pinned() + (strip ? strip.getBoundingClientRect().height : 0);
-      for (var i = 0; i < parts.length; i++) {
-        var p = parts[i];
-        if (!p.ranges.some(function (r) { return r[0] === step; })) continue;
+      var top = Infinity, bottom = -Infinity;
+      parts.forEach(function (p) {
+        if (!p.ranges.some(function (r) { return r[0] === step; })) return;
         var r = p.el.getBoundingClientRect();
-        if (r.width === 0 && r.height === 0) continue;
-        if (r.top < top + 4 || r.bottom > vh - 4) p.el.scrollIntoView({ block: "center", inline: "nearest", behavior: reduced() ? "auto" : "smooth" });
-        return;
-      }
+        if (r.width === 0 && r.height === 0) return;
+        if (r.top < top) top = r.top;
+        if (r.bottom > bottom) bottom = r.bottom;
+      });
+      if (top === Infinity) return;
+      var tall = bottom - top, pad = Math.max(TIGHT, Math.min(EDGE, (vh() - under() - tall) / 2));
+      var lo = under() + pad, hi = vh() - pad;
+      if (top >= lo && bottom <= hi) return;
+      // They fit between the strip and the bottom of the window: the shortest move that shows them all. They do
+      // not: their top goes just under the strip, and the reader scrolls on from there.
+      var by = tall <= hi - lo ? (top < lo ? top - lo : bottom - hi) : top - lo;
+      if (typeof root.scrollBy === "function") root.scrollBy({ top: by, left: 0, behavior: reduced() ? "auto" : "smooth" });
     }
     function render(announce) {
       fig.setAttribute("data-step", String(step));
@@ -120,7 +164,8 @@
       if (lastBtn) lastBtn.setAttribute("aria-disabled", step >= count ? "true" : "false");
       label();
       if (announce && live) {
-        var lines = current ? Array.prototype.map.call(current.children, function (c) { return (c.textContent || "").replace(/\s+/g, " ").trim(); }).filter(Boolean) : [];
+        var lines = current ? Array.prototype.filter.call(current.children, function (c) { return c.getAttribute("aria-hidden") !== "true"; })
+          .map(function (c) { return (c.textContent || "").replace(/\s+/g, " ").trim(); }).filter(Boolean) : [];
         if (current && !lines.length) lines = [(current.textContent || "").replace(/\s+/g, " ").trim()];
         live.textContent = "Step " + step + " of " + count + (lines.length ? ". " + lines.join(": ") : "");
       }
@@ -162,8 +207,8 @@
       if (!inView || document.hidden) { if (timer) { stop(); resume = true; } return; }
       if (reduced()) return;
       if (resume) { resume = false; play(); return; }
-      // The first play is the script's own: only when the whole figure can be seen, so nothing lights up off screen.
-      if (!autoDone && at.fits && at.share >= 0.9) { autoDone = true; byReader = false; play(); }
+      // The first play is the script's own: only when the whole stage can be seen, so nothing lights up off screen.
+      if (!autoDone && at.fits && at.whole) { autoDone = true; byReader = false; play(); }
     }
 
     if (prevBtn) prevBtn.addEventListener("click", function () { manual(); go(step - 1, true, true); });
@@ -185,6 +230,7 @@
     fig.setAttribute("data-playing", "false");
     if (reduced()) fig.setAttribute("data-motion", "reduced");
     // Rest on the complete picture where the figure will not play by itself (rule 11); measured with the strip in place.
+    measure();
     if (reduced() || !place().fits) step = count;
     render(false);
     // Transitions start one frame later, so the jump from the server's final picture to step 1 is not animated.
@@ -198,6 +244,7 @@
     // Rule 11 again, once the page has its final metrics: fonts change the height of a figure, and so does a resize.
     function rest() {
       if (autoDone || timer) return;
+      measure();
       var want = reduced() || !place().fits ? count : 1;
       if (want !== step) { step = want; render(false); }
       sync();
@@ -209,8 +256,14 @@
     if ("IntersectionObserver" in root) {
       var thresholds = [];
       for (var i = 0; i <= 40; i++) thresholds.push(i / 40);
-      new root.IntersectionObserver(sync, { threshold: thresholds, rootMargin: "-" + Math.round(pinned()) + "px 0px 0px 0px" }).observe(fig);
+      new root.IntersectionObserver(function (entries) {
+        near = entries.length > 0 && entries[entries.length - 1].isIntersecting;
+        sync();
+      }, { threshold: thresholds, rootMargin: "-" + Math.round(pinned()) + "px 0px 0px 0px" }).observe(fig);
     }
+    // The observer reports in steps of a fortieth of the figure. Between two of them, while the figure is waiting
+    // for its first play and is on screen, every scroll is checked, so the play starts the moment the stage is whole.
+    root.addEventListener("scroll", function () { if (near && !autoDone && !timer) sync(); }, { passive: true });
   }
 
   root.ShrincsSteps = { parse: parse, stateOf: stateOf };

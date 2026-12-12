@@ -324,11 +324,14 @@ const publications = [
               <div><dt>Stateful limit</dt><dd>A hard count: depth&nbsp;+&nbsp;1 or 2<sup>depth</sup> one-time keys, then that path
                 is used up</dd></div>
               <div><dt>Stateless limit</dt><dd>A security bound: 2<sup>40</sup> signatures per key. No counter is kept</dd></div>
-              <div><dt>To verify</dt><dd>255 to 509 SHA-256 compressions stateful, 467 to 2,792 stateless</dd></div>
+              <div><dt>To verify</dt><dd>255 to 509 SHA-256 compressions stateful, 467 to 2,792 stateless, counted for a
+                32-byte message and an empty context</dd></div>
             </dl>
             <p class="primer-note primer-note--src">Sources: <a class="src" href={spec("overview")}>Overview</a>;
               <a class="src" href={spec("tree-shapes")}>Tree Shapes</a>;
-              <a class="src" href={spec("verification")}>Verification</a>.</p>
+              <a class="src" href={spec("performance")}>Performance</a>;
+              <a class="src" href={spec("verification")}>Verification</a>. The signing and verification counts elsewhere on
+              this page are for the same case.</p>
           </aside>
         </div>
         <FigTwoPaths n={F.paths.n} id={F.paths.id} />

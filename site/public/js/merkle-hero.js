@@ -4,6 +4,8 @@
 // site/test/merkle.test.ts.
 // prefers-reduced-motion: no autoplay; the button becomes "Step" and advances one stage per press.
 // Otherwise a Pause/Play button (WCAG 2.2.2); the timer also stops while the tab is hidden or the figure is off screen.
+// The setting is followed while the page is open: turning reduced motion on stops the timer at once, turning it off
+// brings Pause/Play back.
 (function (root) {
   var LEAVES = 8, DEPTH = LEAVES - 1, BUILD = 9, TICK_MS = 500;
   var STATES = ["hidden", "spent", "auth", "path", "key", "ok"];
@@ -88,26 +90,18 @@
     function step() { tick += 1; apply(fig, frame(tick)); fig.setAttribute("data-tick", String(tick)); }
     function label(text, aria) { if (btn) { btn.textContent = text; btn.setAttribute("aria-label", aria); } }
 
-    var reduce = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduce) {
-      // No autoplay. The reader steps through the sequence; each new readout is announced.
-      fig.setAttribute("data-motion", "reduced");
-      fig.setAttribute("data-playing", "false");
-      if (readout) readout.setAttribute("aria-live", "polite");
-      label("Step", "Show the next step");
-      if (btn) { btn.hidden = false; btn.addEventListener("click", step); }
-      return;
-    }
-    // The timer runs only while it has a reader: not paused, the tab visible, and the figure on screen. Pause/Play
-    // is the reader's choice (data-playing, the button's label); a hidden tab or a figure scrolled out of view only
-    // suspends the timer (data-running) and it picks up where it stopped. Where the browser can tell whether the
-    // figure is on screen, the timer waits for that answer, so a figure below the fold starts when it is scrolled to.
-    var wanted = true, onScreen = !root.IntersectionObserver;
+    // The timer runs only while it has a reader: motion allowed, not paused, the tab visible, and the figure on
+    // screen. Pause/Play is the reader's choice (data-playing, the button's label); a hidden tab or a figure scrolled
+    // out of view only suspends the timer (data-running) and it picks up where it stopped. Where the browser can tell
+    // whether the figure is on screen, the timer waits for that answer, so a figure below the fold starts when it is
+    // scrolled to.
+    var mq = root.matchMedia ? root.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    var reduce = !!(mq && mq.matches), wanted = true, onScreen = !root.IntersectionObserver;
     function sync() {
-      var run = wanted && onScreen && !document.hidden;
+      var run = !reduce && wanted && onScreen && !document.hidden;
       if (run && !timer) timer = root.setInterval(step, TICK_MS);
       if (!run && timer) { root.clearInterval(timer); timer = null; }
-      fig.setAttribute("data-running", run ? "true" : "false");
+      if (reduce) fig.removeAttribute("data-running"); else fig.setAttribute("data-running", run ? "true" : "false");
     }
     function want(on) {
       wanted = on;
@@ -115,12 +109,29 @@
       if (on) label("Pause", "Pause the animation"); else label("Play", "Play the animation");
       sync();
     }
-    if (btn) { btn.hidden = false; btn.addEventListener("click", function () { want(!wanted); }); }
+    // Reduced motion: no autoplay. The reader steps through the sequence; each new readout is announced. With
+    // motion allowed the readout is not announced (it changes twice a second) and the reader's last choice of
+    // Pause or Play holds.
+    function mode() {
+      if (reduce) {
+        fig.setAttribute("data-motion", "reduced");
+        fig.setAttribute("data-playing", "false");
+        if (readout) readout.setAttribute("aria-live", "polite");
+        label("Step", "Show the next step");
+        sync();
+      } else {
+        fig.removeAttribute("data-motion");
+        if (readout) readout.removeAttribute("aria-live");
+        want(wanted);
+      }
+    }
+    if (btn) { btn.hidden = false; btn.addEventListener("click", function () { if (reduce) step(); else want(!wanted); }); }
     document.addEventListener("visibilitychange", sync);
     if (root.IntersectionObserver) {
       new root.IntersectionObserver(function (entries) { onScreen = entries[entries.length - 1].isIntersecting; sync(); }).observe(fig);
     }
-    want(true);
+    if (mq && mq.addEventListener) mq.addEventListener("change", function () { reduce = mq.matches; mode(); });
+    mode();
   }
 
   root.MerkleHeroFrame = frame;

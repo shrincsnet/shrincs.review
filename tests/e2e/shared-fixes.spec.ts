@@ -88,7 +88,10 @@ test("an implementer entry's link says what it is", async ({ page }) => {
 // The rule for phones, on every route: a link, button, fold or select that is not part of a sentence is at least
 // 44px tall. "Part of a sentence" means its block (paragraph, list item, cell, caption) holds other words beside
 // it; a row that lays its parts out side by side (flex or grid) is not a sentence. Links inside sentences keep the
-// line and are checked by the page families' own tests.
+// line and are checked by the page families' own tests. Two things the rule must not miss: a source line that
+// stands on a line of its own under a sentence (SOURCE_LINES) is not part of that sentence, and what a fold holds
+// is measured too, so every fold is opened first.
+const SOURCE_LINES = ".ftr-src, .fev-ref, .ff-src, .chp-src, .fst-src";
 const ROUTES = [...(readFileSync(resolve(process.cwd(), "tests/e2e/site.spec.ts"), "utf8").match(/const ROUTES = \[([\s\S]*?)\];/)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
 
 test("the route list of site.spec.ts is found", () => {
@@ -101,12 +104,14 @@ test.describe("phones: every control outside a sentence is a 44px target", () =>
   for (const route of ROUTES) {
     test(route, async ({ page }) => {
       await page.goto(route);
-      const found = await page.evaluate(() => {
+      const found = await page.evaluate((sourceLines) => {
+        for (const fold of document.querySelectorAll("details")) fold.open = true;
         const shown = (el: Element) => {
           const s = getComputedStyle(el), r = el.getBoundingClientRect();
           return s.visibility !== "hidden" && s.display !== "none" && r.width > 0 && r.height > 0 && r.right > 0;
         };
         const inSentence = (el: Element) => {
+          if (el.closest(sourceLines)) return false;
           const block = el.closest("p, li, dd, dt, td, th, figcaption, summary, div");
           if (!block || /flex|grid/.test(getComputedStyle(block).display)) return false;
           let beside = "";
@@ -121,10 +126,17 @@ test.describe("phones: every control outside a sentence is a 44px target", () =>
           alone: alone.length,
           small: alone.filter((el) => Math.round(el.getBoundingClientRect().height) < 44)
             .map((el) => `${Math.round(el.getBoundingClientRect().height)}px "${(el.textContent ?? "").trim().slice(0, 40)}" in ${el.parentElement?.tagName.toLowerCase()}.${el.parentElement?.className}`),
+          sources: controls.filter((el) => el.closest(sourceLines)).length,
+          folds: document.querySelectorAll("details[open]").length,
         };
-      });
+      }, SOURCE_LINES);
       // The header and the footer alone hold more than a dozen such controls on every page.
       expect(found.alone).toBeGreaterThan(12);
+      // The primer is where the source lines and most of the folds are: the rule has really looked at them.
+      if (route === "/shrincs/") {
+        expect(found.sources).toBeGreaterThan(60);
+        expect(found.folds).toBeGreaterThan(10);
+      }
       expect(found.small, route).toEqual([]);
     });
   }

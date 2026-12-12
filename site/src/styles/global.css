@@ -402,8 +402,9 @@
   .tag-state, .tag-warn { color: var(--color-ink); }
   .tag-good { color: var(--color-good); border-color: currentColor; }
   .tag-bad { color: var(--color-bad); border-color: currentColor; }
-  /* Claimed severity: dashed outline. Verified severity: solid outline, heavier text. Distinct without colour. */
-  .sev-claimed { border-style: dashed; }
+  /* Claimed severity: dashed outline. Verified severity: solid outline, heavier text. Distinct without colour.
+     A state that is not final yet (.tag-pending) takes the same dashed outline. */
+  .sev-claimed, .tag-pending { border-style: dashed; }
   .sev-verified { border-style: solid; border-color: var(--color-ink); font-weight: 600; }
   .sev-none { border-style: dotted; color: var(--color-muted); }
   .sev-critical { color: var(--color-bad); border-color: currentColor; }

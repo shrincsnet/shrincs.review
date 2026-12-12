@@ -193,6 +193,61 @@ test("on a phone the figure starts below the fold: the animation waits until it 
   expect(await tickOf(page)).toBeGreaterThanOrEqual(34);
 });
 
+test("a change of the reduced-motion setting is followed while the page is open", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  const problems = await withCsp(page);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.install();
+  await page.goto("/");
+  const fig = page.locator("[data-merkle-hero]");
+  const btn = fig.locator("[data-merkle-toggle]");
+  const readout = fig.locator("[data-readout]");
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await page.clock.runFor(1000);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(35);
+
+  // The reader turns reduced motion on: the timer stops at once, and the button steps.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(fig).toHaveAttribute("data-motion", "reduced");
+  await expect(fig).toHaveAttribute("data-playing", "false");
+  await expect(fig).not.toHaveAttribute("data-running");
+  await expect(btn).toHaveText("Step");
+  await expect(btn).toHaveAttribute("aria-label", "Show the next step");
+  await expect(readout).toHaveAttribute("aria-live", "polite");
+  const frozen = await tickOf(page);
+  await page.clock.runFor(5000);
+  expect(await tickOf(page)).toBe(frozen);
+  await btn.click();
+  expect(await tickOf(page)).toBe(frozen + 1);
+  await page.clock.runFor(5000);
+  expect(await tickOf(page)).toBe(frozen + 1);
+
+  // Off again: Pause/Play is back, the readout is no longer announced, and the animation goes on from there.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(fig).not.toHaveAttribute("data-motion");
+  await expect(btn).toHaveText("Pause");
+  await expect(btn).toHaveAttribute("aria-label", "Pause the animation");
+  await expect(fig).toHaveAttribute("data-playing", "true");
+  await expect(fig).toHaveAttribute("data-running", "true");
+  await expect(readout).not.toHaveAttribute("aria-live");
+  await page.clock.runFor(1000);
+  expect(await tickOf(page)).toBeGreaterThanOrEqual(frozen + 3);
+
+  // A reader who paused stays paused when the setting goes on and off again.
+  await btn.click();
+  await expect(btn).toHaveText("Play");
+  const paused = await tickOf(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(btn).toHaveText("Step");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(btn).toHaveText("Play");
+  await expect(fig).toHaveAttribute("data-playing", "false");
+  await expect(fig).toHaveAttribute("data-running", "false");
+  await page.clock.runFor(3000);
+  expect(await tickOf(page)).toBe(paused);
+  expect(problems).toEqual([]);
+});
+
 test("reduced motion: no autoplay, the static frame, and a Step button", async ({ page, javaScriptEnabled }) => {
   test.skip(!javaScriptEnabled, "needs JS");
   const problems = await withCsp(page);

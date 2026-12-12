@@ -99,8 +99,9 @@ const rows: { drawn: string; real: string; src: [string, string, boolean?][] }[]
         <span class="fsl-part fsl-part--ht"><b>Hypertree signature</b> <span>{fmt(htSig)} bytes</span></span>
       </div>
       <div class="fsl-blocks">
-        <span class="fsl-bl fsl-bl--first">tree 0</span>
-        <span class="fsl-bl fsl-bl--last">tree {FORS.trees - 1}</span>
+        {/* The word is dropped where the ten blocks are narrower than the two labels (shrincs-figs.css). */}
+        <span class="fsl-bl fsl-bl--first"><span class="fsl-tw">tree </span>0</span>
+        <span class="fsl-bl fsl-bl--last"><span class="fsl-tw">tree </span>{FORS.trees - 1}</span>
         {treeBlocks.map((_, j) => <span class:list={["fsl-bl", "fsl-bl--layer", `fsl-bl--l${j}`]}><span class="fsl-long">{layerName(j)}</span><span class="fsl-short">{j}</span></span>)}
       </div>
       <svg class="fsl-bar" viewBox={`0 0 ${TOTAL} 10`} preserveAspectRatio="none" aria-hidden="true" focusable="false">

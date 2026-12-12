@@ -9,6 +9,9 @@ const script = readFileSync(join(__dirname, "../public/js/merkle-hero.js"), "utf
 const sandbox: Record<string, unknown> = {};
 runInNewContext(script, { globalThis: sandbox, window: undefined });
 const jsFrame = (sandbox as { MerkleHeroFrame: (t: number) => unknown }).MerkleHeroFrame;
+// The word the site must not use and its abbreviation, assembled from pieces so that a search of the repository
+// for either finds only real occurrences.
+const BANNED = new RegExp(`${["quan", "tum"].join("")}|${["P", "QC"].join("")}`, "i");
 
 describe("merkle hero model", () => {
   it("is an unbalanced comb: leaf k's path has min(k,6)+2 nodes and as many sibling hashes as edges", () => {
@@ -76,7 +79,7 @@ describe("merkle hero model", () => {
       const f = frame(t);
       expect(f.r1.length).toBeLessThanOrEqual(R1_LONGEST.length);
       expect(f.r2.length).toBeLessThanOrEqual(R2_LONGEST.length);
-      expect(`${f.r1} ${f.r2}`).not.toMatch(/quantum|pqc/i);
+      expect(`${f.r1} ${f.r2}`).not.toMatch(BANNED);
     }
     // One line of 13px mono in the figure at 1360px of content: about 80 characters.
     expect(R2_LONGEST.length).toBeLessThanOrEqual(66);
