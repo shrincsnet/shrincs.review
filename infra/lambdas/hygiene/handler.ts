@@ -70,8 +70,11 @@ export interface HygieneDeps {
   reconcileQueueEligibility?: (pr: PrDetails, revoke: boolean) => Promise<void>;
   github: GithubPort;
   api: TaskApiPort;
-  /** `validate` on the merged tree, restricted to changed paths. */
-  validateTree(headSha: string, paths: string[]): Promise<Issue[]>;
+  /**
+   * `validate` on the merged tree, restricted to changed paths (plus tree-wide follow-up rules). The merged tree is
+   * `mergeGroupSha` for a merge group, else the PR's current test merge; it throws while GitHub has none yet.
+   */
+  validateTree(pr: PrDetails, paths: string[], mergeGroupSha?: string): Promise<Issue[]>;
   repoUrl: string; // https://github.com/<CONTENT_REPO>, from configuration (ADR 0001)
 }
 
@@ -111,8 +114,11 @@ async function verify(deps: HygieneDeps, pr: PrDetails): Promise<LeaseVerificati
 
 const TEXT = /\.(?:md|ya?ml|json|txt|lean|v|toml|csv)$/;
 
-/** Evaluate the current PR head without writing checks, labels or intake events. */
-export async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "merge_group", number: number): Promise<{ pr: PrDetails; decision: GateDecision }> {
+/**
+ * Evaluate the current PR head without writing checks, labels or intake events. Path rules use the PR's own diff;
+ * tree rules use the merge result (`mergeGroupSha`: the merge group commit the PR is being evaluated in).
+ */
+export async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "merge_group", number: number, mergeGroupSha?: string): Promise<{ pr: PrDetails; decision: GateDecision }> {
   const gh = deps.github;
   const pr = await gh.getPr(number);
   const [commits, files, rawApprovals, lease] = await Promise.all([gh.listCommits(number), gh.listFiles(number), gh.listApprovals(number), verify(deps, pr)]);
@@ -138,7 +144,7 @@ export async function evaluatePr(deps: HygieneDeps, event: "pull_request" | "mer
     const t = await gh.readFile(pr.head_sha, f.path);
     if (t !== undefined) contents[f.path] = t;
   }
-  const treeIssues = await deps.validateTree(pr.head_sha, changed.map((f) => f.path));
+  const treeIssues = await deps.validateTree(pr, changed.map((f) => f.path), mergeGroupSha);
   const body = pr.body ?? "";
   const decision = evaluateGate({
     event,
@@ -216,7 +222,8 @@ export async function handleHygiene(event: NormalizedEvent, deps: HygieneDeps): 
     if (event.kind !== "merge_group.checks_requested") return res;
     // One check run on the synthetic merge-group SHA: success only when every PR in the batch passes.
     const nums = await deps.github.prsForMergeGroup(event.merge_group.head_sha);
-    const decisions = await Promise.all(nums.map((n) => evaluatePr(deps, "merge_group", n)));
+    const groupSha = event.merge_group.head_sha;
+    const decisions = await Promise.all(nums.map((n) => evaluatePr(deps, "merge_group", n, groupSha)));
     const failing = decisions.filter((x) => x.decision.conclusion === "failure");
     const summary = [
       `prs: ${nums.join(", ") || "unresolved"}`,

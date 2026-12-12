@@ -55,7 +55,8 @@ automatic task creation, and the orchestrator is not changed.
 - Per-person rate limit **[design choice]**: at most 10 follow-ups in any rolling 7 days per person, where the
   person is the first author of the carrying record and time is the record's `created` date
   (`per_person_window`, `window_days`). The checker runs this over the whole merged tree (`follow-up.rate-limit`), so
-  it is enforced on every PR by `validate` on the merged tree (the gate's `treeIssues`) and by `bun run validate`.
+  it is enforced on every PR by `validate` on the merged tree (the gate's `treeIssues`: GitHub's test merge of the PR,
+  or the merge group's commit; ADR 5025, update 2026-12-12) and by `bun run validate`.
 - Dedupe **[design choice]**: a follow-up is a duplicate (`follow-up.duplicate`, error) when its title or question,
   after normalisation (NFKC, lowercase, non-alphanumerics to spaces), equals, or has token Jaccard ≥ 0.8 (tokens are
   distinct words of ≥3 characters; both sides need ≥3 tokens) with, the title/hypothesis of an open lead
