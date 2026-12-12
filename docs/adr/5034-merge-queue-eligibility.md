@@ -27,14 +27,32 @@ merge-queue endpoint.
   This counts removals regardless of cause, including manual removals. A new head or a fresh PR evaluation can
   clear the hold. Check the group's per-PR reason codes first. PR gate runs carry `external_id: pr:<number>` so
   a different PR with the same commit cannot clear the hold. Older untagged gates remain eligible.
-- Review and check webhooks target the named PRs. If a fork check omits PR numbers, look up the commit's open
-  PRs and verify their current head. Unresolved associations wait for the schedule. Destroyed groups do not
-  trigger scans or a new gate.
-- Scheduled scans walk creation-ordered pages, rotating the starting page every 15 minutes and the starting
+- Review and check webhooks target the named PRs. A fork check carries no PR numbers, and GitHub lists no
+  PRs for a commit that exists only in a fork, so a gate check names its PR through `external_id: pr:<number>`
+  (carried in the normalized event). The tag is only a pointer: the gate, the head SHA and every other
+  condition are read from GitHub as for any other PR. A gate tagged for a merge group names no PR and ends
+  the run without a further call. Untagged checks fall back to the commit's open PRs. Unresolved associations wait
+  for the schedule. Destroyed groups do not trigger scans or a new gate.
+- GitHub computes `mergeable` in the background, after the first read and again whenever `main` moves. PRs
+  that read as unknown get one second look in the same run, after a 2-second wait, with the same checks,
+  call budget and enqueue cap. Still unknown: they wait for the next run.
+- The schedule is the backstop for what the webhooks miss: every 5 minutes (`merge_queue_schedule`). The
+  retry wait after a removal stays 15 minutes of real time and does not follow the schedule.
+- Scheduled scans walk creation-ordered pages, rotating the starting page on every scan and the starting
   row on each cycle. This spreads the default 120-call budget across the backlog even when one PR consumes
   many file pages. It is not a durable cursor: page boundaries can move; without a `last` link we start on
   page one. Each run attempts at most 50 enqueues by default.
 
 ## Consequences
+- Measured on 2026-12-12 with the 15-minute schedule and about 60 record PRs opened per hour: every enqueue
+  happened in a scheduled scan, because all record PRs come from forks and the commit lookup found none of
+  them. Scans also skipped 14 to 23 PRs each as `mergeable-unknown`, which cost those PRs another interval.
+  With the tag, a green PR is enqueued seconds after its gate; the worst case for a missed webhook is one
+  5-minute scan.
+- GitHub calls by merge-queue (same hour): about 300 for 4 scans and about 1,100 for 540 webhook runs that
+  found nothing. Expected after: 600 to 900 for 12 scans, the same number of calls to enqueue each PR (now in
+  the webhook run, not the scan), and no commit lookup for tagged gates. The bot installation's budget is
+  shared with hygiene (about 3,900 calls in that hour), so a shorter schedule than 5 minutes needs a
+  cheaper scan first.
 - `broker-merge` must allow GraphQL with its token (contents:write + pull_requests:write are enough for
   `enqueuePullRequest`; UNVERIFIED against GitHub docs).

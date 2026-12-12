@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { BudgetExhaustedError } from "../lib/github.ts";
 import { isPlatformPath } from "../../../checker/src/pr.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
-import { MergeQueue, makeHandler, touchesPlatform } from "../merge-queue/handler.ts";
+import { MERGEABLE_WAIT_MS, MergeQueue, QUEUE_RETRY_COOLDOWN_MS, SCAN_INTERVAL_MS, makeHandler, touchesPlatform } from "../merge-queue/handler.ts";
 import { REQUIRED_ENV, configFromEnv } from "../merge-queue/main.ts";
 import type { CheckRun, MergeQueueDeps, PullDetail } from "../merge-queue/ports.ts";
 
@@ -25,7 +26,7 @@ function pr(n: number, over: Partial<FakePr> = {}): FakePr {
 }
 
 function setup(prs: FakePr[], over: Partial<MergeQueueDeps["config"]> = {}) {
-  const calls = { enqueued: [] as { pullRequestId: string; expectedHeadOid: string }[], pages: [] as number[] };
+  const calls = { enqueued: [] as { pullRequestId: string; expectedHeadOid: string }[], pages: [] as number[], sleeps: [] as number[] };
   const byNum = new Map(prs.map((p) => [p.number, p]));
   const deps: MergeQueueDeps = {
     config: { baseRef: "main", gateCheckName: "shrincs-gate", gateAppSlug: "shrincs-review-bot", maxEnqueuePerRun: 50, maxApiCalls: 200, pageSize: 2, ...over },
@@ -50,6 +51,7 @@ function setup(prs: FakePr[], over: Partial<MergeQueueDeps["config"]> = {}) {
     },
     isPlatformPath: (p) => isPlatformPath(p, policy),
     log: () => {},
+    sleep: async (ms) => void calls.sleeps.push(ms),
   };
   return { deps, calls, mq: new MergeQueue(deps) };
 }
@@ -82,6 +84,10 @@ describe("merge-queue", () => {
     try {
       clock.mockReturnValue(Date.parse("2026-12-12T12:02:00Z"));
       expect((await mq.run()).skipped).toEqual({ 1: "queue-cooldown" });
+      // The wait is 15 minutes of real time, however often the scan runs.
+      expect(QUEUE_RETRY_COOLDOWN_MS).toBe(15 * 60_000);
+      clock.mockReturnValue(Date.parse("2026-12-12T12:15:59Z"));
+      expect((await mq.run({ source: "aws.events", time: "2026-12-12T12:15:59Z" })).skipped).toEqual({ 1: "queue-cooldown" });
       clock.mockReturnValue(Date.parse("2026-12-12T12:16:00Z"));
       expect((await mq.run()).enqueued).toEqual([1]);
       removed.push("2026-12-12T12:17:00Z");
@@ -105,6 +111,70 @@ describe("merge-queue", () => {
     expect(r.enqueued).toEqual([3]);
     expect(r.skipped).toEqual({});
     expect(calls.pages).toEqual([]);
+  });
+
+  it("finds a fork PR from the gate's tag, and still reads the gate and the head from GitHub", async () => {
+    const gate = (n: number) => [{ id: 10 + n, name: "shrincs-gate", head_sha: sha(n), status: "completed", conclusion: "success", external_id: `pr:${n}`, app: { slug: "shrincs-review-bot" } }];
+    const { mq, deps, calls } = setup([pr(1, { checks: gate(1) }), pr(2, { checks: gate(2) }), pr(3, { checks: [{ ...gate(3)[0]!, conclusion: "failure" }] })]);
+    // GitHub lists no PRs for a commit that exists only in a fork.
+    const lookup = vi.fn(async () => [] as number[]);
+    deps.github.listOpenPullNumbers = lookup;
+    const ev = (n: number, head: number, external_id: string | null = `pr:${n}`) => ({ kind: "check_run.completed", check: { head_sha: sha(head), pull_requests: [], conclusion: "success", app_slug: "shrincs-review-bot", external_id } });
+    const hit = await mq.run(ev(2, 2));
+    expect(hit).toMatchObject({ enqueued: [2], skipped: {}, calls: 6 }); // the PR, gate, queue history, PR again, files, enqueue
+    expect(calls.enqueued).toEqual([{ pullRequestId: "PR_2", expectedHeadOid: sha(2) }]);
+    // The tag is a pointer, never proof: another head, or a gate that GitHub reports as failed, enqueues nothing.
+    expect(await mq.run(ev(1, 9))).toMatchObject({ enqueued: [], skipped: { 1: "head-moved" } });
+    expect(await mq.run(ev(3, 3))).toMatchObject({ enqueued: [], skipped: { 3: "gate-failed" } });
+    expect(await mq.run(ev(1, 1, "pr:0"))).toMatchObject({ enqueued: [], skipped: {}, calls: 0 });
+    // A merge-group gate names no PR: no call at all.
+    for (const tag of ["merge-group", "queue:gh-readonly-queue/main/pr-1-abc:1", "revoked:x:y"]) expect(await mq.run(ev(1, 1, tag))).toMatchObject({ enqueued: [], skipped: {}, calls: 0 });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(calls.pages).toEqual([]);
+    // An untagged check still resolves through the commit.
+    await mq.run(ev(1, 1, null));
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks a second time, once, at PRs whose mergeability GitHub had not computed yet", async () => {
+    const a = pr(1, { mergeable: null });
+    const b = pr(2, { mergeable: null });
+    const { mq, deps, calls } = setup([a, b, pr(3)]);
+    deps.sleep = async (ms) => {
+      calls.sleeps.push(ms);
+      a.mergeable = true; // GitHub finished PR 1 meanwhile; PR 2 is still unknown
+    };
+    const r = await mq.run({ source: "aws.events", time: "2026-12-12T12:00:00Z" });
+    expect(r.enqueued).toEqual([3, 1]);
+    expect(r.skipped).toEqual({ 2: "mergeable-unknown" });
+    expect(calls.sleeps).toEqual([MERGEABLE_WAIT_MS]);
+    expect(calls.enqueued.at(-1)).toEqual({ pullRequestId: "PR_1", expectedHeadOid: sha(1) });
+    // Nothing unknown: no wait.
+    expect((await mq.run()).skipped).toEqual({ 1: "queued", 2: "mergeable-unknown", 3: "queued" });
+    expect(calls.sleeps).toEqual([MERGEABLE_WAIT_MS, MERGEABLE_WAIT_MS]);
+    a.queued = b.queued = true;
+    await mq.run();
+    expect(calls.sleeps).toHaveLength(2);
+  });
+
+  it("the second look repeats every check and stays inside the call budget and the enqueue cap", async () => {
+    const p = pr(1, { mergeable: null });
+    const world = setup([p]);
+    world.deps.sleep = async () => {
+      p.mergeable = true;
+      p.checks.push({ ...p.checks[0]!, id: 99, conclusion: "failure" }); // the gate was revoked while we waited
+    };
+    expect(await world.mq.run({ pr: { number: 1 } })).toMatchObject({ enqueued: [], skipped: { 1: "gate-failed" } });
+
+    const q = pr(1, { mergeable: null });
+    const tight = setup([q], { maxApiCalls: 5 }); // the PR, gate, history, PR again; then one call left
+    tight.deps.sleep = async () => void (q.mergeable = true);
+    expect(await tight.mq.run({ pr: { number: 1 } })).toMatchObject({ enqueued: [], skipped: { 1: "mergeable-unknown" }, truncated: true, calls: 5 });
+
+    const many = [pr(1), pr(2, { mergeable: null }), pr(3, { mergeable: null })];
+    const capped = setup(many, { maxEnqueuePerRun: 2, pageSize: 5 });
+    capped.deps.sleep = async () => void (many[1]!.mergeable = many[2]!.mergeable = true);
+    expect(await capped.mq.run()).toMatchObject({ enqueued: [1, 2], skipped: { 3: "mergeable-unknown" }, truncated: true });
   });
 
   it("never uses another PR's gate on the same SHA to clear a retry hold", async () => {
@@ -131,7 +201,27 @@ describe("merge-queue", () => {
     const first = await run("2026-12-12T12:00:00Z");
     expect(first.skipped).toEqual({ 1: "enqueue-unprocessable", 2: "enqueue-unprocessable" });
     expect(first.truncated).toBe(true);
-    expect((await run("2026-12-12T12:15:00Z")).enqueued).toEqual([3, 4]);
+    expect((await run("2026-12-12T12:05:00Z")).enqueued).toEqual([3, 4]);
+  });
+
+  it("takes one rotation turn per scheduled scan: the interval equals the module's default schedule", async () => {
+    const tf = readFileSync(new URL("../../modules/github-app-broker/variables.tf", import.meta.url), "utf8");
+    const m = /variable "merge_queue_schedule" \{[^}]*default\s*=\s*"rate\((\d+) minutes?\)"/.exec(tf);
+    expect(m, "merge_queue_schedule default").not.toBeNull();
+    expect(SCAN_INTERVAL_MS).toBe(Number(m![1]) * 60_000);
+    // Three pages of PRs with no gate: consecutive scans start on consecutive pages.
+    const open = Array.from({ length: 6 }, (_, i) => pr(i + 1, { checks: [] }));
+    const starts: number[] = [];
+    for (const time of ["2026-12-12T12:00:00Z", "2026-12-12T12:05:00Z", "2026-12-12T12:10:00Z", "2026-12-12T12:15:00Z"]) {
+      const { mq, deps } = setup(open);
+      const seen: string[] = [];
+      deps.github.listCheckRunsForRef = async (ref) => (seen.push(ref), []);
+      await mq.run({ source: "aws.events", time });
+      expect(seen).toHaveLength(6);
+      starts.push(Math.ceil(Number(seen[0]) / 2));
+    }
+    expect(new Set(starts.slice(0, 3)).size).toBe(3);
+    expect(starts[3]).toBe(starts[0]);
   });
 
   it("reports truncation when file pagination exhausts the HTTP client budget", async () => {
@@ -148,7 +238,7 @@ describe("merge-queue", () => {
       return files(n);
     };
     expect(await mq.run({ source: "aws.events", time: "2026-12-12T12:00:00Z" })).toMatchObject({ enqueued: [], truncated: true });
-    expect(await mq.run({ source: "aws.events", time: "2026-12-12T12:15:00Z" })).toMatchObject({ enqueued: [2], truncated: true });
+    expect(await mq.run({ source: "aws.events", time: "2026-12-12T12:05:00Z" })).toMatchObject({ enqueued: [2], truncated: true });
   });
 
   it("skips failing, pending, missing, stale-SHA and foreign-App gate checks", async () => {
