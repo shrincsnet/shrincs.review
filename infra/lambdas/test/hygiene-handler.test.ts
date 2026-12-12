@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
-import { CHECK_NAME, handleHygiene, parsePrForm, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
+import { CHECK_NAME, formLeaseId, handleHygiene, parsePrForm, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
 import { normalize, routesFor, sideRoutesFor } from "../webhook-ingest/core.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
@@ -220,5 +220,78 @@ describe("hygiene re-evaluates on review events", () => {
     const { deps, calls } = platformPr(true);
     expect((await handleHygiene(ev, deps)).evaluated).toEqual([5]);
     expect(reasons(calls.checks[0])).not.toContain("platform-approval-required");
+  });
+});
+
+// Review PRs: branch `r/<REV-id>`, `Task: none`, the lease named only in the PR form (protocol 6.3, 6.4).
+describe("hygiene verifies the form lease of a review branch", () => {
+  const REV = "REV-000031";
+  const PATH = `findings/FND-000010/reviews/${REV}.md`;
+  const TICK = "- [x] No writes outside the `shrincsnet` organisation: neither I nor my agent created anything outside it.\n";
+  const form = (lease: string) => "## Record\n\n```\ntask: TASK-000132\nlease: " + lease + "\nfinding: none\nreview: " + REV + "\nsubject: FND-000010\n```\n\n" + TICK;
+  const OK = { valid: true, reason: "ok", in_grace: false, kind: "finding-review", reserved_ids: [REV] };
+  function reviewPr(lease: string, verifyLease: TaskApiPort["verifyLease"] = async () => OK) {
+    const asked: { lease: string; holder: number; finding?: string }[] = [];
+    const f = fake({
+      pr: { head_ref: `r/${REV}`, title: `${REV} review of FND-000010: valid`, body: form(lease) },
+      gh: {
+        listCommits: async () => [{ sha: "c".repeat(40), message: `${REV} review of FND-000010: valid\n\nbody\n\nAgent: claude-code/claude-opus-5-5\nTask: none\nSigned-off-by: A <a@users.noreply.github.com>\n` }],
+        listFiles: async () => [{ path: PATH, status: "added", bytes: 300 }],
+        readFile: async () => "A plain review.",
+      },
+      api: { verifyLease: async (q) => (asked.push(q), verifyLease(q)) },
+    });
+    return { ...f, asked };
+  }
+  const output = (c: unknown) => (c as { output: { summary: string } }).output.summary;
+
+  it("normalises the form's lease to the API's ID form", () => {
+    expect([formLeaseId("266"), formLeaseId("LSE-266"), formLeaseId("LSE-000266"), formLeaseId("LSE-1234567")]).toEqual(["LSE-000266", "LSE-000266", "LSE-000266", "LSE-1234567"]);
+    expect([formLeaseId(undefined), formLeaseId(""), formLeaseId("TASK-000132"), formLeaseId("LSE-")]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+  it.each(["LSE-000266", "266"])("passes when the author's lease reserved the branch's REV ID (form lease %s)", async (lease) => {
+    const { deps, calls, asked } = reviewPr(lease);
+    const r = await handleHygiene(ev(), deps);
+    expect(asked).toEqual([{ lease: "LSE-000266", holder: 42 }]);
+    expect(calls.checks[0]).toMatchObject({ conclusion: "success" });
+    expect(output(calls.checks[0])).toContain("reasons: ok\nerrors: 0");
+    expect(r.closed).toEqual([]);
+    expect(calls.events[0]).toMatchObject({ type: "pr.opened", pr: 5, checks: "passing" });
+  });
+  it("accepts a fulfilled lease in grace", async () => {
+    const { deps, calls } = reviewPr("LSE-000266", async () => ({ ...OK, in_grace: true }));
+    await handleHygiene(ev(), deps);
+    expect(calls.checks[0]).toMatchObject({ conclusion: "success" });
+  });
+  it("closes with no-lease when the form names no lease, without asking the API", async () => {
+    for (const lease of ["none", "", "not-a-lease"]) {
+      const { deps, calls, asked } = reviewPr(lease);
+      await handleHygiene(ev(), deps);
+      expect(asked).toEqual([]);
+      expect(calls.closed).toEqual([[5, "no-lease"]]);
+      expect(output(calls.checks[0])).toContain("no-lease");
+    }
+  });
+  it("closes with no-lease when the lease is someone else's or no longer valid", async () => {
+    for (const reason of ["holder-mismatch", "lease-expired", "unknown-lease"]) {
+      const { deps, calls } = reviewPr("LSE-000266", async () => ({ valid: false, reason, kind: "finding-review", reserved_ids: [REV] }));
+      await handleHygiene(ev(), deps);
+      expect(calls.closed).toEqual([[5, "no-lease"]]);
+      expect(calls.events).toEqual([]);
+    }
+  });
+  it("closes with no-lease when the lease did not reserve the branch's REV ID", async () => {
+    for (const reserved_ids of [["REV-000032"], ["FND-000010"], [], undefined]) {
+      const { deps, calls } = reviewPr("LSE-000266", async () => ({ ...OK, reserved_ids }));
+      await handleHygiene(ev(), deps);
+      expect(calls.checks[0]).toMatchObject({ conclusion: "failure" });
+      expect(calls.closed).toEqual([[5, "no-lease"]]);
+    }
+  });
+  it("marks, never closes, when the Task API cannot be asked (REQ-564)", async () => {
+    const { deps, calls } = reviewPr("LSE-000266", async () => { throw new Error("down"); });
+    await handleHygiene(ev(), deps);
+    expect(calls.closed).toEqual([]);
+    expect(calls.labels[0]).toMatchObject({ add: expect.arrayContaining(["hygiene:lease-unverified"]) });
   });
 });
