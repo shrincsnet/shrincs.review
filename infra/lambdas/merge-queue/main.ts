@@ -110,7 +110,7 @@ export function makeMergeQueueHandler(env: Record<string, string | undefined>, p
     // Fail closed: without a readable platform list every path counts as platform, so nothing is enqueued.
     const globs = Array.isArray(platform) && platform.every((g) => typeof g === "string") ? (platform as string[]) : ["**"];
     const policy = { paths: { platform: globs } } as unknown as Policy;
-    const r = await new MergeQueue({ config, github: githubPort(gh, e.CONTENT_REPO), isPlatformPath: (p) => isPlatformPath(p, policy), log: (m, d) => log.info(m, d) }).run(event ?? {});
+    const r = await new MergeQueue({ config, github: githubPort(gh, e.CONTENT_REPO), isPlatformPath: (p) => isPlatformPath(p, policy), log: (m, d) => log.info(m, d), sleep: ports.sleep }).run(event ?? {});
     log.info("merge-queue.done", { enqueued: r.enqueued, skipped: r.skipped, calls: r.calls, truncated: r.truncated, github_calls: gh.used });
     return r;
   };

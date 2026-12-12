@@ -140,6 +140,14 @@ describe("webhook-ingest main", () => {
     expect(cs.check.pull_requests).toEqual([12]);
   });
 
+  it("carries the gate's external_id to merge-queue: a fork check has no PR numbers", async () => {
+    const w = world();
+    await w.h(event("check_run", { action: "completed", repository, check_run: { name: "shrincs-gate", head_sha: "c".repeat(40), status: "completed", conclusion: "success", external_id: "pr:603", app: { slug: "shrincs-review-bot" }, pull_requests: [] } }, "d-gate"));
+    const sent = w.invoker.calls.find((c) => c.name === env.MERGE_QUEUE_FUNCTION_NAME)!.payload as { kind: string; check: Record<string, unknown> };
+    expect(sent.kind).toBe("check_run.completed");
+    expect(sent.check).toMatchObject({ head_sha: "c".repeat(40), conclusion: "success", app_slug: "shrincs-review-bot", external_id: "pr:603", pull_requests: [] });
+  });
+
   it.each(["in_progress", "completed"])("forwards the merge group run identity to hygiene on workflow_run.%s", async (action) => {
     const w = world();
     const run = {

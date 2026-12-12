@@ -66,4 +66,6 @@ export interface MergeQueueDeps {
   /** Platform path test (policy/paths.yaml `platform`), e.g. checker `isPlatformPath`. */
   isPlatformPath(path: string): boolean;
   log(msg: string, data?: Record<string, unknown>): void;
+  /** Wait before the second look at PRs whose mergeability was still unknown. Defaults to a real timer. */
+  sleep?(ms: number): Promise<void>;
 }

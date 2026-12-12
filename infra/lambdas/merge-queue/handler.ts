@@ -1,14 +1,23 @@
 // merge-queue (01 REQ-751, REQ-752, REQ-753, REQ-755; 03 §2.3 D step 6, §3.2; T-31; ADR 5034).
-// Reserved concurrency 1. Triggered by webhook-ingest (an event naming a PR) or by the 15-minute schedule (full,
-// bounded scan). Adds open PRs to GitHub's native merge queue when the required `shrincs-gate` check from
-// `shrincs-review-bot` passed on the current head SHA and GitHub reports the PR mergeable. It never approves,
-// merges directly, pushes or touches rulesets; the rulesets still decide what can merge. Idempotent: PRs already
-// in the queue are skipped, and the enqueue is pinned to the head SHA that was checked (`expectedHeadOid`).
+// Reserved concurrency 1. Triggered by webhook-ingest (an event naming a PR; a passing gate names its PR in
+// `external_id`) or by the 5-minute schedule (full, bounded scan; the backstop). Adds open PRs to GitHub's native
+// merge queue when the required `shrincs-gate` check from `shrincs-review-bot` passed on the current head SHA and
+// GitHub reports the PR mergeable. It never approves, merges directly, pushes or touches rulesets; the rulesets
+// still decide what can merge. Idempotent: PRs already in the queue are skipped, and the enqueue is pinned to the
+// head SHA that was checked (`expectedHeadOid`).
 import { BudgetExhaustedError } from "../lib/github.ts";
 import type { MergeQueueDeps, PullSummary } from "./ports.ts";
 
-// Matches merge_queue_schedule in infra/modules/github-app-broker/variables.tf.
-const SCAN_INTERVAL_MS = 15 * 60_000;
+// Matches merge_queue_schedule in infra/modules/github-app-broker/variables.tf (a test compares the two). It only
+// paces the scan rotation: one turn per scheduled scan.
+export const SCAN_INTERVAL_MS = 5 * 60_000;
+// Wait after a queue removal before the one retry (ADR 5034). Real time, independent of the scan schedule.
+export const QUEUE_RETRY_COOLDOWN_MS = 15 * 60_000;
+// GitHub computes `mergeable` in the background after the first read (and again whenever the base moves). Wait
+// once per run, then look a second time at the PRs that read as unknown.
+export const MERGEABLE_WAIT_MS = 2_000;
+// The gate's own tag for a PR head (hygiene posts `external_id: pr:<number>`).
+const PR_GATE_ID = /^pr:([1-9]\d{0,9})$/;
 
 /** Labels that hold a PR out of the queue even when the gate passed. */
 export const HOLD_LABELS = new Set(["hygiene:lease-unverified", "hygiene:conflict", "hygiene:superseded", "kind:platform"]);
@@ -32,7 +41,7 @@ export interface MergeQueueEvent {
   repo?: string | null;
   pr?: { number?: number };
   review?: { pr: number };
-  check?: { head_sha: string; pull_requests: number[]; conclusion?: string | null; app_slug?: string | null };
+  check?: { head_sha: string; pull_requests: number[]; conclusion?: string | null; app_slug?: string | null; external_id?: string | null };
   source?: string;
   time?: string;
 }
@@ -45,6 +54,8 @@ export function touchesPlatform(paths: string[], isPlatformPath: (p: string) => 
 export class MergeQueue {
   private calls = 0;
   private attempts = 0;
+  /** PRs whose mergeability GitHub had not computed on the first look. */
+  private unknown: PullSummary[] = [];
   constructor(private readonly d: MergeQueueDeps) {}
 
   private async call<T>(f: () => Promise<T>): Promise<T> {
@@ -79,9 +90,17 @@ export class MergeQueue {
   private async *candidates(ev: MergeQueueEvent): AsyncGenerator<PullSummary> {
     const target = ev.pr?.number ?? ev.review?.pr;
     let ids = target !== undefined ? [target] : ev.check?.pull_requests;
-    // Fork checks often omit PR numbers. Resolve the commit rather than scanning all open PRs on every suite.
+    // Fork checks carry no PR numbers, and GitHub lists no PRs for a commit that only exists in a fork. The gate's
+    // tag names the PR instead. It is only a pointer: consider() reads the gate, the head and the rest from GitHub.
     const sha = ev.check?.head_sha;
-    if (!ids?.length && sha) ids = await this.call(() => this.d.github.listOpenPullNumbers(sha));
+    if (!ids?.length && ev.check) {
+      const tag = ev.check.external_id;
+      const m = PR_GATE_ID.exec(tag ?? "");
+      if (m) ids = [Number(m[1])];
+      else if (tag) return; // a merge-group gate (`queue:`, `merge-group`, `revoked:`) names no PR to enqueue
+      // Untagged checks (suites, older gates): resolve the commit rather than scanning all open PRs.
+      else if (sha) ids = await this.call(() => this.d.github.listOpenPullNumbers(sha));
+    }
     if (ids?.length) {
       for (const n of new Set(ids)) {
         if (Number.isSafeInteger(n) && n > 0) yield await this.call(() => this.d.github.getPull(n));
@@ -94,6 +113,7 @@ export class MergeQueue {
   async run(ev: MergeQueueEvent = {}): Promise<MergeQueueResult> {
     this.calls = 0;
     this.attempts = 0;
+    this.unknown = [];
     const res: MergeQueueResult = { enqueued: [], skipped: {}, calls: 0, truncated: false };
     try {
       for await (const p of this.candidates(ev)) {
@@ -105,6 +125,7 @@ export class MergeQueue {
           break;
         }
       }
+      if (!res.truncated) await this.secondLook(res);
     } catch (e) {
       if (!(e instanceof BudgetExhaustedError)) throw e;
       res.truncated = true;
@@ -113,7 +134,29 @@ export class MergeQueue {
     return res;
   }
 
-  private async consider(p: PullSummary, res: MergeQueueResult): Promise<void> {
+  /**
+   * The first read of an uncomputed `mergeable` starts GitHub's computation. Without a second look the PR would
+   * wait for the next scan, and again whenever the base moved in between. Same checks, same budget and cap.
+   */
+  private async secondLook(res: MergeQueueResult): Promise<void> {
+    if (!this.unknown.length) return;
+    await (this.d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))))(MERGEABLE_WAIT_MS);
+    for (const p of this.unknown) {
+      delete res.skipped[p.number];
+      try {
+        await this.consider(p, res, true);
+      } catch (e) {
+        res.skipped[p.number] = "mergeable-unknown";
+        throw e;
+      }
+      if (this.attempts >= this.d.config.maxEnqueuePerRun) {
+        res.truncated = true;
+        break;
+      }
+    }
+  }
+
+  private async consider(p: PullSummary, res: MergeQueueResult, second = false): Promise<void> {
     const gh = this.d.github;
     const c = this.d.config;
     const skip = (why: Skip) => void (res.skipped[p.number] = why);
@@ -137,14 +180,17 @@ export class MergeQueue {
     const passedAt = Date.parse(gate.completed_at ?? "") || 0;
     const removals = history.removed.map(Date.parse).filter((t) => t >= passedAt);
     if (removals.length >= 2) return skip("queue-retry-limit");
-    if (removals.length && Date.now() - removals[0]! < SCAN_INTERVAL_MS) return skip("queue-cooldown");
+    if (removals.length && Date.now() - removals[0]! < QUEUE_RETRY_COOLDOWN_MS) return skip("queue-cooldown");
     const detail = await this.call(() => gh.getPull(p.number));
     if (detail.state !== "open") return skip("closed");
     if (detail.head.sha !== sha) return skip("head-moved");
     if (detail.draft) return skip("draft");
     if (detail.base.ref !== c.baseRef) return skip("base");
     if (detail.labels.some((l) => HOLD_LABELS.has(l.name))) return skip("held");
-    if (detail.mergeable === null) return skip("mergeable-unknown");
+    if (detail.mergeable === null) {
+      if (!second) this.unknown.push(p);
+      return skip("mergeable-unknown");
+    }
     if (!detail.mergeable || detail.mergeable_state === "dirty") return skip("not-mergeable");
     const files = await this.call(() => gh.listPullFiles(p.number));
     // A partial listing (GitHub stops at 3000 files) could hide a platform path: leave the PR to a human.
