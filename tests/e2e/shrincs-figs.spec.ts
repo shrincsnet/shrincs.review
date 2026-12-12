@@ -117,7 +117,7 @@ test("the Merkle figure: eight leaves, three sibling hashes, one comparison with
 test("the two paths: state, size, limit and first byte for each, the verifier's one check, and four sizes to scale", async ({ page }) => {
   const fig = page.locator("#fig-two-paths");
   await has(fig, ["548 bytes", "16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it", "Never more than 4,619", "5,777 bytes", "about 1.1 trillion", "A hard count", "A security bound",
-    "The leaf's height, 0 to 254", "660 bytes at depth 8, 854 at depth 20, computed", "typically 256 (depth 8, the same as the unbalanced tree here) to about 1 million (depth 20)",
+    "The leaf's height, 0 to 254", "660 bytes at depth 8, 854 at depth 20, computed", "typically 256 (depth 8, the same as an unbalanced tree of depth 255) to about 1 million (depth 20)",
     "depth 5, 6 one-time keys", "reads the first byte, recomputes sf_root or sl_root", "about 10.54 times smaller"]);
   expect(await texts(fig.locator(".fbp-fact > .fb-label"))).toEqual(["State", "Size", "Limit", "First byte", "State", "Size", "Limit", "First byte"]);
   expect((await texts(fig.locator(".fbp-fact"))).at(-1)).toBe("First byte255.");

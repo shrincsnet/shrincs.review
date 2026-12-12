@@ -17,10 +17,13 @@
     gap: 8px 24px; padding-top: 10px; padding-bottom: 10px; background: var(--color-panel); }
   .steps-ctl { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-family: var(--font-mono); font-size: 13px; }
   .steps-ctl[hidden] { display: none; }
-  .steps-ctl .fig-btn[data-steps-play] { min-width: 76px; }
+  .steps-ctl .fig-btn { white-space: nowrap; }
+  /* Play keeps one width whatever it reads ("Play the 7 steps", "Pause", "Replay"), so no button moves under the pointer. */
+  .steps-ctl .fig-btn[data-steps-play] { min-width: calc(17ch + 22px); }
   .steps-ctl .fig-btn[aria-disabled="true"], .steps-ctl .fig-btn[aria-disabled="true"]:hover { color: var(--color-muted); border-color: var(--color-line); cursor: default; }
   .stp > .fig-readout .steps-count { min-width: 5ch; margin-left: 6px; text-align: right; white-space: nowrap; letter-spacing: 0; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--color-ink); }
-  .steps-live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  /* The counter beside the title is for phones (below); the live region is hidden by the sr-only utility. */
+  .steps-k { display: none; }
 
   /* ---- The step texts: a numbered list. Title in the accent, sentence in ink, both in the reading face. ---- */
   .stp > .fig-readout > .steps-list { display: grid; flex: 1 1 26rem; gap: 10px; min-width: 0; margin: 0; padding: 0; list-style: none; counter-reset: steps; font-weight: 400; }
@@ -33,21 +36,29 @@
   [data-steps-ready] .steps-list > li { grid-area: 1 / 1; }
   [data-steps-ready] .steps-list > li:not(.is-current) { visibility: hidden; }
 
-  /* Phones and narrow figures: the controls take a row of their own above the text and share its width. */
+  /* Phones and narrow figures: the five buttons take a row of their own above the text and share its whole width,
+     Play with the widest share. Every label stays on one line ("Replay" is the longest), so the strip keeps its
+     height while a figure plays. The counter moves out of the row, to the start of the title's line, and the
+     sentence runs the full width under it. */
   @media (max-width: 760px) {
     .stp[data-steps-ready] > .fig-readout { gap: 8px; padding-top: 8px; }
     .stp[data-steps-ready] > .fig-readout > .steps-ctl { order: -1; flex: 1 1 100%; gap: 5px; }
     .stp[data-steps-ready] > .fig-readout > .steps-list { flex-basis: 100%; }
-    .steps-ctl .fig-btn, .steps-ctl .fig-btn[data-steps-play] { flex: 1 1 0; min-width: 44px; padding-inline: 4px; }
-    .steps-w { display: none; }
-    .stp > .fig-readout .steps-count { flex: none; min-width: 0; margin-left: 2px; }
+    .steps-ctl .fig-btn { flex: 1 1 0; min-width: 44px; padding-inline: 2px; }
+    .steps-ctl .fig-btn[data-steps-play] { flex: 1.6 1 0; min-width: 58px; }
+    .steps-w, .stp > .fig-readout .steps-count { display: none; }
+    [data-steps-ready] .steps-list > li { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 8px; }
+    [data-steps-ready] .steps-list > li::before { content: none; }
+    .stp[data-steps-ready] > .fig-readout .steps-k { display: block; grid-area: 1 / 1; font-family: var(--font-mono); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--color-ink); }
+    .stp[data-steps-ready] > .fig-readout .steps-text { grid-column: 1 / -1; }
     .stp > .fig-readout { font-size: 15px; }
     .stp > .fig-cap a { padding-block: 3px; }
   }
-  /* The narrowest phones: five 44px buttons fill the row, so the counter takes a line of its own above them. */
+  /* The narrowest phones: four 46px buttons and Play need every pixel of the row. */
   @media (max-width: 359.98px) {
-    .steps-ctl { flex-wrap: wrap; gap: 4px; }
-    .stp > .fig-readout .steps-count { order: -1; flex: 1 0 100%; margin: 0 0 2px; text-align: left; }
+    .stp[data-steps-ready] > .fig-readout > .steps-ctl { gap: 2px; }
+    .steps-ctl .fig-btn { min-width: 46px; }
+    .steps-ctl .fig-btn[data-steps-play] { flex-grow: 1; min-width: 58px; }
   }
 
   /* ---- Parts: is-wait (not yet), is-on (now), is-past (done). Only is-wait changes how a part looks. ---- */

@@ -2,7 +2,9 @@
 // "What SHRINCS leans on, and where": the five properties the specification's text relies on, one row each: the
 // property, where SHRINCS uses it (drawn with the marks of the earlier figures: a chain step, a keyed hash, a tagged
 // hash, a pick, two inputs meeting), and what the specification says about going without it, only where it says so.
-// A second block lists the four conditions on the signer the same way. Static.
+// A second block lists four conditions on the signer the same way. Neither block claims to be complete: the
+// specification gives no formal list, and it puts further duties on the signer (the state rules of "On Managing State",
+// a trusted or validated tree structure in `shrincs_sign`), which the caption points to. Static.
 // Sources (bip-XXXX.md line numbers at 7bfbd444; SHRINCS.md at the active baseline's `bip` pin has the same text):
 //   relies solely on the security of its hash function; a security proof is in progress .... "Motivation", 31-32; "Abstract", 24
 //   one-way: if the mapping of messages to digits were not one-way, an attacker could work backwards to find other
@@ -112,7 +114,7 @@ const alt = (m: Mark) => ({
     </div>
 
     <div class="ftr-conds">
-      <p class="fx-h">Four conditions on the signer</p>
+      <p class="fx-h">Four conditions on the signer, among others</p>
       <ol class="ftr-list">
         {conds.map((c) => (
           <li>
@@ -130,7 +132,8 @@ const alt = (m: Mark) => ({
     <span><span class="fig-sw fig-sw--plain" aria-hidden="true"></span>Any other value</span>
   </Fragment>
   <Fragment slot="caption">
-    Everything SHRINCS asks of SHA-256, and of the signer, in one place: the specification gives no formal list, and its proof is not finished.
+    What the specification's text asks of SHA-256, and four of the conditions it puts on the signer (the state rules in full are in
+    <a href="#state">the section on state</a>), in one place: it gives no formal list, and its proof is not finished.
     Source: the specification's <a href={spec("motivation")}>Motivation</a>, <a href={spec("abstract")}>Abstract</a> and the sections linked in each row;
     the last column repeats only what those sections say.
   </Fragment>

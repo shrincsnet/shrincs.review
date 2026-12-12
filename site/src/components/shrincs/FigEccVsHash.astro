@@ -27,7 +27,11 @@
 //   Draft, version 0.2.0, no BIP number ............................................... header, 2, 10, 15
 //   one prototype runs on a custom signet ............................................. AGENTS.md, section 2
 //   key generation: 309,054 (UXMSS depth 31) / 425,982 (UXMSS depth 255) / 547,649,022 (BXMSS depth 20)
-//   SHA-256 compressions, both components included .................................... "Key Generation", 137-144
+//   SHA-256 compressions, both components included; the table is "several examples", so these are shown as the
+//   examples' smallest and largest values and never as a floor or a ceiling ........... "Key Generation", 133-145
+//   key generation cost "can be reduced by decreasing the UXMSS tree depth" ........... "What about hardware wallets?", 383
+//   each level of a balanced tree doubles the work of key generation and of signing; balanced trees may be up to
+//   64 levels deep; only depth 0 is refused ........................................... `FXMSS_SHAPE_BALANCED`, 2270-2274; "Caveats", 2312-2316
 //   signing, on average: 1,707,229 stateless; 16,510 (UXMSS depth 31) to 547,356,475 (BXMSS depth 20) stateful;
 //   caching tree nodes speeds stateful signing up by orders of magnitude .............. "Signing", 158-174
 //   the stateless 2^40 is the number of signatures up to which the targeted security level holds . "Overview", 64-66
@@ -80,6 +84,9 @@ const EC_SK = 32, EC_PK = 32, EC_PK_ECDSA = 33, EC_SIG = 64, EC_SIG_ECDSA = 72;
 if (PK !== 48 || SK !== 82 || SEED !== 48 || SF_MIN !== 548 || SF_MAX !== 4619 || SL !== 5777) throw new Error("FigEccVsHash: a size does not match the specification's formula");
 // Costs in SHA-256 compressions, as printed in the specification's tables ("Key Generation", "Signing", "Verification").
 const COST = { keygenMin: 309054, keygen255: 425982, keygenMax: 547649022, signSl: 1707229, signSfMin: 16510, signSfMax: 547356475, verifyMin: 255, verifyMax: 2792, ecVerify: 127 };
+// The key generation and signing tables are "several examples", not a range: depth 1 is allowed and costs less than
+// the smallest row, and balanced trees may go to depth 64 (sources in the header above).
+const EXAMPLES = "These are the specification's examples, not limits: a shallower tree costs less, a deeper balanced tree more.";
 
 interface Bar { kind: "ec" | "sf" | "sl"; fam: string; label: string; bytes: number }
 const keyBars: Bar[] = [
@@ -126,10 +133,10 @@ const rows: Row[] = [
     sh: { big: `${num(SF_MIN)} to ${num(SL)} bytes`, few: `Mostly a list of ${HASH}-byte hash values.`, full: `Mostly a list of ${HASH}-byte hash values: ${num(SF_MIN)} to ${num(SF_MAX)} bytes on the stateful path, ${num(SL)} on the stateless path.`, src: [["Overview", spec("overview")]] } },
   { k: "To make a key",
     ec: { big: "One curve multiplication", few: "The secret number times the curve's base point.", full: "A curve multiplication of the base point by the secret number. The sources give no count of SHA-256 compressions for it.", src: [B340] },
-    sh: { big: `${num(COST.keygenMin)} compressions or more`, few: `Up to ${num(COST.keygenMax)}, by the tree chosen.`, full: `${num(COST.keygenMin)} SHA-256 compressions with an unbalanced tree of depth 31, ${num(COST.keygen255)} at depth 255, and ${num(COST.keygenMax)} with a balanced tree of depth 20. The cost covers both paths.`, src: [["Key Generation", spec("key-generation")]] } },
+    sh: { big: `${num(COST.keygenMin)} to ${num(COST.keygenMax)} compressions`, few: "In the specification's examples; set by the tree chosen.", full: `${num(COST.keygenMin)} SHA-256 compressions with an unbalanced tree of depth 31, ${num(COST.keygen255)} at depth 255, and ${num(COST.keygenMax)} with a balanced tree of depth 20. The cost covers both paths. ${EXAMPLES}`, src: [["Key Generation", spec("key-generation")], ["What about hardware wallets?", spec("what-about-hardware-wallets")], ["FXMSS_SHAPE_BALANCED", spec("fxmss_shape_balanced")]] } },
   { k: "To sign",
     ec: { big: "Curve multiplications", few: "By secret numbers, with hashes for nonce and challenge.", full: "Curve multiplications of the base point by secret numbers, and tagged SHA-256 hashes for the nonce and the challenge. The sources give no count of compressions for signing, only for verification.", src: [B340] },
-    sh: { big: `${num(COST.signSfMin)} to ${num(COST.signSfMax)} compressions`, few: `Stateful, by tree; stateless ${num(COST.signSl)} on average.`, full: `On average ${num(COST.signSl)} SHA-256 compressions on the stateless path. Stateful, without caching: from ${num(COST.signSfMin)} (unbalanced, depth 31) to ${num(COST.signSfMax)} (balanced, depth 20); caching tree nodes can cut this by orders of magnitude.`, src: [["Signing", spec("signing")]] } },
+    sh: { big: `${num(COST.signSfMin)} to ${num(COST.signSfMax)} compressions`, few: `Stateful averages in the specification's examples; stateless ${num(COST.signSl)}.`, full: `On average ${num(COST.signSl)} SHA-256 compressions on the stateless path. Stateful, on average and without caching: from ${num(COST.signSfMin)} (unbalanced, depth 31) to ${num(COST.signSfMax)} (balanced, depth 20); caching tree nodes can cut this by orders of magnitude. ${EXAMPLES}`, src: [["Signing", spec("signing")], ["FXMSS_SHAPE_BALANCED", spec("fxmss_shape_balanced")]] } },
   { k: "To verify",
     ec: { big: "Curve arithmetic", few: `One benchmark: the time of ${COST.ecVerify} SHA-256 compressions.`, full: `Compute R = s·G − e·P and check that its x coordinate is the first half of the signature; e is a SHA-256 hash of that first half, the public key and the message. One benchmark cited by the specification, run on one system, puts this, public key parsing included, at the time of ${COST.ecVerify} SHA-256 compressions.`, src: [B340, ["Verification", spec("verification")]] },
     sh: { big: "Hashing", few: `Recompute one root: ${COST.verifyMin} to ${num(COST.verifyMax)} compressions.`, full: `Recompute one of the two roots from the signature and compare it with the public key: ${COST.verifyMin} to ${num(COST.verifyMax)} SHA-256 compressions.`, src: [["Overview", spec("overview")], ["Verification", spec("verification")]] } },
@@ -143,7 +150,7 @@ const rows: Row[] = [
     ec: { big: "No limit is defined", few: "BIP 340 sets none.", full: "BIP 340 sets no limit on the number of signatures under one key.", src: [B340] },
     sh: { big: "A hard count, and a security bound", few: "Stateful: depth + 1 or 2^depth keys. Stateless: 2^40.", full: "Stateful: a hard count, depth + 1 or 2^depth one-time keys; then that path is used up. Stateless: a security bound of 2^40 signatures; no counter is kept.", src: [["Tree Shapes", spec("tree-shapes")], ["Overview", spec("overview")]] } },
   { k: "Combining and deriving keys",
-    ec: { big: "Keys add and tweak", few: "Signers can sign for summed keys; Taproot tweaks a key.", full: "Keys can be added and tweaked: several signers can produce one signature for the sum of their keys (BIP 340), and a Taproot output key is an internal key tweaked by its script tree (BIP 341).", src: [B340, B341] },
+    ec: { big: "Keys add, tweak and derive", few: "Signatures for summed keys; Taproot tweaks; BIP 32 derivation works.", full: "Keys can be added and tweaked: several signers can produce one signature for the sum of their keys (BIP 340), and a Taproot output key is an internal key tweaked by its script tree (BIP 341). BIP 340 also says that BIP 32 key derivation, and schemes built on it, remain usable.", src: [B340, B341] },
     sh: { big: "A script tree only; one address", few: "No internal key or tweak; no derivation from extended keys.", tag: "SHRINCSNET, one prototype", full: "On SHRINCSNET, one prototype and not normative: the output commits to a script tree only, with no internal key and no tweak, and keys cannot be derived from an extended public key, so a wallet has a single address.", src: [["AGENTS.md, section 2.1", agents("21-p2mr-output-and-spend")], ["AGENTS.md, section 2.8", agents("28-descriptors-and-wallets")]] } },
   { k: "Security target",
     ec: { big: "About 128 bits, classical", few: "Best known attacks: about 2^128 group operations.", full: "About 128 bits against classical attacks: the best known take about 2^128 group operations.", src: [["Why NIST security category 1?", spec("why-nist-security-category-1")]] },

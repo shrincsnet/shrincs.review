@@ -14,7 +14,8 @@
 // Hash lane (bip-XXXX.md line numbers at 7bfbd444):
 //   secret values hashed into chains, the tips are the public key; reveal the node each digit names; the verifier
 //   finishes the chains and compares ................................ "WOTS Schemes" > "Informal Description", 1262-1274
-//   nobody has an efficient way to find a preimage ................... "WOTS+C", 1622-1623; FORS, 2540
+//   the specification reasons from an adversary without an efficient way to find preimages, and from a mapping
+//   that is one-way: an assumption, stated as one in both lanes ...... "WOTS+C", 1622-1623; FORS, 2540
 //   SHRINCS relies solely on the security of its hash function ....... "Motivation", 31-32
 //   stateful path at full size: 32 chains, a 514-byte one-time signature . "Stateful Parameters", 404; `wots_c_sign`, 1765
 // The digits 3 1 0 2 are the specification's example (chain-toy.ts).
@@ -141,7 +142,7 @@ const alt = "Two lanes, four stations each. Elliptic curve lane: a secret number
 
       <span class="fes-corner fes-corner--end"></span>
       <p class="fes-way" data-on="5-" data-on-hide><b>One way:</b> getting d back from P is the discrete logarithm problem, which the proofs BIP&nbsp;340 cites assume is hard.</p>
-      <p class="fes-way" data-on="5-" data-on-hide><b>One way:</b> nobody has an efficient way to get from a hash output back to an input.</p>
+      <p class="fes-way" data-on="5-" data-on-hide><b>One way:</b> no efficient way is known to get from a hash output back to an input, and SHRINCS's security assumes there is none.</p>
     </div>
   </div>
   <Fragment slot="legend">

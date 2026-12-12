@@ -132,13 +132,13 @@ const slAlt = "A hypertree, a tree of trees, drawn small with 3 layers of 4-leaf
               ))}
             </svg>
           </div>
-          <p class="fx-small"><b>Drawn small:</b> depth {DEPTH}, {DEPTH + 1} one-time keys. The recommended tree is 255 levels deep with 256.</p>
+          <p class="fx-small"><b>Drawn small:</b> depth {DEPTH}, {DEPTH + 1} one-time keys. At the depth recommended for this shape, the tree is 255 levels deep with 256.</p>
           <p class="fbp-aside">
             <svg class="fb-svg fbp-mini" viewBox="0 0 84 52" width="84" height="52" aria-hidden="true">
               <path class="fg-edge" d="M42 8 22 26M42 8l20 18M22 26 12 44M22 26l10 18M62 26 52 44M62 26l10 18" />
               {[[42, 8], [22, 26], [62, 26], [12, 44], [32, 44], [52, 44], [72, 44]].map(([x, y]) => <rect class="fg-node" x={x! - 4.5} y={y! - 4.5} width="9" height="9" />)}
             </svg>
-            <span>The specification also allows a balanced tree: every signature the same size (660 bytes at depth 8, 854 at depth 20, computed) and a budget that doubles with each level, typically 256 (depth 8, the same as the unbalanced tree here) to about 1 million (depth 20).</span>
+            <span>The specification also allows a balanced tree: every signature the same size (660 bytes at depth 8, 854 at depth 20, computed) and a budget that doubles with each level, typically 256 (depth 8, the same as an unbalanced tree of depth 255) to about 1 million (depth 20).</span>
           </p>
           <p class="fbp-fact"><span class="fb-label">State</span><span>A counter of the signatures made. It is stored durably and never reused: signing two messages with one counter lets an observer forge.</span></p>
           <p class="fbp-fact"><span class="fb-label">Size</span><span><b>548 bytes</b> at counter 0, then 16 or 17 bytes more for each signature in this shape, except the last, which is the same size as the one before it. Never more than 4,619.</span></p>

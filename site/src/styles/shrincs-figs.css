@@ -130,6 +130,8 @@
   .fb-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
   /* Labels in the two trees are 13 units, so they are 13px where the drawing is shown at its own size (a phone). */
   .fbp-art > .fb-svg .fg-text { font-size: 13px; }
+  /* The narrowest phones scale the drawing down to five sixths: its labels are set larger, so they stay above 11px. */
+  @container fb (max-width: 280px) { .fbp-art > .fb-svg .fg-text { font-size: 14px; } }
   .fb-ghost { fill: none; stroke: var(--color-graphic); stroke-width: 1.25; stroke-dasharray: 3 2.5; }
   .fb-sw--ghost { border: 1.5px dashed var(--color-graphic); }
   .fb-strong { font-weight: 600; }
@@ -301,7 +303,6 @@
   .fc-draw ul, .fc-draw ol { padding: 0; list-style: none; }
   .fc-label { font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
   .fc-num { font-family: var(--font-mono); font-size: 0.94em; font-weight: 600; color: var(--color-ink); }
-  .fc-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   .fc-src { font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
   .fc-src code, .fc .fig-cap code { font-size: 13px; }
   .fc a { color: var(--color-accent-text); }
@@ -315,7 +316,6 @@
   .fc-sq--ghost { background: transparent; border: 1.5px dashed var(--color-graphic); }
   .fc-sw--secret { background: var(--color-ink); }
   .fc-sw--ghost { border: 1.5px dashed var(--color-graphic); }
-  .fc-sw--graphic { background: var(--color-graphic); }
   /* Connectors. A wire is a 1.5px line; --to ends in an arrowhead. A stub is the same, upright. */
   .fc-wire { position: relative; display: block; flex: 1 1 14px; min-width: 14px; height: 1.5px; background: var(--color-graphic); }
   .fc-wire--to::after, .fc-stub--up::after, .fc-stub--down::after { content: ""; position: absolute; box-sizing: border-box; width: 8px; height: 8px; border: solid var(--color-graphic); border-width: 1.5px 1.5px 0 0; }
@@ -810,7 +810,6 @@
   .chg { --chg-label: 150px; --chg-sq: 38px; display: grid; grid-template-columns: var(--chg-label) repeat(4, minmax(44px, 96px)) 58px; justify-content: start; align-items: center;
     min-width: 0; font-family: var(--font-mono); font-size: 13px; line-height: 1.3; color: var(--color-muted); }
   .chg--rows { margin-top: 14px; }
-  .chg-nb { white-space: nowrap; }
   /* A label starts a row; whatever follows fills the chain columns in order. */
   .chg-l { grid-column: 1; display: grid; justify-items: end; align-content: center; align-self: stretch; min-width: 0; padding: 0 14px 0 8px; text-align: right; }
   .chg-lt { display: grid; justify-items: end; }
@@ -987,10 +986,9 @@
   .fe-h-note { font-family: var(--font-mono); font-size: 13px; font-weight: 400; color: var(--color-muted); }
   .fe-label { font-family: var(--font-mono); font-size: 13px; font-weight: 500; line-height: 1.4; color: var(--color-muted); }
   .fe-mono { font-family: var(--font-mono); }
-  .fe-nb { white-space: nowrap; }
   .fe-note { font-size: 13.5px; line-height: 1.5; color: var(--color-muted); }
   /* Links in captions and notes get a taller target (the frame's caption is outside .fe, so it is named by figure). */
-  :is(.fsh, .fgr) > .fig-cap a, .fe-facts a, .fe-note a { padding-block: 4px; }
+  :is(.fsh, .fgr) > .fig-cap a, .fe-note a { padding-block: 4px; }
 
   /* Nodes. An inner node is a small empty square; a leaf is a larger square that carries the number of the state
      counter that uses it. A leaf's base look is "spent" (grey, number struck through); .fe-leaf--unused and
@@ -1021,15 +1019,6 @@
   .fe-tbl tfoot :is(th, td) { border-top: 1px solid var(--color-line-strong); border-bottom: 0; font-weight: 600; }
 
   /* Sourced facts: a term, its value, and a link to where the value is printed. */
-  .fe-facts { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 32px; margin-top: 8px; }
-  .fe-facts > div { padding: 8px 0 9px; border-top: 1px solid var(--color-line); }
-  .fe-facts dt { font-size: 13.5px; font-weight: 400; line-height: 1.4; color: var(--color-muted); }
-  .fe-facts dd { font-size: 15px; line-height: 1.5; color: var(--color-ink); }
-  .fe-facts dd a { display: inline-block; margin-left: 4px; font-size: 13.5px; white-space: nowrap; color: var(--color-accent-text); }
-  .fe-facts dd a:hover { color: var(--color-ink); }
-  .fe-facts code { font-size: 13px; }
-  @container fe (min-width: 620px) { .fe-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  @container fe (min-width: 980px) { .fe-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
   /* ---------- FigStatefulWalk ---------- */
   /* Three panels: the tree, the signatures as bars on one scale, the first signature byte by byte. Narrow: stacked.
@@ -1095,8 +1084,6 @@
   .fsw-between { padding: 6px 0 6px 12px; border-left: 1.5px dotted var(--color-graphic); }
   .fsw-after { padding-top: 10px; border-top: 1px solid var(--color-line); color: var(--color-ink); }
 
-  .fsw-tbl td:first-child { color: var(--color-muted); }
-  .fsw-tbl b { font-weight: 600; }
   @container fe (min-width: 780px) {
     .fsw-grid { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr); gap: 24px 0; }
     .fsw-panel--tree { padding-right: 28px; }
@@ -1310,7 +1297,7 @@
   .ff ol, .ff ul { list-style: none; padding: 0; }
   .ff code { font-family: var(--font-mono); font-size: max(13px, 0.93em); padding: 0; border: 0; background: transparent; color: inherit; overflow-wrap: normal; }
   .ff b { font-weight: 600; }
-  .ff sup, .fig-cap .ff-sup { font-size: max(0.8em, 12px); line-height: 0; }
+  .ff sup { font-size: max(0.8em, 12px); line-height: 0; }
 
   /* Square node: the HTML twin of .fg-node in figure.css, same strokes and roles. */
   .ff-node { box-sizing: border-box; display: grid; place-items: center; flex: none; width: 24px; height: 24px; background-color: var(--color-panel);
@@ -1330,12 +1317,9 @@
   .ff svg line, .ff svg path, .ff svg rect { vector-effect: non-scaling-stroke; }
 
   /* "Drawn small": every toy says so, with the real parameters beside it. */
-  .ff-toy { font-size: 13.5px; line-height: 1.45; color: var(--color-muted); }
-  .ff-toy b { color: var(--color-ink); }
 
   /* The "In SHRINCS" panel: what was drawn small, and the real parameter with its source. */
   .ff-real { min-width: 0; font-size: 14px; line-height: 1.45; }
-  .ff-real-h { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--color-ink); }
   .ff .ff-real-rows { margin-top: 8px; border-bottom: 1px solid var(--color-line); }
   .ff-real-rows > div { display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 1px 14px; padding: 7px 0; border-top: 1px solid var(--color-line); }
   .ff-real-rows > .ff-real-head { padding: 5px 0; font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
@@ -1447,21 +1431,22 @@
 
   /* ---------- FigHypertreeWalk: three layers of small trees, and the chain one signature uses ---------- */
   /* Heights are fixed, and FigHypertreeWalk.astro uses the same numbers (RH, NH, GAP) for its connectors. */
-  .fhw-draw { --fhw-rh: 38px; --fhw-nh: 18px; --fhw-g: 40px; --fhw-lab: 0px; }
+  .fhw-draw { --fhw-rh: 34px; --fhw-nh: 18px; --fhw-g: 40px; --fhw-lab: 0px; }
   .fhw-layers { position: relative; margin-top: 14px; }
   .fhw-links { display: none; }
   .fhw-ll { display: grid; align-content: start; font-size: 14px; line-height: 1.35; color: var(--color-ink); }
   .fhw-ll > span { font-family: var(--font-mono); font-size: 13px; color: var(--color-muted); }
   /* Narrow (the default): the chain runs down the left, each tree's root under the leaf that signs it; the slots
-     that are not built sit beside their layer. The offsets 16px, 63px, 79px and the 68px / 120px columns of the foot
-     follow from the chain (leaves 1, 2 and 3) and the 32px leaf spacing: the key box is centred on 128px. */
+     that are not built sit beside their layer. The offsets 22px and 6px, 69px and 85px and the 60px column of the
+     foot follow from the chain (leaves 1, 2 and 3) and the 32px leaf spacing: the key box is centred on 134px.
+     The 6px on the left is room for the outline of step 7, which clears the tree's label by 8px. */
   .fhw-layer { display: grid; grid-template-columns: 160px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .fhw-slots { display: contents; }
   .fhw-cell { grid-column: 1; grid-row: 1 / span 2; display: flex; flex-direction: column; }
   .fhw-drop { flex: 1 1 0; width: 0; border-left: 2px solid var(--color-graphic); }
-  .fhw-drop--2 { margin-left: 63px; }
-  .fhw-drop--1 { margin-left: 79px; }
-  .fhw-drop--0 { margin-left: 127px; }
+  .fhw-drop--2 { margin-left: 69px; }
+  .fhw-drop--1 { margin-left: 85px; }
+  .fhw-drop--0 { margin-left: 133px; }
   .fhw-rootn { grid-column: 2; grid-row: 2; display: grid; align-content: start; margin-top: 6px; font-size: 13px; line-height: 1.35; color: var(--color-ink); }
   .fhw .fhw-rootn { margin-top: 6px; }
   .fhw-rootl { display: none; }
@@ -1471,7 +1456,8 @@
   .fhw-ghost { display: contents; }
   .fhw-ghost > .ff-node { width: 26px; height: 26px; }
   .fhw-tree { position: relative; display: grid; grid-template-columns: repeat(4, 32px); grid-template-rows: repeat(3, var(--fhw-rh)) var(--fhw-nh); width: 128px; }
-  .fhw-layer--2 .fhw-tree, .fhw-layer--0 .fhw-tree { margin-left: 16px; }
+  .fhw-layer--2 .fhw-tree, .fhw-layer--0 .fhw-tree { margin-left: 22px; }
+  .fhw-layer--1 .fhw-tree { margin-left: 6px; }
   .fhw-edges { position: absolute; left: 0; top: 0; width: 100%; height: calc(3 * var(--fhw-rh)); overflow: visible; }
   .fhw-c { position: relative; display: grid; place-items: center; }
   .fhw-c--root { grid-column: span 4; }
@@ -1487,21 +1473,23 @@
   /* Before its step a node of a drawn tree is a plain hash. */
   .fhw .ff-node--key.is-wait, .fhw .ff-node--path.is-wait, .fhw .ff-node--auth.is-wait { background-color: var(--color-panel); border: 1.5px solid var(--color-graphic); }
   .fhw .fhw-num--pick.is-wait { font-weight: 400; color: var(--color-muted); }
-  /* Between two layers: the connector from the signing leaf down to the root it signs, and its label. */
-  .fhw-between { position: relative; height: 26px; }
+  /* Between two layers: the connector from the signing leaf down to the root it signs, and its label. The label
+     sits low in the gap, clear of the outline that step 7 draws around the tree above. */
+  .fhw-between { position: relative; height: 32px; }
   .fhw-pc { display: block; width: 0; border-left: 2px solid var(--color-graphic); }
   .fhw-between > .fhw-pc { position: absolute; top: -1px; bottom: -7px; }
-  .fhw-between--2 > .fhw-pc { left: 63px; }
-  .fhw-between--1 > .fhw-pc { left: 79px; }
+  .fhw-between--2 > .fhw-pc { left: 69px; }
+  .fhw-between--1 > .fhw-pc { left: 85px; }
   .fhw-lab { position: absolute; z-index: 1; top: 50%; transform: translateY(-50%); padding: 0 4px; background-color: var(--color-panel); font-family: var(--font-mono); font-size: 13px; line-height: 1.4; white-space: nowrap; color: var(--color-ink); }
-  .fhw-between--2 > .fhw-lab { left: 72px; }
-  .fhw-between--1 > .fhw-lab { left: 88px; }
+  .fhw-between > .fhw-lab, .fhw-up > .fhw-lab { top: 62%; }
+  .fhw-between--2 > .fhw-lab { left: 78px; }
+  .fhw-between--1 > .fhw-lab { left: 94px; }
 
   .fhw-foot { display: grid; grid-template-columns: var(--fhw-lab) minmax(0, 1fr); }
   .fhw-foot > .fhw-ll { display: none; }
-  .fhw-fts { grid-column: 2; display: grid; grid-template-columns: 54px 148px minmax(0, 1fr); }
+  .fhw-fts { grid-column: 2; display: grid; grid-template-columns: 60px 148px minmax(0, 1fr); }
   .fhw-up, .fhw-down { position: relative; grid-column: 2; height: 26px; }
-  .fhw-up { grid-row: 1; }
+  .fhw-up { grid-row: 1; height: 32px; }
   .fhw-down { grid-row: 3; }
   .fhw-up > .fhw-pc, .fhw-down > .fhw-pc { position: absolute; left: calc(50% - 1px); top: -1px; bottom: 0; }
   .fhw-up > .fhw-lab, .fhw-down > .fhw-lab { left: calc(50% + 8px); }
@@ -1523,8 +1511,10 @@
   .fhw-bandn { display: none; grid-column: 1 / -1; grid-row: 8; margin-top: 10px; font-size: 13px; line-height: 1.4; color: var(--color-muted); }
   .fhw-built { grid-column: 1 / -1; grid-row: 7; display: grid; gap: 4px; margin: 12px 0 0; font-size: 13.5px; line-height: 1.35; color: var(--color-ink); }
   .fhw-count { display: none; }
-  /* Step 7: an outline around each of the three trees that are built. */
-  .fhw-mark { position: absolute; z-index: 1; inset: -3px -4px -1px; border: 2px solid var(--color-ink); pointer-events: none; }
+  /* Step 7: an outline around each of the three trees that are built. It runs 7px below the row of leaf numbers and
+     10px left of the tree, so it touches neither the numbers nor the tree's label; its tag sits inside the top
+     right corner, clear of the connectors that come down to the root. */
+  .fhw-mark { position: absolute; z-index: 1; inset: -3px -3px -7px -10px; border: 2px solid var(--color-ink); pointer-events: none; }
   .fhw-mark > span { position: absolute; right: 0; top: 0; padding: 0 5px; background-color: var(--color-ink); font-family: var(--font-mono); font-size: 13px; line-height: 1.35; color: var(--color-panel); }
   /* Narrow: the chip hangs under the digest box. Wide: beside it. */
   .fhw-prf { grid-column: 2 / -1; grid-row: 5; position: relative; display: grid; gap: 2px; margin-top: 10px; font-size: 13px; line-height: 1.35; color: var(--color-muted); }
@@ -1565,7 +1555,7 @@
     .fhw-layer--0 .fhw-cell { grid-column: 19 / span 12; }
     .fhw-tree { grid-template-columns: repeat(4, minmax(0, 1fr)); justify-self: center; }
     .fhw-layer--2 .fhw-tree { width: calc(100% * 12 / 57); margin-left: 0; }
-    .fhw-layer--1 .fhw-tree { width: calc(100% * 12 / 21); }
+    .fhw-layer--1 .fhw-tree { width: calc(100% * 12 / 21); margin-left: 0; }
     .fhw-layer--0 .fhw-tree { width: 100%; margin-left: 0; }
     .fhw-ghosts { display: contents; }
     .fhw-gl { display: none; }
@@ -1579,7 +1569,7 @@
     /* Each label sits left of its amber connector, right-aligned, low in the gap: clear of the grey connectors,
        which fan out from the leaves above. The connector is at 23.2 units (slanted) and 24 units (upright). */
     .fhw-lab-x { display: none; }
-    .fhw-between > .fhw-lab { left: auto; top: 62%; padding: 0 2px; }
+    .fhw-between > .fhw-lab { left: auto; padding: 0 2px; }
     .fhw-between--2 > .fhw-lab { right: calc((100% - var(--fhw-lab)) * 33.8 / 57 + 8px); }
     .fhw-between--1 > .fhw-lab { right: calc((100% - var(--fhw-lab)) * 33 / 57 + 7px); }
     .fhw-foot > .fhw-ll { display: grid; grid-column: 1; align-self: start; padding-top: 30px; }
@@ -1591,8 +1581,8 @@
     .fhw-built--foot { display: none; }
     /* The count stands under the top layer's name; the top tree's outline also takes in the label beside its root. */
     .fhw-count { display: grid; position: absolute; z-index: 1; top: 50px; left: 0; margin: 0; font-size: 13px; }
-    .fhw-layer--2 .fhw-mark { right: -170px; }
-    .fhw-mark > span { right: -2px; top: auto; bottom: 100%; }
+    .fhw-layer--2 .fhw-mark { right: -184px; }
+    .fhw-mark { left: -4px; }
     .fhw-prf { grid-column: 3; grid-row: 4; align-self: center; max-width: 19rem; margin: 0 0 0 22px; }
     .fhw-prf::before { left: -22px; top: 10px; width: 16px; height: 0; border-left: 0; border-top: 2px solid var(--color-graphic); }
     .fhw-sig { grid-template-columns: var(--fhw-lab) minmax(0, 1fr); gap: 0; align-items: center; }
@@ -1647,9 +1637,11 @@
   .fsl-zk > .fig-sw { flex: none; margin-top: 4px; }
   .fsl-zk > span:last-child { min-width: 0; }
   .fsl-zk b { font-family: var(--font-mono); }
-  .fsl-sub { display: block; font-size: 13px; color: var(--color-muted); }
   /* On a phone the caption's links get the tap height the step kit gives its own captions. */
   @media (max-width: 640px) { .fsl > .fig-cap a { padding-block: 3px; } }
+  /* The narrowest phones: the ten few-time blocks are narrower than "tree 0" and "tree 9" side by side, so the two
+     labels keep their numbers only. */
+  @container ff (max-width: 284px) { .fsl-tw { display: none; } }
 
   /* ---------- FigStatefulBytes: the same bar on the same scale ---------- */
   .fsl-r--rest { fill: none; stroke: var(--color-accent); }
@@ -1828,5 +1820,9 @@
     /* The transaction cards: links that wrap inside one source line, and a second source line under the first. */
     .fst .fst-src { row-gap: 16px; }
     .fst .fst-src + .fst-src { margin-top: 13px; }
+    /* The source line under a row of the trust figure and of the comparison's folded table: the same 44px link on
+       a line that keeps its place. */
+    .ftr .ftr-src a, .fev .fev-ref a { display: inline-block; padding-block: 12px; line-height: 20px; }
+    .ftr .ftr-src, .fev .fev-ref { margin-block: -8px; }
   }
 }

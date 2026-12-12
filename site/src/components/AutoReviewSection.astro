@@ -24,7 +24,7 @@ const stateNote: Record<string, string> = {
 };
 const conf = typeof d.confidence === "number" && Number.isFinite(d.confidence) ? d.confidence.toFixed(2) : "not given";
 // The state is always in the text of the tag; a state that is not final is also marked by a dashed outline.
-const tagCls = state === "decided" ? "tag-state" : "tag-warn sev-claimed";
+const tagCls = state === "decided" ? "tag-state" : "tag-warn tag-pending";
 const isDup = typeof d.duplicate_of === "string" && /^[A-Z]+-[A-Za-z0-9-]+$/.test(d.duplicate_of);
 ---
 <section aria-labelledby={`auto-h-${id}`} data-auto-review={id} data-auto-review-state={state}>

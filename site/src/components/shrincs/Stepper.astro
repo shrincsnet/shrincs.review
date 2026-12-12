@@ -4,7 +4,8 @@
 //  1 <Stepper id n title steps={[{ title, text }, ...]} class="my-fig"> drawing </Stepper>, slots "legend" and
 //    "caption". Under the figure's header it renders ONE strip that holds the current step's title and sentence and
 //    the controls (First step, Back, Play, Next, Last step, a counter). While the figure is on screen the strip stays
-//    pinned under the site header, so the sentence and the buttons are always beside the part that changed.
+//    pinned under the site header, so the sentence and the buttons are always beside the part that changed. Until
+//    the figure has played or the reader has touched it, Play is the one filled button and names the number of steps.
 //  2 In the drawing, put data-on on every part that changes: "3" (step 3 only), "2-5", "3-" (3 to the end), "-2",
 //    "1,4-5". At each step the script gives it one class: is-wait (before), is-on (during), is-past (after).
 //  3 is-wait is dimmed and inert. With data-on-hide it is hidden instead (it keeps its place); with data-on-keep it
@@ -53,6 +54,8 @@ for (const [i, s] of steps.entries()) {
     <ol class="steps-list">
       {steps.map((s, i) => (
         <li data-steps-text={i + 1} data-steps-ms={msOf(s)}>
+          {/* Phones: the counter sits here, beside the title, so the five buttons share the row above (steps.css). */}
+          <span class="steps-k" aria-hidden="true">{i + 1} / {count}</span>
           <span class="steps-title">{s.title}</span>
           <span class="steps-text">{s.text}</span>
         </li>
@@ -66,7 +69,7 @@ for (const [i, s] of steps.entries()) {
       <button type="button" class="fig-btn" data-steps-next aria-label="Next step">Next</button>
       <button type="button" class="fig-btn steps-end" data-steps-last aria-label="Go to the last step: the complete picture">Last<span class="steps-w"> step</span></button>
       <span class="steps-count" data-steps-counter aria-hidden="true">{count} / {count}</span>
-      <span class="steps-live" data-steps-live aria-live="polite"></span>
+      <span class="steps-live sr-only" data-steps-live aria-live="polite"></span>
     </div>
   </Fragment>
   {Astro.slots.has("legend") && <Fragment slot="legend"><slot name="legend" /></Fragment>}

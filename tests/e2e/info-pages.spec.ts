@@ -8,6 +8,10 @@ const NOTICE = "NTC-2026-12-08-fixture"; // tests/fixtures/content/notices/
 
 const mainText = (page: Page) => page.locator("main").innerText();
 const HEX64 = /^[0-9a-f]{64}$/;
+// The word the site must not use, alone and with its abbreviation, assembled from pieces so that a search of the
+// repository for either finds only real occurrences.
+const BANNED_WORD = new RegExp(["quan", "tum"].join(""), "i");
+const BANNED = new RegExp(`${BANNED_WORD.source}|${["P", "QC"].join("")}`, "i");
 
 test.describe("about: one page", () => {
   const SECTIONS: [id: string, heading: string][] = [
@@ -112,9 +116,9 @@ test.describe("about: one page", () => {
       const paths = page.locator("[data-badge-paths]");
       await expect(paths).toContainText("hash-based or post elliptic curve cryptography signatures");
       const section = route === "/about/" ? page.locator("[data-about='governance']") : page.locator("main");
-      expect(await section.innerText()).not.toMatch(/quantum|pqc/i);
+      expect(await section.innerText()).not.toMatch(BANNED);
       // Nothing this site authors on the page carries the word either (head, attributes and text).
-      expect(await page.content()).not.toMatch(/quantum/i);
+      expect(await page.content()).not.toMatch(BANNED_WORD);
     }
   });
 });

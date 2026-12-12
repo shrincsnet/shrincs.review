@@ -414,7 +414,7 @@ test("old-theme leftovers are gone: no uppercase transforms, nothing under 13px,
 });
 
 test("the site's own text on these pages does not use the banned word", async ({ page }) => {
-  const banned = new RegExp(["quan", "tum"].join("") + "|\\bPQC\\b", "i");
+  const banned = new RegExp(["quan", "tum"].join("") + "|\\b" + ["P", "QC"].join("") + "\\b", "i");
   for (const route of FAMILIES) {
     await page.goto(route);
     const own = await page.evaluate(() => {
