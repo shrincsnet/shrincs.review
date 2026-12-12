@@ -1,7 +1,7 @@
 // Points (01 §9.1–9.3, REQ-901–909, policy/points.yaml). Pure: outcomes in, ledger entry drafts out.
 // All amounts are integer centipoints. The API assigns seq/time and appends; nothing is edited (REQ-903).
-import type { CountedReview, DeriveContext, FindingOutcome } from "./derive.ts";
-import type { FindingBundle, Severity } from "./model.ts";
+import { deriveNodeStatus, nodeAcceptedAt, supersessions, type CountedReview, type DeriveContext, type FindingOutcome } from "./derive.ts";
+import type { CommonFrontMatter, FindingBundle, RecordFile, RepoContent, ReviewFrontMatter, Severity } from "./model.ts";
 
 export interface PointsPolicy {
   version: string;
@@ -237,6 +237,103 @@ export function graphPoints(items: AcceptedGraphItem[], pp: PointsPolicy, histor
       used.set(key, already + pay);
       if (pay > 0) out.push({ person, centipoints: pay, event: "graph-accepted", subject: it.subject, policy_version: pp.version });
     });
+  }
+  return out;
+}
+
+/** Curated graph node prefixes (REQ-1108). Only these earn `graph-accepted`. */
+export const GRAPH_NODE_PREFIXES: readonly string[] = ["CON", "SPC", "COD", "IMP", "QST"];
+
+/**
+ * Events `objectPoints` owns. Settlement reconciles the posted ledger against it for exactly these events, so a
+ * hand-posted entry under one of them is treated like any other posted entry of that event.
+ */
+export const OBJECT_POINT_EVENTS: readonly string[] = [
+  "graph-accepted", "null-result-accepted", "failed-refutation-accepted", "vectors-accepted", "adapter-accepted", "explainer-approved",
+];
+
+export interface ObjectPointsFacts {
+  /** Centipoints fixed at lease time (REQ-904) for the lease that reserved this deliverable's ID. Absent = none locked. */
+  pointsLocked?: (subjectId: string) => number | null | undefined;
+}
+
+/** One accepted object and what `objectPoints` makes of it (for the public explanation and the dry run). */
+export interface AcceptedObject {
+  subject: string;
+  event: string;
+  authors: number[];
+  /** Acceptance instant (`nodeAcceptedAt`) and its UTC day; the daily cap is applied on this day. */
+  at: string;
+  day: string;
+  /** Graph nodes only: links declared in the node's front matter. */
+  links?: number;
+}
+
+function cleanAuthors(a: unknown): number[] {
+  return Array.isArray(a) ? [...new Set(a.filter((x): x is number => typeof x === "number" && Number.isInteger(x)))] : [];
+}
+
+/**
+ * Accepted curated nodes and deliverables in a repo, in settlement order (acceptance instant, then ID). "Accepted"
+ * is the published derived status (`deriveNodeStatus`: counted object reviews and the ADR 0035 designation);
+ * deprecated or superseded nodes are not accepted. Proofs (`PRF-`) are left out: their REQ-908 rule (checker
+ * verdict plus statement-check quorum) is not what `deriveNodeStatus` evaluates.
+ */
+export function acceptedObjects(repo: RepoContent, ctx: DeriveContext): AcceptedObject[] {
+  const sup = supersessions(repo);
+  const bySubject = new Map<string, RecordFile<ReviewFrontMatter>[]>();
+  for (const r of repo.reviews) bySubject.set(r.data.subject, [...(bySubject.get(r.data.subject) ?? []), r]);
+  const out: AcceptedObject[] = [];
+  const consider = (n: RecordFile<CommonFrontMatter>, event: string | undefined, links?: number) => {
+    const id = n.data.id;
+    if (!event || typeof id !== "string") return;
+    const reviews = bySubject.get(id) ?? [];
+    if (deriveNodeStatus(n, reviews, ctx, sup.get(id)) !== "accepted") return;
+    const at = nodeAcceptedAt(n, reviews, ctx);
+    const authors = cleanAuthors(n.data.authors);
+    if (!at || authors.length === 0) return;
+    out.push({ subject: id, event, authors, at, day: at.slice(0, 10), ...(links === undefined ? {} : { links }) });
+  };
+  for (const n of repo.nodes) {
+    const prefix = String(n.data.id ?? "").split("-")[0] ?? "";
+    if (GRAPH_NODE_PREFIXES.includes(prefix)) consider(n, "graph-accepted", Array.isArray(n.data.links) ? n.data.links.length : 0);
+    else consider(n, prefix === "TVS" ? "vectors-accepted" : prefix === "ADP" ? "adapter-accepted" : prefix === "EXP" ? "explainer-approved" : undefined);
+  }
+  for (const g of repo.graveyard) {
+    consider(g as RecordFile<CommonFrontMatter>, g.data.kind === "null-result" ? "null-result-accepted" : g.data.kind === "failed-refutation" ? "failed-refutation-accepted" : undefined);
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at) || a.subject.localeCompare(b.subject));
+}
+
+const DELIVERABLE_KIND: Record<string, DeliverableInput["kind"]> = {
+  "null-result-accepted": "null-result", "failed-refutation-accepted": "failed-refutation", "vectors-accepted": "vectors",
+  "adapter-accepted": "adapter", "explainer-approved": "explainer",
+};
+
+/**
+ * Ledger drafts for every accepted curated node and deliverable (§9.2, REQ-908, REQ-1108; issue #584). A pure
+ * function of the repo, the derive context (designations) and the lease facts, so re-running it or rebuilding
+ * from the same inputs gives the same entries.
+ * - Graph: `graph_node` plus `graph_link` per declared link, split equally among the node's authors, capped at
+ *   `graph_daily_cap` per person per UTC day of acceptance, in acceptance order (then node ID).
+ * - Deliverables: the amounts of `deliverablePoints`, split equally among the authors; no cap. Null results and
+ *   failed refutations (`GRV-`) and explainer modules have a policy amount; vector sets and adapters are paid
+ *   only the amount their lease locked.
+ */
+export function objectPoints(repo: RepoContent, ctx: DeriveContext, pp: PointsPolicy, facts: ObjectPointsFacts = {}): LedgerDraft[] {
+  const accepted = acceptedObjects(repo, ctx);
+  const graph = accepted.filter((a) => a.event === "graph-accepted").map((a) => ({ subject: a.subject, authors: a.authors, links: a.links ?? 0, day: a.day }));
+  const out = graphPoints(graph, pp);
+  for (const a of accepted) {
+    const kind = DELIVERABLE_KIND[a.event];
+    if (!kind) continue;
+    if (kind === "vectors" || kind === "adapter") {
+      // REQ-904: these are "fixed per task at lease time". A lease on a `by-outcome` task fixed nothing, and the
+      // policy names no amount for that case, so nothing is posted until the owner decides one (issue #584).
+      const locked = facts.pointsLocked?.(a.subject);
+      if (typeof locked !== "number") continue;
+      out.push(...deliverablePoints({ kind, subject: a.subject, authors: a.authors, points_locked: locked }, pp));
+    } else out.push(...deliverablePoints({ kind, subject: a.subject, authors: a.authors }, pp));
   }
   return out;
 }

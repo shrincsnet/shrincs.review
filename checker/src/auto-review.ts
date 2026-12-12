@@ -225,6 +225,12 @@ export interface Designation {
   confirmed: boolean;
   /** ISO time of the designation (start of the overturn window). */
   at: string;
+  /**
+   * ISO time of the first designation in the current unbroken run of accepting designations for this object
+   * (a re-designation after an edit keeps it; a clear or a non-accepting designation ends the run). Absent = `at`.
+   * Only settlement sets it: it dates the acceptance for the daily graph cap (issue #584).
+   */
+  accepted_since?: string;
   /** Prover rule: advisory until prover_verified. */
   proof_related?: boolean;
   prover_verified?: boolean;
