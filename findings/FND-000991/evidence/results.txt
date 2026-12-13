@@ -1,0 +1,38 @@
+FND-000991 reproduction results
+===============================
+Target pin:  PIN-R1-net-wallet (shrincsnet/bdk-dev)
+Commit:      88a2202a87c4cce92db474c5c0c4997ada2d4cab
+File blob:   src/shrincs/state.rs = f9e0144abb497ceb82b04d9596745247731502e6
+Toolchain:   rustc 1.89.0 (29483883e 2025-08-04), cargo 1.89.0 (c24e10642 2025-06-23)
+Platform:    Darwin arm64 (local APFS, no network)
+Run date:    2026-12-13 UTC
+
+Command:
+  cp findings/FND-000991/evidence/state_register_audit.rs <bdk-dev>/tests/state_register_audit.rs
+  cd <bdk-dev> && cargo test --test state_register_audit -- --nocapture --test-threads=1
+
+Observed output:
+  running 3 tests
+  test control_concurrent_register_serialized ... CONTROL_1_PASS: 100 trials x 8 threads -> strictly 1 Ok, 0 resets
+  ok
+  test control_register_vs_reserve_monotonic ... CONTROL_2_PASS: 149 monotonic reserves under 622971 concurrent register calls (locked=622833, already=138, ok=0)
+  ok
+  test repro_register_vs_mark_exhausted_commits_unlocked_next_0 ... REPRO_RESULTS (200 trials, exh_ok_unlocked_next0=131):
+       1x  Reg:Io(NotFound) | Exh:Ok | State:Corrupt("next=0\ned\n") | lock=false
+       1x  Reg:Io(NotFound) | Exh:Ok | State:Exhausted | lock=false
+     131x  Reg:Io(NotFound) | Exh:Ok | State:Next(0) | lock=false
+      67x  Reg:Ok | Exh:Io(NotFound) | State:Exhausted | lock=false
+  ok
+
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.94s
+
+Summary of observed outcomes in repro_register_vs_mark_exhausted_commits_unlocked_next_0 (200 trials):
+- 131/200 (65.5%): mark_exhausted returned Ok(()), register returned Err(Io(NotFound)) and
+  dropped its lock file (lock=false), yet <key>.state contained "next=0\n" and the immediately
+  following reserve(&key, Structure::unbalanced(4)) returned Ok(Some(0)).
+-   1/200 (0.5%):  mark_exhausted returned Ok(()), register returned Err(Io(NotFound)), and
+  <key>.state contained torn bytes "next=0\ned\n" (Corrupt on subsequent reads).
+-  67/200 (33.5%): register returned Ok(()), mark_exhausted returned Err(Io(NotFound)), yet
+  <key>.state contained "exhausted\n" (safe direction, inverted return codes).
+-   1/200 (0.5%):  mark_exhausted returned Ok(()), register returned Err(Io(NotFound)), and
+  <key>.state contained "exhausted\n".
