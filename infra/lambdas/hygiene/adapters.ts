@@ -88,6 +88,49 @@ export class TrustedConfigLoader {
   }
 }
 
+// ---------------------------------------------------------------- step times
+
+/**
+ * Wall-clock milliseconds per step of one invocation, for the `hygiene.done` log line. On 2026-12-13 a gate run took
+ * a median of 64 s with 12 GitHub calls, and nothing recorded where the time went. Times of one step are summed, so
+ * steps that run at the same moment can add up to more than `total`. Only numbers are kept.
+ */
+export class StepTimes {
+  private readonly ms: Record<string, number> = {};
+  private readonly started: number;
+  constructor(private readonly now: () => number = () => performance.now()) {
+    this.started = now();
+  }
+  add(step: string, ms: number): void {
+    this.ms[step] = (this.ms[step] ?? 0) + ms;
+  }
+  count(step: string): void {
+    this.add(step, 1);
+  }
+  async time<T>(step: string, fn: () => Promise<T>): Promise<T> {
+    const t = this.now();
+    try {
+      return await fn();
+    } finally {
+      this.add(step, this.now() - t);
+    }
+  }
+  timeSync<T>(step: string, fn: () => T): T {
+    const t = this.now();
+    try {
+      return fn();
+    } finally {
+      this.add(step, this.now() - t);
+    }
+  }
+  report(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(this.ms)) out[k] = Math.round(v);
+    out.total = Math.round(this.now() - this.started);
+    return out;
+  }
+}
+
 // ---------------------------------------------------------------- PR head tree (tarball → /tmp)
 
 export class HeadTrees {
@@ -98,6 +141,7 @@ export class HeadTrees {
     private readonly gh: GitHubClient,
     private readonly scratch = tmpdir(),
     private readonly limits?: TarLimits,
+    readonly times?: StepTimes,
   ) {}
 
   root(sha: string): Promise<string> {
@@ -106,8 +150,12 @@ export class HeadTrees {
       p = (async () => {
         const dir = join(this.scratch, `tree-${sha}-${randomUUID()}`);
         mkdirSync(dir, { recursive: true });
-        const a = await this.gh.downloadArchive(sha);
-        const r = await extractTarGz(a.body, dir, this.limits);
+        const t = this.times;
+        t?.count("archives");
+        // The archive is streamed: `archive` ends when GitHub starts answering, `extract` covers the transfer of the
+        // body, the decompression and the writes to /tmp.
+        const a = t ? await t.time("archive", () => this.gh.downloadArchive(sha)) : await this.gh.downloadArchive(sha);
+        const r = t ? await t.time("extract", () => extractTarGz(a.body, dir, this.limits)) : await extractTarGz(a.body, dir, this.limits);
         this.specials.set(sha, new Set(r.special));
         return dir;
       })();
@@ -145,12 +193,14 @@ function isBinary(abs: string): boolean {
 const STATUS: Record<string, PrFile["status"]> = { added: "added", removed: "removed", modified: "modified", renamed: "renamed", changed: "modified", copied: "added" };
 
 /** `validate` on the tree at `sha` with the TRUSTED policy and roster; issues restricted to changed paths. */
-export async function validateHeadTree(trees: HeadTrees, trusted: TrustedConfig, sha: string, paths: string[]): Promise<Issue[]> {
+export async function validateHeadTree(trees: HeadTrees, trusted: TrustedConfig, sha: string, paths: string[], o: { tiers?: ReadonlyMap<number, Tier> } = {}): Promise<Issue[]> {
   const root = await trees.root(sha);
   const issues: Issue[] = [];
-  const repo = loadRepo(root, issues);
+  const t = trees.times;
+  const repo = t ? t.timeSync("load", () => loadRepo(root, issues)) : loadRepo(root, issues);
   repo.governance = trusted.governance;
-  issues.push(...validateContent(repo, trusted.policy));
+  const check = () => validateContent(repo, trusted.policy, { tiers: o.tiers });
+  issues.push(...(t ? t.timeSync("validate", check) : check()));
   return keepTreeIssues(issues, paths);
 }
 
@@ -208,12 +258,12 @@ export async function resolveMergeResult(gh: GitHubClient, number: number, headS
  */
 export async function validateMergeTree(
   gh: GitHubClient, trees: HeadTrees, trusted: TrustedConfig, pr: { number: number; head_sha: string }, paths: string[],
-  o: MergeResultOptions & { groupSha?: string } = {},
+  o: MergeResultOptions & { groupSha?: string; tiers?: ReadonlyMap<number, Tier> } = {},
 ): Promise<Issue[]> {
-  if (o.groupSha) return validateHeadTree(trees, trusted, o.groupSha, paths);
+  if (o.groupSha) return validateHeadTree(trees, trusted, o.groupSha, paths, { tiers: o.tiers });
   const merge = await resolveMergeResult(gh, pr.number, pr.head_sha, o);
-  if (merge.state === "merged") return validateHeadTree(trees, trusted, merge.sha, paths);
-  const issues = await validateHeadTree(trees, trusted, pr.head_sha, paths);
+  if (merge.state === "merged") return validateHeadTree(trees, trusted, merge.sha, paths, { tiers: o.tiers });
+  const issues = await validateHeadTree(trees, trusted, pr.head_sha, paths, { tiers: o.tiers });
   if (merge.state === "conflict") issues.push(err("merge", "tree.merge-conflict", "the PR conflicts with its base, so the merged tree cannot be validated; update the branch"));
   return issues;
 }
