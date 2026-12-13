@@ -129,8 +129,8 @@ jobs:
   # Fast batch verification for the merge queue (03 §2.3 D Ruleset M, §2.3 E): oxlint, astro check (part of
   # typecheck), validate, vitest and the site build. No browser, so it stays quick.
   ci-merge-group:
-    if: github.event_name == 'merge_group'
-    runs-on: ubuntu-24.04
+    if: github.event_name == 'merge_group' || github.head_ref == 'm/ci-runner-trial'
+    runs-on: shrincs-16core
     timeout-minutes: 20
     permissions:
       contents: read
