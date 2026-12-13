@@ -157,6 +157,11 @@ const MIGRATIONS: string[] = [
   // v10: questions to the swarm from any eligible person (ADR 0039). They are stored as `kind = 'question'` rows of
   // implementer_entries (same add-only storage and audit as implementer focus); `why` is their optional third field.
   `ALTER TABLE implementer_entries ADD COLUMN why TEXT;`,
+  // v11: structured metadata shares the note's transaction, author and sequence number.
+  // Legacy leases have no scope fingerprint, so their notes remain ordinary notes.
+  `ALTER TABLE leases ADD COLUMN memory_scope TEXT;
+   ALTER TABLE notes ADD COLUMN memory TEXT;
+   CREATE INDEX notes_memory ON notes(lease, seq DESC) WHERE memory IS NOT NULL;`,
 ];
 
 export function openDb(path = ":memory:"): Db {

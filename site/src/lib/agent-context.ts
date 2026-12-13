@@ -32,6 +32,7 @@ export const MCP_TOOLS: [string, string][] = [
   ["coverage", "what has been reviewed for a target, by which task kinds, and the gaps"],
   ["baseline", "baselines, pins, the as-deployed lane and the spec-version map"],
   ["context_pack", "start here: one bounded bundle of everything known about a target or question"],
+  ["work_memory", "public handoffs for a cooperative task and related work, with an optional open-question filter"],
   ["duplicate_check", "nearest existing records for a draft title (ADR 0016 rule)"],
   ["validate_draft", "checker schema and lint issues for a pasted draft record; no side effects"],
   ["protocol", "the current protocol text, version, hash and signature state"],

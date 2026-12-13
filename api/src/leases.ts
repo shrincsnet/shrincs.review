@@ -8,6 +8,7 @@ import type { Ctx } from "./context.ts";
 import { clusters, isPaused, mode } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
 import { lintText } from "./lint.ts";
+import { deferredScopes, independent, memoryScope, validateMemory, workMemory } from "./work-memory.ts";
 import {
   effectiveTier, isBadge, isConflicted, limits, personRow, probation, requirePerson, syncException, throughput, type Capability, type PersonRow,
 } from "./people.ts";
@@ -35,6 +36,7 @@ export interface LeaseRow {
   last_checkpoint_at: string;
   reassigned_at: string | null;
   public_reason: string | null;
+  memory_scope?: string | null;
 }
 
 export const leaseRow = (ctx: Ctx, id: string): LeaseRow | undefined => get<LeaseRow>(ctx.db, "SELECT * FROM leases WHERE id = ?", id);
@@ -324,15 +326,16 @@ export function issueLease(ctx: Ctx, p: PersonRow, t: TaskRow, agent: AgentDecla
     const slot = chooseSlot(ctx, fresh, isBadge(ctx, p.id));
     if (slot === null) throw new ApiError("slot-taken");
     const id = nextId(ctx, "LSE");
+    const workScope = memoryScope(fresh);
     const hard = addMs(now, ttlMs(ctx, fresh.kind));
     const silence = addMs(now, ctx.policy.leases.expire_after_silence_minutes * MIN);
     const expires = silence < hard ? silence : hard;
     const points = /^\d+$/.test(fresh.points_basis) ? Number(fresh.points_basis) : null;
     try {
       run(ctx.db,
-        `INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, points_locked, state, last_checkpoint_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active', ?)`,
-        id, fresh.id, slot, p.id, fresh.kind, JSON.stringify(agent), iso(now), iso(now), iso(expires), iso(hard), points, iso(now));
+        `INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, points_locked, state, last_checkpoint_at, memory_scope)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active', ?, ?)`,
+        id, fresh.id, slot, p.id, fresh.kind, JSON.stringify(agent), iso(now), iso(now), iso(expires), iso(hard), points, iso(now), workScope);
     } catch (e) {
       if (String(e).includes("UNIQUE")) throw new ApiError("slot-taken");
       throw e;
@@ -343,7 +346,7 @@ export function issueLease(ctx: Ctx, p: PersonRow, t: TaskRow, agent: AgentDecla
     for (const rid of reserved) run(ctx.db, "INSERT INTO lease_ids (id, lease, prefix, person, at, preallocated) VALUES (?,?,?,?,?,1)", rid, id, rid.split("-")[0] as string, p.id, iso(now));
     appendAudit(ctx.db, {
       at: iso(now), actor: actorOf(p.id), op: "lease.issue", object: id, prior_state: null, new_state: "active", request_id: requestId,
-      data: { task: fresh.id, slot, holder: p.id, kind: fresh.kind, agent, issued_at: iso(now), expires_at: iso(expires), hard_deadline: iso(hard), points_locked: points, reserved_ids: reserved },
+      data: { task: fresh.id, memory_scope: workScope, slot, holder: p.id, kind: fresh.kind, agent, issued_at: iso(now), expires_at: iso(expires), hard_deadline: iso(hard), points_locked: points, reserved_ids: reserved },
     });
     return leaseRow(ctx, id) as LeaseRow;
   });
@@ -468,6 +471,7 @@ function openReviewSlotsFor(ctx: Ctx, p: PersonRow, cap: Capability, prob: boole
 interface Candidate {
   t: TaskRow;
   cls: number;
+  deferred: boolean;
   ratio: number;
   priority: number;
   sameFamily: number;
@@ -483,6 +487,7 @@ function rankCandidates(ctx: Ctx, p: PersonRow, cap: Capability, fams: string[])
   const newcomerTrack = String(ctx.policy.dispatch.newcomer_first_track ?? "general");
   const reasons = new Map<string, number>();
   const declined = declinedTasks(ctx, p.id);
+  const deferred = deferredScopes(ctx);
   let eligible: Candidate[] = [];
   for (const t of dispatchableTasks(ctx)) {
     const review = isReviewKind(ctx, t.kind);
@@ -502,7 +507,7 @@ function rankCandidates(ctx: Ctx, p: PersonRow, cap: Capability, fams: string[])
     // Classes: 0 high/critical finding review, 1 directed question, 2 other review, 3 newcomer track, 4 the rest.
     const cls = highReview ? 0 : isDirected(ctx, t) ? 1 : review ? 2 : newcomer && t.skill_track === newcomerTrack ? 3 : 4;
     const onTask = all<{ agent: string }>(ctx.db, "SELECT agent FROM leases WHERE task = ? AND state IN ('active','fulfilled')", t.id).map((r) => parseJson<AgentDeclaration>(r.agent, { model: "" } as AgentDeclaration));
-    eligible.push({ t, cls, ratio: t.slots ? counts.active / t.slots : 0, priority: t.priority, sameFamily: familyClash(fams, onTask), done: t.slots ? counts.fulfilled / t.slots : 0 });
+    eligible.push({ t, cls, deferred: deferred.size > 0 && deferred.has(memoryScope(t)), ratio: t.slots ? counts.active / t.slots : 0, priority: t.priority, sameFamily: familyClash(fams, onTask), done: t.slots ? counts.fulfilled / t.slots : 0 });
   }
   // Review debt (REQ-546): finding-producing kinds blocked until debt is paid, unless waived. The eligible review
   // candidates are exactly the set `openReviewSlotsFor` counts for a claim. Directed questions are never withheld.
@@ -511,7 +516,7 @@ function rankCandidates(ctx: Ctx, p: PersonRow, cap: Capability, fams: string[])
     eligible = eligible.filter((c) => !isFindingKind(ctx, c.t.kind) || isDirected(ctx, c.t));
     if (before !== eligible.length) reasons.set("review-debt", before - eligible.length);
   }
-  eligible.sort((a, b) => a.cls - b.cls || a.ratio - b.ratio || b.priority - a.priority || a.sameFamily - b.sameFamily || b.done - a.done || a.t.id.localeCompare(b.t.id));
+  eligible.sort((a, b) => a.cls - b.cls || Number(a.deferred) - Number(b.deferred) || a.ratio - b.ratio || b.priority - a.priority || a.sameFamily - b.sameFamily || b.done - a.done || a.t.id.localeCompare(b.t.id));
   return { eligible, reasons };
 }
 
@@ -549,7 +554,7 @@ export function nextTask(ctx: Ctx, person: number, body: Record<string, unknown>
   }
   const best = eligible[0] as Candidate;
   const k = Number(ctx.policy.dispatch.random_top_candidates ?? 3);
-  const top = eligible.filter((c) => c.cls === best.cls).slice(0, Math.max(1, k));
+  const top = eligible.filter((c) => c.cls === best.cls && c.deferred === best.deferred).slice(0, Math.max(1, k));
   // Random among top candidates (REQ-592); fall through to the others if a race takes the slot.
   const pickIdx = Math.floor(ctx.random() * top.length);
   const order = [top[pickIdx] as Candidate, ...eligible.filter((c) => c !== top[pickIdx])];
@@ -600,8 +605,17 @@ function readCapped(root: string, rel: string, cap = 64 * 1024): string {
 
 export function notesFor(ctx: Ctx, taskId: string, after: number, boundary: string) {
   return all<{ seq: number; lease: string; author: number; type: string; content: string; flags: string; at: string }>(ctx.db,
-    "SELECT * FROM notes WHERE task = ? AND seq > ? ORDER BY seq LIMIT 100", taskId, after)
+    "SELECT * FROM notes WHERE task = ? AND seq > ? AND memory IS NULL ORDER BY seq LIMIT 100", taskId, after)
     .map((n) => ({ seq: n.seq, lease: n.lease, type: n.type, at: n.at, flags: parseJson<string[]>(n.flags, []), content: envelope(n.content, `${n.lease}#note-${n.seq}`, n.author, boundary) }));
+}
+
+function sharedPacket(ctx: Ctx, t: TaskRow, lease: LeaseRow, boundary: string, previous?: unknown) {
+  if (independent(ctx.policy, lease.kind) || lease.memory_scope !== memoryScope(t)) return {};
+  const memory = workMemory(ctx, t, boundary, { exclude: lease.id });
+  if (!memory) return {};
+  // Note sequences are immutable. Ignore the random envelope boundary when comparing snapshots.
+  const version = sha256(JSON.stringify({ ...memory, items: memory.items.map((item) => [item.seq, item.state, item.match]) }));
+  return previous === version ? { memory_version: version } : { memory_version: version, work_memory: memory };
 }
 
 export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
@@ -661,7 +675,8 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
     subject,
     reserved_ids: reserved,
     heartbeat: { interval_minutes: ctx.policy.leases.heartbeat_interval_minutes, min_interval_minutes: ctx.policy.leases.heartbeat_min_interval_minutes },
-    notes: notesFor(ctx, t.id, 0, boundary),
+    notes: independent(ctx.policy, l.kind) ? [] : notesFor(ctx, t.id, 0, boundary),
+    ...sharedPacket(ctx, t, l, boundary),
   };
 }
 
@@ -695,11 +710,12 @@ export function heartbeat(ctx: Ctx, person: number, id: string, body: Record<str
     const boundary = newBoundary();
     const cursor = typeof body.cursor === "number" ? body.cursor : 0;
     const seq = typeof body.seq === "number" ? body.seq : null;
-    const notes = notesFor(ctx, l.task, cursor, boundary).filter((n) => n.lease !== l.id);
+    const notes = independent(ctx.policy, l.kind) ? [] : notesFor(ctx, l.task, cursor, boundary).filter((n) => n.lease !== l.id);
     const nextCursor = get<{ m: number | null }>(ctx.db, "SELECT MAX(seq) AS m FROM notes WHERE task = ?", l.task)?.m ?? cursor;
     const st = liveState(ctx, t);
     const signal = st === "paused" || st === "retired" || isPaused(ctx, t.kind, t.id) ? "stop" : st === "stale-baseline" ? "baseline-updated-finish-or-release" : "continue";
-    const respond = (lease: LeaseRow) => ({ boundary, state: lease.state, signal, lease: leasePublic(ctx, lease), notes, cursor: nextCursor });
+    const respond = (lease: LeaseRow) => ({ boundary, state: lease.state, signal, lease: leasePublic(ctx, lease), notes, cursor: nextCursor,
+      ...(lease.state === "active" && signal === "continue" ? sharedPacket(ctx, t, lease, boundary, body.memory_version) : {}) });
     if (l.state !== "active") return respond(l);
     if (seq !== null && seq <= l.hb_seq) return respond(l); // replay of an already-applied heartbeat
     let minGap = ctx.policy.leases.heartbeat_min_interval_minutes * MIN;
@@ -757,12 +773,14 @@ export function postNote(ctx: Ctx, person: number, id: string, body: Record<stri
       const count = get<{ n: number }>(ctx.db, `SELECT COUNT(*) AS n FROM notes WHERE lease = ?${exempt.length ? ` AND type NOT IN (${exempt.map(() => "?").join(",")})` : ""}`, l.id, ...exempt)?.n ?? 0;
       if (count >= ctx.policy.leases.notes_per_lease) throw new ApiError("limit-reached", "notes-per-lease");
     }
+    const memory = validateMemory(ctx, l, type, content, body.memory);
     const lint = lintText(ctx.policy, content);
+    lint.flags = [...new Set([...lint.flags, ...memory.flags])];
     if (lint.reject) throw new ApiError("invalid-input", lint.reject);
     const now = iso(ctx.now());
-    const r = run(ctx.db, "INSERT INTO notes (lease, task, author, type, content, flags, at) VALUES (?,?,?,?,?,?,?)", l.id, l.task, person, type, content, JSON.stringify(lint.flags), now);
+    const r = run(ctx.db, "INSERT INTO notes (lease, task, author, type, content, flags, at, memory) VALUES (?,?,?,?,?,?,?,?)", l.id, l.task, person, type, content, JSON.stringify(lint.flags), now, memory.encoded);
     const seq = Number(r.lastInsertRowid);
-    appendAudit(ctx.db, { at: now, actor: actorOf(person), op: "lease.note", object: l.id, new_state: type, request_id: requestId, reason: lint.flags.length ? `content-flag:${lint.flags.join(",")}` : null, data: { seq, task: l.task, type, content, flags: lint.flags } });
+    appendAudit(ctx.db, { at: now, actor: actorOf(person), op: "lease.note", object: l.id, new_state: type, request_id: requestId, reason: lint.flags.length ? `content-flag:${lint.flags.join(",")}` : null, data: { seq, task: l.task, type, content, flags: lint.flags, ...(memory.encoded ? { memory: memory.encoded } : {}) } });
     const boundary = newBoundary();
     return { boundary, seq, type, at: now, flags: lint.flags, content: envelope(content, `${l.id}#note-${seq}`, person, boundary) };
   });

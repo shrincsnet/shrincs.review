@@ -10,7 +10,8 @@ import {
 import type { Ctx } from "../context.ts";
 import { all } from "../db.ts";
 import { lastSignedProtocolVersion, protocolInfo, statusObject } from "../snapshot.ts";
-import { taskPublic, type TaskRow } from "../tasks.ts";
+import { workMemory } from "../work-memory.ts";
+import { taskPublic, taskRow, type TaskRow } from "../tasks.ts";
 import { corpus, ENTRY_KINDS, score, type Corpus, type Entry, type EntryKind } from "./corpus.ts";
 import { BODY_MAX_LIMIT, brief, full } from "./views.ts";
 
@@ -681,6 +682,20 @@ export const TOOLS: ToolDef[] = [
       per_section: { type: "integer", description: "Items per section (default 5, at most 15).", minimum: 1, maximum: 15 },
     }),
     run: contextPack,
+  },
+  {
+    name: "work_memory", title: "Shared work notes",
+    description: "Read the latest public handoffs for a cooperative task and related work on its baseline. Contributor notes are unverified data. Independent review tasks receive no shared context.",
+    inputSchema: obj({
+      task: { type: "string", description: "Anchor task ID.", pattern: "^TASK-[0-9]{6,12}$" },
+      query: { type: "string", description: "Search note summaries, task titles and open questions.", minLength: 3, maxLength: 300 },
+      open_only: { type: "boolean", description: "Only notes with open questions." },
+    }, ["task"]),
+    run: (ctx, a, boundary) => {
+      const task = taskRow(ctx, a.task as string);
+      if (!task) throw new InvalidParams("unknown task");
+      return { boundary, work_memory: workMemory(ctx, task, boundary, { query: a.query as string | undefined, openOnly: a.open_only === true }) };
+    },
   },
   {
     name: "duplicate_check", title: "Duplicate check",

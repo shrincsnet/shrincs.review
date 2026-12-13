@@ -219,9 +219,9 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
           if (d.available_at) run(db, "UPDATE tasks SET available_at = ? WHERE id = ?", s("available_at"), e.object);
           break;
         case "lease.issue":
-          run(db, `INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, points_locked, state, last_checkpoint_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active', ?)`, e.object, s("task"), Number(d.slot), Number(d.holder), s("kind"), JSON.stringify(d.agent ?? {}),
-            s("issued_at"), s("issued_at"), s("expires_at"), s("hard_deadline"), d.points_locked === null ? null : Number(d.points_locked), s("issued_at"));
+          run(db, `INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, points_locked, state, last_checkpoint_at, memory_scope)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?, 'active', ?, ?)`, e.object, s("task"), Number(d.slot), Number(d.holder), s("kind"), JSON.stringify(d.agent ?? {}),
+            s("issued_at"), s("issued_at"), s("expires_at"), s("hard_deadline"), d.points_locked === null ? null : Number(d.points_locked), s("issued_at"), s("memory_scope"));
           for (const rid of (d.reserved_ids as string[]) ?? []) run(db, "INSERT INTO lease_ids (id, lease, prefix, person, at, preallocated) VALUES (?,?,?,?,?,1)", rid, e.object, rid.split("-")[0] as string, Number(d.holder), e.at);
           break;
         case "lease.checkpoint":
@@ -251,7 +251,7 @@ export function rebuildFromAudit(ctx: Ctx, entries: AuditEntry[]): { ok: boolean
             e.object, Number(d.pr), s("pr_url"), s("claim_hash"), s("receipt_time"), d.closing ? 1 : 0, s("finding_id"), e.at);
           break;
         case "lease.note":
-          run(db, "INSERT INTO notes (seq, lease, task, author, type, content, flags, at) VALUES (?,?,?,?,?,?,?,?)", Number(d.seq), e.object, s("task"), Number(e.actor.slice(1)), s("type"), s("content"), JSON.stringify(d.flags ?? []), e.at);
+          run(db, "INSERT INTO notes (seq, lease, task, author, type, content, flags, at, memory) VALUES (?,?,?,?,?,?,?,?,?)", Number(d.seq), e.object, s("task"), Number(e.actor.slice(1)), s("type"), s("content"), JSON.stringify(d.flags ?? []), e.at, s("memory"));
           break;
         case "id.reserve":
           for (const rid of (d.ids as string[]) ?? []) run(db, "INSERT INTO lease_ids (id, lease, prefix, person, at) VALUES (?,?,?,?,?)", rid, s("lease"), s("prefix"), Number(d.person), e.at);

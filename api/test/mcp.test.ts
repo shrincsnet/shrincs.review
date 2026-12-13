@@ -28,7 +28,7 @@ async function call(env: TestEnv, name: string, args: Record<string, unknown> = 
 
 const EXPECTED_TOOLS = [
   "status", "search", "get", "graph_neighbors", "list_findings", "list_leads", "list_follow_ups", "list_tasks", "coverage", "baseline",
-  "context_pack", "duplicate_check", "validate_draft", "protocol", "testing_guide",
+  "context_pack", "work_memory", "duplicate_check", "validate_draft", "protocol", "testing_guide",
 ];
 
 /** One representative call per tool (real repo), reused by the envelope and private-field scans. */
@@ -51,6 +51,7 @@ const CALLS: [string, Record<string, unknown>][] = [
   ["context_pack", { target: "IMP-bip-impl" }],
   ["context_pack", { question: "two signatures from one counter after a backup restore" }],
   ["context_pack", { target: "PIN-R1-net-node" }],
+  ["work_memory", { task: "TASK-000301" }],
   ["duplicate_check", { title: "One seed under two FXMSS structures yields keys that share the stateless key" }],
   ["validate_draft", { path: "findings/FND-000004/finding.md", content: readFileSync(join(REAL_ROOT, "findings/FND-000004/finding.md"), "utf8") }],
   ["protocol", { max_chars: 5000 }],

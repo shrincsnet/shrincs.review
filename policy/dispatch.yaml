@@ -7,6 +7,9 @@ order:
   - fewest-active-leases-per-slot
   - priority
   - model-family-diversity
+# Shared handoffs (api/WORK_MEMORY.md). adaptive defers a third pass behind fresh work
+# in the same class. observe only shows notes. off disables structured writes and reads.
+work_memory: adaptive
 random_top_candidates: 3
 review_debt:
   free_findings: 3
