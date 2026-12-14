@@ -59,6 +59,13 @@ describe("merge-train switches and mode", () => {
     expect(g).toMatch(/concat\(\["bot", "orchestrator", "queue", "train"\], keys\(var\.reader_apps\)\)/);
   });
 
+  it("the merge-queue hand-over is off by default and needs the train enabled and live", () => {
+    expect(variable("envs/prod/variables.tf", "merge_train_handoff")).toMatch(/default\s*=\s*false/);
+    expect(code(ROOT)).toMatch(/condition\s+= !var\.merge_train_handoff \|\| \(var\.enable_merge_train && var\.merge_train_mode == "live"\)/);
+    expect(code(GAB)).toMatch(/HAND_OFF_RECORDS_TO_TRAIN = tostring\(var\.merge_train_handoff\)/);
+    expect(code(GAB)).toMatch(/DIRECT_MERGE_RECORDS\s+= "false"/);
+  });
+
   it("webhook-ingest's train route is disabled while the train is off", () => {
     expect(code(GAB)).toMatch(/TRAIN_QUEUE_URL\s+= var\.train_events_queue_url == null \? "disabled" : var\.train_events_queue_url/);
     expect(moduleBody("github_app_broker")).toMatch(/train_events_queue_url\s+= one\(module\.merge_train\[\*\]\.events_queue_url\)/);

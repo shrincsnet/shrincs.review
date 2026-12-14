@@ -128,6 +128,8 @@ locals {
       MAX_API_CALLS_PER_RUN  = "1500"
       DIRECT_MERGE_RECORDS   = "false"
       DIRECT_MERGE_PACE_MS   = "150"
+      # ADR 5098: leave record-only PRs to the merge train. Exclusive with DIRECT_MERGE_RECORDS (the Lambda refuses both).
+      HAND_OFF_RECORDS_TO_TRAIN = tostring(var.merge_train_handoff)
     }
     reconciler = {
       BROKER_FUNCTION_NAME  = "${var.name_prefix}-broker-reconciler"

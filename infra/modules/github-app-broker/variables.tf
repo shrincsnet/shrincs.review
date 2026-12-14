@@ -140,6 +140,12 @@ variable "merge_train_mode" {
   }
 }
 
+variable "merge_train_handoff" {
+  description = "ADR 5098: the merge-queue Lambda leaves record-only PRs to the merge train (HAND_OFF_RECORDS_TO_TRAIN). The owner's cutover step."
+  type        = bool
+  default     = false
+}
+
 variable "train_app_id" {
   description = "Merge-train App ID (not secret). Required while enable_merge_train is true, in dry-run too."
   type        = string

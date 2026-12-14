@@ -137,6 +137,12 @@ variable "merge_train_mode" {
   }
 }
 
+variable "merge_train_handoff" {
+  description = "ADR 5098 cutover: the merge-queue Lambda stops enqueuing record-only PRs and leaves them to the train. Needs enable_merge_train and merge_train_mode = live. Default off."
+  type        = bool
+  default     = false
+}
+
 variable "merge_train_release_version" {
   description = "Merge-train release installed at first boot (s3://<artifacts bucket>/releases/merge-train/<version>.tar.gz)."
   type        = string

@@ -69,6 +69,10 @@ resource "terraform_data" "guards" {
       error_message = "ADR 5098: enable_merge_train needs the merge-train App (train_app_id, train_installation_id) and its imported key, in dry-run too. It never reads or pushes as another App."
     }
     precondition {
+      condition     = !var.merge_train_handoff || (var.enable_merge_train && var.merge_train_mode == "live")
+      error_message = "ADR 5098: merge_train_handoff leaves record PRs to the train, so the train must be enabled and live; otherwise nothing would merge them."
+    }
+    precondition {
       condition     = alltrue([for h in concat(var.site_hostnames, [var.artifacts_hostname]) : h == local.apex || endswith(h, ".${local.apex}")])
       error_message = "Every hostname must be in the ${local.apex} zone."
     }
@@ -175,6 +179,7 @@ module "github_app_broker" {
   orchestrator_events_queue_url = one(module.orchestrator[*].events_queue_url)
   enable_merge_train            = var.enable_merge_train
   merge_train_mode              = var.merge_train_mode
+  merge_train_handoff           = var.merge_train_handoff
   train_app_id                  = var.train_app_id
   train_installation_id         = var.train_installation_id
   train_events_queue_arn        = one(module.merge_train[*].events_queue_arn)
