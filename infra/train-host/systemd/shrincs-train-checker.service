@@ -16,6 +16,7 @@ User=shrincs-validate
 Group=shrincs-validate
 SupplementaryGroups=shrincs-work
 WorkingDirectory=/var/lib/shrincs-validate
+Environment=PATH=/opt/shrincs-train/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HOME=/var/lib/shrincs-validate
 Environment=CHECKER_SOCKET=/run/shrincs-train/checker.sock
 Environment=WORK_DIR=/var/lib/shrincs-train/work

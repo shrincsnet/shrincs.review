@@ -15,6 +15,7 @@ User=shrincs-train
 Group=shrincs-train
 SupplementaryGroups=shrincs-work
 WorkingDirectory=/var/lib/shrincs-train
+Environment=PATH=/opt/shrincs-train/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=HOME=/var/lib/shrincs-train
 Environment=CHECKER_SOCKET=/run/shrincs-train/checker.sock
 Environment=RELEASE_FILE=/opt/shrincs-train/current/release.json

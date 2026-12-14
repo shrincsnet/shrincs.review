@@ -3,7 +3,7 @@
 // manifests, installed once per change with `bun install --frozen-lockfile --ignore-scripts`, as ci.yml installs.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Git } from "./git.ts";
 
@@ -69,6 +69,12 @@ export async function materialize(mirrorDir: string, tip: string, dir: string, d
   for (const m of manifests.filter((p) => p.endsWith("package.json"))) {
     const sub = dirname(m) === "." ? "" : dirname(m);
     const target = join(deps.dir, sub, "node_modules");
-    if (existsSync(target)) symlinkSync(target, join(dir, sub, "node_modules"));
+    if (!existsSync(target)) continue;
+    if (sub === "") {
+      // A real root node_modules of links: tools that write caches there (Vitest's .vite) write into the batch tree,
+      // never into the shared, read-only install.
+      mkdirSync(join(dir, "node_modules"));
+      for (const entry of readdirSync(target)) symlinkSync(join(target, entry), join(dir, "node_modules", entry));
+    } else symlinkSync(target, join(dir, sub, "node_modules"));
   }
 }

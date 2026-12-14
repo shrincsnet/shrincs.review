@@ -111,6 +111,7 @@ fi
 
 # ---- checker isolation: nftables rule and socket directory ---------------------------------------------
 install -o root -g root -m 0644 "$DEST/host/train.nft" "$(dirname "$ENV_FILE")/train.nft"
+install -d -o root -g root -m 0755 "$TMPFILES_DIR"
 install -o root -g root -m 0644 "$DEST/host/shrincs-train.tmpfiles.conf" "$TMPFILES_DIR/shrincs-train.conf"
 
 # ---- systemd units -------------------------------------------------------------------------------------

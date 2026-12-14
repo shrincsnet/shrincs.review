@@ -5,9 +5,21 @@ code. `modules/merge-train` boots stock Ubuntu 24.04 arm64 with the API host's b
 `shrincs-install-release <version> <sha256>`, which fetches `releases/merge-train/<version>.tar.gz` from the
 artifacts bucket through the S3 gateway endpoint, checks the sha256 and runs `merge-train-<version>/host/install.sh`.
 
-The daemon (`app/train.js`) and the checker (`app/checker.js`) are built in the next change, with the packager
-(`scripts/package/`, like the API host's). Until a release exists, `enable_merge_train` stays `false`: the module's
-precondition refuses an empty `merge_train_release_version` or `merge_train_release_sha256`.
+## Build (admin machine, Bun 1.4.5)
+
+    bun run package -- --train-only                    # dist/merge-train/merge-train-<git sha>.tar.gz (+ .sha256, manifest.json)
+    aws s3 cp dist/merge-train/merge-train-<v>.tar.gz s3://shrincs-review-artifacts-<account>/releases/merge-train/<v>.tar.gz
+
+The packager refuses a Bun tarball that fails `infra/host/pins.json` or a Node tarball that fails `pins.json` here
+(both hashes: the `.tar.xz` and the extracted binary). Set `merge_train_release_version` and
+`merge_train_release_sha256` from `manifest.json`; the instance refuses to boot without them. Upgrades:
+`sudo shrincs-install-release <version> <sha256>` over SSM Run Command.
+
+Evidence (2026-12-14, `ubuntu:24.04` container as root, `SHRINCS_SKIP_SYSTEMCTL=1`): `install.sh` created the users
+and groups and the modes below; `shrincs-validate` got "Permission denied" on the mirror and on `train.env` and could
+write `work/`; with `train.nft` loaded (twice: it is idempotent) `shrincs-train` reached `https://github.com/` (200)
+while `shrincs-validate` could reach neither GitHub nor IMDS (the rule's counter rose); a `GITHUB_TOKEN` line in
+`train.env` made `install.sh` refuse.
 
 ## Release layout (`merge-train-<version>/`)
 
@@ -16,6 +28,7 @@ precondition refuses an empty `merge_train_release_version` or `merge_train_rele
 | `release.json` | `{"version": ..., "commit": ...}` |
 | `SHA256SUMS` | every other file; `install.sh` checks it before and after copying |
 | `bin/bun` | Bun 1.4.5 linux-aarch64, pinned in `infra/host/pins.json` (the API host's pin) |
+| `bin/node` | Node 22 linux-arm64 (`pins.json` here): ci.yml runs Vitest on Node 22, so the checker does too |
 | `app/train.js`, `app/checker.js` | the daemon and the checker |
 | `host/` | this directory: `install.sh`, `train.nft`, `shrincs-train.tmpfiles.conf`, `systemd/` |
 
