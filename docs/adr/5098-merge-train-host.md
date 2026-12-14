@@ -52,6 +52,15 @@ fetch, pin, build and push of a 100-PR batch took 2.7 seconds. Fork PRs were not
   head other than the one sent fails as `head-moved`). A refused PR is left out of the push and not offered again until
   its head or its gate changes; `unavailable` waits for the next cycle. Live mode refuses to start without the
   verdict. Hygiene's resource policy lets the train role invoke it only while `enable_merge_train` is on.
+- **`ci.yml` on train pushes** (owner-approved 2026-12-14). A `push-scope` job classifies the whole push to `main`
+  (`before..after`) with the shared `record-scope` step under the merge-group rules; when it only adds records,
+  `check` and `infra` are skipped. The workflow blob changed, so hygiene's `workflowBlob` pin
+  (`infra/lambdas/hygiene/merge-group-ci.ts`) moved with it (ADR 0036). Production runs with
+  `verify_merge_group_ci = false`, where the pin is not read; if verification is on anywhere, deploy hygiene with the
+  new pin before the workflow lands, as ADR 0036's rollback section says.
+- **Merge-queue hand-over.** `merge_train_handoff` (default off) sets `HAND_OFF_RECORDS_TO_TRAIN` on the merge-queue
+  Lambda: record-only PRs are left to the train, screened from the listing so they cost no per-PR calls. It is
+  exclusive with `DIRECT_MERGE_RECORDS`, and the root refuses it unless the train is enabled and live.
 - **Measured checks (2026-12-14, `origin/main` tree without `.git`, 12-core x86 dev machine).** `validate` with the
   context index: 5.6 s, peak RSS 575 MB. `seed` + `baseline-r1` (34 tests): 2.7 s, 187 MB. Under `strace`, neither
   opened any non-Unix socket nor needed git, so both run as the network-less checker. The m9g.large has 2 vCPUs:
@@ -65,7 +74,6 @@ fetch, pin, build and push of a 100-PR batch took 2.7 seconds. Fork PRs were not
 ## Not in this change
 - The daemon and checker code, and their packager. Until a release exists the switch stays off; the instance refuses
   an empty release version or sha256.
-- The `ci.yml` change that skips the full suite on record-only pushes to `main` (owner-approved; ADR 0036 order).
 - The status API (`/api/v1/merge-train/*`) and its read grant on the state table.
 - **`DIRECT_MERGE_RECORDS`** (the merge-queue Lambda's per-PR squash merge, PRs 26818 and 26905, off since PR 27233)
   must stay `false` while the train is live: two writers moving `main` for the same PRs. The hand-over flag below
