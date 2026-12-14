@@ -359,7 +359,7 @@ const ORCH_PERMISSIONS = { metadata: "read", contents: "write", pull_requests: "
 const noWebhook = (m: Manifest) => m.hook_attributes === undefined || m.hook_attributes.active === false;
 
 describe("GitHub App manifests (03 §2.3 D)", () => {
-  const names = ["shrincs-review-login", "shrincs-review-bot", "shrincs-review-orchestrator"];
+  const names = ["shrincs-review-login", "shrincs-review-bot", "shrincs-review-orchestrator", "shrincs-review-train"];
 
   it("exist with the manifest fields and the right names", () => {
     for (const n of names) {
@@ -421,6 +421,17 @@ describe("GitHub App manifests (03 §2.3 D)", () => {
     expect(m.default_permissions).toEqual(ORCH_PERMISSIONS);
     expect(m.default_events).toEqual([]);
     expect(noWebhook(m)).toBe(true);
+    expect(m.callback_urls ?? []).toEqual([]);
+    expect(m.public).toBe(false);
+  });
+});
+
+describe("App: merge train (ADR 5098)", () => {
+  it("has exactly what broker-train can mint: contents and pull requests write, checks and merge queues read; no webhook", () => {
+    const m = manifest("shrincs-review-train");
+    expect(m.default_permissions).toEqual({ metadata: "read", contents: "write", pull_requests: "write", checks: "read", merge_queues: "read" });
+    expect(m.default_events).toEqual([]);
+    expect(m.hook_attributes).toBeUndefined();
     expect(m.callback_urls ?? []).toEqual([]);
     expect(m.public).toBe(false);
   });

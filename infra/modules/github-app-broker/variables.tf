@@ -96,6 +96,7 @@ variable "callers" {
     webhost      = optional(string)
     reporter     = optional(string) # API host role (broker-reporter, issues: write)
     deployer     = optional(string)
+    train        = optional(string) # merge-train host role (broker-train, ADR 5098)
   })
 }
 
@@ -121,6 +122,34 @@ variable "verify_merge_group_ci" {
   description = "ADR 0036: enable merge group CI verification and grant hygiene read access to Actions runs."
   type        = bool
   default     = false
+}
+
+variable "enable_merge_train" {
+  description = "Creates broker-train for the merge-train host and the train App's KMS key (ADR 5098)."
+  type        = bool
+  default     = false
+}
+
+variable "merge_train_mode" {
+  description = "dry-run: broker-train mints read-only tokens (contents, pull_requests, checks, merge_queues). live: contents and pull_requests write (ADR 5098)."
+  type        = string
+  default     = "dry-run"
+  validation {
+    condition     = contains(["dry-run", "live"], var.merge_train_mode)
+    error_message = "merge_train_mode is dry-run or live."
+  }
+}
+
+variable "train_app_id" {
+  description = "Merge-train App ID (not secret). Required while enable_merge_train is true, in dry-run too."
+  type        = string
+  default     = ""
+}
+
+variable "train_installation_id" {
+  description = "Installation ID of the merge-train App (not secret)."
+  type        = string
+  default     = ""
 }
 
 variable "enable_orchestrator" {
@@ -149,6 +178,18 @@ variable "jobs_queue_arn" {
 variable "jobs_queue_url" {
   type    = string
   default = null
+}
+
+variable "train_events_queue_arn" {
+  description = "Merge-train events queue (ADR 5098). null = no train: webhook-ingest gets TRAIN_QUEUE_URL = \"disabled\"."
+  type        = string
+  default     = null
+}
+
+variable "train_events_queue_url" {
+  description = "URL of the merge-train events queue, or null."
+  type        = string
+  default     = null
 }
 
 variable "orchestrator_events_queue_arn" {
