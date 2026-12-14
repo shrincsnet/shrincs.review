@@ -14,7 +14,19 @@ leaves `/dev/shm` on the admin box except into KMS.**
 | E. Prove the bypass push | scratch repo, admin box | owner | no |
 | F. Cutover | admin box, GitHub | owner | yes |
 
-## A. Register the App
+## First run with the queue App (owner decision 2026-12-14)
+
+For the first run the train may use the existing **`shrincs-review-queue`** App instead of registering
+`shrincs-review-train`: set `merge_train_app = "queue"` and skip step A. Its key is already in KMS (`queue-1`) and it is
+already a bypass actor on `M-main`. Checked on 2026-12-14 with a token from `broker-merge`: contents and pull requests
+write; GraphQL and REST read check runs and the merge-queue depth; GraphQL does **not** show which App posted
+`shrincs-gate` (so the train confirms each gate over REST before batching); and the App's GraphQL budget was 76% spent
+by the merge-queue Lambda. The train therefore holds below `MIN_GRAPHQL_REMAINING` (default 3,000 points) and caps
+itself at `MAX_PER_HOUR` (default 1,200). broker-train's scope stays within the App: contents and pull requests read in
+dry-run, write in live. Step E cannot run with this App (its broker mints for `shrincs.review` only): the first live
+cycle with `MAX_BATCH=1` is the bypass test instead (step F). Move to `merge_train_app = "train"` once proven.
+
+## A. Register the App (skip with merge_train_app = "queue")
 
 Follow `.github/apps/README.md` with `.github/apps/shrincs-review-train.json` (replace `SITE_HOST`). Exchange the code
 on the admin box into `/dev/shm/app-train.json` and extract `/dev/shm/train.pem` (mode 0600). Install the App on
@@ -50,8 +62,9 @@ merge queue like any platform PR.
    ```hcl
    enable_merge_train          = true
    merge_train_mode            = "dry-run"
-   train_app_id                = "<app_id from A>"
-   train_installation_id       = "<installation_id from A>"
+   merge_train_app             = "queue"                      # first run; "train" with the two lines below
+   # train_app_id              = "<app_id from A>"
+   # train_installation_id     = "<installation_id from A>"
    merge_train_release_version = "<v>"
    merge_train_release_sha256  = "<sha256 from manifest.json>"
    ```
@@ -66,7 +79,7 @@ merge queue like any platform PR.
    tofu -chdir=infra/envs/prod apply train.plan
    ```
 
-4. Import the App key into KMS (`infra/docs/runbooks/key-rotation.md`, the asymmetric procedure used for `queue-1`):
+4. (`merge_train_app = "train"` only) Import the App key into KMS (`infra/docs/runbooks/key-rotation.md`, the asymmetric procedure used for `queue-1`):
 
    ```sh
    umask 077; cd /dev/shm
@@ -99,7 +112,7 @@ merge queue like any platform PR.
      --cli-binary-format raw-in-base64-out /dev/stdout | jq '{expires_at, permissions}'
    ```
 
-   Expect `contents`, `pull_requests`, `checks` and `merge_queues`, all `read`. The token itself goes to stdout: run
+   Expect `contents` and `pull_requests` `read` (plus `checks` and `merge_queues` `read` with the train App). The token itself goes to stdout: run
    it with `| jq` as above so it is not printed.
 
 ## D. Check the host (dry-run)
@@ -120,11 +133,16 @@ curl -s https://staging.shrincs.review/data/api/merge-train/status.json | jq
 curl -s https://staging.shrincs.review/data/api/merge-train/batches.json | jq '.batches[0]'
 ```
 
+GitHub's queue is rarely empty before the hand-over, so for this check let the dry run build batches anyway: over
+SSM add `IGNORE_HOLD_IN_DRY_RUN=true` to `/etc/shrincs/train.env` and `sudo systemctl restart shrincs-merge-train`
+(it is ignored in live mode; remove it afterwards). Other settings there: `MAX_BATCH` (100), `MAX_PER_HOUR` (1200),
+`MIN_GRAPHQL_REMAINING` (3000).
+
 A few cycles are enough: `would-merge` batches of up to 100 with `verdict: "passed"`, checks passing, and the timings.
 While GitHub's queue has entries the train reports `held` and builds nothing; that is the hold rule working. The first
 cycle scans every open PR (about 6 minutes for 2,700); later ones read only what changed.
 
-## E. Prove the bypass push (scratch repo)
+## E. Prove the bypass push (scratch repo; train App only)
 
 The one thing not yet tested: an App token pushing merge commits to a branch protected by a copy of Ruleset M,
 through the App's bypass, and the PRs closing as merged.
@@ -185,12 +203,17 @@ scope) and `shred -u /dev/shm/*`.
 
 1. GitHub queue quiet enough to watch: `scripts/maintainer/queue-health.sh`.
 2. Apply `merge_train_mode = "live"` (broker-train gets contents and pull_requests write), then over SSM:
-   `sudo sed -i 's/^TRAIN_MODE=dry-run$/TRAIN_MODE=live/' /etc/shrincs/train.env && sudo systemctl restart shrincs-merge-train`.
-3. Ruleset `M-main`: add **`shrincs-review-train`** as a bypass actor, **Always**, by hand or through
-   `modules/github` in an admin session.
-4. Apply `merge_train_handoff = true`: the merge-queue Lambda stops enqueuing record PRs. `DIRECT_MERGE_RECORDS`
+   `sudo sed -i -e 's/^TRAIN_MODE=dry-run$/TRAIN_MODE=live/' -e '/^IGNORE_HOLD_IN_DRY_RUN=/d' /etc/shrincs/train.env`,
+   add `MAX_BATCH=1`, and `sudo systemctl restart shrincs-merge-train`.
+3. Ruleset `M-main`: with the train App, add **`shrincs-review-train`** as a bypass actor, **Always**. With the queue
+   App nothing changes: it is already one.
+4. **Canary: one PR.** The train holds while GitHub's queue has entries, so the first push happens once the queue is
+   empty (the next step empties it of record PRs). Watch `batches.json` for one batch with `pushed.dry_run = false`
+   and that PR closing as merged by the App. If the push is refused (`GH013`, "Base branch requires merge queue"),
+   nothing moved: stop, set `TRAIN_MODE=dry-run`, and see ADR 5098. If it worked, remove `MAX_BATCH` and restart.
+5. Apply `merge_train_handoff = true`: the merge-queue Lambda stops enqueuing record PRs. `DIRECT_MERGE_RECORDS`
    stays `"false"`. Record PRs already queued drain through GitHub; the train holds until the queue is empty.
-5. Watch `status.json` and `batches.json`: batches with `pushed.dry_run = false`, PRs closing as merged, the
+6. Watch `status.json` and `batches.json`: batches with `pushed.dry_run = false`, PRs closing as merged, the
    `push-scope` job skipping `check` and `infra` on the train's pushes.
 
 **Kill switch**, fastest first: `sudo systemctl stop shrincs-merge-train` over SSM; set `TRAIN_MODE=dry-run` and

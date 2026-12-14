@@ -61,6 +61,22 @@ fetch, pin, build and push of a 100-PR batch took 2.7 seconds. Fork PRs were not
 - **Merge-queue hand-over.** `merge_train_handoff` (default off) sets `HAND_OFF_RECORDS_TO_TRAIN` on the merge-queue
   Lambda: record-only PRs are left to the train, screened from the listing so they cost no per-PR calls. It is
   exclusive with `DIRECT_MERGE_RECORDS`, and the root refuses it unless the train is enabled and live.
+- **First run on the queue App** (owner decision 2026-12-14, `merge_train_app = "queue"`). The App already holds
+  contents and pull requests write and is already a bypass actor on `M-main`; its key is in KMS. A token from
+  `broker-merge` on 2026-12-14 read check runs and the merge-queue depth, but GraphQL showed the gate run's App as
+  null: the train then confirms each batch PR's gate over REST (newest `shrincs-gate` run on that head is the bot's,
+  `pr:<n>`, green) before building. The App's GraphQL budget is shared with the merge-queue Lambda (76% spent at the
+  check), so the train holds below `MIN_GRAPHQL_REMAINING` (3,000) and caps itself at `MAX_PER_HOUR` (1,200: each PR
+  also costs hygiene a merge-group evaluation, through its reader Apps). The scratch-repo bypass test needs the train
+  App; with the queue App the first live cycle runs with `MAX_BATCH=1` as the test.
+- **Train loop safety.** Dropped PRs are parked until their head or gate changes (two minutes for a moved head or an
+  unavailable verdict); pushed PRs are left out until GitHub shows them closed, and still-open ones are reported after
+  ten minutes; PRs waiting on a check are re-read every five minutes and everything every thirty (a finished check does
+  not move a PR's `updatedAt`); every commit a PR adds must touch record paths only and no PR commit may be a merge
+  (`--no-ff` keeps them in `main`'s history; all 100 PRs of the dry-run batch passed).
+- **Two-user check (2026-12-14, `ubuntu:24.04` container).** As `shrincs-train` with umask 0002 the daemon installed
+  the deps cache and extracted the 100-PR batch tree; the checker, as `shrincs-validate` behind `train.nft` (no network),
+  ran `validate` (4.6 s) and `seed` + `baseline-r1` (1.2 s) over its socket and both passed; the tree was removed.
 - **Measured checks (2026-12-14, `origin/main` tree without `.git`, 12-core x86 dev machine).** `validate` with the
   context index: 5.6 s, peak RSS 575 MB. `seed` + `baseline-r1` (34 tests): 2.7 s, 187 MB. Under `strace`, neither
   opened any non-Unix socket nor needed git, so both run as the network-less checker. The m9g.large has 2 vCPUs:

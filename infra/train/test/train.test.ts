@@ -169,6 +169,125 @@ describe("Train.cycle (ADR 5098)", () => {
     expect(g(remote, "rev-parse", "main")).toBe(base);
   });
 
+  it("two live cycles in a row: pushed PRs are not rebuilt while GitHub still shows them open, new ones are", async () => {
+    setup([1, 2, 3]);
+    let open = [1, 2];
+    let clock = Date.parse("2026-12-14T12:00:00Z");
+    const gh = fakeGitHub(() => open.map((p) => pull(p)));
+    const t = new Train(cfg("live"), gh, pass, sink, allGreen, () => new Date(clock));
+    await t.ensureMirror();
+    expect((await t.cycle()).pushed?.prs).toEqual([1, 2]);
+    clock += 30_000;
+    open = [1, 2, 3]; // 1 and 2 not yet closed by GitHub's push processing; 3 is new
+    const second = await t.cycle();
+    expect(second.pushed?.prs).toEqual([3]);
+    expect(second.batch?.dropped ?? []).toEqual([]);
+    clock += 11 * 60_000;
+    open = [1, 2, 3]; // still open ten minutes later: reported
+    const third = await t.cycle();
+    expect(third.unconfirmed?.sort()).toEqual([1, 2, 3]);
+    expect(third.candidates).toBe(0);
+  });
+
+  it("a poison PR the checks fail without naming it is bisected down and parked; the others still merge", async () => {
+    setup([1, 2, 3, 4]);
+    const checks: CheckRunner = async (batch) => {
+      const bad = batch.entries.some((e) => e.number === 3);
+      return { ok: !bad, steps: [{ name: "validate", ok: !bad, code: bad ? 1 : 0, ms: 1, tail: bad ? "TypeError: something broke" : "" }] };
+    };
+    const t = new Train(cfg("live"), fakeGitHub(() => [pull(1), pull(2), pull(3), pull(4)]), checks, sink, allGreen);
+    await t.ensureMirror();
+    const merged: number[] = [];
+    for (let i = 0; i < 4; i++) merged.push(...((await t.cycle()).pushed?.prs ?? []));
+    expect(merged.sort()).toEqual([1, 2, 4]);
+    expect((await t.cycle()).candidates).toBe(0); // 3 stays parked until its head or gate changes
+  });
+
+  it("re-reads PRs that wait on a check: a PR that turns green without a new updatedAt is picked up", async () => {
+    setup([1]);
+    let green = false;
+    let clock = Date.parse("2026-12-14T12:00:00Z");
+    const withoutRecordPr = (): GqlPull => {
+      const p = pull(1);
+      p.commits.nodes[0]!.commit.checkSuites.nodes = p.commits.nodes[0]!.commit.checkSuites.nodes.filter((s) => s.app?.slug !== "github-actions");
+      return p;
+    };
+    // The scan sees the PR once (same updatedAt every time); only a re-read by number sees the finished check.
+    let scans = 0;
+    const gh = {
+      spent: 0, lastRate: undefined, async gitEnv() { return {}; },
+      async graphql(query: string) {
+        if (query.includes("mergeQueue")) return { repository: { mergeQueue: { entries: { totalCount: 0 } } } };
+        if (query.includes("pullRequests(states: OPEN")) {
+          scans++;
+          return { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: "" }, nodes: scans === 1 ? [withoutRecordPr()] : [] } } };
+        }
+        return { repository: { p1: { ...(green ? pull(1) : withoutRecordPr()), state: "OPEN" } } };
+      },
+    } as unknown as GitHub;
+    const t = new Train(cfg("live"), gh, pass, sink, allGreen, () => new Date(clock));
+    await t.ensureMirror();
+    expect((await t.cycle()).candidates).toBe(0);
+    green = true;
+    clock += 60_000;
+    expect((await t.cycle()).candidates).toBe(0); // within 5 minutes: not re-read yet
+    clock += 5 * 60_000;
+    expect((await t.cycle()).pushed?.prs).toEqual([1]);
+  });
+
+  it("caps PRs per hour", async () => {
+    setup([1, 2, 3]);
+    let clock = Date.parse("2026-12-14T12:00:00Z");
+    const t = new Train({ ...cfg("dry-run"), maxPerHour: 2 }, fakeGitHub(() => [pull(1), pull(2), pull(3)]), pass, sink, allGreen, () => new Date(clock));
+    await t.ensureMirror();
+    expect((await t.cycle()).pushed?.prs).toEqual([1, 2]);
+    clock += 10 * 60_000;
+    expect((await t.cycle()).candidates).toBe(0);
+    clock += 51 * 60_000;
+    expect((await t.cycle()).pushed?.prs).toEqual([3]);
+  });
+
+  it("with a token that cannot see the gate's App (the queue App), confirms the gate over REST before batching", async () => {
+    setup([1, 2]);
+    const hidden = (p: number): GqlPull => {
+      const x = pull(p);
+      x.commits.nodes[0]!.commit.checkSuites.nodes[0]!.app = null;
+      return x;
+    };
+    const gh = fakeGitHub(() => [hidden(1), hidden(2)]);
+    const asked: string[] = [];
+    (gh as unknown as { rest: unknown }).rest = async (path: string) => {
+      asked.push(path);
+      const sha = /commits\/([0-9a-f]{40})\//.exec(path)![1]!;
+      const n = sha === heads.get(1) ? 1 : 2;
+      // PR 2's newest gate run is someone else's.
+      return { check_runs: n === 1
+        ? [{ id: 10, status: "completed", conclusion: "success", external_id: "pr:1", app: { slug: "shrincs-review-bot" } }]
+        : [{ id: 20, status: "completed", conclusion: "success", external_id: "pr:2", app: { slug: "shrincs-review-bot" } }, { id: 21, status: "completed", conclusion: "success", external_id: "pr:2", app: { slug: "impostor" } }] };
+    };
+    const t = new Train(cfg("live"), gh, pass, sink, allGreen);
+    await t.ensureMirror();
+    const r = await t.cycle();
+    expect(r.pushed?.prs).toEqual([1]);
+    expect(r.gateRejected).toEqual([2]);
+    expect(asked.every((p) => p.includes("check_name=shrincs-gate"))).toBe(true);
+    // Confirmed once per head and gate; PR 2 stays parked.
+    asked.length = 0;
+    expect((await t.cycle()).candidates).toBe(0);
+    expect(asked).toEqual([]);
+  });
+
+  it("holds without scanning while the GraphQL budget is below the floor", async () => {
+    setup([1]);
+    const gh = fakeGitHub(() => [pull(1)]);
+    gh.lastRate = { cost: 1, remaining: 2000, resetAt: "2999-01-01T00:00:00Z" };
+    const t = new Train({ ...cfg("live"), minGraphqlRemaining: 3000 }, gh, pass, sink, allGreen);
+    await t.ensureMirror();
+    const r = await t.cycle();
+    expect(r.held).toBe("graphql-budget-low-2000");
+    expect(r.candidates).toBe(0);
+  });
+
   it("refuses live mode without the hygiene verdict", () => {
     setup([]);
     expect(() => new Train(cfg("live"), fakeGitHub(() => []), pass, sink)).toThrow(/verdict/);

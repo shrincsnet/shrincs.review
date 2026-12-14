@@ -36,26 +36,27 @@ describe("merge-train switches and mode", () => {
   });
 
   it("needs the train App in both modes: the root refuses the switch without train_app_id and train_installation_id", () => {
-    expect(code(ROOT)).toMatch(/condition\s+= !var\.enable_merge_train \|\| \(var\.train_app_id != "" && var\.train_installation_id != ""\)/);
+    expect(code(ROOT)).toMatch(/condition\s+= !var\.enable_merge_train \|\| \(var\.merge_train_app == "train" \? \(var\.train_app_id != "" && var\.train_installation_id != ""\) : \(var\.queue_app_id != "" && var\.queue_installation_id != ""\)\)/);
   });
 
   it("broker-train: only with the switch, caller is the host role, read-only unless live", () => {
     const g = code(GAB);
     expect(g).toMatch(/\n\s+train = \{ enabled = var\.enable_merge_train, app = local\.train_app, caller = var\.callers\.train, mode = "installation-token", permissions = local\.train_permissions \}/);
-    expect(g).toMatch(/train_read\s+= \{ contents = "read", pull_requests = "read", checks = "read", merge_queues = "read" \}/);
+    expect(g).toMatch(/train_read\s+= var\.merge_train_app == "queue" \? \{ contents = "read", pull_requests = "read" \} : \{ contents = "read", pull_requests = "read", checks = "read", merge_queues = "read" \}/);
     expect(g).toMatch(/train_permissions = var\.merge_train_mode == "live" \? merge\(local\.train_read, \{ contents = "write", pull_requests = "write" \}\) : local\.train_read/);
     // Never more than contents and pull_requests write: no workflows, administration, checks or actions write.
     const scope = /train_permissions = [^\n]*/.exec(g)?.[0] ?? "";
     expect(scope).not.toMatch(/workflows|administration|actions|checks = "write"|issues|discussions/);
-    // Always its own App: never another App's token or hourly limit.
-    expect(g).toMatch(/train_app\s+= "train"\n/);
+    // Its own App, or the queue App by the owner's choice; never the bot App (the gate's limit).
+    expect(g).toMatch(/train_app\s+= var\.merge_train_app == "queue" \? "queue" : "train"\n/);
+    expect(variable("envs/prod/variables.tf", "merge_train_app")).toMatch(/default\s*=\s*"train"/);
     expect(moduleBody("github_app_broker")).toMatch(/\n\s+train\s+= one\(module\.merge_train\[\*\]\.role_arn\)/);
     expect(moduleBody("github_app_broker")).toMatch(/\n\s+merge_train_mode\s+= var\.merge_train_mode\n/);
   });
 
   it("the train App's KMS key exists only with the switch and the App, and only its brokers may sign", () => {
     const g = code(GAB);
-    expect(g).toMatch(/train_keyed = var\.enable_merge_train\n/);
+    expect(g).toMatch(/train_keyed = var\.enable_merge_train && var\.merge_train_app == "train"\n/);
     expect(g).toMatch(/concat\(\["bot", "orchestrator", "queue", "train"\], keys\(var\.reader_apps\)\)/);
   });
 

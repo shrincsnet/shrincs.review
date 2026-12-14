@@ -137,6 +137,16 @@ variable "merge_train_mode" {
   }
 }
 
+variable "merge_train_app" {
+  description = "ADR 5098: train (the shrincs-review-train App) or queue (the existing shrincs-review-queue App: key already in KMS, already a Ruleset M bypass actor; the owner's choice for the first run)."
+  type        = string
+  default     = "train"
+  validation {
+    condition     = contains(["train", "queue"], var.merge_train_app)
+    error_message = "merge_train_app is train or queue."
+  }
+}
+
 variable "merge_train_handoff" {
   description = "ADR 5098 cutover: the merge-queue Lambda stops enqueuing record-only PRs and leaves them to the train. Needs enable_merge_train and merge_train_mode = live. Default off."
   type        = bool

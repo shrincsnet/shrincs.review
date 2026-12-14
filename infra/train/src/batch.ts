@@ -1,7 +1,7 @@
 // Batch building (ADR 5098): one `--no-ff` merge commit per PR on the running tip, second parent = the PR's gated
 // head, so GitHub closes each PR as merged when the batch reaches main. A PR that conflicts, adds a path an earlier
 // PR in the batch added, or whose net change is not record-only is dropped alone: the rest of the batch is unaffected.
-import { classify, parseRawZ, type Scope } from "./scope.ts";
+import { classify, EVIDENCE_PATH, GRAPH_PATH, parseRawZ, RECORD_PATH, type Scope } from "./scope.ts";
 import { commitTree, diffRaw, mergeTree, revParse, type Git, type Identity } from "./git.ts";
 
 export interface Candidate {
@@ -11,7 +11,29 @@ export interface Candidate {
   title: string;
 }
 
-export type DropReason = "head-missing" | "head-moved" | "conflict" | "empty" | "not-record-only" | "checks-failed" | "gate-failed";
+export type DropReason = "head-missing" | "head-moved" | "conflict" | "empty" | "not-record-only" | "history" | "checks-failed" | "gate-failed";
+
+/**
+ * A `--no-ff` merge brings every commit of the PR into main's history, not only its final tree (a squash did not).
+ * So every commit the PR adds must itself touch record paths only, and none may be a merge commit: a file added and
+ * later removed in the PR (a stray binary, a secret) would otherwise stay in main's history for good.
+ * Returns the first offence, or undefined.
+ */
+export async function historyOffence(git: Git, tip: string, head: string): Promise<string | undefined> {
+  const commits = (await git(["rev-list", "--parents", `${tip}..${head}`])).stdout.split("\n").filter(Boolean);
+  if (commits.length > 50) return `more than 50 commits`;
+  for (const line of commits) {
+    const [c, ...parents] = line.split(" ");
+    if (parents.length > 1) return `merge commit ${c!.slice(0, 12)}`;
+    const raw = parents.length === 0
+      ? await git(["diff-tree", "--root", "-r", "-z", "--raw", "--no-renames", "--no-commit-id", c!])
+      : await git(["diff-tree", "-r", "-z", "--raw", "--no-renames", parents[0]!, c!]);
+    for (const ch of parseRawZ(raw.stdout)) {
+      if (!RECORD_PATH.test(ch.path) && !EVIDENCE_PATH.test(ch.path) && !GRAPH_PATH.test(ch.path)) return `commit ${c!.slice(0, 12)} touches ${ch.path}`;
+    }
+  }
+  return undefined;
+}
 
 export interface BatchEntry {
   number: number;
@@ -77,6 +99,11 @@ export async function buildBatch(git: Git, base: string, candidates: readonly Ca
     const scope = classify(parseRawZ((await git(["diff-tree", "-r", "-z", "--raw", "--no-renames", tipTree, tree])).stdout));
     if (!scope.records) {
       batch.dropped.push({ number: c.number, reason: "not-record-only", ...(scope.reason ? { detail: scope.reason } : {}) });
+      continue;
+    }
+    const offence = await historyOffence(git, batch.tip, c.headOid);
+    if (offence) {
+      batch.dropped.push({ number: c.number, reason: "history", detail: offence });
       continue;
     }
     const commit = await commitTree(git, tree, [batch.tip, c.headOid], mergeMessage(c, await headTrailers(git, c.headOid)), who);

@@ -65,8 +65,8 @@ resource "terraform_data" "guards" {
       error_message = "enable_runner_fleet = true needs runner_ami_id."
     }
     precondition {
-      condition     = !var.enable_merge_train || (var.train_app_id != "" && var.train_installation_id != "")
-      error_message = "ADR 5098: enable_merge_train needs the merge-train App (train_app_id, train_installation_id) and its imported key, in dry-run too. It never reads or pushes as another App."
+      condition     = !var.enable_merge_train || (var.merge_train_app == "train" ? (var.train_app_id != "" && var.train_installation_id != "") : (var.queue_app_id != "" && var.queue_installation_id != ""))
+      error_message = "ADR 5098: enable_merge_train needs the App it mints from: train_app_id and train_installation_id (merge_train_app = train), or the queue App's IDs (merge_train_app = queue)."
     }
     precondition {
       condition     = !var.merge_train_handoff || (var.enable_merge_train && var.merge_train_mode == "live")
@@ -179,6 +179,7 @@ module "github_app_broker" {
   orchestrator_events_queue_url = one(module.orchestrator[*].events_queue_url)
   enable_merge_train            = var.enable_merge_train
   merge_train_mode              = var.merge_train_mode
+  merge_train_app               = var.merge_train_app
   merge_train_handoff           = var.merge_train_handoff
   train_app_id                  = var.train_app_id
   train_installation_id         = var.train_installation_id

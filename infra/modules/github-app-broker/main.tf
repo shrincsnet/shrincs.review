@@ -18,11 +18,12 @@ locals {
   # "queue" once both IDs are set (after the key import, key-rotation runbook); "bot" until then.
   queue_app = var.queue_app_id != "" && var.queue_installation_id != "" ? "queue" : "bot"
 
-  # Merge train (ADR 5098): always its own App, in dry-run too. No other App's installation has the scope it reads with
-  # (shrincs-review-queue has no checks or merge_queues read, 2026-12-14), and borrowing one spends the hourly limit
-  # its owner needs (the 2026-12-13 freeze). The broker's precondition refuses an empty train_app_id.
-  train_app         = "train"
-  train_read        = { contents = "read", pull_requests = "read", checks = "read", merge_queues = "read" }
+  # Merge train (ADR 5098): its own App (merge_train_app = "train"), or for the first run the queue App, whose key is
+  # already imported and which is already a bypass actor on Ruleset M (owner decision 2026-12-14). The scope stays within
+  # what that App holds: the queue App has no checks or merge_queues permission, so the train then reads those through
+  # what contents and pull_requests read give it, and confirms each gate's App over REST before a batch.
+  train_app         = var.merge_train_app == "queue" ? "queue" : "train"
+  train_read        = var.merge_train_app == "queue" ? { contents = "read", pull_requests = "read" } : { contents = "read", pull_requests = "read", checks = "read", merge_queues = "read" }
   train_permissions = var.merge_train_mode == "live" ? merge(local.train_read, { contents = "write", pull_requests = "write" }) : local.train_read
 
   hygiene_permissions = merge(
@@ -64,7 +65,7 @@ locals {
   hygiene_read_candidates = length(var.reader_apps) > 0 ? sort(keys(local.reader_broker_defs)) : ["hygiene-read"]
   hygiene_read_brokers    = [for k in local.hygiene_read_candidates : k if contains(keys(local.brokers), k)]
   # The train App's key exists only while the train is enabled (ADR 5098).
-  train_keyed = var.enable_merge_train
+  train_keyed = var.enable_merge_train && var.merge_train_app == "train"
   app_keys    = merge(var.app_keys, { for app, ids in var.reader_apps : "${app}-1" => { app = app } }, local.train_keyed ? { "train-1" = { app = "train" } } : {})
   active_keys = merge(var.active_keys, { for app, ids in var.reader_apps : app => "${app}-1" }, local.train_keyed ? { train = "train-1" } : {})
   brokers     = { for k, v in local.broker_defs : k => v if v.enabled }

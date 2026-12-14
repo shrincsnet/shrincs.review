@@ -12,7 +12,8 @@ export interface CheckStep {
 export function recordGroupSteps(contextFile: string | null): CheckStep[] {
   return [
     { name: "validate", argv: ["bun", "run", "validate", ...(contextFile ? [`--implementer-context=${contextFile}`] : [])] },
-    { name: "seed-baseline", argv: ["bunx", "vitest", "run", "scripts/test/seed.test.ts", "scripts/test/baseline-r1.test.ts"] },
+    // `bun x` is `bunx` (ci.yml's command); the release ships bin/bun only, not the bunx alias.
+    { name: "seed-baseline", argv: ["bun", "x", "vitest", "run", "scripts/test/seed.test.ts", "scripts/test/baseline-r1.test.ts"] },
   ];
 }
 

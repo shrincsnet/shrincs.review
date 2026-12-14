@@ -3,7 +3,7 @@
 // merge-group verdict from hygiene, the checks from the checker over a Unix socket (it has no network). State goes to
 // DynamoDB: a single-writer lock, per-PR states and the cycle history the status API reads.
 import { createConnection } from "node:net";
-import { writeFileSync, chmodSync } from "node:fs";
+import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Aws, isConditionalFailure } from "./aws.ts";
 import type { StepResult } from "./checks.ts";
@@ -20,6 +20,13 @@ export function readHostEnv(env: Record<string, string | undefined>): HostEnv {
   if (env.TRAIN_MODE !== "dry-run" && env.TRAIN_MODE !== "live") throw new Error("TRAIN_MODE must be dry-run or live");
   if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(env.CONTENT_REPO!)) throw new Error("CONTENT_REPO must be owner/name");
   return env as HostEnv;
+}
+
+/** A positive integer setting, or the default. */
+export function positive(v: string | undefined, d: number): number {
+  const n = Number(v ?? d);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`not a positive integer: ${v}`);
+  return n;
 }
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.log(JSON.stringify({ level: "info", msg, ...fields }));
@@ -115,14 +122,22 @@ export function hygieneVerdict(aws: Aws, fn: string, repo: string): VerdictFn {
   };
 }
 
-/** PR numbers named by train events (NormalizedEvent JSON from webhook-ingest). */
-export function prsFromEvents(bodies: readonly string[]): number[] {
+/**
+ * PR numbers named by train events (NormalizedEvent JSON from webhook-ingest): the PR, a review's PR, a check's PRs,
+ * and for checks without PR numbers (fork PRs) the PR whose head is the check's SHA, when the train has seen it.
+ */
+export function prsFromEvents(bodies: readonly string[], numberForHead: (sha: string) => number | undefined = () => undefined): number[] {
   const out = new Set<number>();
   for (const b of bodies) {
     try {
-      const e = JSON.parse(b) as { pr?: { number?: unknown }; check?: { pull_requests?: unknown } };
+      const e = JSON.parse(b) as { pr?: { number?: unknown }; review?: { pr?: unknown }; check?: { pull_requests?: unknown; head_sha?: unknown } };
       if (typeof e.pr?.number === "number") out.add(e.pr.number);
+      if (typeof e.review?.pr === "number") out.add(e.review.pr);
       if (Array.isArray(e.check?.pull_requests)) for (const p of e.check.pull_requests) if (typeof p === "number") out.add(p);
+      if (typeof e.check?.head_sha === "string") {
+        const n = numberForHead(e.check.head_sha);
+        if (n !== undefined) out.add(n);
+      }
     } catch {
       // A malformed body is a wake-up all the same.
     }
@@ -150,7 +165,9 @@ export async function main(env: Record<string, string | undefined> = process.env
   const deps = join(cfg.WORK_DIR, "..", "deps");
 
   const train: Train = new Train(
-    { mode: cfg.TRAIN_MODE as Mode, owner, name, base: env.DEFAULT_BRANCH ?? "main", mirrorDir: cfg.MIRROR_DIR, workDir: cfg.WORK_DIR, maxBatch: Number(env.MAX_BATCH ?? "100"),
+    { mode: cfg.TRAIN_MODE as Mode, owner, name, base: env.DEFAULT_BRANCH ?? "main", mirrorDir: cfg.MIRROR_DIR, workDir: cfg.WORK_DIR,
+      maxBatch: positive(env.MAX_BATCH, 100), maxPerHour: positive(env.MAX_PER_HOUR, 1200), minGraphqlRemaining: positive(env.MIN_GRAPHQL_REMAINING, 3000),
+      ignoreHoldInDryRun: env.IGNORE_HOLD_IN_DRY_RUN === "true",
       identity: { name: env.GIT_IDENTITY_NAME ?? "shrincs-review-train[bot]", email: env.GIT_IDENTITY_EMAIL ?? "shrincs-review-train[bot]@users.noreply.github.com" } },
     gh,
     async (batch) => {
@@ -168,7 +185,12 @@ export async function main(env: Record<string, string | undefined> = process.env
         log("train.context-index-unavailable");
         ctx = null;
       }
-      return askChecker(cfg.CHECKER_SOCKET, { tree, context: ctx });
+      try {
+        return await askChecker(cfg.CHECKER_SOCKET, { tree, context: ctx });
+      } finally {
+        // One tree per batch: never let them pile up on the root volume.
+        rmSync(tree, { recursive: true, force: true });
+      }
     },
     sink,
     hygieneVerdict(aws, cfg.HYGIENE_FUNCTION_NAME, cfg.CONTENT_REPO),
@@ -197,7 +219,7 @@ export async function main(env: Record<string, string | undefined> = process.env
       const msgs = (await aws.sqsReceive(cfg.EVENTS_QUEUE_URL, busy ? 0 : 20)).Messages ?? [];
       if (msgs.length) {
         await aws.sqsDelete(cfg.EVENTS_QUEUE_URL, msgs.map((m) => m.ReceiptHandle));
-        const prs = prsFromEvents(msgs.map((m) => m.Body));
+        const prs = prsFromEvents(msgs.map((m) => m.Body), (sha) => train.numberForHead(sha));
         if (prs.length) await train.refresh(prs);
       }
     } catch (e) {

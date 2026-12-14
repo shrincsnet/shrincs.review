@@ -27,7 +27,8 @@ RestartSec=5
 MemoryMax=2500M
 TasksMax=512
 LimitNOFILE=65536
-UMask=0027
+# 0002: batch trees (setgid shrincs-work) and the deps cache must be readable, and the trees writable, by the checker.
+UMask=0002
 
 # Hardening
 NoNewPrivileges=yes

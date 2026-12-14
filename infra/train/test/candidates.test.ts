@@ -43,6 +43,13 @@ describe("evaluate: the merge-queue Lambda's rules plus the train's (ADR 5098)",
     expect(evaluate(pull({ headRefOid: "b".repeat(40) }))).toMatchObject({ skip: "gate-missing" });
   });
 
+  it("a gate whose App the token cannot see is eligible but marked for REST confirmation", () => {
+    const p = pull();
+    p.commits.nodes[0]!.commit.checkSuites.nodes[0]!.app = null;
+    expect(evaluate(p)).toMatchObject({ ok: true, gateUnverified: true });
+    expect(evaluate(pull())).not.toHaveProperty("gateUnverified");
+  });
+
   it("any failed check on the head refuses it, and record-pr must have passed", () => {
     expect(evaluate(pull({}, [{ app: "shrincs-review-bot", runs: [run("shrincs-gate", "SUCCESS", "pr:7")] }, { app: "github-actions", runs: [run("record-pr", "SUCCESS"), run("check", "FAILURE")] }]))).toMatchObject({ skip: "check-failed", detail: "check" });
     expect(evaluate(pull({}, [{ app: "shrincs-review-bot", runs: [run("shrincs-gate", "SUCCESS", "pr:7")] }, { app: "github-actions", runs: [run("check", "SUCCESS")] }]))).toMatchObject({ skip: "record-pr-missing" });

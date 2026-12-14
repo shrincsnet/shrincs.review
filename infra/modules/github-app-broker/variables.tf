@@ -140,6 +140,16 @@ variable "merge_train_mode" {
   }
 }
 
+variable "merge_train_app" {
+  description = "Which App broker-train mints from: train (shrincs-review-train) or queue (shrincs-review-queue, for the first run; owner decision 2026-12-14)."
+  type        = string
+  default     = "train"
+  validation {
+    condition     = contains(["train", "queue"], var.merge_train_app)
+    error_message = "merge_train_app is train or queue."
+  }
+}
+
 variable "merge_train_handoff" {
   description = "ADR 5098: the merge-queue Lambda leaves record-only PRs to the merge train (HAND_OFF_RECORDS_TO_TRAIN). The owner's cutover step."
   type        = bool

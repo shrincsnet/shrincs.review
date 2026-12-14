@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Aws } from "../src/aws.ts";
 import { checkRequest } from "../src/checker-main.ts";
-import { askChecker, DynamoState, hygieneVerdict, prsFromEvents, readHostEnv } from "../src/host.ts";
+import { timeoutFor } from "../src/aws.ts";
+import { askChecker, DynamoState, hygieneVerdict, positive, prsFromEvents, readHostEnv } from "../src/host.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "train-host-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -18,8 +19,19 @@ describe("host helpers (ADR 5098)", () => {
     expect(() => readHostEnv({ ...env, HYGIENE_FUNCTION_NAME: "" })).toThrow(/HYGIENE_FUNCTION_NAME/);
   });
 
+  it("gives Lambda invokes and SQS long polls their own timeouts", () => {
+    expect(timeoutFor("https://lambda.us-east-1.amazonaws.com/2015-03-31/functions/h/invocations")).toBe(330_000);
+    expect(timeoutFor("https://sqs.us-east-1.amazonaws.com/")).toBe(40_000);
+    expect(timeoutFor("https://dynamodb.us-east-1.amazonaws.com/")).toBe(30_000);
+    expect(positive(undefined, 7)).toBe(7);
+    expect(() => positive("0", 7)).toThrow();
+  });
+
   it("takes PR numbers from train events, ignoring junk", () => {
     expect(prsFromEvents([JSON.stringify({ pr: { number: 5 } }), JSON.stringify({ check: { pull_requests: [7, "x", -1] } }), "not json", JSON.stringify({ push: {} })]).sort()).toEqual([5, 7]);
+    // Reviews, and checks on fork PRs (no PR numbers) by head SHA.
+    const byHead = (sha: string) => (sha === "a".repeat(40) ? 11 : undefined);
+    expect(prsFromEvents([JSON.stringify({ review: { pr: 9 } }), JSON.stringify({ check: { pull_requests: [], head_sha: "a".repeat(40) } }), JSON.stringify({ check: { head_sha: "b".repeat(40) } })], byHead).sort((a, b) => a - b)).toEqual([9, 11]);
   });
 
   it("the lock is a conditional put: free, expired, or already ours", async () => {

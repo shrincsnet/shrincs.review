@@ -58,7 +58,11 @@ export type Skip =
   | "closed" | "draft" | "base" | "held" | "platform-branch" | "in-github-queue" | "gate-missing" | "gate-pending"
   | "gate-failed" | "check-failed" | "record-pr-missing" | "not-record-only" | "conflicting";
 
-export type Verdict = { ok: true; number: number; headOid: string; title: string; gateAt: string } | { ok: false; number: number; skip: Skip; detail?: string };
+/**
+ * `gateUnverified`: the gate run's App was not visible (an installation without the checks permission reads it as null
+ * over GraphQL). The train confirms its source over REST before the PR goes into a batch (Train.confirmGates).
+ */
+export type Verdict = { ok: true; number: number; headOid: string; title: string; gateAt: string; gateUnverified?: boolean } | { ok: false; number: number; skip: Skip; detail?: string };
 
 /** GraphQL check runs in the merge-queue Lambda's REST shape, so its predicates apply unchanged. */
 export function checkRuns(p: GqlPull): CheckRun[] {
@@ -87,7 +91,8 @@ export function evaluate(p: GqlPull, base = "main"): Verdict {
   const runs = checkRuns(p);
   const head = p.headRefOid;
   if (p.commits.nodes[0]?.commit.oid !== head) return no("gate-missing", "head commit not listed");
-  const gate = newest(runs, GATE_CHECK, GATE_APP);
+  // The bot's run, or one whose App this token cannot see (confirmed over REST before batching). Never another App's.
+  const gate = runs.filter((r) => r.name === GATE_CHECK && (r.app === null || r.app.slug === GATE_APP)).sort((a, b) => b.id - a.id)[0];
   if (!gate || gate.external_id !== `pr:${p.number}`) return no("gate-missing");
   if (gate.status !== "completed") return no("gate-pending");
   if (gate.conclusion !== "success") return no("gate-failed");
@@ -95,5 +100,5 @@ export function evaluate(p: GqlPull, base = "main"): Verdict {
   if (failed.length) return no("check-failed", failed.slice(0, 5).join(","));
   const rec = newest(runs, RECORD_PR_CHECK, ACTIONS_APP);
   if (!rec || rec.status !== "completed" || rec.conclusion !== "success") return no("record-pr-missing");
-  return { ok: true, number: p.number, headOid: head, title: p.title, gateAt: gate.completed_at ?? "" };
+  return { ok: true, number: p.number, headOid: head, title: p.title, gateAt: gate.completed_at ?? "", ...(gate.app === null ? { gateUnverified: true } : {}) };
 }

@@ -68,6 +68,22 @@ export class GitHub {
     }
   }
 
+  /** REST calls made since start. */
+  restCalls = 0;
+
+  /** GET a REST path under the repository API; throws on a non-2xx answer. */
+  async rest<T>(path: string): Promise<T> {
+    if (!/^\/repos\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/?=&-]+$/.test(path)) throw new Error("bad REST path");
+    this.restCalls++;
+    const res = await this.fetchImpl(`https://api.github.com${path}`, {
+      headers: { authorization: `bearer ${await this.tokens.token()}`, accept: "application/vnd.github+json", "user-agent": "shrincs-merge-train" },
+      signal: AbortSignal.timeout(30_000),
+      ...(this.proxy ? { proxy: this.proxy } : {}),
+    } as RequestInit);
+    if (!res.ok) throw new Error(`GET ${path.replace(/\?.*/, "")}: HTTP ${res.status}`);
+    return (await res.json()) as T;
+  }
+
   /** Environment for a git child process: the token as an HTTP header for github.com only. */
   async gitEnv(): Promise<Record<string, string>> {
     const basic = Buffer.from(`x-access-token:${await this.tokens.token()}`).toString("base64");

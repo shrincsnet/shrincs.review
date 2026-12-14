@@ -1,7 +1,19 @@
 // The AWS calls the train host makes (ADR 5098), signed with the API host's SigV4 code (no AWS SDK on hosts,
 // ADR 5012): Lambda Invoke (broker-train, through the proxy), SQS receive/delete (proxy) and DynamoDB (gateway
 // endpoint, NO_PROXY). Credentials come from the instance role (IMDSv2) and are refreshed before they expire.
-import { getCredentials, realFetch, type Fetch } from "../../host/src/aws.ts";
+import { getCredentials, proxyFor, type Fetch } from "../../host/src/aws.ts";
+
+/** Bun's fetch with the proxy rules of the host and a per-request timeout (the API host's realFetch fixes 20 s). */
+export function trainFetch(env: Record<string, string | undefined>, timeoutMs: (url: string) => number): Fetch {
+  return async (url, init) => {
+    const proxy = proxyFor(url, env);
+    const res = await fetch(url, { method: init.method, headers: init.headers, body: init.body as never, signal: AbortSignal.timeout(timeoutMs(url)), ...(proxy ? { proxy } : {}) } as RequestInit);
+    return { status: res.status, text: () => res.text() };
+  };
+}
+
+/** Lambda invokes wait for hygiene (up to its 300 s timeout); SQS long polls 20 s; everything else 30 s. */
+export const timeoutFor = (url: string): number => (/\/functions\/[^/]+\/invocations$/.test(url) ? 330_000 : /^https:\/\/sqs\./.test(url) ? 40_000 : 30_000);
 import { sign, type Credentials } from "../../host/src/sigv4.ts";
 
 export class Aws {
@@ -9,7 +21,7 @@ export class Aws {
   readonly fetch: Fetch;
 
   constructor(readonly region: string, private readonly env: Record<string, string | undefined>, fetch?: Fetch, private readonly now: () => Date = () => new Date()) {
-    this.fetch = fetch ?? realFetch(env);
+    this.fetch = fetch ?? trainFetch(env, timeoutFor);
   }
 
   private async credentials(): Promise<Credentials> {
