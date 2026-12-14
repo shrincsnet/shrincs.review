@@ -9,9 +9,10 @@ import { Aws, isConditionalFailure } from "./aws.ts";
 import type { StepResult } from "./checks.ts";
 import { BrokerTokens, GitHub } from "./github.ts";
 import { Train, type CycleReport, type Mode, type StateSink, type VerdictFn } from "./train.ts";
+import { publish, StatusBook } from "./publish.ts";
 import { ensureDeps, manifestPaths, materialize } from "./workspace.ts";
 
-const REQUIRED = ["TRAIN_MODE", "CONTENT_REPO", "TASK_API_BASE", "AWS_REGION", "EVENTS_QUEUE_URL", "STATE_TABLE", "BROKER_FUNCTION_NAME", "HYGIENE_FUNCTION_NAME", "MIRROR_DIR", "WORK_DIR", "CHECKER_SOCKET"] as const;
+const REQUIRED = ["TRAIN_MODE", "CONTENT_REPO", "TASK_API_BASE", "AWS_REGION", "EVENTS_QUEUE_URL", "STATE_TABLE", "STATUS_BUCKET", "BROKER_FUNCTION_NAME", "HYGIENE_FUNCTION_NAME", "MIRROR_DIR", "WORK_DIR", "CHECKER_SOCKET"] as const;
 export type HostEnv = Record<(typeof REQUIRED)[number], string> & Record<string, string | undefined>;
 
 export function readHostEnv(env: Record<string, string | undefined>): HostEnv {
@@ -135,6 +136,15 @@ export async function main(env: Record<string, string | undefined> = process.env
   const aws = new Aws(cfg.AWS_REGION, env);
   const gh = new GitHub(new BrokerTokens(aws, cfg.BROKER_FUNCTION_NAME), fetch, env.HTTPS_PROXY);
   const state = new DynamoState(aws, cfg.STATE_TABLE);
+  const book = new StatusBook();
+  // Every PR-state write also lands in the public status (prs.json).
+  const sink = {
+    report: async (r: CycleReport) => { book.cycle(r); await state.report(r); },
+    prState: async (pr: number, st: string, detail: Record<string, unknown>) => {
+      book.set(pr, { state: st as "merged" | "would-merge" | "dropped", ...(typeof detail.reason === "string" ? { reason: detail.reason } : {}), ...(typeof detail.tip === "string" ? { tip: detail.tip } : {}) });
+      await state.prState(pr, st, detail);
+    },
+  };
   const me = `${env.HOSTNAME ?? "host"}-${process.pid}-${Date.now()}`;
   const contextFile = join(cfg.WORK_DIR, "implementer-context.json");
   const deps = join(cfg.WORK_DIR, "..", "deps");
@@ -160,7 +170,7 @@ export async function main(env: Record<string, string | undefined> = process.env
       }
       return askChecker(cfg.CHECKER_SOCKET, { tree, context: ctx });
     },
-    state,
+    sink,
     hygieneVerdict(aws, cfg.HYGIENE_FUNCTION_NAME, cfg.CONTENT_REPO),
   );
 
@@ -175,6 +185,12 @@ export async function main(env: Record<string, string | undefined> = process.env
       }
       const r = await train.cycle();
       await state.status({ mode: cfg.TRAIN_MODE, eligible: train.eligibleCount, skips: train.skipCounts(), last: { at: r.at, held: r.held, pushed: r.pushed?.prs.length ?? 0, dry_run: r.pushed?.dryRun, ms: r.ms }, graphql_remaining: gh.lastRate?.remaining });
+      for (const [num, v] of train.verdicts()) {
+        const prev = book.prs.get(num);
+        if (!prev || prev.state === "eligible" || prev.state === "skipped") book.set(num, v.ok ? { state: "eligible", head: v.headOid } : { state: "skipped", reason: v.skip });
+      }
+      await publish(aws, cfg.STATUS_BUCKET, book.documents({ mode: cfg.TRAIN_MODE, eligible: train.eligibleCount, skips: train.skipCounts(), graphqlRemaining: gh.lastRate?.remaining }))
+        .catch((e: unknown) => log("train.publish-failed", { error: (e as Error).message.slice(0, 200) }));
       log("train.cycle", { held: r.held, candidates: r.candidates, pushed: r.pushed?.prs.length ?? 0, dropped: r.batch?.dropped.length ?? 0, ms: r.ms, points: r.graphqlPoints });
       // Pushed or a full batch waiting: go again at once. Otherwise wait for a wake-up (long poll, 20 s).
       const busy = (r.pushed && !r.pushed.dryRun) || r.candidates >= train.cfg.maxBatch;

@@ -112,6 +112,12 @@ describe("merge-train host: private, no ingress, no secret", () => {
     expect(moduleBody("merge_train")).toMatch(/broker_function_name\s+= local\.brokers\["train"\]/);
   });
 
+  it("writes its public status only under data/api/merge-train/ of the site bucket", () => {
+    const doc = iamDoc(MT, "train");
+    expect(doc).toMatch(/sid\s+= "StatusDocuments"\s+actions\s+= \["s3:PutObject"\]\s+resources = \["arn:aws:s3:::\$\{var\.site_bucket_name\}\/data\/api\/merge-train\/\*"\]/);
+    expect([...doc.matchAll(/"s3:[A-Za-z]+"/g)].map((m) => m[0]).sort()).toEqual(['"s3:GetObject"', '"s3:PutObject"']);
+  });
+
   it("writes no secret into its user data", () => {
     const env = /train_env = join\("", \[for k, v in \{([\s\S]*?)\}/.exec(code(MT))?.[1] ?? "";
     expect(env).toMatch(/TRAIN_MODE\s+= var\.mode/);

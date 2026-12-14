@@ -63,6 +63,11 @@ variable "artifacts_bucket_name" {
   type        = string
 }
 
+variable "site_bucket_name" {
+  description = "The site bucket: the host writes the public status documents to data/api/merge-train/ (served at /data/api/merge-train/)."
+  type        = string
+}
+
 variable "release_version" {
   description = "Merge-train release to install at first boot (releases/merge-train/<version>.tar.gz)."
   type        = string

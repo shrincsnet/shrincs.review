@@ -259,6 +259,7 @@ module "merge_train" {
   proxy_cidr            = "${module.egress_proxy.private_ip}/32"
   ami_id                = local.ubuntu_ami
   artifacts_bucket_name = local.buckets.artifacts
+  site_bucket_name      = local.buckets.site
   release_version       = var.merge_train_release_version
   release_sha256        = var.merge_train_release_sha256
   boot_dependencies     = [module.egress_proxy.instance_id, module.network.main_s3_endpoint_id, module.network.main_dynamodb_endpoint_id, module.network.train_route_table_association_id]

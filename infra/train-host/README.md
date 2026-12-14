@@ -45,6 +45,7 @@ every key below and refuses any key that looks like a secret (`TOKEN`, `SECRET`,
 | `AWS_REGION`, `HTTPS_PROXY`, `NO_PROXY` | `NO_PROXY` holds IMDS, the S3 gateway names and `dynamodb.<region>.amazonaws.com` |
 | `EVENTS_QUEUE_URL` | SQS queue fed by `webhook-ingest`'s `train` route (wake-ups only) |
 | `STATE_TABLE` | DynamoDB table: single-writer lock, per-PR states, batch history (the status API reads it) |
+| `STATUS_BUCKET` | the site bucket: the public status documents go to `data/api/merge-train/` (see below) |
 | `BROKER_FUNCTION_NAME` | `broker-train`, the only source of GitHub tokens |
 | `HYGIENE_FUNCTION_NAME` | `hygiene`, asked synchronously for the merge-group gate verdict of a batch's PRs (`train.verdict`) |
 | `LOG_GROUP` | CloudWatch log group |
@@ -76,3 +77,17 @@ Directories: `/var/lib/shrincs-train` `0751`, `mirror.git` `0700`, `work` `2770 
     journalctl -u shrincs-merge-train -f
     sudo nft list table inet shrincs_train               # the checker's network rule, with its counter
     sudo -u shrincs-validate curl -m 3 http://169.254.169.254/   # must fail: evidence for the isolation test
+
+## Status API
+
+After every cycle the daemon writes three public JSON documents (`Cache-Control: max-age=15`) that the site
+distribution serves, like the API exports, from the site bucket:
+
+| URL | Contents |
+|---|---|
+| `https://<site>/data/api/merge-train/status.json` | mode, hold reason, eligible count, skip reasons, the last cycle's timings, GraphQL points left |
+| `https://<site>/data/api/merge-train/prs.json` | per PR: `eligible`, `skipped` (reason), `would-merge` (dry run), `merged` (tip), `dropped` (reason); final states for 24 h |
+| `https://<site>/data/api/merge-train/batches.json` | the last 100 cycles that built a batch: PRs, drops, checks, gate verdict, base, tip, pushed or not |
+
+Example: `curl -s https://staging.shrincs.review/data/api/merge-train/prs.json | jq '.prs["27026"]'`. The role may
+`PutObject` under `data/api/merge-train/` only. The lock and the per-PR history also live in the DynamoDB table.

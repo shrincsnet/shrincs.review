@@ -34,6 +34,7 @@ locals {
     NO_PROXY              = local.no_proxy
     EVENTS_QUEUE_URL      = aws_sqs_queue.events.url
     STATE_TABLE           = aws_dynamodb_table.state.name
+    STATUS_BUCKET         = var.site_bucket_name
     BROKER_FUNCTION_NAME  = var.broker_function_name
     HYGIENE_FUNCTION_NAME = var.hygiene_function_name
     LOG_GROUP             = aws_cloudwatch_log_group.train.name
@@ -260,6 +261,12 @@ data "aws_iam_policy_document" "train" {
     sid       = "Events"
     actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
     resources = [aws_sqs_queue.events.arn]
+  }
+  # The status API: three JSON documents under data/api/merge-train/ of the site bucket, nothing else there.
+  statement {
+    sid       = "StatusDocuments"
+    actions   = ["s3:PutObject"]
+    resources = ["arn:aws:s3:::${var.site_bucket_name}/data/api/merge-train/*"]
   }
   statement {
     sid       = "State"

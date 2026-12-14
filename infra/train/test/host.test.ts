@@ -12,7 +12,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("host helpers (ADR 5098)", () => {
   it("reads the env contract and refuses a bad mode", () => {
-    const env = { TRAIN_MODE: "dry-run", CONTENT_REPO: "o/r", TASK_API_BASE: "https://x", AWS_REGION: "us-east-1", EVENTS_QUEUE_URL: "q", STATE_TABLE: "t", BROKER_FUNCTION_NAME: "b", HYGIENE_FUNCTION_NAME: "h", MIRROR_DIR: "m", WORK_DIR: "w", CHECKER_SOCKET: "s" };
+    const env = { TRAIN_MODE: "dry-run", CONTENT_REPO: "o/r", TASK_API_BASE: "https://x", AWS_REGION: "us-east-1", EVENTS_QUEUE_URL: "q", STATE_TABLE: "t", STATUS_BUCKET: "s", BROKER_FUNCTION_NAME: "b", HYGIENE_FUNCTION_NAME: "h", MIRROR_DIR: "m", WORK_DIR: "w", CHECKER_SOCKET: "s" };
     expect(readHostEnv(env).TRAIN_MODE).toBe("dry-run");
     expect(() => readHostEnv({ ...env, TRAIN_MODE: "yolo" })).toThrow();
     expect(() => readHostEnv({ ...env, HYGIENE_FUNCTION_NAME: "" })).toThrow(/HYGIENE_FUNCTION_NAME/);

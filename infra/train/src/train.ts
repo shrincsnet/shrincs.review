@@ -298,6 +298,12 @@ export class Train {
     return c;
   }
 
+  /** The latest verdict per open PR the train has seen (status API). */
+  *verdicts(): IterableIterator<[number, Verdict]> {
+    yield* this.eligible;
+    yield* this.skips;
+  }
+
   get eligibleCount(): number {
     return this.eligible.size;
   }
