@@ -459,7 +459,7 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
         prev = undefined;
       }
       let base = d.retired ? "retired" : d.paused ? "paused" : stale ? "stale-baseline" : "open";
-      if (base === "open" && prev?.base_state === "done") base = "done";
+      if ((base === "open" || base === "stale-baseline") && prev?.base_state === "done") base = "done";
       const bulkCap = typeof ctx.policy.dispatch.bulk_lead_research_priority_cap === "number" ? ctx.policy.dispatch.bulk_lead_research_priority_cap : null;
       const priority = d.kind === "lead-research" && bulkCap !== null ? Math.min(d.priority ?? 0, bulkCap) : (d.priority ?? 0);
       const fields = [

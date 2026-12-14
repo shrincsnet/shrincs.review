@@ -30,7 +30,7 @@ class FakePullOpener implements PullOpener {
   openCalls: { title: string; body: string; head: string; base: string }[] = [];
   updateCalls: { pr: number; patch: { title?: string; body?: string; state?: "closed" } }[] = [];
 
-  seedContributorFork(ownerId: number, login: string, headBranch: string, files: { filename: string; previous_filename?: string }[] = [{ filename: "findings/FND-000100/finding.md" }], commits = [{ sha: SHA1 }]) {
+  seedContributorFork(ownerId: number, login: string, headBranch: string, files: { filename: string; previous_filename?: string }[] = [{ filename: "findings/FND-000100/finding.md" }], commits: { sha: string; message?: string }[] = [{ sha: SHA1 }]) {
     this.forks.set(`${login.toLowerCase()}/shrincs.review`, {
       fork: true,
       ownerId,
@@ -714,5 +714,68 @@ describe("API event-loop unfreeze & startup rollback protections", () => {
     const reversals = all(db, "SELECT * FROM ledger WHERE event = 'reversal'");
     expect(reversals).toEqual([]);
     db.close();
+  });
+
+  it("blocks clickable external GitHub PR/issue URLs and mentions before opening or updating a PR on GitHub", async () => {
+    const { env, opener, aliceToken, lease } = await setupPullEnv();
+    const leaseNum = lease.id.replace("LSE-", "");
+    const branch = `t/${lease.task}/${leaseNum}`;
+    opener.seedContributorFork(701, "alice", branch, [{ filename: "graveyard/GRV-000001.md" }]);
+
+    // 1. Clickable bitcoin/bips PR URL in PR body is refused before calling GitHub.
+    const badBody = await env.req("POST", "/api/v1/pulls", {
+      token: aliceToken,
+      body: {
+        branch,
+        title: `${lease.task} area-review: clean title`,
+        body: `${prBodyFor(lease.id, lease.task)}\n\nSee https://github.com/bitcoin/bips/pull/2407`,
+      },
+    });
+    expect(badBody.status).toBe(400);
+    expect(await badBody.json()).toMatchObject({ error: "invalid-input" });
+    expect(opener.openCalls).toHaveLength(0);
+
+    // 2. Clickable bitcoin/bips PR URL in fork commit message is also refused before calling GitHub.
+    opener.seedContributorFork(
+      701,
+      "alice",
+      branch,
+      [{ filename: "graveyard/GRV-000001.md" }],
+      [{ sha: SHA1, message: "ref https://github.com/bitcoin/bips/pull/2407" }],
+    );
+    const badCommit = await env.req("POST", "/api/v1/pulls", {
+      token: aliceToken,
+      body: {
+        branch,
+        title: `${lease.task} area-review: clean title`,
+        body: prBodyFor(lease.id, lease.task),
+      },
+    });
+    expect(badCommit.status).toBe(400);
+    expect(opener.openCalls).toHaveLength(0);
+
+    // 3. Code-span `bitcoin/bips PR 2407` and commit-pinned blob URL succeed; PATCH with clickable URL is refused.
+    opener.seedContributorFork(
+      701,
+      "alice",
+      branch,
+      [{ filename: "graveyard/GRV-000001.md" }],
+      [{ sha: SHA1, message: "TASK-000001: check `bitcoin/bips PR 2407` at https://github.com/SHRINCS/bips/blob/7bfbd444c4dd8b3899413509b4c0fec5a5c3a1de/bip-XXXX.md" }],
+    );
+    const ok = await env.req("POST", "/api/v1/pulls", {
+      token: aliceToken,
+      body: {
+        branch,
+        title: `${lease.task} area-review: check \`bitcoin/bips PR 2407\``,
+        body: prBodyFor(lease.id, lease.task),
+      },
+    });
+    expect(ok.status).toBe(200);
+    const badPatch = await env.req("PATCH", "/api/v1/pulls/101", {
+      token: aliceToken,
+      body: { body: "updated with https://github.com/bitcoin/bips/pull/2407" },
+    });
+    expect(badPatch.status).toBe(400);
+    expect(opener.updateCalls).toHaveLength(0);
   });
 });

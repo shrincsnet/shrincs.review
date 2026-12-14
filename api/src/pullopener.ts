@@ -3,7 +3,7 @@
 // PAT (`4.1 a`, `Contents: read and write` on `<login>/shrincs.review` only) push a branch to their fork and ask the
 // Task API to open or update their own contributor PR on `shrincsnet/shrincs.review` through `broker-pulls`
 // (`{pull_requests: write}` installation token), with hard anti-encroachment checks before any GitHub write.
-import { isPlatformPath, parseBranch, parsePrForm, type BranchKind } from "@shrincs/checker";
+import { isPlatformPath, lintNotifications, parseBranch, parsePrForm, type BranchKind } from "@shrincs/checker";
 import { Effect, Schema } from "effect";
 import { FetchHttpClient, HttpBody, HttpClient, HttpClientResponse } from "effect/http";
 import { appendAudit } from "./audit.ts";
@@ -433,6 +433,10 @@ export function validateOpenPullInput(body: Record<string, unknown>, routeLeaseI
   if (typeof body.body !== "string" || !body.body.trim() || Buffer.byteLength(body.body, "utf8") > 64_000) {
     throw new ApiError("invalid-input", "body: required string of at most 64000 bytes");
   }
+  const notifyIssues = [...lintNotifications(body.title.trim(), "PR title"), ...lintNotifications(body.body, "PR body")];
+  if (notifyIssues.length > 0) {
+    throw new ApiError("invalid-input", `${notifyIssues[0]!.rule}: ${notifyIssues[0]!.message}`);
+  }
   let headSha: string | undefined;
   if (body.head_sha !== undefined && body.head_sha !== null && body.head_sha !== "") {
     if (typeof body.head_sha !== "string" || !/^[0-9a-f]{40}$/.test(body.head_sha)) {
@@ -548,11 +552,19 @@ export function validateUpdatePullInput(body: Record<string, unknown>, allowedKe
     if (typeof body.title !== "string" || !body.title.trim() || [...body.title].length > 300) {
       throw new ApiError("invalid-input", "title: non-empty string of at most 300 characters");
     }
+    const titleNotify = lintNotifications(body.title.trim(), "PR title");
+    if (titleNotify.length > 0) {
+      throw new ApiError("invalid-input", `${titleNotify[0]!.rule}: ${titleNotify[0]!.message}`);
+    }
     patch.title = body.title.trim();
   }
   if (body.body !== undefined) {
     if (typeof body.body !== "string" || !body.body.trim() || Buffer.byteLength(body.body, "utf8") > 64_000) {
       throw new ApiError("invalid-input", "body: non-empty string of at most 64000 bytes");
+    }
+    const bodyNotify = lintNotifications(body.body, "PR body");
+    if (bodyNotify.length > 0) {
+      throw new ApiError("invalid-input", `${bodyNotify[0]!.rule}: ${bodyNotify[0]!.message}`);
     }
     patch.body = body.body;
   }
@@ -676,6 +688,13 @@ export const openContributorPullEffect = Effect.fn("PullOpener.open")(function* 
     const commitSha = cmp.commits[0]!.sha;
     if (input.headSha && commitSha !== input.headSha) {
       return yield* Effect.fail(new ApiError("invalid-input", `head-sha-mismatch: branch is at ${commitSha}, expected ${input.headSha}`, undefined, 409));
+    }
+    const commitMsg = cmp.commits[0]!.message;
+    if (typeof commitMsg === "string" && commitMsg.length > 0) {
+      const commitNotify = lintNotifications(commitMsg, `commit ${commitSha.slice(0, 12)}`, ctx.policy.contentLint.upstream_orgs);
+      if (commitNotify.length > 0) {
+        return yield* Effect.fail(new ApiError("invalid-input", `${commitNotify[0]!.rule}: ${commitNotify[0]!.message}`));
+      }
     }
     if (cmp.files.length === 0) {
       return yield* Effect.fail(new ApiError("invalid-input", "empty-diff: branch changes no files"));
