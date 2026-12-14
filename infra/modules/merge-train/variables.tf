@@ -93,6 +93,11 @@ variable "broker_function_name" {
   type        = string
 }
 
+variable "hygiene_function_name" {
+  description = "hygiene: the train asks it for the merge-group gate verdict of a batch's PRs (train.verdict, ADR 5098)."
+  type        = string
+}
+
 variable "content_repo" {
   type = string
 }

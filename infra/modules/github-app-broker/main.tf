@@ -603,6 +603,16 @@ resource "aws_lambda_function_url" "webhook" {
   authorization_type = "NONE"
 }
 
+# Merge train (ADR 5098): the train host's role may invoke hygiene synchronously for train.verdict. Hygiene's handler
+# answers that kind with an evaluation only (no check run, label or comment).
+resource "aws_lambda_permission" "hygiene_train_verdict" {
+  count         = var.enable_merge_train ? 1 : 0
+  statement_id  = "merge-train-verdict"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.fn["hygiene"].function_name
+  principal     = var.callers.train
+}
+
 resource "aws_lambda_permission" "webhook_url" {
   statement_id           = "public-function-url"
   action                 = "lambda:InvokeFunctionUrl"

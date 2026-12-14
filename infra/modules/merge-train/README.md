@@ -24,7 +24,8 @@ Exists only with `enable_merge_train = true`.
   its own change.
 - **IAM role**: the custom SSM agent policy (as the API host), its log group, `GetObject` on
   `releases/merge-train/*`, receive/delete on its queue, item reads and writes on its table, and
-  `lambda:InvokeFunction` on `broker-train` only. No EC2, KMS or Secrets Manager rights: the host holds no key and
+  `lambda:InvokeFunction` on `broker-train` and on `hygiene` (the `train.verdict` merge-group gate; hygiene's resource
+  policy allows this role only while the switch is on). No EC2, KMS or Secrets Manager rights: the host holds no key and
   reads no secret. broker-train's scope is fixed in `modules/github-app-broker`: read-only in `dry-run`, contents and
   pull requests write only in `live`.
 

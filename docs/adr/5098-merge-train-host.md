@@ -44,6 +44,14 @@ fetch, pin, build and push of a 100-PR batch took 2.7 seconds. Fork PRs were not
   zip and its environment in one function update.
 - **State**: DynamoDB `shrincs-review-merge-train` for the single-writer lock, per-PR states and batch history. The
   status API reads it in its own change.
+- **Merge-group gate verdict** (owner decision 2026-12-14). Before every push the train invokes hygiene
+  synchronously with `{kind: "train.verdict", prs: [{number, head_sha}]}`, at most 10 PRs per call (hygiene's
+  120-call budget). Hygiene answers with `evaluatePr(…, "merge_group", n)` for each, the evaluation a merge group gets
+  today (lease, approvals, author tier, body and form), and writes nothing. Two parts are left to the train because it
+  does them itself: the tree check (it runs `validate` on the whole combined tree) and the queue-head comparison (a
+  head other than the one sent fails as `head-moved`). A refused PR is left out of the push and not offered again until
+  its head or its gate changes; `unavailable` waits for the next cycle. Live mode refuses to start without the
+  verdict. Hygiene's resource policy lets the train role invoke it only while `enable_merge_train` is on.
 - **Measured checks (2026-12-14, `origin/main` tree without `.git`, 12-core x86 dev machine).** `validate` with the
   context index: 5.6 s, peak RSS 575 MB. `seed` + `baseline-r1` (34 tests): 2.7 s, 187 MB. Under `strace`, neither
   opened any non-Unix socket nor needed git, so both run as the network-less checker. The m9g.large has 2 vCPUs:

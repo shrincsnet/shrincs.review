@@ -22,6 +22,8 @@ export interface TrainConfig {
   workDir: string;
   maxBatch: number;
   identity: Omit<Identity, "when">;
+  /** The remote the mirror fetches from and pushes to; default https://github.com/<owner>/<name>.git (tests use a path). */
+  remoteUrl?: string;
   /** dry-run only: build and check a batch even while GitHub's queue has entries (nothing is pushed). */
   ignoreHoldInDryRun?: boolean;
 }
@@ -29,14 +31,17 @@ export interface TrainConfig {
 /** Runs the record-group checks on a materialized batch tree. The checker (no network) in production. */
 export type CheckRunner = (batch: Batch) => Promise<{ ok: boolean; steps: StepResult[] }>;
 
+/** The merge-group gate for the batch's PRs (hygiene's train.verdict). Missing = local dry run only. */
+export type VerdictFn = (prs: { number: number; head_sha: string }[], batchId: string) => Promise<Map<number, { conclusion: "success" | "failure" | "unavailable"; reasons: string[] }>>;
+
 export interface CycleReport {
   at: string;
   held?: string;
   candidates: number;
-  batch?: { base: string; tip: string; prs: number[]; dropped: Batch["dropped"]; checks: { name: string; ok: boolean; ms: number }[]; rebuilds: number };
+  batch?: { base: string; tip: string; prs: number[]; dropped: Batch["dropped"]; checks: { name: string; ok: boolean; ms: number }[]; rebuilds: number; verdict?: "passed" | "skipped-local" | { failed: number[]; unavailable: number[] } };
   /** live: the push happened. dry-run: what would have been pushed. */
   pushed?: { tip: string; prs: number[]; dryRun: boolean };
-  ms: { fetch: number; build: number; checks: number; verify: number; push: number; total: number };
+  ms: { fetch: number; build: number; checks: number; verify: number; verdict: number; push: number; total: number };
   graphqlPoints: number;
 }
 
@@ -57,16 +62,20 @@ export class Train {
   /** dry-run: PRs already reported as would-merge are left out of later batches until they leave the open list. */
   private readonly reported = new Set<number>();
   private scanCheckpoint = "";
+  /** PRs hygiene refused, keyed to the head and gate it refused: retried only once either changes. */
+  private readonly refused = new Map<number, string>();
 
-  constructor(readonly cfg: TrainConfig, private readonly gh: GitHub, private readonly checks: CheckRunner, private readonly state: StateSink, private readonly now: () => Date = () => new Date()) {
+  constructor(readonly cfg: TrainConfig, private readonly gh: GitHub, private readonly checks: CheckRunner, private readonly state: StateSink,
+    private readonly verdict?: VerdictFn, private readonly now: () => Date = () => new Date()) {
     this.git = gitIn(cfg.mirrorDir);
+    if (cfg.mode === "live" && !verdict) throw new Error("live mode needs the hygiene verdict");
   }
 
   async ensureMirror(): Promise<void> {
     if (existsSync(join(this.cfg.mirrorDir, "HEAD"))) return;
     mkdirSync(this.cfg.mirrorDir, { recursive: true });
     await this.git(["init", "--bare", "-q"]);
-    await this.git(["remote", "add", "origin", `https://github.com/${this.cfg.owner}/${this.cfg.name}.git`]);
+    await this.git(["remote", "add", "origin", this.cfg.remoteUrl ?? `https://github.com/${this.cfg.owner}/${this.cfg.name}.git`]);
     await this.git(["config", "gc.auto", "0"]);
   }
 
@@ -135,6 +144,7 @@ export class Train {
   pick(): Candidate[] {
     return [...this.eligible.values()]
       .filter((v) => !(this.cfg.mode === "dry-run" && this.reported.has(v.number)))
+      .filter((v) => this.refused.get(v.number) !== `${v.headOid}@${v.gateAt}`)
       .sort((a, b) => a.gateAt.localeCompare(b.gateAt) || a.number - b.number)
       .slice(0, this.cfg.maxBatch)
       .map((v) => ({ number: v.number, headOid: v.headOid, title: v.title }));
@@ -170,10 +180,10 @@ export class Train {
       const named = new Set(failingRecordPaths(tail, [...added.keys()]).map((p) => added.get(p)!));
       const entries = batch.entries.map((e) => e.number);
       if (named.size > 0) {
-        for (const n of named) report.dropped.push({ number: n, reason: "not-record-only", detail: "failed the record-group checks" });
+        for (const n of named) report.dropped.push({ number: n, reason: "checks-failed", detail: "failed the record-group checks" });
         pool = pool.filter((c) => entries.includes(c.number) && !named.has(c.number));
       } else if (entries.length === 1) {
-        report.dropped.push({ number: entries[0]!, reason: "not-record-only", detail: "failed the record-group checks" });
+        report.dropped.push({ number: entries[0]!, reason: "checks-failed", detail: "failed the record-group checks" });
         return undefined;
       } else {
         // Nothing named: keep the older half; the rest waits for the next cycle.
@@ -198,7 +208,7 @@ export class Train {
   async cycle(): Promise<CycleReport> {
     const t0 = Date.now();
     const points0 = this.gh.spent;
-    const ms = { fetch: 0, build: 0, checks: 0, verify: 0, push: 0, total: 0 };
+    const ms = { fetch: 0, build: 0, checks: 0, verify: 0, verdict: 0, push: 0, total: 0 };
     const report: CycleReport = { at: this.now().toISOString(), candidates: 0, ms, graphqlPoints: 0 };
     const finish = async () => {
       ms.total = Date.now() - t0;
@@ -242,6 +252,27 @@ export class Train {
       for (const e of stale) b.dropped.push({ number: e.number, reason: "head-moved", detail: "changed before the push" });
       return finish();
     }
+
+    // The merge-group gate for every PR in the batch (lease, approvals, tier, form), as GitHub's queue gets it today.
+    if (this.verdict) {
+      t = Date.now();
+      const v = await this.verdict(batch.entries.map((e) => ({ number: e.number, head_sha: e.headOid })), `train-${batch.tip.slice(0, 12)}`);
+      ms.verdict = Date.now() - t;
+      const failed = batch.entries.filter((e) => v.get(e.number)?.conclusion === "failure").map((e) => e.number);
+      const unavailable = batch.entries.filter((e) => !v.has(e.number) || v.get(e.number)!.conclusion === "unavailable").map((e) => e.number);
+      if (failed.length || unavailable.length) {
+        b.verdict = { failed, unavailable };
+        for (const n of failed) {
+          const ok = this.eligible.get(n);
+          if (ok) this.refused.set(n, `${ok.headOid}@${ok.gateAt}`);
+          b.dropped.push({ number: n, reason: "gate-failed", detail: `merge-group gate: ${(v.get(n)?.reasons ?? []).join(",")}` });
+          await this.state.prState(n, "dropped", { reason: "gate", reasons: v.get(n)?.reasons ?? [] });
+        }
+        // Rebuild without them next cycle: the pushed tree must be exactly the tree the checks passed.
+        return finish();
+      }
+      b.verdict = "passed";
+    } else b.verdict = "skipped-local";
 
     t = Date.now();
     if (this.cfg.mode === "live") {

@@ -11,7 +11,7 @@ export interface Candidate {
   title: string;
 }
 
-export type DropReason = "head-missing" | "head-moved" | "conflict" | "empty" | "not-record-only";
+export type DropReason = "head-missing" | "head-moved" | "conflict" | "empty" | "not-record-only" | "checks-failed" | "gate-failed";
 
 export interface BatchEntry {
   number: number;

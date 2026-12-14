@@ -33,6 +33,7 @@ every key below and refuses any key that looks like a secret (`TOKEN`, `SECRET`,
 | `EVENTS_QUEUE_URL` | SQS queue fed by `webhook-ingest`'s `train` route (wake-ups only) |
 | `STATE_TABLE` | DynamoDB table: single-writer lock, per-PR states, batch history (the status API reads it) |
 | `BROKER_FUNCTION_NAME` | `broker-train`, the only source of GitHub tokens |
+| `HYGIENE_FUNCTION_NAME` | `hygiene`, asked synchronously for the merge-group gate verdict of a batch's PRs (`train.verdict`) |
 | `LOG_GROUP` | CloudWatch log group |
 | `MIRROR_DIR`, `WORK_DIR` | `/var/lib/shrincs-train/mirror.git` and `/var/lib/shrincs-train/work` |
 

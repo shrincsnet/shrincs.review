@@ -92,11 +92,15 @@ describe("merge-train host: private, no ingress, no secret", () => {
     for (const r of egress) expect(r.body, r.name).not.toMatch(/0\.0\.0\.0\/0|::\/0/);
   });
 
-  it("its role has no EC2, KMS, IAM or Secrets Manager rights and invokes broker-train only", () => {
+  it("its role has no EC2, KMS, IAM or Secrets Manager rights and invokes broker-train and hygiene only", () => {
     const doc = iamDoc(MT, "train");
     expect(doc).not.toMatch(/"(ec2|kms|iam|secretsmanager|sts):/);
     const invokes = [...doc.matchAll(/lambda:InvokeFunction"\]\s*\n\s*resources\s*=\s*\[([^\]]*)\]/g)].map((m) => m[1]);
-    expect(invokes).toEqual(["local.broker_arn"]);
+    expect(invokes).toEqual(["local.broker_arn", "local.hygiene_arn"]);
+    expect(moduleBody("merge_train")).toMatch(/hygiene_function_name = "\$\{var\.name_prefix\}-hygiene"/);
+    const perm = resources(code(GAB), "aws_lambda_permission").find((r) => r.name === "hygiene_train_verdict")?.body ?? "";
+    expect(perm).toMatch(/count\s+= var\.enable_merge_train \? 1 : 0/);
+    expect(perm).toMatch(/principal\s+= var\.callers\.train/);
     expect(code(MT)).toMatch(/broker_arn\s+= "arn:aws:lambda:\$\{var\.region\}:\$\{local\.account_id\}:function:\$\{var\.broker_function_name\}"/);
     expect(moduleBody("merge_train")).toMatch(/broker_function_name\s+= local\.brokers\["train"\]/);
   });

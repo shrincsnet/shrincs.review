@@ -16,6 +16,7 @@ locals {
   account_id     = data.aws_caller_identity.current.account_id
   release_prefix = "releases/merge-train/"
   broker_arn     = "arn:aws:lambda:${var.region}:${local.account_id}:function:${var.broker_function_name}"
+  hygiene_arn    = "arn:aws:lambda:${var.region}:${local.account_id}:function:${var.hygiene_function_name}"
   table_name     = "${var.name_prefix}-merge-train"
 
   # IMDS, the S3 gateway endpoint names and DynamoDB never go through the proxy.
@@ -24,19 +25,20 @@ locals {
   # Non-secret configuration only (infra/train-host/README.md is the contract). Tokens are minted per use by
   # broker-train and held in the daemon's memory; nothing secret is written to disk.
   train_env = join("", [for k, v in {
-    TRAIN_MODE           = var.mode
-    CONTENT_REPO         = var.content_repo
-    PLATFORM_REPO        = var.platform_repo
-    TASK_API_BASE        = var.task_api_base
-    AWS_REGION           = var.region
-    HTTPS_PROXY          = var.proxy_url
-    NO_PROXY             = local.no_proxy
-    EVENTS_QUEUE_URL     = aws_sqs_queue.events.url
-    STATE_TABLE          = aws_dynamodb_table.state.name
-    BROKER_FUNCTION_NAME = var.broker_function_name
-    LOG_GROUP            = aws_cloudwatch_log_group.train.name
-    MIRROR_DIR           = "/var/lib/shrincs-train/mirror.git"
-    WORK_DIR             = "/var/lib/shrincs-train/work"
+    TRAIN_MODE            = var.mode
+    CONTENT_REPO          = var.content_repo
+    PLATFORM_REPO         = var.platform_repo
+    TASK_API_BASE         = var.task_api_base
+    AWS_REGION            = var.region
+    HTTPS_PROXY           = var.proxy_url
+    NO_PROXY              = local.no_proxy
+    EVENTS_QUEUE_URL      = aws_sqs_queue.events.url
+    STATE_TABLE           = aws_dynamodb_table.state.name
+    BROKER_FUNCTION_NAME  = var.broker_function_name
+    HYGIENE_FUNCTION_NAME = var.hygiene_function_name
+    LOG_GROUP             = aws_cloudwatch_log_group.train.name
+    MIRROR_DIR            = "/var/lib/shrincs-train/mirror.git"
+    WORK_DIR              = "/var/lib/shrincs-train/work"
   } : "${k}=${v}\n"])
 
   install_script = templatefile("${path.module}/install-release.sh.tftpl", {
@@ -269,6 +271,12 @@ data "aws_iam_policy_document" "train" {
     sid       = "BrokerTrain"
     actions   = ["lambda:InvokeFunction"]
     resources = [local.broker_arn]
+  }
+  # The merge-group gate verdict for a batch's PRs (train.verdict): hygiene evaluates with its own secrets and writes nothing.
+  statement {
+    sid       = "HygieneVerdict"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [local.hygiene_arn]
   }
 }
 
