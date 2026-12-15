@@ -18,6 +18,8 @@ const ISOLATED_SUITES = [
   "api/test/github.test.ts",
   "infra/lambdas/test/hygiene-file-reads.test.ts",
   "site/test/prizes.test.ts",
+  "site/test/graph-data.test.ts",
+  "site/test/results-txt.test.ts",
   "scripts/test/real-repo-cache.test.ts",
   "scripts/test/upstream-drift.test.ts",
 ];
