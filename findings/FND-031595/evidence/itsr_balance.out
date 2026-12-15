@@ -1,0 +1,41 @@
+Check of GRV-005847 table rows: q = 8192 * 2^45 * K^-1.1, r = 8192 * K^-0.1
+  L=272 B   K=2^7: r=5042.8, q=2^50.30, q*sqrt(K)=2^53.80
+  L=1.1 MB  K=2^19: r=2195.0, q=2^37.10, q*sqrt(K)=2^46.60
+  L=71 MB   K=2^25: r=1448.2, q=2^30.50, q*sqrt(K)=2^43.00
+
+GRV balance condition K*(r/t)^10 = 1 evaluated with the instance factor:
+  K=2^7, r=5042.8: K * 2^-45 * (r/t)^10 = 2^-45.00
+  K=2^19, r=2195.0: K * 2^-45 * (r/t)^10 = 2^-45.00
+  K=2^25, r=1448.2: K * 2^-45 * (r/t)^10 = 2^-45.00
+
+===== K = 2^7
+GRV balance r=5042.8: online q=2^50.30, loading Grover 2^53.80, forgery Grover (fresh pair, own model) 2^27.76, total 2^53.80
+   embedded-candidate reading: candidates needed for K*2^-45*c^10 = 1: 2^56.21
+free-forgery model, min online queries: r=1, online q=2^38.00, loading Grover 2^41.50, forgery Grover 2^87.15, total 2^87.15, c=0.00012
+free-forgery model, min total Grover work: r=258, online q=2^46.01, loading Grover 2^49.51, forgery Grover 2^47.21, total 2^49.78, c=0.03101
+MIS witness r=512: online q=2^47.00, loading Grover 2^50.50, forgery Grover 2^42.38, total 2^50.51, c=0.0605905
+   like-for-like loading-only Grover: GRV 2^53.80 vs best free-forgery 2^49.51
+
+===== K = 2^19
+GRV balance r=2195.0: online q=2^37.10, loading Grover 2^46.60, forgery Grover (fresh pair, own model) 2^32.60, total 2^46.60
+   embedded-candidate reading: candidates needed for K*2^-45*c^10 = 1: 2^65.89
+free-forgery model, min online queries: r=1, online q=2^26.00, loading Grover 2^35.50, forgery Grover 2^87.15, total 2^87.15, c=0.00012
+free-forgery model, min total Grover work: r=521, online q=2^35.03, loading Grover 2^44.53, forgery Grover 2^42.25, total 2^44.80, c=0.06162
+MIS witness r=512: online q=2^35.00, loading Grover 2^44.50, forgery Grover 2^42.38, total 2^44.80, c=0.0605905
+   like-for-like loading-only Grover: GRV 2^46.60 vs best free-forgery 2^44.53
+
+===== K = 2^25
+GRV balance r=1448.2: online q=2^30.50, loading Grover 2^43.00, forgery Grover (fresh pair, own model) 2^35.28, total 2^43.01
+   embedded-candidate reading: candidates needed for K*2^-45*c^10 = 1: 2^71.26
+free-forgery model, min online queries: r=1, online q=2^20.00, loading Grover 2^32.50, forgery Grover 2^87.15, total 2^87.15, c=0.00012
+free-forgery model, min total Grover work: r=744, online q=2^29.54, loading Grover 2^42.04, forgery Grover 2^39.78, total 2^42.31, c=0.08682
+MIS witness r=512: online q=2^29.00, loading Grover 2^41.50, forgery Grover 2^42.38, total 2^43.00, c=0.0605905
+   like-for-like loading-only Grover: GRV 2^43.00 vs best free-forgery 2^42.04
+
+Forgery Grover alone at selected r (independent of K):
+  r=1: c=0.00012, p=2^-175.000, Grover 2^87.151
+  r=2: c=0.00024, p=2^-165.001, Grover 2^82.152
+  r=16: c=0.00195, p=2^-135.013, Grover 2^67.158
+  r=512: c=0.06059, p=2^-85.448, Grover 2^42.375
+  r=2195: c=0.23506, p=2^-65.889, Grover 2^32.596
+  r=8192: c=0.63214, p=2^-51.617, Grover 2^25.460
