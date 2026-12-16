@@ -1,11 +1,12 @@
 //! The public snapshot (REQ-604, REQ-612, REQ-1303), the content-addressed export, the rebuild from the audit log (REQ-614), the
 //! intake page (REQ-1211), the protocol and the status. Mirrors api/src/snapshot.ts.
+use crate::attestations::{all_execution_attestations, replay_execution_attestation};
 use crate::mirror_feedback::mirror_snapshot_data;
 use crate::{
     audit::{AuditRow, all_audit, audit_tail, verify_chain}, autoreview::{all_designations, replay_auto_review},
     checker::{loader::read_content, follow_ups::{DerivedLead, derive_follow_ups, follow_up_views}, minisign::{MinisignKey, effective_keyring, minisign_verify_keyring, protocol_date}, model::RepoContent},
     context::Ctx, controls::{mode, pauses}, db::{Args, FromRow, bind, number}, graveyard_mission::{MISALIGNMENT_SUFFIX, replay_graveyard_mission_audit, restore_misalignment_task},
-    guardrail::guardrail_stats, implementers::{FOCUS_SUFFIX, QUESTION_OP, QUESTION_SUFFIX, SECOND_LOOK_SUFFIX, restore_ask_task, restore_second_look, snapshot_section}, js::{self, Utf8}, leases::{LeaseRow, lease_fields},
+    guardrail::guardrail_stats, implementers::{FOCUS_SUFFIX, FOCUS_SYNTHESIS_SUFFIX, QUESTION_OP, QUESTION_SUFFIX, SECOND_LOOK_SUFFIX, restore_ask_task, restore_focus_synthesis_task, restore_second_look, snapshot_section}, js::{self, Utf8}, leases::{LeaseRow, lease_fields},
     ledger_reads::read_ledger_entries, people::{PersonRow, public_person}, questions::{QUEUE_OP, REVIEW_OP, question_views},
     replenish::{DIGEST_SUFFIX, SOURCING_CLOSE_REASONS, SOURCING_SUFFIX, restore_digest_task, restore_sourcing_task}, research::read_research_board, task_catalog::read_task_summaries,
     tasks::{ANSWER_REVERTED, ANSWERED_RETIRED, ESCALATION_SUFFIX, FOLLOW_UP_RESTORED, ROUND_SUPERSEDED, bump_counter, closed_escalations, import_repo, repair_task_counters, require_final_auto_review},
@@ -343,6 +344,7 @@ pub fn build_snapshot(source: &Ctx, audit_tail_size: i64, all_tasks: bool) -> Re
     put("require_final_auto_review", require_final_auto_review(ctx).into());
     put("implementer", snapshot_section(ctx)?);
     put("designations", all_designations(ctx)?.into());
+    put("execution_attestations", all_execution_attestations(ctx)?.into());
     put("questions", question_views(ctx, None, None)?.into());
     put("research", read_research_board(ctx, None)?);
     put("guardrails", guardrail_stats(ctx)?);
@@ -510,6 +512,9 @@ fn replay_entry(ctx: &Ctx, row: &AuditRow) -> Res<bool> {
             if is(FOCUS_SUFFIX) || is(QUESTION_SUFFIX) {
                 quietly(ctx, || restore_ask_task(ctx, &e.object, data))?;
             }
+            if is(FOCUS_SYNTHESIS_SUFFIX) {
+                quietly(ctx, || restore_focus_synthesis_task(ctx, &e.object, data))?;
+            }
             // Question sourcing (ADR 0040): the task and its text come from this entry.
             if is(SOURCING_SUFFIX) {
                 quietly(ctx, || restore_sourcing_task(ctx, &e.object, data))?;
@@ -672,8 +677,8 @@ fn replay_entry(ctx: &Ctx, row: &AuditRow) -> Res<bool> {
             }
             _ => return Ok(false),
         },
-        // Designations, confirmations and clears (ADR 0035); promotions, the first trim and flags cleared (ADR 0041).
-        _ => return Ok(replay_auto_review(ctx, e)? || replay_window(ctx, e)? || replay_graveyard_mission_audit(ctx, e)?),
+        // Designations, confirmations and clears (ADR 0035); execution attestations; promotions, the first trim and flags cleared (ADR 0041).
+        _ => return Ok(replay_auto_review(ctx, e)? || replay_execution_attestation(ctx, e)? || replay_window(ctx, e)? || replay_graveyard_mission_audit(ctx, e)?),
     }
     Ok(true)
 }

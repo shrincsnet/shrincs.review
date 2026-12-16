@@ -7,7 +7,7 @@ use crate::mirror_feedback::{mirror_learning_index, mirror_view_for_finding};
 use crate::{
     bugreport::OBJECT_PROTOTYPE,
     checker::{
-        envelope::{envelope, new_boundary}, finding_web::{FindingWebOptions, LineageTreeNode, SyntheticTask, build_finding_web, lineage_tree, synthetic_task_lineage_tree},
+        envelope::{envelope, new_boundary}, finding_scope::{FindingScopeOpts, check_finding_record_scope}, finding_web::{FindingWebOptions, LineageTreeNode, SyntheticTask, build_finding_web, lineage_tree, synthetic_task_lineage_tree},
         follow_ups::{check_follow_up_task_bounds, follow_up_policy, follow_up_task_bounds, normalise_text},
         frontmatter::parse_front_matter_marked, ids::{is_url, node_type, type_of_id}, issues::{Issue, Level, err, flag},
         knowledge_web::{TopicCluster, compare_source_pin, is_current_topic, research_source_preview}, links::link_allowed, lint_content::lint_content, lint_quotes::lint_quotes, locus::strip_pin,
@@ -875,7 +875,7 @@ pub fn kind_for_path(path: &str) -> Option<&'static str> {
         (r"^findings/FND-[0-9]+/withdrawal\.md$", "withdrawal"), (r"^findings/coverage/COV-[^/]+\.md$", "coverage"), (r"^tasks/TASK-[0-9]+\.md$", "task"), (r"^leads/LEAD-[0-9]+\.md$", "lead"),
         (r"^graveyard/GRV-[0-9]+\.md$", "graveyard"), (r"^baseline/(?:R[0-9]+/PIN-R[0-9]+|external/PIN-EXT)-[^/]+\.md$", "baseline-pin"),
     ].map(|(p, k)| (Regex::new(p).unwrap(), k)).into());
-    static NODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(graph|web/digests|web/topics|explainer/modules|proofs/registry|crosstest/vectors|crosstest/adapters)/.+\.md$").unwrap());
+    static NODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(graph|web/digests|web/topics|web/dossiers|explainer/modules|proofs/registry|crosstest/vectors|crosstest/adapters)/.+\.md$").unwrap());
     KINDS.iter().find(|(p, _)| p.is_match(path)).map(|(_, k)| *k).or_else(|| if NODE.is_match(path) { node_kind_of(path) } else { None })
 }
 
@@ -955,6 +955,10 @@ fn check_draft_link_types(ctx: &Ctx, c: &Corpus, path: &str, kind: &str, draft_i
             issues.push(err(path, "link.self", format!("{at}: a node cannot link to itself")));
             continue;
         }
+        if link == "about" && target.strip_prefix("IMN-").is_some_and(|n| n.len() >= 6 && n.bytes().all(|b| b.is_ascii_digit())) {
+            // Implementer focus entries (`IMN-NNNNNN`) live in the Task API database rather than git.
+            continue;
+        }
         let Some(dest) = c.get(target).and_then(|e| node_type(&e.typ)).or_else(|| type_of_id(target)) else { continue };
         let on_target = rule["declared_on"] == "target";
         let (from, to) = if on_target { (dest, source) } else { (source, dest) };
@@ -974,7 +978,9 @@ fn check_draft_link_types(ctx: &Ctx, c: &Corpus, path: &str, kind: &str, draft_i
 /// Optional branch or task context for PR-diff front-matter binding checks (graveyard.task-required, record.task-mismatch).
 fn draft_branch_context(a: &Object) -> ToolResult<Option<BranchInfo>> {
     let task = text(a, "task");
-    let Some(name) = text(a, "branch") else { return Ok(task.map(|t| BranchInfo { task: Some(t.to_owned()) })) };
+    let Some(name) = text(a, "branch") else {
+        return Ok(task.map(|t| BranchInfo { kind: if t == "unsolicited-finding" { "finding" } else { "deliverable" }, task: Some(t.to_owned()) }));
+    };
     let Some(branch) = parse_branch(name) else { return refuse("branch: not a recognised PR branch (protocol 7.2)") };
     match task.filter(|t| branch.task.as_deref() != Some(*t)) {
         Some(t) => refuse(format!("task: {t} does not match branch task {}", branch.task.as_deref().unwrap_or("none"))),
@@ -998,6 +1004,13 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     if kind == "finding" {
         let created = data.get("created").filter(|c| !c.is_null()).map(|c| js::string_of(Some(c))).or_else(|| non_finite.field("created").map(js::number_text)).unwrap_or_default();
         issues.extend(check_plain_writing(path, &created, string("title").unwrap_or(""), &body));
+        let amendment = ctx.repo.as_ref().is_some_and(|r| r.findings.iter().any(|b| b.finding.path == path));
+        issues.extend(check_finding_record_scope(path, &data, FindingScopeOpts {
+            branch,
+            body: Some(&body),
+            policy: Some(&ctx.policy),
+            amendment,
+        })?);
     }
     issues.extend(lint_content(&body, path, &ctx.policy)?);
     if let Some(repo) = &ctx.repo {

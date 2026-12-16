@@ -8,7 +8,7 @@
 //! - The ledger only grows, so its finished blocks are kept and only new entries are read (`Ledger`). Everything else is read anew for
 //!   each build: no change can be missed.
 use crate::{
-    audit::{AuditRow, audit_tail}, autoreview::all_designations, checker::ledger_reasons::explain_ledger_entry, context::{App, Ctx, Seed, Together}, db::{Db, Shared}, guardrail::guardrail_stats,
+    attestations::all_execution_attestations, audit::{AuditRow, audit_tail}, autoreview::all_designations, checker::ledger_reasons::explain_ledger_entry, context::{App, Ctx, Seed, Together}, db::{Db, Shared}, guardrail::guardrail_stats,
     implementers::snapshot_section, js::{self, Ms}, lease_totals, mirror_feedback::mirror_snapshot_data, people::{PersonRow, public_person}, questions::question_views, research::read_research_board,
     snapshot::{follow_up_items, intake_items, status_object}, task_catalog::write_task_summaries, tasks::{closed_escalations, require_final_auto_review}, throughput::preload_earned_activity,
     util::{DAY, Error, Res, iso, parse_json, parse_json_or},
@@ -418,6 +418,7 @@ enum Job {
     Escalations,
     Implementer,
     Designations,
+    Attestations,
     Questions,
     Research,
     Guardrails,
@@ -434,7 +435,7 @@ impl Job {
     fn name(&self) -> &'static str {
         match self {
             Job::Links => "(links)", Job::Count(..) => "(count)", Job::Counted => "(counted)", Job::Status => "status", Job::Tasks => "tasks", Job::Leases(..) => "leases", Job::Audit => "audit", Job::Ledger(..) => "ledger", Job::People(..) => "people", Job::Intake => "intake",
-            Job::Runs => "orchestrator_runs", Job::FollowUps => "follow_ups", Job::Escalations => "escalations_closed", Job::Implementer => "implementer", Job::Designations => "designations",
+            Job::Runs => "orchestrator_runs", Job::FollowUps => "follow_ups", Job::Escalations => "escalations_closed", Job::Implementer => "implementer", Job::Designations => "designations", Job::Attestations => "execution_attestations",
             Job::Questions => "questions", Job::Research => "research", Job::Guardrails => "guardrails", Job::Mirrors => "mirrors",
         }
     }
@@ -477,6 +478,7 @@ impl Job {
             Job::Escalations => out.values(closed_escalations(ctx)?.into_iter().map(|(finding, round)| json!({ "finding": finding, "round": round })), "finding"),
             Job::Implementer => js::write(&snapshot_section(ctx)?, out.row("")),
             Job::Designations => out.values(all_designations(ctx)?, "object"),
+            Job::Attestations => out.values(all_execution_attestations(ctx)?, "object"),
             Job::Questions => out.values(question_views(ctx, None, None)?, "id"),
             Job::Research => js::write(&read_research_board(ctx, None)?, out.row("")),
             Job::Guardrails => js::write(&guardrail_stats(ctx)?, out.row("")),
@@ -709,7 +711,7 @@ fn jobs(ctx: &Ctx, ledger: &Ledger, threads: usize) -> Res<Vec<Job>> {
     }
     jobs.push(Job::People(from, i64::MAX));
     jobs.extend([
-        Job::Intake, Job::Runs, Job::FollowUps, Job::Escalations, Job::Implementer, Job::Designations, Job::Questions, Job::Research, Job::Guardrails, Job::Mirrors,
+        Job::Intake, Job::Runs, Job::FollowUps, Job::Escalations, Job::Implementer, Job::Designations, Job::Attestations, Job::Questions, Job::Research, Job::Guardrails, Job::Mirrors,
     ]);
     Ok(jobs)
 }

@@ -29,6 +29,9 @@ struct Setup {
 impl Setup {
     fn new() -> Setup {
         let (env, tmp) = (Env::new(), Temp::new());
+        let mut config = (**env.app.config.read()).clone();
+        config.runner_fleet_mode = "live".into();
+        *env.app.config.write() = config.into();
         let file = tmp.join("a.sqlite");
         let writer = open_db(Some(&file)).unwrap();
         let repo = env.app.content.read().repo.clone();
@@ -99,6 +102,23 @@ fn fill(s: &Setup) {
                 db.run("INSERT OR IGNORE INTO prs (pr, author, state, lease, updated_at, failing_since) VALUES (?, ?, ?, ?, ?, ?)", shrincs_api::db::params![90_000 + (i * 7919) % 5000 * 3 + k, 1000 + (i + i % 2) % 70, ["open", "merged", "closed"][(i / 2 + k) as usize % 3], (i % 4 > 0).then(|| format!("LSE-8{:05}", i + i % 3)), iso((i % 5) as f64 * 0.4), (i % 10 == 0).then_some("2026-01-01")])?;
             }
         }
+        // Two tasks with an answer in review, under a lease that was released: one of them is a lab of a focus symposium.
+        for (n, subject) in [(1, "IMN-000001#focus"), (2, "IMN-000002#other")] {
+            let (task, lease) = (format!("TASK-70000{n}"), format!("LSE-6{n:05}"));
+            db.run("INSERT INTO tasks (id, kind, title, scope, skill_track, min_tier, slots, points_basis, base_state, synthetic, subject, available_at, imported_at, priority) VALUES (?, 'lead-research', ?, '', 'general', 'T0', 3, '', 'open', 1, ?, '2026-01-01T00:00:00.000Z', '', 99)",
+                shrincs_api::db::params![task, format!("Lab {n}"), subject])?;
+            db.run("INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, release_reason, ended_at, last_checkpoint_at) VALUES (?, ?, 1, 1001, 'lead-research', '{}', ?, '', ?, ?, 'released', 'submitted', ?, '')",
+                shrincs_api::db::params![lease, task, iso(1.0), iso(0.5), iso(0.5), iso(0.5)])?;
+            db.run("INSERT INTO prs (pr, author, state, lease, updated_at) VALUES (?, 1001, 'open', ?, ?)", shrincs_api::db::params![10 + n, lease, iso(0.5)])?;
+        }
+        // Designations that a run of the tests can settle, and runs of every status.
+        for i in 0..300_i64 {
+            let object = format!("TVS-{i:04}");
+            db.run("INSERT INTO designations (object, kind, job, content_hash, verdict, severity, confidence, citations, reasoning, model, cost_micros, effect, at) VALUES (?, 'object', '', 'abc', 'accept', NULL, 0.95, '[]', ?, 'm', 10, 'provisional', '')",
+                shrincs_api::db::params![object, ["unverified_execution", "I could not execute the tests", "fine"][i as usize % 3]])?;
+            db.run("INSERT INTO execution_attestations (object, content_hash, job_type, status, exit_code, duration_s, toolchain_digest, log_excerpt, check_url, at, delivery_key) VALUES (?, ?, 'crosstest', ?, 0, ?, ?, ?, NULL, ?, ?)",
+                shrincs_api::db::params![object, ["abc", "other"][i as usize / 3 % 2], ["passed", "failed"][i as usize % 2], i, (i % 4 == 0).then_some("sha256:x"), TEXTS[i as usize % 7], iso(1.0), format!("d{i}")])?;
+        }
         // Fulfilled with one answer merged and another open; with the holder as the second author; and one past only its last deadline.
         for (n, state, deadline) in [(1, "fulfilled", iso(-1.0)), (2, "fulfilled", iso(-1.0)), (3, "active", iso(0.1))] {
             let lease = format!("LSE-9{n:05}");
@@ -139,7 +159,7 @@ fn every_change_is_seen() {
             let (n, db) = (r.below(4000), s.db());
             let (lease, task, text) = (format!("LSE-8{n:05}"), format!("TASK-8{n:05}"), r.one(&TEXTS));
             let now = js::iso(s.now());
-            let kind = r.below(22);
+            let kind = r.below(23);
             let run = |sql: &str, p: &[&dyn shrincs_api::db::ToSql]| if db.try_run(sql, p).is_ok_and(|n| n > 0) { worked.borrow_mut().insert(kind); };
             what += &format!(" {kind}({n})");
             match kind {
@@ -173,13 +193,28 @@ fn every_change_is_seen() {
                     repo.findings.truncate(repo.findings.len().saturating_sub(n % 2));
                     s.env.app.ctx(db).replacing(|ctx| import_repo(ctx, "r", "u1", Some(Arc::new(repo)), true)).unwrap();
                 }
+                22 => run("INSERT INTO execution_attestations (object, content_hash, job_type, status, exit_code, duration_s, log_excerpt, at, delivery_key) VALUES (?, 'abc', 'crosstest', ?, 1, 2, ?, ?, ?) ON CONFLICT(object, content_hash, job_type) DO UPDATE SET status = excluded.status, log_excerpt = excluded.log_excerpt, at = excluded.at, delivery_key = excluded.delivery_key",
+                    &[&format!("TVS-{:04}", n % 400), &r.one(&["passed", "failed", "timeout"]), &text, &now, &format!("e{round}-{n}")]),
                 _ => run("INSERT INTO orchestrator_runs (id, at, data) VALUES (?, ?, ?)", &[&format!("RUN-{round}-{n}"), &now, &r#"{ "b": 1.0, "a": "é" }"#]),
             }
         }
         s.check(&mut kept, &what);
     }
     // Each kind of change by a statement happened, not only its attempt.
-    assert_eq!(worked.into_inner(), (0..15).chain([21]).collect());
+    assert_eq!(worked.into_inner(), (0..15).chain([21, 22]).collect());
+}
+
+/// The snapshot shows the runs, what they settled, and a focus symposium whose first lab has an answer in review: its other labs go on.
+#[test]
+fn runs_and_focus_labs() {
+    let s = Setup::new();
+    fill(&s);
+    let v: serde_json::Value = serde_json::from_slice(&s.build(&s.env.app, &s.beside, &mut Kept::default()).unwrap()).unwrap();
+    assert_eq!(v["execution_attestations"].as_array().unwrap().len(), 300);
+    let effects: std::collections::HashSet<&str> = v["designations"].as_array().unwrap().iter().filter(|d| d["object"].as_str().unwrap().starts_with("TVS-")).map(|d| d["effect"].as_str().unwrap()).collect();
+    assert!(effects.len() > 1, "{effects:?}");
+    let board: Vec<&str> = v["research"]["questions"].as_array().unwrap().iter().map(|q| q["task"].as_str().unwrap()).collect();
+    assert_eq!((board.contains(&"TASK-700001"), board.contains(&"TASK-700002")), (true, false), "{board:?}");
 }
 
 /// The kept blocks of the ledger are not used when they are not its begin.
@@ -232,7 +267,10 @@ fn one_state_for_all_threads() {
             }
         });
         let mut seen = std::collections::HashSet::new();
-        for round in 0..60 {
+        // A busy disk can hold up the writer: until enough states were seen, however long that takes.
+        for round in 0.. {
+            if round >= 60 && seen.len() > 30 { break }
+            if round == 2000 { done.store(true, Ordering::SeqCst); panic!("only {} states", seen.len()) }
             let text = s.build(&s.env.app, &s.beside, &mut kept).unwrap();
             let v: serde_json::Value = serde_json::from_slice(&text).unwrap();
             let find = |section: &str, key: &str, id: serde_json::Value, field: &str| v[section].as_array().unwrap().iter().find(|x| x[key] == id).unwrap_or_else(|| panic!("{id}"))[field].as_str().unwrap_or("").to_owned();
@@ -246,6 +284,5 @@ fn one_state_for_all_threads() {
             seen.insert(all[0].clone());
         }
         done.store(true, Ordering::SeqCst);
-        assert!(seen.len() > 30, "{}", seen.len());
     });
 }
