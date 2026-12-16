@@ -1183,7 +1183,7 @@ pub fn mark_matched(ctx: &Ctx, subject: &str, side: Option<&str>, reviews: &[(i6
     for (reviewer, verdict) in reviews {
         let points_to = match verdict.as_deref() {
             Some("valid" | "valid-narrower") => "support",
-            Some("invalid" | "not-reproducible" | "out-of-scope") => "refute",
+            Some("invalid" | "not-reproducible" | "out-of-scope" | "trivial") => "refute",
             Some("duplicate-of") => "duplicate",
             _ => "",
         };
