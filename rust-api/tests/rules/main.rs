@@ -78,7 +78,8 @@ fn bun() -> Option<String> {
     Command::new(&bun).arg("--version").output().is_ok_and(|o| o.status.success()).then_some(bun)
 }
 
-/// Some hundred records of every kind out of the content, so that the generators which damage records need not load all of it.
+/// Some hundred records of every kind out of the content, so that the generators which damage records need not load all of it. The
+/// first ones: they stay the same when records are added, so a merge of records does not change the random input.
 fn sample(to: &Path) {
     const EACH: usize = 200;
     for dir in ["baseline", "governance", "policy", "config"] {
@@ -92,7 +93,7 @@ fn sample(to: &Path) {
         let mut names: Vec<String> = entries.flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| dir != "findings" || n.starts_with("FND-")).collect();
         names.sort();
         std::fs::create_dir_all(to.join(dir)).unwrap();
-        for name in names.iter().step_by(names.len().div_ceil(EACH).max(1)) {
+        for name in names.iter().take(EACH) {
             assert!(Command::new("cp").arg("-r").arg(checkout().join(dir).join(name)).arg(to.join(dir)).status().unwrap().success());
         }
     }

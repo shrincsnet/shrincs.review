@@ -1,7 +1,7 @@
 // Derivation, strata, points and ledger rules on random small repositories with a changed policy, with every lookup of the context
 // and the history of payments given as data.
 import * as C from "../../../checker/src/index.ts";
-import { CONTENT, COUNT, finish, p, pick, rnd, ROOT, write } from "./source.ts";
+import { CONTENT, COUNT, finish, p, pick, reseed, rnd, ROOT, write } from "./source.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const uncapped = (pp: any) => ({ ...pp, graph_daily_cap: Number.MAX_SAFE_INTEGER, null_result_daily_cap: Number.MAX_SAFE_INTEGER, failed_refutation_daily_cap: Number.MAX_SAFE_INTEGER, deliverable_daily_cap: Number.MAX_SAFE_INTEGER, pair_cap_per_30d: Number.MAX_SAFE_INTEGER, bug_report_cap_7d: undefined, duplicate_free_count_30d: 0, breadth_bonus: pp.breadth_bonus ? { ...pp.breadth_bonus, include_graph_nodes: true, min_finding_severity: "informational" } : undefined });
@@ -114,6 +114,7 @@ function put(r: any, where: { repo: unknown } | { root: string }, all: boolean):
 // The content itself, then the two small trees of the tests, then random ones.
 put(C.loadRepo(CONTENT), { root: CONTENT }, false);
 for (const root of [`${ROOT}tests/fixtures/content`, `${ROOT}rust-api/tests/fixtures/repo`]) for (let n = 0; n < 20; n++) put(C.loadRepo(root), { root }, true);
+reseed();
 for (let n = 0; n < COUNT; n++) {
   const r = JSON.parse(JSON.stringify(repo()));
   put(r, { repo: r }, true);

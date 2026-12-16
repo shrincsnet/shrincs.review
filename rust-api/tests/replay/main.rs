@@ -876,9 +876,23 @@ struct Done {
 
 /// Where the files of the recording are.
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
-/// The recording calls that directory /repo. Other directories, the tests' temporary ones, are gone and stay as they are.
+/// Where a content directory of the recording is here. All that a step reads is below such a directory, so this is what keeps it from
+/// reading anything of this machine: the checkout (/repo) and the temporary directories of the tests (/tmp/NAME) are both in `ROOT`,
+/// also when the recording has no files of one. Nothing else is let through.
 fn local_root(recorded: &str) -> String {
-    match recorded.strip_prefix("/repo") { Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{}{rest}", ROOT.get().unwrap().display()), _ => recorded.to_owned() }
+    let below = |top: &str| recorded.strip_prefix(top).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+    let root = ROOT.get().unwrap().display();
+    match (below("/repo"), below("/tmp")) {
+        _ if recorded.split('/').any(|part| part == "..") => panic!("the content directory {recorded} is outside the recording"),
+        (Some(rest), _) => format!("{root}{rest}"),
+        (_, Some(rest)) => format!("{root}/tmp{rest}"),
+        _ => panic!("the content directory {recorded} is outside the recording"),
+    }
+}
+/// Said of a failing step whose content directory is not in the recording.
+fn without_files(root: &str) -> String {
+    if std::path::Path::new(root).exists() { return String::new() }
+    format!("\n  the files of its content directory are not in the recording: /{}", root.strip_prefix(&*ROOT.get().unwrap().to_string_lossy()).unwrap_or(root).trim_start_matches('/'))
 }
 
 /// The route a step belongs to, as named in the table.
@@ -1119,7 +1133,7 @@ fn run_trace(lines: &[&str], o: &Options) -> (Vec<Done>, Vec<String>) {
                 Err(p) => Outcome::Fail(format!("panic: {}", p.downcast_ref::<String>().map(String::as_str).or(p.downcast_ref::<&str>().copied()).unwrap_or("?"))),
                 Ok(g) => match difference(g, &step, &player.0.lock(), content.clone(), &changed, o.full) {
                     None => Outcome::Pass,
-                    Some(d) => unplayable.map_or(Outcome::Fail(d), Outcome::Unplayable),
+                    Some(d) => unplayable.map_or_else(|| Outcome::Fail(d + &without_files(&app.content.read().repo_root)), Outcome::Unplayable),
                 },
             };
             let outcome = match (outcome, &given) {

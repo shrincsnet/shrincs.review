@@ -36,6 +36,8 @@ How long a content import holds the writer, on the records of this checkout (a m
 
 `tests/replay/recording.jsonl.zst` (6 MB) holds 1,033 short stories, called traces. Each begins with a database and some content, then come its steps: a request, or a call of one function, with the time, the random bytes, the answers of GitHub and the like, and then what the API answered and which rows it wrote. They were recorded from the tests of the earlier TypeScript API on 2026-12-16, so they hold what that API did.
 
+The files that the steps read are in the recording too: those of the checkout, which it calls `/repo`, and those of the tests' temporary directories. The replay reads content nowhere else, so it gives the same result on every machine. A failing step says so when the files of its directory are missing.
+
     cargo test --release --test replay                          # all
     cargo test --release --test replay -- -r leases/claim       # the steps of one route
     cargo test --release --test replay -- --trace ID/3 -f       # one step, with all it sent and expects

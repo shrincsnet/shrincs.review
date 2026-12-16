@@ -27,6 +27,7 @@ const SMALL = ["---\nid: A\npins:\n  - pin: P\n    lines: 1-2\n  - pin: Q\nt: \"
 const counts: Record<string, number> = {};
 for (let i = 0; i < COUNT; i++) {
   const path = i < paths.length ? paths[i]! : pick(paths), raw = p(.2) ? pick(SMALL) : readFileSync(T + path, "utf8"), end = raw.indexOf("\n---", 4); let t = raw.slice(0, end + 4) + pick(["", "\n", "\nbody\r\nx\n", " \nb", "x\nb"]); if (p(.95)) t = damage(t); if (p(.02)) t = t.replace(/\n/g, "\r\n"); if (p(.01)) t = pick(["", "---", "---\n---", "---\n\n---\n", "---\n- a\n---\n", "\ufeff" + t, "---\nx\n---"]);
+  t = t.toWellFormed(); // A cut can leave half of a character, which no file has.
   let out: any; try { out = C.parseFrontMatter(t, "P"); } catch (e: any) { out = { error: e.message.replace(/(invalid YAML): .*/s, "$1") }; }
   const key = out.error ?? "ok"; counts[key] = (counts[key] ?? 0) + 1; write([t, out]);
 }

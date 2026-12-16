@@ -18,6 +18,8 @@ export const rnd = (): number => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
+/** Starts the numbers again. What comes before may have used as many as the content has records, and that changes with every merge. */
+export const reseed = (): void => { seed = SEED; };
 export const int = (n: number): number => Math.floor(rnd() * n);
 export const pick = <T>(a: readonly T[]): T => a[int(a.length)]!;
 /** True with probability `x`. */
