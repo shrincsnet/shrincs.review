@@ -1,5 +1,4 @@
-//! The server: startup, the clients behind `Outbound`, the HTTP listener, the jobs of the workers and the shutdown. Mirrors
-//! api/src/server.ts and api/src/server-runtime.ts.
+//! The server: startup, the clients behind `Outbound`, the HTTP listener, the jobs of the workers and the shutdown.
 //!
 //! # Threads and limits
 //!
