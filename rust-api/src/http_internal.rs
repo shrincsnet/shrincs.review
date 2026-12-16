@@ -40,12 +40,9 @@ pub fn verify_request(ctx: &Ctx, c: &TaskRequest, body: &str) -> Res<String> {
 fn signed_limit(path: &str) -> Option<usize> {
     match path {
         "/internal/events" => Some(INTERNAL_BODY_LIMIT),
-        "/internal/quotas/consume" | "/internal/orchestrator/credential" => Some(PUBLIC_BODY_LIMIT),
+        "/internal/quotas/consume" | "/internal/orchestrator/credential" | "/internal/approvals/involvement" => Some(PUBLIC_BODY_LIMIT),
         _ => None,
     }
-}
-pub fn is_signed(path: &str) -> bool {
-    signed_limit(path).is_some()
 }
 
 /// Before the body is read: 401 without signature headers, or with malformed ones. A body above the limit is refused first, as after
@@ -62,10 +59,11 @@ pub fn check_headers(secrets: &ApiSecrets, now: Ms, c: &TaskRequest, path: &str)
     }
 }
 
-/// What `signed_body` refuses, before the request waits for the writer.
-pub fn check_signature(ctx: &Ctx, c: &TaskRequest, path: &str) -> Res {
+/// What `signed_body` refuses, before the request waits for anything.
+pub fn check_signature(secrets: &ApiSecrets, now: Ms, c: &TaskRequest, path: &str) -> Res {
     let Some(limit) = signed_limit(path) else { return Ok(()) };
-    attempt(verify_request(ctx, c, &read_body(c, limit)?)).map(drop)
+    let bound = RequestBinding { method: &c.raw.method, path_with_query: &c.raw_path_with_query() };
+    match verify_internal(&secrets.internal_hmac_key, &hmac_headers(c), &read_body(c, limit)?, now, Some(bound)) { Ok(_) => Ok(()), Err(reason) => fail(Category::Unauthenticated, reason) }
 }
 
 /// `signedBody(limit)`: size, then signature, then JSON. Returns the delivery ID and the body.

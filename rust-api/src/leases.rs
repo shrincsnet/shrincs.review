@@ -1,6 +1,7 @@
 //! Leasing lifecycle (01 §3.2, §4.5, §5.4–5.7, §5.10, §6.2): eligibility, dispatch, heartbeat, extend, notes,
 //! release, expiry sweep, submissions and ID reservation. Mirrors api/src/leases.ts.
 //! Every mutation runs in BEGIN IMMEDIATE with its audit entry.
+use crate::{checker::derive::is_finding_id, mirror_feedback::mirror_view_for_finding};
 use crate::{
     audit::{AuditInput, append_audit}, autoreview::designations_fingerprint,
     checker::{
@@ -463,6 +464,12 @@ pub fn ineligible(ctx: &Ctx, p: &PersonRow, t: &TaskRow, cap: &Capability, on_pr
                 return no("limit:unsolicited-hourly");
             }
         }
+        if let Some(max) = limit("max_per_person_per_day") {
+            let n = ctx.db.count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND task = ? AND issued_at > ?", params![p.id, UNSOLICITED, iso(ctx.now() - 24 * HOUR)])?;
+            if n as f64 >= max {
+                return no("limit:unsolicited-daily");
+            }
+        }
         return Ok(None);
     }
     let authors = numbers(Some(&parse_json(Some(&t.subject_authors))));
@@ -607,12 +614,25 @@ pub fn check_cooldown(ctx: &Ctx, p: &PersonRow) -> Res {
 /// REQ-546 review debt; waived whenever open eligible review slots < active callers.
 pub fn review_debt(ctx: &Ctx, p: &PersonRow) -> Res<f64> {
     let rule = |k: &str| js::number_of(ctx.policy.at(&["dispatch", "review_debt", k]));
-    if !ctx.policy.lists(&["dispatch", "review_debt", "applies_to_tiers"], effective_tier(ctx, p)) || is_badge(ctx, p.id) {
+    let tier = effective_tier(ctx, p);
+    if !ctx.policy.lists(&["dispatch", "review_debt", "applies_to_tiers"], tier) || is_badge(ctx, p.id) {
         return Ok(0.0);
     }
-    let findings = ctx.db.count("SELECT COUNT(DISTINCT s.finding_id) AS n FROM submissions s JOIN leases l ON l.id = s.lease WHERE l.holder = ? AND s.finding_id IS NOT NULL", [p.id])?;
+    // Findings and reviews before the rolling window, and before the tier was included, count neither as debt nor as credit.
+    let window = ctx.policy.num(&["dispatch", "review_debt", "window_days"]).filter(|d| *d > 0.0).map(|d| iso((ctx.now() as f64 - d * DAY as f64) as i64));
+    let included = ctx.policy.str(&["dispatch", "review_debt", "tier_since", tier]).filter(|s| !s.is_empty()).map(str::to_owned);
+    let since = window.max(included);
     let mut a = Args::default();
-    let sql = format!("SELECT COUNT(*) AS n FROM leases WHERE holder = {} AND state = 'fulfilled' AND kind IN {}", a.put(p.id), a.list(ctx.policy.strings(&["leases", "review_kinds"])));
+    let mut sql = format!("SELECT COUNT(DISTINCT s.finding_id) AS n FROM submissions s JOIN leases l ON l.id = s.lease WHERE l.holder = {} AND s.finding_id IS NOT NULL", a.put(p.id));
+    if let Some(since) = &since {
+        sql += &format!(" AND s.at >= {}", a.put(since.clone()));
+    }
+    let findings = ctx.db.count(&sql, a.params())?;
+    let mut a = Args::default();
+    let mut sql = format!("SELECT COUNT(*) AS n FROM leases WHERE holder = {} AND state = 'fulfilled' AND kind IN {}", a.put(p.id), a.list(ctx.policy.strings(&["leases", "review_kinds"])));
+    if let Some(since) = &since {
+        sql += &format!(" AND COALESCE(ended_at, issued_at) >= {}", a.put(since.clone()));
+    }
     let reviews = ctx.db.count(&sql, a.params())?;
     Ok(((findings as f64 - rule("free_findings")) * rule("reviews_per_finding") - reviews as f64).max(0.0))
 }
@@ -1929,6 +1949,12 @@ fn packet_subject(ctx: &Ctx, t: &TaskRow, id: Option<&str>, independent: bool, b
         "id": e.id, "label": "Implementer", "category": e.category, "version": e.version, "supersedes": e.supersedes, "link": e.link, "at": e.at,
         "body": envelope(ctx, &e.body, &e.id, Some(e.author), Some(boundary)),
     })).collect());
+    if is_finding_id(id) {
+        let mirror = mirror_view_for_finding(ctx, id, Some(boundary))?;
+        if !mirror.is_empty() {
+            out.insert("mirror_feedback".into(), json!({ "classification": mirror.classification, "publications": mirror.publications, "entries": mirror.feedback }));
+        }
+    }
     if subject.ends_with("#question") || subject.ends_with("#focus") {
         if let Some(q) = ctx.db.get::<EntryRow>("SELECT * FROM implementer_entries WHERE id = ? LIMIT 1", [id])? {
             let wrap = |text: &str| envelope(ctx, text, &q.id, Some(q.author), Some(boundary));

@@ -134,7 +134,7 @@ impl App {
     pub fn enter(self: &Arc<App>, matched: Option<Matched>, raw: RawRequest, db: Db) -> Result<(Call, Db), Reply> {
         let mut call = self.begin(matched, raw)?;
         let ctx = self.ctx(db);
-        if let Err(e) = front_headers(self, &call).and_then(|()| front(&ctx, &mut call)).and_then(|()| check(&ctx, &mut call)) {
+        if let Err(e) = front_headers(self, &call).and_then(|()| front(&ctx, &mut call)).and_then(|()| check_signed(self, &call)).and_then(|()| check(&ctx, &mut call)) {
             return Err(refusal(&call.c, e));
         }
         Ok((call, ctx.into_db().expect("only this context")))
@@ -212,7 +212,12 @@ pub fn front_headers(app: &App, call: &Call) -> Res {
     if needs_session(call.route) && !raw.has("authorization") && !raw.has("cookie") {
         return Err(ApiError::bare(Category::Unauthenticated).into());
     }
-    if call.route.lane == Lane::Write { http_internal::check_headers(&app.secrets.read(), app.host.now(), &call.c, call.route.path) } else { Ok(()) }
+    http_internal::check_headers(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
+}
+
+/// After the body, without a connection: the signature of a command to `/internal`.
+pub fn check_signed(app: &App, call: &Call) -> Res {
+    http_internal::check_signature(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
 }
 
 /// Whether `front` has something to do.
@@ -220,7 +225,7 @@ pub fn has_front(route: &Route) -> bool {
     needs_session(route) || is_mcp(route)
 }
 
-/// Before the body, with a reader.
+/// Before the body, with a connection of the few that no public read can have (`Server::at_the_door`).
 pub fn front(ctx: &Ctx, call: &mut Call) -> Res {
     let _current = http::Current::new(&call.c, call.route.method, call.route.path);
     let c = &mut call.c;
@@ -238,18 +243,15 @@ pub fn front(ctx: &Ctx, call: &mut Call) -> Res {
 
 /// Whether `check` has something to do.
 pub fn has_check(route: &Route) -> bool {
-    route.lane == Lane::Write && (http_internal::is_signed(route.path) || http_session_writes::is_limited(route.path))
+    http_session_writes::is_limited(route.path)
 }
 
-/// After the body and before a turn at the writer, with a reader.
+/// After the body and before a turn at the writer, with a connection as for `front`.
 pub fn check(ctx: &Ctx, call: &mut Call) -> Res {
     if !has_check(call.route) {
         return Ok(());
     }
     let _current = http::Current::new(&call.c, call.route.method, call.route.path);
-    if http_internal::is_signed(call.route.path) {
-        return http_internal::check_signature(ctx, &call.c, call.route.path);
-    }
     http_session_writes::limits(ctx, &call.c, call.route.path)?;
     call.c.charged = true;
     Ok(())
@@ -435,8 +437,16 @@ struct Stored {
     at: i64,
     bytes: usize,
     used: u64,
+    reply: CachedReply,
+}
+
+/// An answer of the cache.
+#[derive(Clone)]
+struct CachedReply {
     status: u16,
     body: Arc<[u8]>,
+    /// The same compressed, when it is large.
+    gzip: Option<Arc<[u8]>>,
 }
 
 /// Bounded LRU cache with entry count, byte budget, and expired-entry sweeping.
@@ -469,7 +479,7 @@ impl SnapshotCache {
         stale.iter().for_each(|k| drop(self.remove(k)));
     }
     /// The stored reply and how long it stays fresh.
-    fn get(&mut self, key: &str, now: i64) -> Option<(u16, Arc<[u8]>, i64)> {
+    fn get(&mut self, key: &str, now: i64) -> Option<(CachedReply, i64)> {
         if !self.entries.is_empty() && self.pruned_at.is_none_or(|at| (now - at).abs() >= 1_000) {
             self.prune(now);
         }
@@ -478,15 +488,15 @@ impl SnapshotCache {
         if remaining <= 0 {
             return None;
         }
-        let out = (e.status, e.body.clone(), remaining);
+        let out = (e.reply.clone(), remaining);
         self.insert(key, e);
         Some(out)
     }
-    fn set(&mut self, key: &str, status: u16, body: Arc<[u8]>, now: i64) {
+    fn set(&mut self, key: &str, reply: CachedReply, now: i64) {
         self.prune(now);
         self.remove(key);
         // Two bytes per character of the key, as the TypeScript counts.
-        let bytes = js::len(key) * 2 + body.len();
+        let bytes = js::len(key) * 2 + reply.body.len();
         if bytes > CACHE_MAX_BYTES {
             return;
         }
@@ -494,7 +504,7 @@ impl SnapshotCache {
             let Some(oldest) = self.order.values().next().cloned() else { break };
             self.remove(&oldest);
         }
-        self.insert(key, Stored { at: now, bytes, used: 0, status, body });
+        self.insert(key, Stored { at: now, bytes, used: 0, reply });
     }
 }
 
@@ -520,6 +530,7 @@ fn still_building() -> ApiError {
 }
 
 const SHARED_BODY_MIN_BYTES: usize = 1 << 20;
+const GZIP_CACHE_MIN_BYTES: usize = 16 << 10;
 
 /// `shareLargeBody`: TypeScript sends a large body as a stream over one shared buffer, with its length in a header. Here every
 /// body is shared; the header is what remains.
@@ -554,10 +565,21 @@ fn snapshot_cache(ctx: &Ctx, c: &TaskRequest, handler: Handler) -> Res<Reply> {
         }
     }
     let key = cache_key(c);
-    let reply = |status, body: Arc<[u8]>, age: i64| share_large_body(Reply {
-        status, headers: vec![("content-type".into(), "application/json".into()), ("cache-control".into(), format!("public, max-age={age}"))], body, encoded: false,
-    });
-    let hit = || ctx.app.cache.lock().get(&key, ctx.now()).map(|(status, body, remaining)| reply(status, body, remaining.div_euclid(1000)));
+    let zipped = snapshot_service::accepts_gzip(&c.header("accept-encoding").unwrap_or_default());
+    // `serveCachedResponse`
+    let reply = |r: CachedReply, age: i64| {
+        let vary = r.gzip.is_some();
+        let gzip = r.gzip.filter(|_| zipped);
+        let mut headers = vec![("content-type".into(), "application/json".into()), ("cache-control".into(), format!("public, max-age={age}"))];
+        if vary {
+            headers.push(("vary".into(), "Accept-Encoding".into()));
+        }
+        if gzip.is_some() {
+            headers.push(("content-encoding".into(), "gzip".into()));
+        }
+        share_large_body(Reply { status: r.status, headers, body: gzip.unwrap_or(r.body), encoded: false })
+    };
+    let hit = || ctx.app.cache.lock().get(&key, ctx.now()).map(|(r, remaining)| reply(r, remaining.div_euclid(1000)));
     if let Some(r) = hit() {
         return Ok(r);
     }
@@ -586,8 +608,10 @@ fn snapshot_cache(ctx: &Ctx, c: &TaskRequest, handler: Handler) -> Res<Reply> {
     if !r.encoded {
         return Ok(r);
     }
-    ctx.app.cache.lock().set(&key, r.status, r.body.clone(), ctx.now());
-    Ok(reply(r.status, r.body, CACHE_MS / 1000))
+    let gzip = if r.body.len() < GZIP_CACHE_MIN_BYTES { None } else { Some(snapshot_service::gzip(&r.body)?) };
+    let r = CachedReply { status: r.status, body: r.body, gzip };
+    ctx.app.cache.lock().set(&key, r.clone(), ctx.now());
+    Ok(reply(r, CACHE_MS / 1000))
 }
 
 /// `/healthz` probes one address may make: a health checker asks a few times a minute.

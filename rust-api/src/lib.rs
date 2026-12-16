@@ -54,6 +54,7 @@ pub mod lint;
 pub mod live_status;
 pub mod mcp;
 pub mod migrations;
+pub mod mirror_feedback;
 pub mod mutation_boundary;
 pub mod onboarding;
 pub mod ops;

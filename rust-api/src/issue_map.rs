@@ -10,7 +10,7 @@ use crate::{
         text::{locale_cmp, neutralize, tokens},
     },
     context::Ctx, controls::{mode, paused_scopes}, db::Args, question_match::{QuestionMatchIndex, QuestionScope}, graveyard_mission::is_misalignment_task,
-    guardrail::{guardrail_held_task_ids, held_from_agent, is_guardrail_held}, js,
+    guardrail::{guardrail_held_task_ids, held_from_agent, is_guardrail_held}, js, latch::OneMaker,
     leases::{
         ABANDONED_LEASE_SQL, Capability, EligibilityPreload, ORG_ADMIN_REFUSAL, allow_backlog_claim, blocking_obligations, capability_of, claim_command, declined_tasks, duplicate_withheld,
         ineligible, is_counted_self_pick_task, is_directed, is_exclusive_lease_task, is_finding_kind, open_review_slots_for, org_admin_entry, pick_cooldown,
@@ -304,14 +304,19 @@ fn index_task(ctx: &Ctx, row: TaskRow, meta: &RepoTaskMeta, entries: &HashMap<St
 
 fn static_open_task_index(ctx: &Ctx) -> Res<Arc<StaticOpenTaskIndex>> {
     #[derive(Default)]
-    struct Cache(Mutex<Option<Arc<StaticOpenTaskIndex>>>);
+    struct Cache(Mutex<Option<Arc<StaticOpenTaskIndex>>>, OneMaker);
     let stamp = db_index_stamp(ctx)?;
     let cache = ctx.app.state.get(Cache::default);
-    // Held while it is made: after an import, all requests want the new one at once, and each would take its time and memory.
-    let mut cache = cache.0.lock();
-    if let Some(hit) = &*cache && hit.stamp == stamp && same_repo(&hit.repo, &ctx.repo) {
-        return Ok(hit.clone());
-    }
+    let kept = || cache.0.lock().as_ref().filter(|hit| hit.stamp == stamp && same_repo(&hit.repo, &ctx.repo)).cloned();
+    // One request makes it: after an import, all want the new one at once, and each would take its time and memory.
+    cache.1.get(ctx, "open tasks", kept, || {
+        let index = Arc::new(make_open_task_index(ctx, stamp.clone())?);
+        *cache.0.lock() = Some(index.clone());
+        Ok(index)
+    })
+}
+
+fn make_open_task_index(ctx: &Ctx, stamp: String) -> Res<StaticOpenTaskIndex> {
     let meta = repo_task_meta(ctx)?;
     let entries = ctx.db.all::<(String, String, i64, String, Option<String>)>("SELECT id, subject, author, body, why FROM implementer_entries WHERE kind IN ('question', 'focus')", [])?;
     let entries = entries.into_iter().map(|(id, subject, author, body, why)| (id, (subject, author, body, why))).collect();
@@ -330,8 +335,6 @@ fn static_open_task_index(ctx: &Ctx) -> Res<Arc<StaticOpenTaskIndex>> {
         out.by_id.insert(item.row.id.clone(), at);
         out.tasks.push(item);
     }
-    let out = Arc::new(out);
-    *cache = Some(out.clone());
     Ok(out)
 }
 
@@ -397,7 +400,7 @@ struct AnsweredMemo {
 /// `answered_or_pending_task_ids`, kept while the counts of submissions and pull requests stay the same.
 fn answered_memo(ctx: &Ctx) -> Res<Arc<AnsweredMemo>> {
     #[derive(Default)]
-    struct Cache(Mutex<Option<Arc<AnsweredMemo>>>);
+    struct Cache(Mutex<Option<Arc<AnsweredMemo>>>, OneMaker);
     let counts = ctx.db.get::<(i64, i64, i64, i64, i64, i64, i64)>(
         "SELECT
         (SELECT COUNT(*) FROM submissions) AS sub_n,
@@ -410,14 +413,13 @@ fn answered_memo(ctx: &Ctx) -> Res<Arc<AnsweredMemo>> {
     )?.unwrap_or_default();
     let stamp = format!("{counts:?}");
     let cache = ctx.app.state.get(Cache::default);
-    let mut cache = cache.0.lock(); // Held while it is made, as above.
-    if let Some(hit) = &*cache && hit.stamp == stamp && same_repo(&hit.repo, &ctx.repo) {
-        return Ok(hit.clone());
-    }
-    let ids = answered_or_pending_task_ids(ctx)?;
-    let memo = Arc::new(AnsweredMemo { repo: ctx.repo.clone(), stamp, answered: ids.answered, in_review: ids.pending });
-    *cache = Some(memo.clone());
-    Ok(memo)
+    let kept = || cache.0.lock().as_ref().filter(|hit| hit.stamp == stamp && same_repo(&hit.repo, &ctx.repo)).cloned();
+    cache.1.get(ctx, "answered tasks", kept, || {
+        let ids = answered_or_pending_task_ids(ctx)?;
+        let memo = Arc::new(AnsweredMemo { repo: ctx.repo.clone(), stamp: stamp.clone(), answered: ids.answered, in_review: ids.pending });
+        *cache.0.lock() = Some(memo.clone());
+        Ok(memo)
+    })
 }
 
 fn live_overlay(ctx: &Ctx, index: &StaticOpenTaskIndex) -> Res<LiveOverlay> {

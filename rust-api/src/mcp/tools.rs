@@ -3,6 +3,7 @@
 //! size-capped and paginated. Names, descriptions and schemas are in listing.json, written from the TypeScript lists.
 use super::{corpus::{Corpus, ENTRY_KINDS, Entry, Live, MAX_QUERY_TOKENS, Prepared, corpus, pin_of, question_tasks, target_of}, related_records::rank_related_records, views::{brief, full}};
 use crate::checker::loader::read_content;
+use crate::mirror_feedback::{mirror_learning_index, mirror_view_for_finding};
 use crate::{
     bugreport::OBJECT_PROTOTYPE,
     checker::{
@@ -339,6 +340,12 @@ fn get(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
         let v = subject_view(ctx, id, Some(boundary))?;
         if ["/context", "/addressed", "/second_looks/requests"].iter().any(|p| v.pointer(p).and_then(Value::as_array).is_some_and(|l| !l.is_empty())) {
             out.insert("implementer".into(), v);
+        }
+        if id.starts_with("FND-") {
+            let m = mirror_view_for_finding(ctx, id, Some(boundary))?;
+            if !m.is_empty() {
+                out.insert("mirror".into(), json!({ "publications": m.publications, "classification": m.classification, "feedback": m.feedback }));
+            }
         }
     }
     Ok(out.into())
@@ -836,6 +843,7 @@ fn duplicate_check(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     if normalise_text(&drafts.join(" ")).is_empty() {
         return refuse("title: has no letters or digits");
     }
+    c.index_duplicates(ctx)?;
     let mut scored = c.similar(&drafts.iter().map(|d| Prepared::draft(d)).collect::<Vec<_>>(), &p);
     scored.sort_by(|x, y| y.2.cmp(&x.2).then(y.1.total_cmp(&x.1)).then_with(|| locale_cmp(&x.0.id, &y.0.id)));
     let duplicate = scored.iter().any(|(e, _, dup)| *dup && (e.kind != "lead" || is_open_lead(e.state)) && e.kind != "graveyard");
@@ -1214,7 +1222,13 @@ fn finding_web(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
         include_in_review: a.get("include_in_review") == Some(&Value::Bool(true)), max_findings: number(a, "max_findings"), max_invariants: number(a, "max_invariants"),
         max_open_questions: number(a, "max_open_questions"), site_origin: &ctx.config.site_origin, resolve_question_tasks: Some(&tasks),
     };
-    let web = build_finding_web(ctx, &corpus(ctx)?.atlas, opts, boundary).map_err(ToolError::InvalidParams)?;
+    let mut web = build_finding_web(ctx, &corpus(ctx)?.atlas, opts, boundary).map_err(ToolError::InvalidParams)?;
+    let learning = mirror_learning_index(ctx)?;
+    for f in web.get_mut("findings").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(said) = f["id"].as_str().and_then(|id| learning.by_finding.get(id)) {
+            f["maintainer_classification"] = said.clone();
+        }
+    }
     failed.take().map_or(Ok(web), |e| Err(e.into()))
 }
 

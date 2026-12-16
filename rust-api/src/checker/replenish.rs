@@ -8,7 +8,7 @@ use super::{
     window::{StratumWeights, stratum_weights},
 };
 use crate::{js, util::Res};
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
 use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, sync::LazyLock};
@@ -145,13 +145,23 @@ fn bare_path(p: &str) -> String {
     LEAD.replace(p, "").to_lowercase()
 }
 
+/// `MirrorUtilityStats`: how many findings of a pin have each usefulness.
+#[derive(Clone, Default, serde::Serialize)]
+pub struct MirrorUtility {
+    pub useful: i64,
+    pub not_useful: i64,
+    pub needs_info: i64,
+}
+
 /// The parts of the subject, least explored first. A part is a current graph node of one of `area_kinds` (spec sections
 /// and code regions by default) that pins a source file (so there is text or code to read), whose pinned line range
 /// is at least `min_area_lines` long, and that no other node is `part-of` (a whole document is covered through its
 /// sections). What exists on a part is every record
 /// that names it in `targets`: findings (not withdrawn), null results and other graveyard records, coverage notes,
 /// question tasks in `tasks/`, leads, plus `extra` (questions held by the Task API). Order: fewest such records, then ID.
-pub fn rank_areas(repo: &RepoContent, extra: &[AreaMention], policy: &Policy) -> Res<Vec<Area>> {
+///
+/// `utility`: what the maintainers of mirrors said, by pin key: at most 3 places up or down.
+pub fn rank_areas(repo: &RepoContent, extra: &[AreaMention], policy: &Policy, utility: &IndexMap<String, MirrorUtility>) -> Res<Vec<Area>> {
     let pol = replenish_policy(policy);
     let items = |r: &'_ RecordFile, key: &str| r.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -204,7 +214,11 @@ pub fn rank_areas(repo: &RepoContent, extra: &[AreaMention], policy: &Policy) ->
             place: format!("{path}{shown}"), existing,
         });
     }
-    out.sort_by(|a, b| a.existing.len().cmp(&b.existing.len()).then_with(|| locale_cmp(&a.id, &b.id)));
+    let score = |a: &Area| {
+        let (useful, not_useful) = a.pins.iter().filter_map(|p| utility.get(pin_key_of(p))).fold((0, 0), |sum, s| (sum.0 + s.useful, sum.1 + s.not_useful));
+        a.existing.len() as i64 + (not_useful - useful).clamp(-3, 3)
+    };
+    out.sort_by(|a, b| score(a).cmp(&score(b)).then(a.existing.len().cmp(&b.existing.len())).then_with(|| locale_cmp(&a.id, &b.id)));
     Ok(out)
 }
 

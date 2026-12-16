@@ -64,8 +64,8 @@ for (let n = 0; n < Number(process.env.CASES ?? 60); n++) it(`leases ${n}`, asyn
   set(dp, "answered_retire_after", [0, 1]);
   set(dp, "allow_backlog_claim", [true, false, undefined]);
   set(dp, "active_window", [{ ...dp.active_window, enabled: false }, { ...dp.active_window, size: 4, refill_below: 2, check_interval_seconds: 1 }, undefined], 0.5);
-  set(dp, "unsolicited_finding_limits", [{ max_concurrent_per_person: 1, max_per_person_per_hour: 2 }, { max_concurrent_per_person: 0 }, { max_per_person_per_hour: 1 }, undefined], 0.5);
-  if (chance(0.5)) dp.review_debt = { free_findings: pick([0, 1]), reviews_per_finding: pick([1, 2]), applies_to_tiers: ["T1", "T2"] };
+  set(dp, "unsolicited_finding_limits", [{ max_concurrent_per_person: 1, max_per_person_per_hour: 2 }, { max_concurrent_per_person: 0 }, { max_per_person_per_hour: 1 }, { max_per_person_per_day: 1 }, { max_per_person_per_hour: 2, max_per_person_per_day: 3 }, { max_per_person_per_day: 0 }, { max_per_person_per_day: "1", max_per_person_per_hour: -1 }, undefined], 0.5);
+  if (chance(0.5)) dp.review_debt = { free_findings: pick([0, 1]), reviews_per_finding: pick([1, 2]), applies_to_tiers: pick([["T1", "T2"], ["T1", "T2", "T3", "T4", "T5"]]), ...(chance(0.6) ? { window_days: pick([1, 14, 0.25, 0, "1"]) } : {}), ...(chance(0.6) ? { tier_since: { T1: pick(["2026-12-12T00:00:00Z", "2020-01-01T00:00:00Z", ""]), T2: pick(["2026-12-11T12:00:00.000Z", undefined, 5]) } } : {}) };
   set(dp, "replenish", [{ ...dp.replenish, enabled: true, low_water: pick([5, 30]), target: 40, max_open_sourcing_tasks: pick([1, 3]), check_interval_seconds: 1, questions_per_task: pick([2, 25]), per_person_concurrent: pick([1, 2]), per_person_tasks_per_day: pick([1, 2, 10]), min_area_lines: 0, excluded_path_prefixes: [], excluded_pin_keys: [] }], 0.35);
   set(policy.quorum, "independence", [{ reviewed_author_per_30d: 1 }, { reviewed_author_per_30d: 2 }, undefined]);
   set(policy.points, "guardrail_release", [undefined, 25, 2.5]);

@@ -441,6 +441,18 @@ pub fn request_second_look(ctx: &Ctx, person: i64, body: &Object, request_id: &s
     })
 }
 
+/// Open a synthetic `<FND>#second-look` review round, or find the open one, after feedback of someone with final say on a clean
+/// mirror fork (also when that maintainer is not in `governance/implementers.yaml`). The task; None without the finding.
+pub fn trigger_second_look_from_mirror(ctx: &Ctx, finding: &str, actor: &str, request_id: &str) -> Res<Option<String>> {
+    let Some(b) = ctx.repo.as_ref().and_then(|r| r.findings.iter().find(|b| b.finding.id() == finding)) else { return Ok(None) };
+    if let Some(open) = open_round(ctx, finding)? {
+        return Ok(Some(open.id));
+    }
+    let round = second_look_tasks(ctx, finding)?.len() as i64 + 1;
+    ensure_synthetic(ctx, &second_look_spec(ctx, &b.finding, round, None), request_id, actor)?;
+    Ok(open_round(ctx, finding)?.map(|t| t.id))
+}
+
 // ---- questions put to the swarm: implementer focus (ADR 0025 item 8) and questions from anyone eligible (ADR 0039) ---------------
 
 /// Policy for the tasks a question opens: `policy/rates.yaml` `implementer_focus` or `questions`. Off unless the policy turns it on.

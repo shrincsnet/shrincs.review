@@ -52,6 +52,11 @@ const seq = (db.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM ledger").get() a
 for (let k = 1; k <= 20_000; k++) put("ledger", { seq: seq + k, person: pick(people), centipoints: int(900), event: "review", subject: `REV-${k}`, policy_version: "points-1", at: iso(NOW - (20_000 - k) * 20_000), agent: JSON.stringify({ model: pick(models) }), reverses: null });
 for (let k = 0; k < 6_000; k++) appendAudit(db, { at: iso(NOW - (6_000 - k) * 25_000), actor: `u${pick(people)}`, op: pick(["person.seen", "content.sync"]), object: pick(tasks).id, new_state: "imported", request_id: "r", data: { k } } as never);
 for (let k = 0; k < 500; k++) { put("merges", { subject: `S${k}`, merged_at: ago(2 * DAY) }); put("deliveries", { id: `D${k}`, at: ago(2 * DAY) }); }
+for (let k = 1; k <= 120; k++) {
+  const id = pick(repo.findings).finding.data.id, tier = pick(["upstream_maintainer", "implementer", "trusted", "community"]);
+  put("mirror_publications", { finding_id: id, mirror_key: "libshrincs", mirror_repo: "shrincsnet/review-libshrincs", kind: "issue", github_number: k, github_url: `https://github.com/shrincsnet/review-libshrincs/issues/${k}`, pinned_commit: "a".repeat(40), state: "open", published_at: ago(9 * DAY), updated_at: ago(DAY) });
+  put("mirror_feedback", { id: `MFB-${String(k).padStart(6, "0")}`, finding_id: id, mirror_key: "libshrincs", mirror_repo: "shrincsnet/review-libshrincs", github_number: k, github_event_id: `e${k}`, actor_github_id: 5, actor_login: "m", actor_tier: tier, authoritative: tier === "trusted" || tier === "community" ? 0 : 1, usefulness: pick([null, "useful", "not-useful"]), body: pick(["", "Seen <b>once</b>"]), labels_json: '["useful"]', created_at: ago(9 * DAY) });
+}
 db.exec("COMMIT");
 const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as any).n;
 console.log(Object.fromEntries(["tasks", "leases", "submissions", "notes", "prs", "people", "audit", "ledger", "intake", "designations"].map((t) => [t, count(t)])));

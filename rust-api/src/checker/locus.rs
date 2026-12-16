@@ -10,7 +10,7 @@ use crate::{js::{self, Folded}, util::{Error, Res, strings}};
 use indexmap::{IndexMap, IndexSet};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::{HashMap, HashSet}, sync::LazyLock};
+use std::{borrow::Cow, collections::{HashMap, HashSet}, sync::LazyLock};
 
 pub struct SublayerDef {
     pub id: &'static str,
@@ -226,6 +226,7 @@ static FAST_TASK_REF: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::ne
 
 /// `policy/strata.yaml` as the classifier reads it.
 pub struct Strata<'a> {
+    /// Lowercase.
     pin_keys: [Vec<String>; 4],
     concept_strata: HashMap<&'a str, Stratum>,
     non_consensus_cod_patterns: Vec<String>,
@@ -301,7 +302,7 @@ impl<'a> Strata<'a> {
         let words = |path: &str| match sp.pointer(path) { Some(v @ Value::Array(_)) => Ok(strings(Some(v))), _ => broken(&format!("strata policy: no list at {path}")) };
         let optional = |key: &str, default: &[&str]| match sp.get(key) { None | Some(Value::Null) => default.iter().map(|s| (*s).to_owned()).collect(), v => strings(v) };
         let lower = |list: Vec<String>| list.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-        let keys = |s: Stratum| words(&format!("/strata/{s}/pin_keys"));
+        let keys = |s: Stratum| words(&format!("/strata/{s}/pin_keys")).map(lower);
         let concepts = sp.pointer("/overrides/concept_strata").and_then(Value::as_object);
         Ok(Strata {
             pin_keys: [keys(STRATA[0])?, keys(STRATA[1])?, keys(STRATA[2])?, keys(STRATA[3])?],
@@ -326,6 +327,7 @@ impl<'a> Strata<'a> {
             let node = within(&self.non_consensus_path_prefixes) && !within(&self.consensus_path_prefixes);
             return if node { "core-node" } else { "core-consensus" };
         }
+        let key = &*if key.is_ascii() && !key.bytes().any(|b| b.is_ascii_uppercase()) { Cow::Borrowed(key) } else { Cow::Owned(key.to_lowercase()) };
         if let Some(i) = self.pin_keys.iter().position(|keys| keys.iter().any(|k| k == key)) {
             return STRATA[i];
         }
@@ -334,7 +336,7 @@ impl<'a> Strata<'a> {
             "core-protocol"
         } else if key == "csm" {
             "core-consensus"
-        } else if starts(&["rel-", "impl-", "famB-", "famC-", "net-", "ext-"]) {
+        } else if starts(&["rel-", "impl-", "famb-", "famc-", "net-", "ext-"]) {
             "auxiliary-apps"
         } else {
             "core-protocol"
@@ -577,8 +579,14 @@ impl<'a> Strata<'a> {
             }
             if r.starts_with("COD-net-explorer-") || r.starts_with("SPC-net-explorer") {
                 pin_keys.insert("net-explorer");
-            } else {
-                pin_keys.extend(ref_pin_key(r));
+            } else if r.starts_with("PIN-") || r.starts_with("IMP-") {
+                let key = r.strip_prefix("IMP-").unwrap_or_else(|| strip_pin(r));
+                let lower = key.to_lowercase();
+                pin_keys.insert(inv_only_keys.iter().rfind(|k| k.to_lowercase() == lower).map_or(key, String::as_str));
+            } else if let Some(key) = ref_pin_key(r) {
+                pin_keys.insert(key);
+            } else if r.starts_with("COD-") || r.starts_with("SPC-") {
+                pin_keys.extend(named_pin_key(&r[4..], &inv_only_keys));
             }
         }
 
@@ -622,13 +630,17 @@ fn named_task(text: &Option<String>) -> Option<&str> {
     Some(&text[FAST_TASK_REF.find(text)?.range()])
 }
 
-/// The pin key a target, link or record ID stands for.
-fn ref_pin_key(r: &str) -> Option<&str> {
-    if r.starts_with("PIN-") {
-        Some(strip_pin(r))
-    } else if let Some(key) = r.strip_prefix("IMP-") {
-        Some(key)
-    } else if r.starts_with("COD-net-wallet-") {
+/// The first of `keys` that a node ID without its `COD-` or `SPC-` names: `<key>` or `<key>-...`, in any case, also without
+/// the `impl-` of the key.
+pub fn named_pin_key<'a>(rest: &str, keys: impl IntoIterator<Item = &'a String>) -> Option<&'a str> {
+    let rest = rest.to_lowercase();
+    let names = |key: &str| !key.is_empty() && rest.strip_prefix(key).is_some_and(|after| after.is_empty() || after.starts_with('-'));
+    keys.into_iter().find(|k| { let k = k.to_lowercase(); names(&k) || k.strip_prefix("impl-").is_some_and(names) }).map(String::as_str)
+}
+
+/// The pin key a code or spec node of a deployed repository stands for.
+fn ref_pin_key(r: &str) -> Option<&'static str> {
+    if r.starts_with("COD-net-wallet-") {
         Some("net-wallet")
     } else if r.starts_with("COD-net-miniscript-") {
         Some("net-miniscript")

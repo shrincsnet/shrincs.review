@@ -3,15 +3,15 @@
 //!
 //! TypeScript builds in a worker thread over a read-only connection. Here a thread builds over one of the readers. What the
 //! build finds missing in the audit log is written afterwards, over the writer.
-use crate::{app::share_large_body, context::{App, Ctx}, db::Db, http_boundary::{Reply, log_failure}, js::{self, Ms}, latch::Latch, people::record_throughput_changes, snapshot::build_snapshot, util::Res};
+use crate::{app::share_large_body, context::{App, Ctx}, db::Db, http_boundary::{Reply, log_failure}, js::{self, Ms}, latch::Latch, people::record_throughput_changes, snapshot::build_snapshot, util::{Error, Res}};
 use flate2::{Compression, write::GzEncoder};
 use parking_lot::{Condvar, Mutex};
 use std::{io::Write, sync::{Arc, OnceLock}, time::Duration};
 
-/// A body is refreshed once it is this old, as with the in-process cache (REQ-604).
-pub const TTL: Ms = 15_000;
+/// A body is refreshed once it is this old.
+const TTL: Ms = 60_000;
 /// A body older than this is not served while a build can still replace it. The site build accepts up to 5 minutes.
-const MAX_STALE: Ms = 60_000;
+const MAX_STALE: Ms = 180_000;
 const RETRY: Ms = 5_000;
 
 pub struct BuiltSnapshot {
@@ -173,28 +173,34 @@ fn build(app: &Arc<App>, service: &SnapshotService, now: Ms) -> Res<BuiltSnapsho
     let people = ctx.deferred_throughput();
     drop(ctx);
     service.at(Stage::Compress);
-    let mut gz = GzEncoder::new(Vec::with_capacity(raw.len() / 6), Compression::new(4));
-    let gzip = gz.write_all(&raw).and_then(|()| gz.finish()).map_err(|e| crate::util::Error::Internal(format!("gzip: {e}")))?;
+    let gzip = gzip(&raw)?;
     if !people.is_empty() {
         // The next read that sees the change reports it again.
         service.while_open(|| if let Err(e) = record_throughput_changes(&app.ctx((service.writer)()), &people) {
-            if let crate::util::Error::Internal(text) = &e { log_failure("snapshot", text) }
+            if let Error::Internal(text) = &e { log_failure("snapshot", text) }
         });
     }
-    Ok(BuiltSnapshot { raw: raw.into(), gzip: gzip.into(), built_at: now })
+    Ok(BuiltSnapshot { raw: raw.into(), gzip, built_at: now })
 }
 
 /// `snapshotResponse`
 pub fn reply(s: &BuiltSnapshot, accept_encoding: Option<&str>, now: Ms) -> Reply {
     let gzip = accepts_gzip(accept_encoding.unwrap_or(""));
-    let max_age = (TTL - (now - s.built_at)).div_euclid(1000).max(0);
+    // While an older body is served during a rebuild, CloudFront keeps it for 5 s, so that its requests do not all come here.
+    let max_age = (TTL - (now - s.built_at)).div_euclid(1000).max(5);
     let r = Reply { body: if gzip { s.gzip.clone() } else { s.raw.clone() }, ..Reply::new(200, "application/json", "") }
         .header("cache-control", format!("public, max-age={max_age}")).header("vary", "Accept-Encoding");
     share_large_body(if gzip { r.header("content-encoding", "gzip") } else { r })
 }
 
+/// As `gzipSync(raw, { level: 4 })`.
+pub fn gzip(raw: &[u8]) -> Res<Arc<[u8]>> {
+    let mut gz = GzEncoder::new(Vec::with_capacity(raw.len() / 6), Compression::new(4));
+    gz.write_all(raw).and_then(|()| gz.finish()).map(Arc::from).map_err(|e| Error::Internal(format!("gzip: {e}")))
+}
+
 /// Whether an Accept-Encoding header allows gzip.
-fn accepts_gzip(header: &str) -> bool {
+pub fn accepts_gzip(header: &str) -> bool {
     let mut any = false;
     for part in header.split(',') {
         let part = part.to_lowercase();

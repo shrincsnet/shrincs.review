@@ -419,6 +419,10 @@ impl Ctx {
             *slot.borrow_mut() = Some(latch);
             return Err(Error::Internal(WAITS.into()));
         }
+        // A transaction cannot give the writer back. Whoever makes the answer does not need it.
+        if self.db.in_transaction() {
+            return Ok(latch.block());
+        }
         self.db.released(|| { latch.block(); Ok(()) })
     }
     /// Tells a dependency something without waiting: `ctx.autoReview.log(line)`. Allowed inside a transaction.

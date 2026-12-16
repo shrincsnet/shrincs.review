@@ -1,5 +1,6 @@
 //! Profile, reports, ledger, admin controls, badge actions and internal (HMAC) operations. Mirrors api/src/ops.ts.
 //! `report`, `confirmHuman` and `acceptAnswer` go into ops_community.rs (part 7).
+use crate::mirror_feedback::{record_mirror_feedback, record_mirror_published};
 use crate::{
     audit::{AuditInput, append_audit}, autoreview::apply_result, checker::internal_hmac::{HmacHeaders, RequestBinding, verify_internal}, context::Ctx,
     controls::{delete_control, get_control, set_control}, db::{bind, number},
@@ -588,6 +589,8 @@ pub fn handle_event(ctx: &Ctx, ev: &Object, request_id: &str) -> Res<Value> {
             })?;
             Ok(json!({ "recorded": true }))
         }
+        Some("mirror.published") => record_mirror_published(ctx, ev, request_id),
+        Some("mirror.feedback") => record_mirror_feedback(ctx, ev, request_id),
         _ => invalid(format!("unknown event type {}", text("type"))),
     }
 }

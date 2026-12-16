@@ -87,7 +87,9 @@ pub static DEFAULT_STRATA_POLICY: LazyLock<Value> = LazyLock::new(|| json!({
         },
     },
     "core_library_pin_keys": ["net-wallet", "net-miniscript"],
-    "inventory_only_pin_keys": ["net-explorer"],
+    "inventory_only_pin_keys": [
+        "net-explorer", "impl-rue", "impl-chialisp", "rel-golf", "rel-camus", "rel-ff", "famC-quip", "famC-hashsig", "famB-lock", "famB-ledger", "impl-bench",
+    ],
     "overrides": {
         "concept_strata": { "CON-p2mr": "core-consensus" },
         "net_node_non_consensus_cod_patterns": [

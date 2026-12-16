@@ -19,6 +19,7 @@ mod leases;
 mod mcp_corpus;
 mod mcp_tools;
 mod mcp_views;
+mod mirror_feedback;
 mod onboarding;
 mod ops;
 mod ops_community;
@@ -51,6 +52,7 @@ const TABLES: &[&[Call]] = &[
     mcp_corpus::CALLS,
     mcp_tools::CALLS,
     mcp_views::CALLS,
+    mirror_feedback::CALLS,
     onboarding::CALLS,
     ops::CALLS,
     ops_community::CALLS,

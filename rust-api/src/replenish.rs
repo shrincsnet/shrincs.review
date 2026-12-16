@@ -8,6 +8,7 @@
 //! Everything here is rebuilt from the audit log: `task.synthesize` carries the task text, `question.ask` the
 //! questions (their subject names the lease), `task.state`, `lease.fulfill` and `ledger.post` the rest.
 //! Mirrors api/src/replenish.ts.
+use crate::mirror_feedback::mirror_learning_index;
 use crate::{
     audit::{AuditInput, append_audit}, autoreview::designations_fingerprint,
     checker::{
@@ -169,7 +170,7 @@ pub fn ranked_areas(ctx: &Ctx) -> Res<Vec<Area>> {
     // Questions the API holds (ASK-, and implementer focus IMN-) with the records they name, for the count per part.
     let asked = ctx.db.all::<(String, String)>("SELECT id, link FROM implementer_entries WHERE kind IN ('question', 'focus') AND link IS NOT NULL", [])?;
     let asked: Vec<AreaMention> = asked.into_iter().map(|(id, link)| AreaMention { id, targets: link.split(',').map(str::to_owned).collect() }).collect();
-    rank_areas(repo, &asked, &ctx.policy)
+    rank_areas(repo, &asked, &ctx.policy, &mirror_learning_index(ctx)?.utility_by_pin_key)
 }
 
 fn baseline_of(ctx: &Ctx) -> String {

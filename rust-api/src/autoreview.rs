@@ -15,6 +15,7 @@
 //! The runtime is `ctx.flags.auto_review`; None means off: nothing is queued, dispatched or invoked, and stored designations
 //! keep their effect until a maintainer clears them. The Lambda client is an `Outbound` dependency, `autoReview.invoke`; there
 //! is none yet (part 11).
+use crate::mirror_feedback::mirror_view_for_finding;
 use crate::{
     audit::{AuditEntry, AuditInput, append_audit},
     checker::{
@@ -665,6 +666,7 @@ pub fn build_job(ctx: &Ctx, j: &JobRow, budget_micros: f64, now: Ms) -> Res<Valu
     };
     // Each envelope draws a boundary: the reviews first, then the record, then the neighbours.
     let reviews = match bundle { Some(b) => swarm_reviews_for_job(ctx, b)?, None => vec![] };
+    let feedback = if bundle.is_some() { mirror_view_for_finding(ctx, &j.object, None)?.feedback } else { vec![] };
     let mut job = json!({
         "job_id": j.id, "kind": j.kind, "object": j.object, "content_hash": j.content_hash, "record": envelope(ctx, &text, &j.object, author, None),
         "citations": citations_for(repo, record),
@@ -676,6 +678,13 @@ pub fn build_job(ctx: &Ctx, j: &JobRow, budget_micros: f64, now: Ms) -> Res<Valu
     });
     if !reviews.is_empty() {
         job["reviews"] = reviews.into();
+    }
+    if !feedback.is_empty() {
+        const FIELDS: [(&str, &str); 9] = [
+            ("id", "id"), ("actor_login", "actor_login"), ("actor_tier", "actor_tier"), ("authoritative", "authoritative"), ("usefulness", "usefulness"), ("disposition", "disposition"),
+            ("severity_signal", "severity_signal"), ("at", "created_at"), ("text", "body"),
+        ];
+        job["mirror_feedback"] = feedback.iter().take(10).map(|m| FIELDS.iter().map(|(k, from)| ((*k).to_owned(), m[*from].clone())).collect::<Object>()).collect::<Vec<_>>().into();
     }
     job["severity_policy"] = severity_policy.into();
     job["budget_micros"] = js::num(budget_micros);

@@ -5,7 +5,7 @@ use common::{Answer, Fake, Temp, content_tree, ok, status, tarball, wait};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use shrincs_api::{
-    api_config::{Env, load_api_config}, checker::loader, db::{Db, open_db}, http_client::Stop, snapshot_service::Stage, server::{Parts, Server, serve}, util::hmac_hex,
+    api_config::{Env, load_api_config}, checker::loader, db::{Db, open_db}, http_client::Stop, latch::MakingHook, snapshot_service::Stage, server::{Parts, Server, serve}, util::hmac_hex,
 };
 use std::{
     collections::HashSet, net::SocketAddr, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}}, time::{Duration, Instant},
@@ -885,6 +885,69 @@ async fn a_flood_takes_no_turn_at_the_writer() {
     assert!(refused < Duration::from_secs(5), "{refused:?}");
     drop(server);
     Arc::into_inner(api).unwrap().stop().await;
+}
+
+/// Public reads that are stuck on every reader hold up no heartbeat and no signed event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn commands_need_no_reader() {
+    let api = Arc::new(Start::new(1).go().await);
+    let token = api.sign_in().await;
+    let lease = claim(&api, &token, 0).await;
+    let server = api.server.upgrade().unwrap();
+    let busy: Vec<_> = server.readers.iter().map(Db::hold).collect();
+    // More than there are readers, each with an answer of its own to make.
+    let reads: Vec<_> = (0..busy.len() * 2).map(|n| { let api = api.clone(); tokio::spawn(async move { api.get(&format!("/api/v1/tasks?x={n}")).await.status().as_u16() }) }).collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(reads.iter().all(|r| !r.is_finished()));
+    let beat = format!("/api/v1/leases/{lease}/heartbeat");
+    let within = Duration::from_secs(1);
+    assert_eq!(tokio::time::timeout(within, api.post(&beat, Some(&token), json!({ "seq": 1 }))).await.expect("a heartbeat").0, 200);
+    assert_eq!(tokio::time::timeout(within, api.deliver("no-reader", json!({ "type": "pr.checks", "pr": 1, "conclusion": "success" }))).await.expect("an event").0, 200);
+    assert_eq!(tokio::time::timeout(within, api.post(&beat, Some("shr_at_wrong"), json!({}))).await.expect("a refusal").0, 401);
+    drop(busy);
+    for r in reads { assert_eq!(r.await.unwrap(), 200) }
+    drop(server);
+    Arc::into_inner(api).unwrap().stop().await;
+}
+
+/// While one request makes what all of them need, the others hold no reader: the rest of the API answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn requests_that_wait_for_an_index_take_no_reader() {
+    let maps: fn(usize) -> (Method, String, Option<Value>) = |n| (Method::GET, match n % 3 { 0 => format!("/api/v1/tasks/map?limit={}", n + 1), 1 => format!("/api/v1/tasks/search?q=word{n}"), _ => format!("/api/v1/tasks/TASK-000001/claimability?model=m{n}") }, None);
+    let check: fn(usize) -> (Method, String, Option<Value>) = |n| (Method::POST, "/api/v1/mcp".into(), Some(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "duplicate_check", "arguments": { "title": format!("Does the signer keep its counter {n}?") } } })));
+    for (what, request) in [("open tasks", maps), ("answered tasks", maps), ("answered questions", maps), ("corpus", check), ("duplicates", check)] {
+        let api = Arc::new(Start::new(0).go().await);
+        let server = api.server.upgrade().unwrap();
+        let (go, made) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (g, m, _release) = (go.clone(), made.clone(), Release(go.clone()));
+        let hook = server.app.state.get(MakingHook::default);
+        let _ = hook.0.set(Box::new(move |name| if name == what {
+            m.fetch_add(1, Ordering::SeqCst);
+            while !g.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)) }
+        }));
+        let waiting: Vec<_> = (0..server.readers.len() * 3).map(|n| {
+            let (api, (method, path, body)) = (api.clone(), request(n));
+            tokio::spawn(async move {
+                let r = api.request(method, &path, None, body).header("accept", "application/json, text/event-stream").header("mcp-protocol-version", "2025-06-18").send().await.unwrap();
+                (r.status().as_u16(), r.text().await.unwrap())
+            })
+        }).collect();
+        let t = Instant::now();
+        while made.load(Ordering::SeqCst) == 0 { assert!(t.elapsed() < Duration::from_secs(10), "{what}: nobody made it: {:?}", waiting.into_iter().next().unwrap().await); tokio::time::sleep(Duration::from_millis(5)).await }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for path in ["/api/v1/status/live", "/api/v1/implementer"] {
+            let r = tokio::time::timeout(Duration::from_secs(2), api.get(path)).await.unwrap_or_else(|_| panic!("{what}: {path} waits"));
+            assert_eq!(r.status(), 200);
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 1, "{what}");
+        go.store(true, Ordering::SeqCst);
+        for w in waiting {
+            let (status, text) = w.await.unwrap();
+            assert!(status == 200 && !text.contains("internal error") && !text.contains("\"isError\":true"), "{what}: {status} {text}");
+        }
+        drop((server, hook));
+        Arc::into_inner(api).unwrap().stop().await;
+    }
 }
 
 /// MCP calls that write nothing go on while the writer is busy, signed in or not. One that writes waits for its turn.

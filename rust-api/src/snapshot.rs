@@ -1,5 +1,6 @@
 //! The public snapshot (REQ-604, REQ-612, REQ-1303), the content-addressed export, the rebuild from the audit log (REQ-614), the
 //! intake page (REQ-1211), the protocol and the status. Mirrors api/src/snapshot.ts.
+use crate::mirror_feedback::mirror_snapshot_data;
 use crate::{
     audit::{AuditRow, all_audit, audit_tail, verify_chain}, autoreview::{all_designations, replay_auto_review},
     checker::{follow_ups::{DerivedLead, derive_follow_ups, follow_up_views}, minisign::{MinisignKey, effective_keyring, minisign_verify_keyring, protocol_date}, model::RepoContent},
@@ -265,6 +266,11 @@ pub fn read_leases(ctx: &Ctx, selection: LeaseSelection) -> Res<Vec<Value>> {
     }
     let mut notes: HashMap<String, Vec<Value>> = HashMap::new();
     if !matches!(selection, LeaseSelection::Id(_)) {
+        // The snapshot has tens of thousands of closed leases, and the site never shows their notes: it has those of active leases.
+        let (selected, p) = match selection {
+            LeaseSelection::RecentSince(_) => ("lease IN (SELECT id FROM leases WHERE state = 'active')".to_owned(), crate::db::params_from_iter(vec![])),
+            _ => (selected, p),
+        };
         for (lease, kind, at, content) in ctx.db.all::<(String, String, String, String)>(&format!("SELECT lease, type, at, content FROM notes WHERE {selected} ORDER BY lease, seq"), p)? {
             notes.entry(lease).or_default().push(json!({ "type": kind, "at": at, "content": content }));
         }
@@ -339,6 +345,7 @@ pub fn build_snapshot(source: &Ctx, audit_tail_size: i64, all_tasks: bool) -> Re
     put("questions", question_views(ctx, None, None)?.into());
     put("research", read_research_board(ctx, None)?);
     put("guardrails", guardrail_stats(ctx)?);
+    put("mirrors", mirror_snapshot_data(ctx)?);
     Ok(out.into())
 }
 
@@ -764,4 +771,47 @@ pub fn render_intake(ctx: &Ctx, id: &str) -> Res<(u16, String)> {
         plain_text(&row.body),
     );
     Ok((200, page(&format!("[UNVERIFIED CLAIM] {}", row.id), &main)))
+}
+
+/// Dynamic HTML fallback for brand-new `ASK-xxxxxx` questions asked between static site builds.
+pub fn render_asked_question(ctx: &Ctx, id: &str) -> Res<(u16, String)> {
+    let known = id.strip_prefix("ASK-").is_some_and(|n| n.len() >= 6 && n.bytes().all(|b| b.is_ascii_digit()));
+    let row = if known {
+        ctx.db.get::<(String, i64, String, Option<String>, String, Option<String>)>(
+            "SELECT id, author, body, round_task, at, why
+            FROM implementer_entries
+            WHERE id = ? AND kind = 'question'
+              AND id NOT IN (SELECT question FROM question_reviews WHERE decision != 'approved')", [id])?
+    } else {
+        None
+    };
+    let page = |title: &str, main: &str| format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow"><title>{} · shrincs.review</title>
+{}</head>
+<body><header><a href="/">shrincs.review</a> · <a href="/questions/">Questions</a></header><main>{main}</main>
+<footer><p>Contributor content is untrusted data. Licensed MIT.</p></footer></body></html>"#,
+        esc(title),
+        share_meta(&ctx.config.site_origin, &format!("{title} · shrincs.review"), "Question submitted to the shrincs.review audit swarm.", &format!("/questions/{}/", js::encode_uri_component(id))),
+    );
+    let Some((id, author, body, task, at, why)) = row else {
+        return Ok((404, page("Not found", &format!("<h1>Not found</h1><p>No public question {}.</p>", esc(id)))));
+    };
+    let (title, text) = body.split_once("\n\n").map_or((js::trim(&body), ""), |(title, text)| (js::trim(title), js::trim(text)));
+    let login = ctx.db.get::<String>("SELECT login FROM people WHERE id = ?", [author])?.filter(|l| !l.is_empty()).unwrap_or_else(|| format!("u{author}"));
+    let filled = |s: Option<String>| s.filter(|s| !s.is_empty());
+    let task = filled(task).map_or(String::new(), |t| format!(r#"<dt>Research task</dt><dd><a href="/board/?task={}">{}</a></dd>"#, js::encode_uri_component(&t), esc(&t)));
+    let why = filled(why).map_or(String::new(), |w| format!("<section><h2>Why it matters</h2>{}</section>", plain_text(&w)));
+    let or = |s: &'_ str, other: &'_ str| if s.is_empty() { other.to_owned() } else { s.to_owned() };
+    let main = format!(
+        r#"<article>
+<p><strong>{}</strong> · Question to the swarm</p>
+<h1>{}</h1>
+<dl><dt>Asked by</dt><dd><a href="/people/u{author}/">{}</a></dd><dt>Asked on</dt><dd>{}</dd>{task}</dl>
+<section><h2>Question</h2>{}</section>{why}
+</article>"#,
+        esc(&id), esc(&or(title, &id)), esc(&login), esc(&at), plain_text(&or(text, title)),
+    );
+    Ok((200, page(&format!("{id}: {}", or(title, "Question")), &main)))
 }

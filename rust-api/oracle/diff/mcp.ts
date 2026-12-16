@@ -43,6 +43,11 @@ for (let i = 0; i < 400; i++) {
     reasoning: "r", model: "m", cost_micros: 1, effect: pick(["decides", "decides", "provisional"]), at: "2026-12-15T10:00:00.000Z", job: `AR-${i}`, content_hash: "h", proof_related: int(2), ...(rnd() < 0.2 ? { confirmed_by: "m", confirmed_at: "2026-12-15T11:00:00.000Z" } : {}),
   });
 }
+// What maintainers said on mirrors.
+for (let i = 0; i < 400; i++) put("mirror_feedback", {
+  id: `MFB-${String(i + 1).padStart(6, "0")}`, finding_id: (pick(repo.findings as any[]) as any).finding.data.id, mirror_key: pick(["net-node", "bip", "libshrincs"]), mirror_repo: "shrincsnet/x", github_number: 1, github_event_id: `e${i}`, actor_github_id: 5, actor_login: "m", actor_tier: pick(["upstream_maintainer", "trusted", "community"]),
+  authoritative: int(2), usefulness: pick([null, "useful", "not-useful"]), disposition: pick([null, "noise"]), severity_signal: null, body: pick(["", "It is a <b>vulnerability</b>"]), labels_json: "[]", second_look_task: null, created_at: `2026-12-15T1${int(9)}:00:00.000Z`,
+});
 // Leases, so that tasks fill up and records answer them.
 const open = ctx.db.prepare("SELECT id, kind FROM tasks WHERE base_state = 'open' ORDER BY id").all() as { id: string; kind: string }[];
 const named = [...repo.graveyard, ...repo.findings.map((b: any) => b.finding)].map((r: any) => r.data.lease).filter(Boolean) as string[];

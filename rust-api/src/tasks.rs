@@ -9,7 +9,7 @@ use crate::{
         schema::is_lead_auto_id,
     },
     context::Ctx, db::{Args, number}, question_match::{QuestionMatchIndex, QuestionScope},
-    graveyard_mission::{enroll_graveyard_mission, is_misalignment_task, settle_misalignment_repo_deliverables}, js, linked_accounts::linked_account_not_counted, links,
+    graveyard_mission::{enroll_graveyard_mission, is_misalignment_task, settle_misalignment_repo_deliverables}, js, latch::OneMaker, linked_accounts::linked_account_not_counted, links,
     people::{is_badge, is_conflicted, is_implementer_id, person_row, refresh_all_tiers}, settle::settle_ledger,
     util::{Category, Error, MIN, Ms, Object, Res, fail, format_id, iso, numbers, parse_id_number, parse_json, parse_json_or, strings},
     window::{Windowable, place_new_task, task_window, windowed, with_placement},
@@ -329,48 +329,28 @@ pub fn answered_duplicate_index<'a>(
     ctx: &Ctx, cache: &'a AnsweredDuplicates, strict_kinds: &[String], answered: &IndexSet<String>, active: &[TaskRow],
 ) -> Res<MappedMutexGuard<'a, HashMap<String, QuestionMatchIndex>>> {
     let key = answered_policy_key(ctx, strict_kinds);
-    let mut cache = cache.0.lock();
     // An import makes the writer's cache anew (`warm_answered_duplicates`). That of the reads starts over with new content, whose tasks
     // can have another baseline, other targets or another title under the same ID.
     let repo = if ctx.db.is_reader() { ctx.repo.clone() } else { None };
-    let same = match (&cache.repo, &repo) { (Some(a), Some(b)) => Arc::ptr_eq(a, b), (None, None) => true, _ => false };
-    if !same || cache.policy_key != key || cache.indexed.iter().any(|id| !answered.contains(id)) {
-        *cache = AnsweredDupCache { policy_key: key, repo, ..Default::default() };
-    }
-    let missing: Vec<String> = answered.iter().filter(|id| !cache.indexed.contains(*id)).cloned().collect();
-    let by_kind = &mut cache.by_kind;
-    let mut add = |kind: &str, id: &str, texts: &[String], scope: &QuestionScope| {
-        if strict_kinds.iter().any(|k| k == kind) && !texts.is_empty() {
-            by_kind.entry(kind.to_owned()).or_insert_with(|| QuestionMatchIndex::new(&ctx.policy)).add(id, texts, scope);
-        }
+    let fits = |c: &AnsweredDupCache| {
+        let same = match (&c.repo, &repo) { (Some(a), Some(b)) => Arc::ptr_eq(a, b), (None, None) => true, _ => false };
+        same && c.policy_key == key && c.indexed.iter().all(|id| answered.contains(id))
     };
-    if !missing.is_empty() {
-        let by_id: HashMap<&str, &TaskRow> = active.iter().map(|t| (t.id.as_str(), t)).collect();
-        let meta = ctx.repo.as_deref().map(repo_task_meta);
-        let mut unknown = vec![];
-        for id in &missing {
-            if let Some(t) = by_id.get(id.as_str()) {
-                if !is_sourcing_task(t) {
-                    add(&t.kind, id, &task_duplicate_texts(ctx, t)?, &QuestionScope::of_row(t));
-                }
-            } else if let Some((kind, title, scope)) = meta.as_ref().and_then(|m| m.0.get(id)) {
-                add(kind, id, std::slice::from_ref(title), scope);
-            } else if id.starts_with("TASK-") {
-                unknown.push(id.as_str());
-            }
-        }
-        if !unknown.is_empty() {
-            let mut a = Args::default();
-            let sql = format!(
-                "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each({})) AND kind IN {} ORDER BY id",
-                a.put(js::stringify(&json!(unknown))), a.list(strict_kinds.iter().cloned()),
-            );
-            for t in ctx.db.all::<TaskRow>(&sql, a.params())?.iter().filter(|t| !is_sourcing_task(t)) {
-                add(&t.kind, &t.id, &task_duplicate_texts(ctx, t)?, &QuestionScope::of_row(t));
-            }
-        }
-        cache.indexed.extend(missing);
+    let fresh = || AnsweredDupCache { policy_key: key.clone(), repo: repo.clone(), ..Default::default() };
+    // Starting over takes long: one read does it, and the others wait for it outside.
+    if ctx.db.is_reader() {
+        cache.1.get(ctx, "answered questions", || fits(&cache.0.lock()).then_some(()), || {
+            let mut new = fresh();
+            new.add_answered(ctx, strict_kinds, answered, active)?;
+            *cache.0.lock() = new;
+            Ok(())
+        })?;
     }
+    let mut cache = cache.0.lock();
+    if !fits(&cache) {
+        *cache = fresh();
+    }
+    cache.add_answered(ctx, strict_kinds, answered, active)?;
     Ok(MutexGuard::map(cache, |c| &mut c.by_kind))
 }
 
@@ -381,6 +361,44 @@ fn answered_policy_key(ctx: &Ctx, strict_kinds: &[String]) -> String {
 }
 
 impl AnsweredDupCache {
+    /// Adds what `answered` has and the index does not.
+    fn add_answered(&mut self, ctx: &Ctx, strict_kinds: &[String], answered: &IndexSet<String>, active: &[TaskRow]) -> Res {
+        let missing: Vec<String> = answered.iter().filter(|id| !self.indexed.contains(*id)).cloned().collect();
+        let by_kind = &mut self.by_kind;
+        let mut add = |kind: &str, id: &str, texts: &[String], scope: &QuestionScope| {
+            if strict_kinds.iter().any(|k| k == kind) && !texts.is_empty() {
+                by_kind.entry(kind.to_owned()).or_insert_with(|| QuestionMatchIndex::new(&ctx.policy)).add(id, texts, scope);
+            }
+        };
+        if !missing.is_empty() {
+            let by_id: HashMap<&str, &TaskRow> = active.iter().map(|t| (t.id.as_str(), t)).collect();
+            let meta = ctx.repo.as_deref().map(repo_task_meta);
+            let mut unknown = vec![];
+            for id in &missing {
+                if let Some(t) = by_id.get(id.as_str()) {
+                    if !is_sourcing_task(t) {
+                        add(&t.kind, id, &task_duplicate_texts(ctx, t)?, &QuestionScope::of_row(t));
+                    }
+                } else if let Some((kind, title, scope)) = meta.as_ref().and_then(|m| m.0.get(id)) {
+                    add(kind, id, std::slice::from_ref(title), scope);
+                } else if id.starts_with("TASK-") {
+                    unknown.push(id.as_str());
+                }
+            }
+            if !unknown.is_empty() {
+                let mut a = Args::default();
+                let sql = format!(
+                    "SELECT * FROM tasks WHERE id IN (SELECT value FROM json_each({})) AND kind IN {} ORDER BY id",
+                    a.put(js::stringify(&json!(unknown))), a.list(strict_kinds.iter().cloned()),
+                );
+                for t in ctx.db.all::<TaskRow>(&sql, a.params())?.iter().filter(|t| !is_sourcing_task(t)) {
+                    add(&t.kind, &t.id, &task_duplicate_texts(ctx, t)?, &QuestionScope::of_row(t));
+                }
+            }
+            self.indexed.extend(missing);
+        }
+        Ok(())
+    }
     fn add(&mut self, ctx: &Ctx, kind: &str, id: &str, texts: &[String], scope: &QuestionScope) {
         if !texts.is_empty() {
             self.by_kind.entry(kind.to_owned()).or_insert_with(|| QuestionMatchIndex::new(&ctx.policy)).add(id, texts, scope);
@@ -429,7 +447,7 @@ fn note_answered_duplicate(ctx: &Ctx, t: &TaskRow) -> Res {
 
 /// Get it with `answered_duplicates`.
 #[derive(Default)]
-pub struct AnsweredDuplicates(Mutex<AnsweredDupCache>);
+pub struct AnsweredDuplicates(Mutex<AnsweredDupCache>, OneMaker);
 
 /// The cache of this request. Reads have one of their own: during an import, and for a moment after each answer, they see other
 /// rows than the writer, and each side would throw away what the other has indexed. On real content that made an import take
@@ -553,9 +571,10 @@ pub fn read_answered_or_pending(ctx: &Ctx) -> Res<AnsweredOrPending> {
             }
         }
     }
+    // In the order of the submissions. TypeScript's condition has one part more, and so no partial index serves it.
     let submitted = ctx.db.all::<(String, String)>(
         "SELECT l.task, COALESCE(p.state, 'open') AS pstate
-         FROM submissions s
+         FROM submissions s NOT INDEXED
          JOIN leases l ON l.id = s.lease
          LEFT JOIN prs p ON p.pr = s.pr
          WHERE (s.closing = 1 OR s.finding_id IS NOT NULL) AND COALESCE(p.state, 'open') IN ('open', 'merged')", [],

@@ -3,7 +3,7 @@
 **Goal:** a Rust server that answers every request as the TypeScript API does and leaves the same rows in the database.
 **Status:** experiment. Nothing here is deployed. Do not deploy it, and do not copy production data off its host.
 
-**Ported commit: `2eef1b574a`** (first `2e1720d27`, then 22 commits up to `bb028bea4e`, then 8 more that change `api/src`, `checker/src` or `policy`). `main` changes hourly: port this commit only, and list later API changes at the end instead of following them.
+**Ported commit: `0f4b021ef7`** (first `2e1720d27`, then 22 commits up to `bb028bea4e`, 8 up to `2eef1b574a`, 4 up to `ef33b3835a`, then `fb52a5c18d` and `0f4b021ef7`, that change `api/src`, `checker/src` or `policy`). `main` changes hourly: port this commit only, and list later API changes at the end instead of following them.
 
 ## What "done" means
 
@@ -209,7 +209,7 @@ They exist with their final signature and return the not-ported error, so you ca
 
 The tests leave many rules at one value. `oracle/diff/*.fuzz.ts` makes random databases, calls the API under Bun with the recorder on, and the replay checks the traces: the same answers, rows and draws.
 
-    ORACLE_OUT=<dir> CASES=200 SEED=1 bun x --bun vitest run -c rust-api/oracle/diff/vitest.config.ts leases   # or mission, events, admin, autoreview, community, changes
+    ORACLE_OUT=<dir> CASES=200 SEED=1 bun x --bun vitest run -c rust-api/oracle/diff/vitest.config.ts leases   # or mission, events, admin, autoreview, community, changes, mirrors
     target/release/replay --dir <dir>
 
 `bunx vitest`, without `--bun`, runs under Node. Where the two differ, Bun is right: production runs it.
@@ -296,19 +296,21 @@ Status is `steps passing / steps`, from `replay -s`, for requests and for direct
 
 | # | Part | TypeScript | Requests | Calls | Ported |
 |---|---|---|---|---|---|
-| 1 | Foundation: replay tool, state, clock, random, outbound calls, migrations, `tx`, canonical JSON, audit log, errors, HTTP boundary, idempotency, rate limits | `context` `db` `audit` `util` `http-boundary` `mutation-boundary` `ratelimit` `controls` | 62 / 62 | 31 / 31 | **done** |
-| 2 | Sign-in, sessions, people, tiers, throughput | `auth` `http-session-writes` `people` `throughput` `onboarding`, checker `governance` `throughput` | 2,791 / 2,798 | 1,133 / 1,133 | **done**; the other 7 cannot be replayed |
+| 1 | Foundation: replay tool, state, clock, random, outbound calls, migrations, `tx`, canonical JSON, audit log, errors, HTTP boundary, idempotency, rate limits | `context` `db` `audit` `util` `http-boundary` `mutation-boundary` `ratelimit` `controls` | 62 / 62 | 33 / 33 | **done** |
+| 2 | Sign-in, sessions, people, tiers, throughput | `auth` `http-session-writes` `people` `throughput` `onboarding`, checker `governance` `throughput` | 2,806 / 2,813 | 1,137 / 1,137 | **done**; the other 7 cannot be replayed |
 | 3 | Content: loader, policy, governance, schema | checker `loader` `frontmatter` `policy` `schema` | none | none | **done** for what the API uses: refusals, links, `validate_record`. Not ported: what only the command-line tools use (`validateGovernance`, `validatePointsPolicy`, campaign validation) |
 | 4 | Decisions and points | checker `derive` `points` `follow-ups` `auto-review` | none | none | **done** for what the API uses. Not ported: `answerPoints`, `validateFollowUps`, the panel and prompts of the Lambda |
 | 5 | Import and settlement | `tasks` `settle` `window` `replenish` `question-match` `dedup` `linked-accounts` | none | 1,224 / 1,224 | **done**. Five real commits give the same database as TypeScript, from an empty database and from one that the port of `2e1720d27` had written (2,047 tasks rewritten by the first import) |
-| 6 | Leases and dispatch | `leases` `http-lease-writes` `guardrail` `issue-map` `lint` | 1,956 / 1,958 | 728 / 733 | **done**; the other 7 cannot be replayed |
-| 7 | Questions, implementers, reports, missions | `implementers` `questions` `bugreport` `issuefiler` `http-community*` `graveyard-mission` | 622 / 625 | 120 / 120 | **done**, without the client that reaches GitHub (part 11); the other 3 cannot be replayed |
-| 8 | Events, admin, auto-review | `ops` `autoreview` `internal` `pr-reconcile` `http-admin*` `http-internal` | 1,025 / 1,025 | 542 / 548 | **done**; the other 6 cannot be replayed. The clients behind `autoReview.invoke` and `pullReader`, and the timers that call `dispatch` and `reconcile_prs`, belong to part 11 |
-| 9 | Reads: snapshot, board, live status, catalog, history | `snapshot` `snapshot-service` `live-status` `board` `http-catalog` `http-leases` | 413 / 417 | 706 / 712 | **done**; the other 10 cannot be replayed, 9 of them because they read signed releases from a directory that is gone |
+| 6 | Leases and dispatch | `leases` `http-lease-writes` `guardrail` `issue-map` `lint` | 1,984 / 1,986 | 735 / 740 | **done**; the other 7 cannot be replayed |
+| 7 | Questions, implementers, reports, missions | `implementers` `questions` `bugreport` `issuefiler` `http-community*` `graveyard-mission` | 642 / 645 | 124 / 124 | **done**, without the client that reaches GitHub (part 11); the other 3 cannot be replayed |
+| 8 | Events, admin, auto-review | `ops` `autoreview` `internal` `pr-reconcile` `http-admin*` `http-internal` | 1,025 / 1,025 | 546 / 552 | **done**; the other 6 cannot be replayed. The clients behind `autoReview.invoke` and `pullReader`, and the timers that call `dispatch` and `reconcile_prs`, belong to part 11 |
+| 9 | Reads: snapshot, board, live status, catalog, history | `snapshot` `snapshot-service` `live-status` `board` `http-catalog` `http-leases` | 413 / 417 | 708 / 714 | **done**; the other 10 cannot be replayed, 9 of them because they read signed releases from a directory that is gone |
 | 10 | Atlas and MCP | checker `knowledge-web`, `mcp/*`, and what `validate_draft` uses: `pins` `plain-writing` `lint-quotes` `validate` | 280 / 285 | 84 / 94 | **done**; the other 15 cannot be replayed. Not ported: `validateKnowledgeWeb`, `rankGraveyardForReverification`, the gate's checks over the whole repository |
 | 11 | Runtime: content sync, GitHub client, workers, shutdown | `contentsync` `github` `api-workers` `server` | none | none | **written and tested** over HTTP against fake servers on 127.0.0.1 (`tests/clients.rs`, `contentsync.rs`, `workers.rs`, `config.rs`, `server.rs`). No client ever ran against the real services |
 
-All: 11,719 / 11,767, the other 48 cannot be replayed, on the traces of `2eef1b574a`.
+All: 11,811 / 11,859, the other 48 cannot be replayed, on the traces of `ef33b3835a`. Of these, 18 now differ on purpose: `fb52a5c18d` changed the headers of large public answers, the lifetime of the snapshot and its notes.
+
+Mirrors (`mirror-feedback`, and `checker/mirrors` for the people in `config/mirrors.yaml`) are in part 8; `oracle/diff/mirrors.fuzz.ts` covers them. Not ported, because no request reaches them: `validateMirrorsConfig`, `mirror-docs`, `render`, `finding-scope`.
 
 Part 2 reaches into parts 5 and 6: signing in and `GET /me` name a first task, so they run the whole ranking of next-task without taking a lease. `next_task` can start from `rank_candidates`.
 

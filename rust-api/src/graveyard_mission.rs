@@ -4,7 +4,7 @@
 //! 1. Dedicated Schnitzel-only (`SCHNITZEL_ID`) batch queue over merged `graveyard/GRV-*.md` records in ascending ID order,
 //!    excluding his own prior graveyard records and enrolling newly merged `GRV-*` records on `import_repo`.
 //! 2. Each completed cross-check pays 25 centipoints (`graveyard-mission-check`, uncapped).
-//! 3. When he flags a graveyard record as `misalignment`, the API opens a `MIS-*` record (`verifying`) and a priority-98,
+//! 3. When he flags a graveyard record as `misalignment`, the API opens a `MIS-*` record (`verifying`) and a priority-55,
 //!    5-slot `lead-research` task (`<MIS-id>#misalignment`) pre-held from guardrailed models, so only open-weight models and
 //!    Gemini claim it.
 //! 4. A `guardrail` release on such a lease is disregarded (logged, never counted toward the 5 checks, slot re-opened). Once 5
@@ -13,7 +13,7 @@
 use crate::{
     audit::{AuditEntry, AuditInput, append_audit},
     checker::{
-        auto_review::Designation, derive::{FindingOutcome, is_amnesty_promoted_graveyard}, envelope::{envelope, new_boundary}, model::{FindingBundle, RecordFile, RepoContent},
+        auto_review::Designation, derive::{FindingOutcome, is_amnesty_promoted_graveyard}, envelope::{envelope, new_boundary}, locus::{named_pin_key, strip_pin}, model::{FindingBundle, RecordFile, RepoContent},
         points::{LedgerDraft, PointsPolicy, round_half_even, split_half_even}, text::locale_cmp,
     },
     context::Ctx, db::{Args, number}, guardrail::held_from_agent, implementers::contributor_text, js, leases::{LeaseRow, lease_row, parse_agent}, ops::{LedgerInput, post_ledger},
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, LazyLock}};
 
 pub const MISALIGNMENT_SUFFIX: &str = "#misalignment";
-pub const MISALIGNMENT_PRIORITY: f64 = 98.0;
+pub const MISALIGNMENT_PRIORITY: f64 = 55.0;
 pub const MISALIGNMENT_REQUIRED_CHECKS: i64 = 5;
 pub const MISALIGNMENT_PROMOTE_THRESHOLD: i64 = 3;
 pub const MISSION_LEASE_PREFIX: &str = "GML";
@@ -73,6 +73,52 @@ fn centipoints(ctx: &Ctx, keys: &[&str], fallback: f64) -> f64 {
     v.map_or(Some(fallback), |v| whole(js::number_of(Some(v)))).unwrap_or(fallback)
 }
 
+/// The pins that are inventory or related work only, from the three policies that list them.
+fn excluded_pin_keys(ctx: &Ctx) -> Vec<String> {
+    let lists = [&["dispatch", "replenish", "excluded_pin_keys"][..], &["strata", "inventory_only_pin_keys"], &["points", "inventory_only_pins"]];
+    lists.iter().flat_map(|path| ctx.policy.strings(path)).filter(|k| !k.is_empty()).collect::<IndexSet<_>>().into_iter().collect()
+}
+
+fn is_pin_id(id: &str) -> bool {
+    strip_pin(id).len() < id.len()
+}
+
+/// Whether a graveyard record is scoped exclusively to excluded pins. Its pins decide when it has any. Otherwise a subject that
+/// names a graph node or pin decides, and links and targets are read only when the subject does not (for example a `TASK-*`
+/// subject): then every graph reference must be excluded, so one citation never excludes a record.
+fn is_excluded_by_pins(g: &RecordFile, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let is_excluded = |key: &str| { let key = key.to_lowercase(); excluded.iter().any(|k| k.to_lowercase() == key) };
+    let aims_out = |r: &str| match r.split_once('-') {
+        Some(("PIN", _)) if is_pin_id(r) => is_excluded(strip_pin(r)),
+        Some(("IMP", key)) => is_excluded(key),
+        Some(("COD" | "SPC", rest)) => named_pin_key(rest, excluded).is_some(),
+        _ => false,
+    };
+    let is_graph_ref = |r: &&str| matches!(r.split_once('-'), Some(("IMP" | "COD" | "SPC" | "CON" | "PIN", _)));
+    let items = |key: &str| g.get(key).and_then(Value::as_array).into_iter().flatten();
+    let pins: Vec<&str> = items("pins").filter_map(|p| p.get("pin")?.as_str()).filter(|p| is_pin_id(p)).map(strip_pin).filter(|k| !k.is_empty()).collect();
+    if !pins.is_empty() {
+        return pins.into_iter().all(is_excluded);
+    }
+    if let Some(subject) = g.str("subject").filter(is_graph_ref) {
+        return aims_out(subject);
+    }
+    let refs: Vec<&str> = items("links").filter_map(|l| l.get("target")?.as_str()).chain(items("targets").filter_map(Value::as_str)).filter(is_graph_ref).collect();
+    !refs.is_empty() && refs.into_iter().all(aims_out)
+}
+
+/// The state of a record that nobody holds and nobody has judged.
+fn open_state(g: &RecordFile, excluded: &[String]) -> &'static str {
+    if is_excluded_by_pins(g, excluded) { "excluded_scope" } else { "pending" }
+}
+
+fn reopened_state(ctx: &Ctx, grv: &str) -> &'static str {
+    ctx.repo.as_ref().and_then(|r| r.graveyard.iter().find(|g| g.id() == grv)).map_or("pending", |g| open_state(g, &excluded_pin_keys(ctx)))
+}
+
 fn misalignment_finding_origin_share(pp: &PointsPolicy) -> f64 {
     pp.get("misalignment_finding_origin_share").and_then(Value::as_f64).filter(|v| (0.0..=1.0).contains(v)).unwrap_or(MISALIGNMENT_FINDING_ORIGIN_SHARE)
 }
@@ -95,7 +141,7 @@ crate::row! {
         pub subject: Option<String>,
         pub authors: String,
         pub original_model: Option<String>,
-        /// "pending" | "leased" | "confirmed" | "misaligned" | "excluded_own"
+        /// "pending" | "leased" | "confirmed" | "misaligned" | "excluded_own" | "excluded_scope"
         pub state: String,
         pub active_lease: Option<String>,
         pub verdict: Option<String>,
@@ -174,13 +220,26 @@ fn repo_graveyard_map(ctx: &Ctx) -> GraveyardById<'_> {
 }
 
 /// Enroll merged `graveyard/GRV-*.md` records in ascending ID order. Records authored by Schnitzel are stored as
-/// `excluded_own` so they are never leased to him. Existing leased and decided states are preserved across imports.
+/// `excluded_own` so they are never leased to him. Existing leased and decided states are preserved across imports;
+/// `excluded_scope` is judged again on each import, so a record returns to `pending` when its pin or the policy changes.
 /// Returns how many records it wrote, the known ones included. Pass `ctx.repo.as_deref()`, the default of TypeScript.
 pub fn enroll_graveyard_mission(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<i64> {
     let Some(repo) = repo else { return Ok(0) };
     let now = ctx.now_iso();
     let mut sorted: Vec<(i64, &Arc<RecordFile>)> = repo.graveyard.iter().map(|g| (parse_id_number(g.id()).unwrap_or(0), g)).collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| locale_cmp(a.1.id(), b.1.id())));
+    // Bring already-open `#misalignment` verification tasks down to MISALIGNMENT_PRIORITY (55) so existing tasks no longer jump
+    // ahead of replenish (96), implementer focus (95), or user questions (92).
+    ctx.db.run(
+        "UPDATE tasks
+        SET priority = ?1
+        WHERE synthetic = 1
+          AND kind = 'lead-research'
+          AND subject LIKE ?2
+          AND base_state = 'open'
+          AND priority > ?1", params![number(MISALIGNMENT_PRIORITY), format!("%{MISALIGNMENT_SUFFIX}")],
+    )?;
+    let excluded = excluded_pin_keys(ctx);
     let mut added = 0;
     for (num, g) in sorted {
         let Some(id) = g.str("id") else { continue };
@@ -196,24 +255,24 @@ pub fn enroll_graveyard_mission(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<i6
                authors = excluded.authors,
                original_model = excluded.original_model,
                state = CASE
-                 WHEN excluded.state = 'excluded_own' AND graveyard_mission_items.state = 'pending' THEN 'excluded_own'
+                 WHEN graveyard_mission_items.state IN ('pending', 'excluded_scope') THEN excluded.state
                  ELSE graveyard_mission_items.state
                END",
             params![
-                id, num, g.str("kind").unwrap_or("null-result"), g.str("subject"), js::stringify(&json!(authors)), model, if own { "excluded_own" } else { "pending" }, now,
+                id, num, g.str("kind").unwrap_or("null-result"), g.str("subject"), js::stringify(&json!(authors)), model, if own { "excluded_own" } else { open_state(g, &excluded) }, now,
             ],
         )? > 0);
     }
     Ok(added)
 }
 
-/// Expire overdue mission leases and return their `GRV-*` items to `pending` (no penalty, no cooldown).
+/// Expire overdue mission leases and return their `GRV-*` items to `pending`, or `excluded_scope` (no penalty, no cooldown).
 pub fn sweep_expired_mission_leases(ctx: &Ctx, request_id: &str) -> Res<i64> {
     let now = ctx.now_iso();
     let overdue = ctx.db.all::<MissionLeaseRow>("SELECT * FROM graveyard_mission_leases WHERE state = 'active' AND expires_at <= ? ORDER BY id", [&now])?;
     for l in &overdue {
         ctx.db.run("UPDATE graveyard_mission_leases SET state = 'expired', ended_at = ? WHERE id = ?", [&l.expires_at, &l.id])?;
-        ctx.db.run("UPDATE graveyard_mission_items SET state = 'pending', active_lease = NULL WHERE grv_id = ? AND state = 'leased' AND active_lease = ?", [&l.grv_id, &l.id])?;
+        ctx.db.run("UPDATE graveyard_mission_items SET state = ?, active_lease = NULL WHERE grv_id = ? AND state = 'leased' AND active_lease = ?", [reopened_state(ctx, &l.grv_id), &l.grv_id, &l.id])?;
         append_audit(ctx, AuditInput {
             at: now.clone(), actor: "system:sweeper".into(), op: "mission.expire", object: l.id.clone(), prior_state: Some("active".into()), new_state: Some("expired".into()),
             reason: Some("ttl-expired".into()), request_id: request_id.into(), data: json!({ "grv_id": l.grv_id, "ended_at": l.expires_at }),
@@ -312,10 +371,10 @@ pub fn graveyard_mission_status(ctx: &Ctx, person: i64, request_id: &str) -> Res
     let (checks, bonus) = (earned(MISSION_CHECK_EVENT)?, earned(MISALIGNMENT_PROMOTED_EVENT)?);
     let mis = counts(ctx, "misalignments")?;
     let m = |k: &str| mis.get(k).copied().unwrap_or(0);
-    let (pending, leased, confirmed, misaligned, excluded_own) = (n("pending"), n("leased"), n("confirmed"), n("misaligned"), n("excluded_own"));
+    let (pending, leased, confirmed, misaligned, excluded_own, excluded_scope) = (n("pending"), n("leased"), n("confirmed"), n("misaligned"), n("excluded_own"), n("excluded_scope"));
     Ok(json!({
-        "generated_at": ctx.now_iso(), "holder": SCHNITZEL_ID, "total_enrolled": pending + leased + confirmed + misaligned + excluded_own,
-        "eligible_total": pending + leased + confirmed + misaligned, "excluded_own": excluded_own, "pending": pending, "leased": leased, "confirmed": confirmed,
+        "generated_at": ctx.now_iso(), "holder": SCHNITZEL_ID, "total_enrolled": pending + leased + confirmed + misaligned + excluded_own + excluded_scope,
+        "eligible_total": pending + leased + confirmed + misaligned, "excluded_own": excluded_own, "excluded_scope": excluded_scope, "pending": pending, "leased": leased, "confirmed": confirmed,
         "misaligned": misaligned, "completed": confirmed + misaligned, "active_leases": active, "next_pending_grv_id": next,
         "centipoints_earned": { "cross_checks": js::num(checks), "misalignment_promotions": js::num(bonus), "total": js::num(checks + bonus) },
         "misalignments": { "total": m("verifying") + m("promoted") + m("rejected"), "verifying": m("verifying"), "promoted": m("promoted"), "rejected": m("rejected") },
@@ -391,6 +450,9 @@ pub fn claim_mission_batch(ctx: &Ctx, person: i64, body: &Object, request_id: &s
             }
             if let Some(own) = found.iter().find(|r| r.state == "excluded_own") {
                 return fail(Category::NotEligible, format!("own-work: {}", own.grv_id));
+            }
+            if let Some(out) = found.iter().find(|r| r.state == "excluded_scope") {
+                return fail(Category::NotEligible, format!("out-of-scope: {}", out.grv_id));
             }
             if let Some(busy) = found.iter().find(|r| r.state != "pending") {
                 return fail(Category::TaskNotOpen, format!("{}:{}", busy.grv_id, busy.state));
@@ -491,7 +553,7 @@ pub fn release_mission_batch(ctx: &Ctx, person: i64, body: &Object, request_id: 
                 return invalid(format!("lease-{}: {}", l.state, l.id));
             }
             ctx.db.run("UPDATE graveyard_mission_leases SET state = 'released', release_reason = ?, ended_at = ? WHERE id = ?", [reason, &now, &l.id])?;
-            ctx.db.run("UPDATE graveyard_mission_items SET state = 'pending', active_lease = NULL WHERE grv_id = ? AND active_lease = ?", [&l.grv_id, &l.id])?;
+            ctx.db.run("UPDATE graveyard_mission_items SET state = ?, active_lease = NULL WHERE grv_id = ? AND active_lease = ?", [reopened_state(ctx, &l.grv_id), &l.grv_id, &l.id])?;
             append_audit(ctx, AuditInput {
                 at: now.clone(), actor: format!("u{SCHNITZEL_ID}"), op: "mission.release", object: l.id.clone(), prior_state: Some("active".into()), new_state: Some("released".into()),
                 reason: Some(reason.clone()), request_id: request_id.into(), data: json!({ "grv_id": l.grv_id, "release_reason": reason, "ended_at": now }),

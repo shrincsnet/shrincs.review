@@ -15,7 +15,7 @@ use crate::{
         derive::{FindingOutcome, derive_all}, follow_ups::{DerivedLead, FollowUpPolicy, derive_follow_ups, normalise_text}, finding_web::QuestionTasks, knowledge_web::{BuildAtlasOptions, KnowledgeAtlas, build_knowledge_atlas},
         model::{RecordFile, RepoContent}, policy::Policy, text::{ascii_runs, has_word, tokens},
     },
-    context::Ctx, js, latch::Latch, task_catalog::Loose, tasks::{LIVE_LEASE_SQL, MERGED_LEASE_SQL, SlotCounts, derive_ctx, live_state}, window::task_window, util::{Object, Res, hex, numbers, strings},
+    context::Ctx, js, latch::OneMaker, task_catalog::Loose, tasks::{LIVE_LEASE_SQL, MERGED_LEASE_SQL, SlotCounts, derive_ctx, live_state}, window::task_window, util::{Object, Res, hex, numbers, strings},
 };
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -158,6 +158,8 @@ struct StaticCorpus {
     words: OnceLock<WordIndex>,
     duplicates: OnceLock<DupIndex>,
     related: OnceLock<RelatedIndex>,
+    /// Who makes the two above, and what `Corpus::derived_related` holds.
+    maker: OneMaker,
 }
 
 pub struct Corpus {
@@ -374,6 +376,12 @@ impl Corpus {
         out.into_iter().map(|(i, best, dup)| (self.at(i), best, dup)).filter(|(e, ..)| !(e.kind == "task" && e.state == Some("retired"))).collect()
     }
 
+    /// Makes what `similar` and `related_index` keep. Called before them, so that the others wait for it outside.
+    pub fn index_duplicates(&self, ctx: &Ctx) -> Res {
+        let kept = || (self.base.duplicates.get().is_some() && self.base.related.get().is_some() && self.derived_related.get().is_some()).then_some(());
+        self.base.maker.get(ctx, "duplicates", kept, || { self.related_index(); Ok(()) })
+    }
+
     /// What `rank_related_records` reads (related_records.rs): the static entries and the derived ones.
     pub(super) fn related_index(&self) -> RelatedView<'_> {
         let words = self.base.duplicates.get_or_init(|| DupIndex::build(&self.base.entries));
@@ -413,49 +421,24 @@ fn designation_version(ctx: &Ctx) -> Res<String> {
     Ok(format!("{}:{}", rows.len(), hex(&hash.finalize())))
 }
 
-/// The last corpus, with the content and designations it was built from, and the build that runs. Requests at the same time share it;
-/// they wait outside, as each of them has a reader.
+/// The last corpus, with the content and designations it was built from. Requests at the same time share one build.
 #[derive(Default)]
 struct Cache {
     last: Mutex<Option<(Arc<RepoContent>, String, Arc<Corpus>)>>,
-    building: Mutex<Option<Arc<Latch>>>,
+    maker: OneMaker,
 }
 
 pub fn corpus(ctx: &Ctx) -> Res<Arc<Corpus>> {
-    struct Building<'a>(&'a Cache);
-    impl Drop for Building<'_> {
-        fn drop(&mut self) {
-            if let Some(latch) = self.0.building.lock().take() {
-                latch.open();
-            }
-        }
-    }
     let Some(repo) = &ctx.repo else { return build(ctx, None).map(Arc::new) };
     let version = designation_version(ctx)?;
     let cache = ctx.app.state.get(Cache::default);
     let last = || cache.last.lock().as_ref().filter(|(r, v, _)| Arc::ptr_eq(r, repo) && *v == version).map(|k| k.2.clone());
-    let _building = loop {
-        if let Some(c) = last() {
-            return Ok(c);
-        }
-        let running = {
-            let mut b = cache.building.lock();
-            let running = b.clone();
-            if running.is_none() {
-                *b = Some(Arc::default());
-            }
-            running
-        };
-        // After a wait that was too long it builds its own.
-        match running { Some(latch) if !ctx.waited_out => ctx.wait_for(latch)?, Some(_) => break None, None => break Some(Building(&cache)) }
-    };
-    if let Some(c) = last() {
-        return Ok(c);
-    }
-    let c = Arc::new(build(ctx, Some(repo))?);
-    c.warm();
-    *cache.last.lock() = Some((repo.clone(), version, c.clone()));
-    Ok(c)
+    cache.maker.get(ctx, "corpus", last, || {
+        let c = Arc::new(build(ctx, Some(repo))?);
+        c.warm();
+        *cache.last.lock() = Some((repo.clone(), version.clone(), c.clone()));
+        Ok(c)
+    })
 }
 
 /// Resolve only the tasks touching a finding web's anchors. Lease state can change between imports, so keep this projection
@@ -595,7 +578,7 @@ fn build_static(policy: &Policy, repo: Option<&RepoContent>) -> StaticCorpus {
     let (baselines, spec_versions) = repo.map(|r| read_baselines(Path::new(&r.root))).unwrap_or_default();
     StaticCorpus {
         index: entries.iter().enumerate().map(|(i, e)| (e.id.clone(), i as u32)).collect(), incoming, last_updated: last_updated.to_owned(), follow_ups,
-        asker_credit: js::num(policy.number(&["points", "follow_up_credit"], 0.0)), baselines, spec_versions, words: OnceLock::new(), duplicates: OnceLock::new(), related: OnceLock::new(), entries,
+        asker_credit: js::num(policy.number(&["points", "follow_up_credit"], 0.0)), baselines, spec_versions, words: OnceLock::new(), duplicates: OnceLock::new(), related: OnceLock::new(), maker: OneMaker::default(), entries,
     }
 }
 

@@ -50,4 +50,8 @@ pub const CALLS: &[Call] = &[
         let (status, html) = snapshot::render_intake(ctx, &a.get::<String>(0)?)?;
         Ok(json!({ "status": status, "html": html }))
     }),
+    ("snapshot.renderAskedQuestion", |ctx, a| {
+        let (status, html) = snapshot::render_asked_question(ctx, &a.get::<String>(0)?)?;
+        Ok(json!({ "status": status, "html": html }))
+    }),
 ];

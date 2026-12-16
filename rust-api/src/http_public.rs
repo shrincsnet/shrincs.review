@@ -1,7 +1,7 @@
 //! Reads that api/src/app.ts defines itself: live status, the snapshot and the intake page.
 //! Its other routes are in http_issue_map.rs, http_community.rs and http_mcp.rs.
 use crate::{
-    app::{Lane, Route, cached, plain, public_read}, context::Ctx, http_boundary::{Reply, TaskRequest, log_failure}, live_status::live_status_bytes, snapshot::{INTAKE_CSP, build_snapshot, render_intake}, snapshot_service::writer_ctx,
+    app::{Lane, Route, cached, plain, public_read}, context::Ctx, http_boundary::{Reply, TaskRequest, log_failure}, live_status::live_status_bytes, snapshot::{INTAKE_CSP, render_asked_question, build_snapshot, render_intake}, snapshot_service::writer_ctx,
     people::record_throughput_changes, util::{Error, Res},
 };
 
@@ -12,6 +12,9 @@ pub const ROUTES: &[Route] = &[
     plain("GET", "/findings/:id", Lane::Read, intake),
     plain("GET", "/findings/:id/", Lane::Read, intake),
     plain("GET", "/findings/:id/index.html", Lane::Read, intake),
+    plain("GET", "/questions/:id", Lane::Read, asked_question),
+    plain("GET", "/questions/:id/", Lane::Read, asked_question),
+    plain("GET", "/questions/:id/index.html", Lane::Read, asked_question),
 ];
 
 fn snapshot(ctx: &Ctx, _: &TaskRequest) -> Res<Reply> {
@@ -39,6 +42,17 @@ fn live_status(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
 fn intake(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     public_read(ctx, c)?;
     let (status, html) = render_intake(ctx, c.param("id"))?;
-    Ok(Reply::new(status, "text/html; charset=UTF-8", html).header("content-security-policy", INTAKE_CSP).header("x-robots-tag", "noindex, nofollow")
-        .header("strict-transport-security", "max-age=63072000; includeSubDomains").header("cache-control", "public, max-age=60"))
+    Ok(fallback_page(status, html))
+}
+
+/// The same for a question asked since the last build of the static site.
+fn asked_question(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
+    public_read(ctx, c)?;
+    let (status, html) = render_asked_question(ctx, c.param("id"))?;
+    Ok(fallback_page(status, html))
+}
+
+fn fallback_page(status: u16, html: String) -> Reply {
+    Reply::new(status, "text/html; charset=UTF-8", html).header("content-security-policy", INTAKE_CSP).header("x-robots-tag", "noindex, nofollow")
+        .header("strict-transport-security", "max-age=63072000; includeSubDomains").header("cache-control", "public, max-age=60")
 }

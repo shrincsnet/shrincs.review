@@ -10,6 +10,7 @@
 //! |---|---|---|
 //! | Open connections | `MAX_CONNECTIONS` (800) | wait in the listen queue |
 //! | Reads | one per reader connection | wait |
+//! | Sessions and sign-in limits, before anything else | `DOORS` (4) connections of their own, 5 s | 503 with `Retry-After` |
 //! | Reads that wait for an answer another request makes | no reader and no thread, 20 s | the last good snapshot, or 503 with `Retry-After` |
 //! | Writes, from their admission to the answer | by class, in all 3 of 4 connections (turns.rs) | 503 with `Retry-After` |
 //! | Writes of the class that can call GitHub, with a thread | `WRITES` (128) | wait in that queue |
@@ -146,6 +147,9 @@ pub const BLOCKING_THREADS: usize = 320;
 /// Bun's `idleTimeout` in server.ts. Above two GitHub calls in a row, so that their 503 still reaches the client.
 const IDLE: Duration = Duration::from_secs(30);
 const BODY_TIME: Duration = Duration::from_secs(60);
+/// Connections for the checks of `at_the_door`, and how long a request waits for one. Each check reads a session and a person.
+const DOORS: usize = 4;
+const DOOR_TIME: Duration = Duration::from_secs(5);
 
 /// Counts the handlers, also those whose client is gone.
 struct Active(Arc<watch::Sender<usize>>);
@@ -164,10 +168,12 @@ impl Drop for Active {
 pub struct Server {
     pub app: Arc<App>,
     pub writer: Shared,
-    readers: Vec<Shared>,
+    pub readers: Vec<Shared>,
+    doors: Vec<Shared>,
     pub health: Shared,
     next: AtomicUsize,
     reads: Semaphore,
+    at_doors: Semaphore,
     writes: Semaphore,
     pub turns: Arc<Turns>,
     /// One at a time prepares what assignments need.
@@ -216,16 +222,19 @@ fn body_limit(path: &str) -> usize {
 }
 
 impl Server {
-    pub fn new(app: Arc<App>, writer: Shared, readers: Vec<Shared>, health: Shared, stop: Stop, connections: usize) -> Server {
-        let reads = Semaphore::new(readers.len());
-        Server { app, writer, readers, health, next: AtomicUsize::new(0), reads, writes: Semaphore::new(WRITES), turns: Turns::new(connections), preparing: Default::default(), active: Arc::new(watch::channel(0).0), stop }
+    pub fn new(app: Arc<App>, writer: Shared, readers: Vec<Shared>, doors: Vec<Shared>, health: Shared, stop: Stop, connections: usize) -> Server {
+        let (reads, at_doors) = (Semaphore::new(readers.len()), Semaphore::new(doors.len()));
+        Server { app, writer, readers, doors, health, next: AtomicUsize::new(0), reads, at_doors, writes: Semaphore::new(WRITES), turns: Turns::new(connections), preparing: Default::default(), active: Arc::new(watch::channel(0).0), stop }
     }
 
     /// A free reader. There is one for whoever holds a permit of `reads`.
     fn reader(&self) -> Db {
-        let (n, turn) = (self.readers.len(), self.next.fetch_add(1, Ordering::Relaxed));
-        let free = (0..n).map(|i| &self.readers[(turn + i) % n]).find(|r| !r.is_locked());
-        Db::hold_reader(free.unwrap_or(&self.readers[turn % n]))
+        self.free(&self.readers)
+    }
+    fn free(&self, of: &[Shared]) -> Db {
+        let (n, turn) = (of.len(), self.next.fetch_add(1, Ordering::Relaxed));
+        let free = (0..n).map(|i| &of[(turn + i) % n]).find(|r| !r.is_locked());
+        Db::hold_reader(free.unwrap_or(&of[turn % n]))
     }
 
     /// Probes SQLite outside the app's rate limits (ADR 5013). First with `admit`: the refusal of a probe above its rate, without a
@@ -251,16 +260,15 @@ impl Server {
         refusal(&call.c, turns::busy().into())
     }
 
-    /// One of the steps before a request may cost something, on a reader.
-    async fn on_reader(self: &Arc<Self>, mut call: Call, active: Active, step: fn(&Ctx, &mut Call) -> Res) -> Result<(Call, Active), Reply> {
-        let permit = tokio::select! { biased; () = self.stop.wait() => None, p = self.reads.acquire() => p.ok().map(|p| p.forget()) };
-        if permit.is_none() {
-            return Err(self.aborted(&call, "request-aborted"));
-        }
-        let (this, permit) = (self.clone(), Permit(self.clone()));
+    /// One of the steps before a request may cost something. They have connections of their own: commands must not wait for public reads.
+    async fn at_the_door(self: &Arc<Self>, mut call: Call, active: Active, step: fn(&Ctx, &mut Call) -> Res) -> Result<(Call, Active), Reply> {
+        let permit = tokio::select! { biased; () = self.stop.wait() => return Err(self.aborted(&call, "request-aborted")), p = timeout(DOOR_TIME, self.at_doors.acquire()) => p };
+        let Ok(Ok(permit)) = permit else { return Err(self.busy(&call)) };
+        permit.forget();
+        let (this, permit) = (self.clone(), Permit(self.clone(), |s| &s.at_doors));
         let out = spawn_blocking(move || {
             let _held = permit;
-            match step(&this.app.ctx(this.reader()), &mut call) { Ok(()) => Ok((call, active)), Err(e) => Err(refusal(&call.c, e)) }
+            match step(&this.app.ctx(this.free(&this.doors)), &mut call) { Ok(()) => Ok((call, active)), Err(e) => Err(refusal(&call.c, e)) }
         });
         out.await.unwrap_or_else(|_| Err(failed()))
     }
@@ -275,7 +283,7 @@ impl Server {
             if !permit {
                 return self.aborted(&call, "request-aborted");
             }
-            let (this, permit) = (self.clone(), Permit(self.clone()));
+            let (this, permit) = (self.clone(), Permit(self.clone(), |s| &s.reads));
             let read = spawn_blocking(move || {
                 // From here on it runs to its end, whatever the client does, and the shutdown waits for it.
                 let _held = permit;
@@ -335,7 +343,10 @@ impl Server {
                 Ok(Err(unprepared)) => (call, active) = unprepared,
                 Err(_) => return failed(),
             }
-            self.prepare().await;
+            // It needs a reader. When the public reads have them all for that long, the client can come again.
+            if timeout(turns::PATIENCE, self.prepare()).await.is_err() {
+                return self.busy(&call);
+            }
         }
         unreachable!()
     }
@@ -351,7 +362,7 @@ impl Server {
     /// Builds on a reader what assignments and the sweep would build on the writer. A failure shows there.
     async fn prepare(self: &Arc<Self>) {
         let _one = self.preparing.lock().await;
-        let Ok(permit) = self.reads.acquire().await.map(|p| p.forget()).map(|()| Permit(self.clone())) else { return };
+        let Ok(permit) = self.reads.acquire().await.map(|p| p.forget()).map(|()| Permit(self.clone(), |s| &s.reads)) else { return };
         let this = self.clone();
         let _ = spawn_blocking(move || {
             let _held = permit;
@@ -393,7 +404,7 @@ impl Server {
             return sent(refusal(&call.c, e));
         }
         if app::has_front(call.route) {
-            (call, active) = match self.on_reader(call, active, app::front).await { Ok(next) => next, Err(reply) => return sent(reply) };
+            (call, active) = match self.at_the_door(call, active, app::front).await { Ok(next) => next, Err(reply) => return sent(reply) };
         }
         if has_body {
             let limit = body_limit(&call.c.raw.path);
@@ -414,8 +425,11 @@ impl Server {
                 out = timeout(BODY_TIME, read) => match out { Ok(Ok(b)) => b, Ok(Err(())) => return bare(400), Err(_) => return bare(408) },
             };
         }
+        if let Err(e) = app::check_signed(&self.app, &call) {
+            return sent(refusal(&call.c, e));
+        }
         if app::has_check(call.route) {
-            (call, active) = match self.on_reader(call, active, app::check).await { Ok(next) => next, Err(reply) => return sent(reply) };
+            (call, active) = match self.at_the_door(call, active, app::check).await { Ok(next) => next, Err(reply) => return sent(reply) };
         }
         sent(if app::lane(&self.app, &call) == Lane::Write {
             self.write(class_of(call.route.method, call.route.path), call, active).await
@@ -425,11 +439,11 @@ impl Server {
     }
 }
 
-/// The use of a reader, given back when the handler ends.
-struct Permit(Arc<Server>);
+/// The use of a connection of a pool, given back when the handler ends.
+struct Permit(Arc<Server>, fn(&Server) -> &Semaphore);
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.0.reads.add_permits(1);
+        (self.1)(&self.0).add_permits(1);
     }
 }
 
@@ -696,6 +710,7 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
         // More than cores: some of them wait while another makes an index that all of them need.
         let readers = 2 * std::thread::available_parallelism().map_or(4, usize::from);
         let reader = || open_reader(&s.db_path).map_err(shown);
+        let doors = (0..DOORS).map(|_| reader()).collect::<Result<_, _>>()?;
         let content = Content { policy: loader::load_policy(root)?.into(), governance: loader::load_governance(root)?.into(), repo: None, repo_root: root.to_string_lossy().into() };
         let host = System { fixed_now: s.fixed_now };
         let flags = Flags {
@@ -718,7 +733,7 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
             let writer = move || Db::hold(&of.upgrade().expect("the server has closed the database"));
             let _ = app.snapshots.set(SnapshotService::new(Box::new(move || Db::hold_reader(&own)), Box::new(writer)));
         }
-        Ok(Arc::new(Server::new(app, writer, readers, reader()?, server_stop, s.max_connections)))
+        Ok(Arc::new(Server::new(app, writer, readers, doors, reader()?, server_stop, s.max_connections)))
     }).await.map_err(|_| "startup panicked")??;
 
     // A signal during startup must end it without listening or polling.
@@ -775,8 +790,8 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
         drop((content_sync, listener, parts));
         // Closing checkpoints the write-ahead log, as TypeScript's `db.close()` does.
         let closed = spawn_blocking(move || Arc::into_inner(server).is_some_and(|s| {
-            let Server { app, writer, readers, health, .. } = s;
-            drop((readers, health));
+            let Server { app, writer, readers, doors, health, .. } = s;
+            drop((readers, doors, health));
             if let Some(snapshots) = app.snapshots.get() {
                 snapshots.stop();
             }

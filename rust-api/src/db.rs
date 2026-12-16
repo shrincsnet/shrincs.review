@@ -80,6 +80,10 @@ impl Db {
         f(self.held.borrow().as_ref().expect("database used during an outbound call"))
     }
 
+    pub fn in_transaction(&self) -> bool {
+        self.depth.get() > 0
+    }
+
     /// Runs `f` (a network call) without holding the connection. Refused inside a transaction.
     pub fn released<T>(&self, f: impl FnOnce() -> Res<T>) -> Res<T> {
         if self.depth.get() > 0 {

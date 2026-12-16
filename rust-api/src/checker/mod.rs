@@ -19,6 +19,7 @@ pub mod lint_quotes;
 pub mod loader;
 pub mod locus;
 pub mod minisign;
+pub mod mirrors;
 pub mod model;
 pub mod pins;
 pub mod plain_writing;
