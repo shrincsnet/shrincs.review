@@ -172,6 +172,13 @@ function refMatchesExcludedPin(ref: string, excludedPins: ReadonlySet<string>): 
   return false;
 }
 
+const GRAPH_REF_RE = /^(?:IMP|COD|SPC|CON|PIN)-/;
+
+/**
+ * Whether a graveyard record is scoped exclusively to excluded pins. Its pins decide when it has any. Otherwise a
+ * subject that names a graph node or pin decides, and links and targets are read only when the subject does not (for
+ * example a `TASK-*` subject): then every graph reference must be excluded, so one citation never excludes a record.
+ */
 function isGraveyardExcludedByPins(rec: RecordFile<GraveyardFrontMatter>, excludedPins: ReadonlySet<string>): boolean {
   if (excludedPins.size === 0) return false;
   const pinIds = pinIdsOf(rec.data);
@@ -182,8 +189,9 @@ function isGraveyardExcludedByPins(rec: RecordFile<GraveyardFrontMatter>, exclud
   if (pinKeys.length > 0) {
     return pinKeys.every((k) => matchExcludedKey(k, excludedPins));
   }
+  const subject = typeof rec.data.subject === "string" ? rec.data.subject : "";
+  if (GRAPH_REF_RE.test(subject)) return refMatchesExcludedPin(subject, excludedPins);
   const refs: string[] = [];
-  if (typeof rec.data.subject === "string" && rec.data.subject.length > 0) refs.push(rec.data.subject);
   if (Array.isArray(rec.data.links)) {
     for (const l of rec.data.links) {
       if (l && typeof l.target === "string" && l.target.length > 0) refs.push(l.target);
@@ -195,7 +203,8 @@ function isGraveyardExcludedByPins(rec: RecordFile<GraveyardFrontMatter>, exclud
       if (typeof t === "string" && t.length > 0) refs.push(t);
     }
   }
-  return refs.some((r) => refMatchesExcludedPin(r, excludedPins));
+  const graphRefs = refs.filter((r) => GRAPH_REF_RE.test(r));
+  return graphRefs.length > 0 && graphRefs.every((r) => refMatchesExcludedPin(r, excludedPins));
 }
 
 function reopenMissionItemState(ctx: Ctx, grvId: string): "pending" | "excluded_scope" {
@@ -308,7 +317,8 @@ function repoGraveyardMap(ctx: Ctx): Map<string, RecordFile<GraveyardFrontMatter
 
 /**
  * Enroll merged `graveyard/GRV-*.md` records in ascending ID order. Records authored by Schnitzel (`750999`) are
- * stored as `excluded_own` so they are never leased to him. Existing leased/decided states are preserved across imports.
+ * stored as `excluded_own` so they are never leased to him. Existing leased/decided states are preserved across imports;
+ * `excluded_scope` is re-evaluated on each import, so a record returns to `pending` when its pin or the policy changes.
  */
 export function enrollGraveyardMission(ctx: Ctx, repo: RepoContent | null = ctx.repo): number {
   if (!repo) return 0;
@@ -353,7 +363,7 @@ export function enrollGraveyardMission(ctx: Ctx, repo: RepoContent | null = ctx.
             authors = excluded.authors,
             original_model = excluded.original_model,
             state = CASE
-              WHEN excluded.state IN ('excluded_own', 'excluded_scope') AND graveyard_mission_items.state = 'pending' THEN excluded.state
+              WHEN graveyard_mission_items.state IN ('pending', 'excluded_scope') THEN excluded.state
               ELSE graveyard_mission_items.state
             END
         `.raw) as SqliteRunResult;
