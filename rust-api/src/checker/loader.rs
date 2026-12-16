@@ -205,6 +205,11 @@ pub fn load_governance(root: &Path) -> Result<GovernanceRoster, String> {
     serde_json::from_value(out.into()).map_err(|e| format!("governance: {e}"))
 }
 
+/// Policy and roster, as the server reads them when it starts. `ctl check` reads the same before a release is installed.
+pub fn load_rules(root: &Path) -> Result<(Policy, GovernanceRoster), String> {
+    Ok((load_policy(root)?, load_governance(root)?))
+}
+
 /// policy/*.yaml.
 pub fn load_policy(root: &Path) -> Result<Policy, String> {
     let (mut out, c) = (crate::util::Object::new(), Checkout::new(root));

@@ -493,11 +493,18 @@ pub fn open_existing(path: &Path) -> Res<Shared> {
     // The server holds the writer for most of a content import (40 s): an operator's `pause` has to get through all the same.
     c.busy_timeout(Duration::from_secs(90))?;
     let shared = Arc::new(Mutex::new(c));
-    let (version, own) = (schema_version(&shared)?, MIGRATIONS.len() as i64);
-    if version != own {
+    require_schema(&shared)?;
+    Ok(shared)
+}
+
+/// A command that runs beside the server works on every schema that the server works on, except one that it would migrate first.
+/// A newer one is there after `shrincs-release back`: migrations only add (ADR 5100).
+pub fn require_schema(source: &Shared) -> Res {
+    let (version, own) = (schema_version(source)?, MIGRATIONS.len() as i64);
+    if version < own {
         return Err(Error::Internal(format!("the database has schema {version}, this release {own}: the server of this release has to run first")));
     }
-    Ok(shared)
+    Ok(())
 }
 
 /// How many migrations the database has seen.

@@ -14,7 +14,7 @@
 //! only the server does that, so a timer that runs in the middle of an upgrade cannot change the schema under the old server.
 use crate::{
     api_config::{self, Env}, autoreview::{auto_review_enabled, auto_review_status, backfill, clear_designation, confirm_designation, prover_verified, retry_failed}, checker::loader::{self, read_content},
-    contentsync::boot_content_root, context::{ApiConfig, ApiSecrets, App, CallError, Content, Ctx, DiskLoader, Flags, Outbound}, db::{Db, open_existing, open_reader, schema_version}, js, migrations::MIGRATIONS,
+    contentsync::boot_content_root, context::{ApiConfig, ApiSecrets, App, CallError, Content, Ctx, DiskLoader, Flags, Outbound}, db::{Db, open_existing, open_reader, require_schema, schema_version}, js, migrations::MIGRATIONS,
     ops::{is_operator, list_controls, operator_control}, people::record_throughput_changes, server::System, snapshot::export_data, util::{Error, Object},
 };
 use serde_json::{Value, json};
@@ -169,7 +169,7 @@ fn export(env: &Env, args: &[String]) -> Out {
     let path = PathBuf::from(required(env, "DB_PATH")?);
     let app = app(env, false)?;
     let reader = open_reader(&path).map_err(shown)?;
-    require_own_schema(schema_version(&reader).map_err(shown)?)?;
+    require_schema(&reader).map_err(shown)?;
     let ctx = app.ctx(Db::hold_reader(&reader)).deferring_throughput_audit(crate::aws::system_now());
     let out = export_data(&ctx, Path::new(dir), 1000).map_err(shown)?;
     let people = ctx.deferred_throughput();
@@ -181,15 +181,12 @@ fn export(env: &Env, args: &[String]) -> Out {
     Ok(json!({ "manifest": out["manifest"], "files": out["files"].as_array().map_or(0, Vec::len) }))
 }
 
-fn require_own_schema(version: i64) -> Result<(), String> {
-    let own = MIGRATIONS.len() as i64;
-    if version == own { Ok(()) } else { Err(format!("the database has schema {version}, this release {own}: the server of this release has to run first")) }
-}
-
 /// What `install.sh` asks before it touches the running server: this program runs on this host, and takes its settings and content.
+/// It reads everything that the server reads before it listens, and writes nothing.
 fn check(env: &Env) -> Out {
     let s = api_config::check(env)?;
-    loader::load_policy(&s.repo_root)?;
+    loader::load_rules(&s.repo_root)?;
+    loader::load_repo(&s.repo_root)?;
     let own = MIGRATIONS.len() as i64;
     let database = if s.db_path.exists() { Some(schema_version(&open_reader(&s.db_path).map_err(shown)?).map_err(shown)?) } else { None };
     let note = match database {

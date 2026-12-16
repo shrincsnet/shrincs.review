@@ -145,6 +145,19 @@ fn never_creates_or_migrates_a_database() {
     assert!(!h.tmp.join("api.sqlite").exists());
 }
 
+/// After `shrincs-release back` this program runs on the database of a newer release, whose migrations only added (ADR 5100).
+#[test]
+fn works_on_the_database_of_a_newer_release() {
+    let h = Host::new();
+    h.exec("CREATE TABLE of_the_next_release (id TEXT PRIMARY KEY); UPDATE schema_version SET version = version + 1");
+    assert_eq!(h.ctl(&["check"]).unwrap()["ok"], json!(true));
+    assert!(h.ctl(&["controls"]).unwrap()["controls"].is_array());
+    assert_eq!(h.ctl(&["control", "pause", "--reason", "incident 9", "scope=global"]).unwrap()["action"], json!("pause"));
+    assert!(h.ctl(&["auto-review", "status"]).is_ok());
+    let dir = h.tmp.join("export");
+    assert!(h.ctl(&["export", "--dir", dir.to_str().unwrap()]).unwrap()["files"].as_u64().unwrap() > 0);
+}
+
 /// The server holds the writer for a moment: a command waits. It never waits for a reader, and the export never for a writer.
 #[test]
 fn works_beside_a_server() {
@@ -191,4 +204,11 @@ fn check_says_whether_the_server_could_start() {
     assert_eq!(Host::new().with("HTTPS_PROXY", "proxy").ctl(&["check"]).unwrap_err(), "invalid environment variable HTTPS_PROXY");
     assert!(Host::new().with("CONTENT_ROOT", "/nonexistent").ctl(&["check"]).is_err());
     assert!(h.ctl(&["nope"]).unwrap_err().starts_with("usage"));
+    // The server reads all of its content before it listens, so each of these would stop it.
+    for (file, text) in [("governance/maintainers.yaml", "maintainers: [\n"), ("policy/points.yaml", "version: [\n")] {
+        let h = Host::new();
+        std::fs::create_dir_all(h.tmp.join("release/content").join(file).parent().unwrap()).unwrap();
+        std::fs::write(h.tmp.join("release/content").join(file), text).unwrap();
+        assert!(h.ctl(&["check"]).is_err(), "{file}");
+    }
 }
