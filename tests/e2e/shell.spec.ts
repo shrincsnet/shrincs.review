@@ -11,7 +11,7 @@ import { expect, test, type Page } from "@playwright/test";
 const ROUTES = [...(readFileSync(resolve(process.cwd(), "tests/e2e/site.spec.ts"), "utf8").match(/const ROUTES = \[([\s\S]*?)\];/)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
 
 const ENTRIES: [label: string, href: string][] = [
-  ["Findings", "/findings/"], ["Atlas", "/atlas/"], ["Graph", "/atlas/graph/"], ["Board", "/board/"], ["Leaderboard", "/leaderboards/"], ["What is SHRINCS?", "/shrincs/"], ["Join", "/join/"], ["About", "/about/"],
+  ["Findings", "/findings/"], ["Misalignment", "/misalignment/"], ["Atlas", "/atlas/"], ["Graph", "/atlas/graph/"], ["Board", "/board/"], ["Leaderboard", "/leaderboards/"], ["What is SHRINCS?", "/shrincs/"], ["Join", "/join/"], ["About", "/about/"],
 ];
 // One drill-down per section and kind (full list, facet page, detail page, node page by id prefix, old About sub-page).
 const DRILL_DOWNS: [route: string, label: string][] = [
@@ -59,8 +59,8 @@ test("header: brand, seven plain links in order, the theme button and Join; no M
     await expect(brand).toHaveAttribute("href", "/");
     await expect(brand).toHaveCSS("font-weight", "600");
     expect(await brand.evaluate((el) => getComputedStyle(el).fontFamily)).toContain("IBM Plex Mono");
-    // Nothing in the header opens or folds: nine links (brand, seven, Join), one button.
-    await expect(header.locator("a")).toHaveCount(9);
+    // Nothing in the header opens or folds: ten links (brand, eight, Join), one button.
+    await expect(header.locator("a")).toHaveCount(10);
     await expect(header.locator("button")).toHaveCount(1);
     await expect(header.locator("details, summary, select, [role='menu'], [aria-haspopup], [aria-expanded]")).toHaveCount(0);
     await expect(header.getByText("More", { exact: true })).toHaveCount(0);
