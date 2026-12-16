@@ -9,7 +9,7 @@ import { defaultConfig, makeCtx } from "../src/context.ts";
 import { all, get, openDb } from "../src/db.ts";
 import { DIGEST_CHANGED, DIGEST_SUFFIX, QUESTION_BATCH_EVENT, SOURCING_SUFFIX, issuableQuestions, rankedAreas, replenish, replenishDigests } from "../src/replenish.ts";
 import { rebuildFromAudit } from "../src/snapshot.ts";
-import { importRepo, liveState, taskPublic, taskRow, type TaskRow } from "../src/tasks.ts";
+import { DIGEST_IMPORTED, importRepo, liveState, taskPublic, taskRow, type TaskRow } from "../src/tasks.ts";
 import { AGENT, FIXTURE, MIN, POLICY, REAL_ROOT, makeEnv, type TestEnv } from "./helpers.ts";
 
 const profile = { capability: { tracks: ["cryptography", "engineering", "general"], tools: ["python"] } };
@@ -694,6 +694,64 @@ describe("Knowledge Atlas parity with live designations & promoted misalignments
     expect(replenishDigests(env.ctx, "retry-again")).toEqual({ opened: [], closed: [] });
     const finalToken = await contributor(env, C);
     expect((await env.req("POST", "/api/v1/leases/claim", { token: finalToken, body: { agent: AGENT, task: third } })).status).toBe(200);
+  });
+
+  function withDigest(base: RepoContent, subject: string, extra: Record<string, unknown>) {
+    const id = subject.slice(0, -DIGEST_SUFFIX.length);
+    const records = base.graveyard.map((r) => ({ id: r.data.id, sha256: recordContentSha256(r), state: "accepted" }));
+    const next = structuredClone(base);
+    next.nodes = next.nodes.filter((n) => n.data.id !== id);
+    next.nodes.push({ ...node("state", {
+      id, type: "web-digest", stratum: "core-protocol", targets: ["SPC-state"], themes: ["state"],
+      records, inputs_merkle_root: computeInputsMerkleRoot(records), ...extra,
+    }), path: `web/digests/${id}.md` });
+    return next;
+  }
+
+  it("opens one replacement when an imported digest is removed, but waits for one that never arrived", async () => {
+    const { env, first, changed, pr, lease } = await submittedDigest();
+    expect((await env.internal("/internal/events", { type: "pr.merged", pr })).status).toBe(200);
+    importRepo(env.ctx, "stale", "system:import", structuredClone(changed));
+    expect(replenishDigests(env.ctx, "not-arrived")).toEqual({ opened: [], closed: [] });
+    // No replenishment between the two imports: the import itself has to remember the file.
+    importRepo(env.ctx, "published", "system:import", withDigest(changed, first.subject!, { task: first.id, lease }));
+    importRepo(env.ctx, "removed", "system:import", structuredClone(changed));
+    expect(allAudit(env.ctx.db).filter((e) => e.op === DIGEST_IMPORTED && e.object === first.id)).toHaveLength(1);
+    const replaced = replenishDigests(env.ctx, "replace");
+    expect(replaced.opened).toHaveLength(1);
+    expect(taskRow(env.ctx, replaced.opened[0]!)?.scope).toContain("Member records: GRV-000921, GRV-000922.");
+    importRepo(env.ctx, "removed-again", "system:import", structuredClone(changed));
+    expect(replenishDigests(env.ctx, "retry")).toEqual({ opened: [], closed: [] });
+  });
+
+  it("recognizes a merged refresh that keeps its first task and lease and recomputes its inputs", async () => {
+    const { env, first, changed, pr, lease } = await submittedDigest();
+    expect((await env.internal("/internal/events", { type: "pr.merged", pr })).status).toBe(200);
+    const origin = { task: first.id, lease };
+    const stale = withDigest(env.ctx.repo!, first.subject!, origin);
+    stale.graveyard[0]!.body += " More evidence.";
+    importRepo(env.ctx, "published-stale", "system:import", stale);
+    const second = replenishDigests(env.ctx, "refresh").opened[0]!;
+    expect(taskRow(env.ctx, second)).toMatchObject({ subject: first.subject, subject_round: 2 });
+    const token = await contributor(env, B);
+    const packet = await j(await env.req("POST", "/api/v1/leases/claim", { token, body: { agent: AGENT, task: second } }));
+    expect((await env.req("POST", `/api/v1/leases/${packet.lease.id}/submissions`, { token, body: { pr: 803, claim: "digest", evidence: "e", closing: true } })).status).toBe(200);
+    // The inputs move again before the author writes the refresh, so its root is not the assigned one.
+    const moved = structuredClone(stale);
+    moved.graveyard[0]!.body += " Even more evidence.";
+    importRepo(env.ctx, "moved", "system:import", moved);
+    expect((await env.internal("/internal/events", { type: "pr.opened", pr: 803, author: B, lease: packet.lease.id })).status).toBe(200);
+    expect((await env.internal("/internal/events", { type: "pr.merged", pr: 803 })).status).toBe(200);
+    importRepo(env.ctx, "stale-after-refresh", "system:import", structuredClone(moved));
+    expect(replenishDigests(env.ctx, "refresh-not-arrived")).toEqual({ opened: [], closed: [] });
+    const refreshed = withDigest(moved, first.subject!, origin);
+    importRepo(env.ctx, "refreshed", "system:import", refreshed);
+    const later = structuredClone(refreshed);
+    later.graveyard[0]!.body += " Later evidence.";
+    importRepo(env.ctx, "later-change", "system:import", later);
+    const third = replenishDigests(env.ctx, "next-round").opened;
+    expect(third).toHaveLength(1);
+    expect(taskRow(env.ctx, third[0]!)).toMatchObject({ subject: first.subject, subject_round: 3 });
   });
 
   it("reserves exact open memberships across insertion and replay, then renews changed inputs in place", () => {

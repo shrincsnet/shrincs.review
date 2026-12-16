@@ -121,6 +121,22 @@ describe("research board", () => {
     rescoped.tasks.find((t) => t.data.id === repoTaskId)!.data.scope += " Clarified scope.";
     importRepo(env.ctx, "rescope-repo-task", "system:import", rescoped);
     expect((await brief(env)).blockers.map((b) => b.task)).not.toContain(repoTaskId);
+
+    // A change imported while the task is paused counts too, although the import that unpauses it changes no text.
+    env.clock.advance(MIN);
+    lease(repoTaskId, holder, "blocked-tool");
+    lease(repoTaskId, holder + 1, "blocked-knowledge");
+    expect((await brief(env)).blockers.map((b) => b.task)).toContain(repoTaskId);
+    env.clock.advance(MIN);
+    const paused = structuredClone(rescoped);
+    Object.assign(paused.tasks.find((t) => t.data.id === repoTaskId)!.data, { paused: true, scope: "A different question." });
+    importRepo(env.ctx, "rescope-while-paused", "system:import", paused);
+    expect(db.prepare("SELECT base_state FROM tasks WHERE id = ?").get(repoTaskId)).toMatchObject({ base_state: "paused" });
+    const unpaused = structuredClone(paused);
+    Object.assign(unpaused.tasks.find((t) => t.data.id === repoTaskId)!.data, { paused: false });
+    importRepo(env.ctx, "unpause-only", "system:import", unpaused);
+    expect(db.prepare("SELECT base_state FROM tasks WHERE id = ?").get(repoTaskId)).toMatchObject({ base_state: "open" });
+    expect((await brief(env)).blockers.map((b) => b.task)).not.toContain(repoTaskId);
   });
 
   it("excludes hidden, paused, flagged, future, held, outdated, sourcing and verification work", async () => {

@@ -21,7 +21,7 @@ import { tx, type Db } from "./db.ts";
 import { postLedger } from "./ops.ts";
 import { runSqlSync } from "./sqlite-client.ts";
 import { runSqlRead } from "./sqlite-reads.ts";
-import { ANSWERABLE_KINDS, allSlotCounts, answeredOrPendingTaskIds, deriveCtx, ensureSynthetic, liveState, memoizedReads, taskRow, withheldSets, type SlotCounts, type SynthSpec, type TaskRow } from "./tasks.ts";
+import { ANSWERABLE_KINDS, DIGEST_IMPORTED, allSlotCounts, answeredOrPendingTaskIds, deriveCtx, digestArrived, digestFingerprint, ensureSynthetic, liveState, memoizedReads, taskRow, withheldSets, type SlotCounts, type SynthSpec, type TaskRow } from "./tasks.ts";
 import { ApiError, iso, parseJson } from "./util.ts";
 import { backlogCount, taskWindow } from "./window.ts";
 
@@ -267,7 +267,8 @@ interface DigestTask extends TaskRow {
 }
 
 // Keep paused assignments and merged-but-not-yet-imported digests reserved. A stale import after pr.merged
-// can record task.answered before the merged web-digest file actually arrives in ctx.repo.
+// can record task.answered before the merged web-digest file actually arrives in ctx.repo. Once an import has seen the
+// file (DIGEST_IMPORTED), removing it frees the records for a replacement.
 function digestAssignments(ctx: Ctx) {
   const rows = runSqlRead(
     ctx.db,
@@ -279,6 +280,7 @@ function digestAssignments(ctx: Ctx) {
         AND (base_state IN ('open', 'paused') OR (
           base_state = 'done'
           AND (SELECT json_extract(data, '$.rule') FROM audit WHERE object = t.id AND op = 'task.state' ORDER BY seq DESC LIMIT 1) = 'answered-merged'
+          AND NOT EXISTS (SELECT 1 FROM audit WHERE object = t.id AND op = ${DIGEST_IMPORTED})
           AND NOT EXISTS (
             SELECT 1 FROM tasks later
             WHERE later.synthetic = 1 AND later.kind = 'graph-curation'
@@ -288,30 +290,8 @@ function digestAssignments(ctx: Ctx) {
     }),
   );
   if (!ctx.repo) return rows;
-  const digests = new Map<string, Record<string, unknown>>();
-  for (const n of ctx.repo.nodes) {
-    if (n.data.type === "web-digest") digests.set(n.data.id, n.data as unknown as Record<string, unknown>);
-  }
-  const hasLease = (taskId: string, leaseId: string) =>
-    runSqlRead(
-      ctx.db,
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const found = yield* sql<{ n: number }>`SELECT 1 AS n FROM leases WHERE id = ${leaseId} AND task = ${taskId} LIMIT 1`;
-        return found.length > 0;
-      }),
-    );
-  return rows.filter((t) => {
-    if (t.base_state !== "done") return true;
-    const shardId = String(t.subject ?? "").slice(0, -DIGEST_SUFFIX.length);
-    const node = digests.get(shardId);
-    if (!node) return true;
-    if (node.task === t.id) return false;
-    if (typeof node.lease === "string" && hasLease(t.id, node.lease)) return false;
-    const assigned = digestAssignment(t);
-    if (assigned && node.inputs_merkle_root === assigned.root) return false;
-    return true;
-  });
+  const digests = new Map(ctx.repo.nodes.filter((n) => n.data.type === "web-digest").map((n) => [`${n.data.id}${DIGEST_SUFFIX}`, n]));
+  return rows.filter((t) => t.base_state !== "done" || !digestArrived(t.synthesis_data, digests.get(String(t.subject))));
 }
 
 /** Older audit entries have only the exact, server-generated task scope. Never parse contributor prose. */
@@ -435,6 +415,7 @@ export function replenishDigests(ctx: Ctx, requestId: string): DigestReplenishRe
           return (rows[0]?.m ?? 0) + 1;
         }),
       );
+      const published = ctx.repo?.nodes.find((n) => n.data.id === p.shard_id);
       const title = `${p.existing_digest_id ? "Refresh" : "Synthesize"} Knowledge Web digest ${p.shard_id} (${p.stratum})`;
       const deliverable = `web/digests/${p.shard_id}.md`;
       const scope = [
@@ -447,7 +428,7 @@ export function replenishDigests(ctx: Ctx, requestId: string): DigestReplenishRe
       ensureSynthetic(ctx, {
         kind: "graph-curation", subject, round, title, slots: 1, badgeSlots: 0, minTier: "T1", track: "general",
         authors: [], severity: null, targets, baseline, pins: [], priority, scope, deliverable,
-        audit: { title, scope, deliverable, targets, baseline, priority, record_ids: p.record_ids, inputs_merkle_root: merkleRoot },
+        audit: { title, scope, deliverable, targets, baseline, priority, record_ids: p.record_ids, inputs_merkle_root: merkleRoot, prior_digest: published ? digestFingerprint(published) : null },
       }, requestId, "system:replenish");
       const createdRow = runSqlRead(
         ctx.db,

@@ -13,7 +13,7 @@ import {
 import { linkedAccountNotCounted } from "./linked-accounts.ts";
 import { settleLedger } from "./settle.ts";
 import {
-  FOLLOW_UP_SUBJECT_PREFIX, GENERATED_TASK_ID_FLOOR, LEAD_AUTO_ID, autoTaskFollowUps, bypassWindowCampaignIds, campaignById, classifyReviews, deriveFinding, deriveFollowUps, deriveNodeStatus, followUpPolicy, loadGovernance, loadRepo, type CampaignConfig, type DeriveContext, type FindingFrontMatter, type RepoContent, type Severity, type Tier, type CommonFrontMatter, type RecordFile,
+  FOLLOW_UP_SUBJECT_PREFIX, GENERATED_TASK_ID_FLOOR, LEAD_AUTO_ID, autoTaskFollowUps, bypassWindowCampaignIds, campaignById, classifyReviews, deriveFinding, deriveFollowUps, deriveNodeStatus, followUpPolicy, loadGovernance, loadRepo, recordContentSha256, type CampaignConfig, type DeriveContext, type FindingFrontMatter, type RepoContent, type Severity, type Tier, type CommonFrontMatter, type RecordFile,
 } from "@shrincs/checker";
 import { appendAudit, suppressed } from "./audit.ts";
 import { Effect, Schema } from "effect";
@@ -774,7 +774,8 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
             appendAudit(ctx.db, { at: now, actor, op: "task.state", object: d.id, prior_state: prev.base_state, new_state: base, request_id: requestId, reason: "reimport" });
             res.changed++;
           }
-          if (base === "open" && (prev.baseline !== fields[5] || prev.pins !== fields[6] || prev.scope !== fields[2])) {
+          // Record it in any state: a task changed while paused must not reopen with releases against the old text.
+          if (prev.baseline !== fields[5] || prev.pins !== fields[6] || prev.scope !== fields[2]) {
             appendAudit(ctx.db, {
               at: now, actor, op: "task.rebaseline", object: d.id, prior_state: prev.base_state, new_state: base,
               request_id: requestId, reason: "task baseline, pins or scope changed",
@@ -805,6 +806,7 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
     if (opts.settle !== false) {
       settleMisalignmentRepoDeliverables(ctx, repo, requestId, actor);
       settleAnsweredTasks(ctx, requestId, actor);
+      recordImportedDigests(ctx, repo, requestId, actor);
     }
   }));
   if (ctx.autoReview) tx(ctx.db, () => enqueueFromImport(ctx, repo, requestId));
@@ -2030,6 +2032,44 @@ export function settleAnswered(
     data: { rule: why.rule, already_reported_by: why.already_reported_by, retire_after: retireAfter(ctx), answers: ans.records, leases: ans.leases, answered_at: ans.merged_at },
   });
   return "retired";
+}
+
+export const DIGEST_IMPORTED = "task.digest-imported";
+
+/** Identity of a published digest from its front matter. Lean checkouts may not hold the body. */
+export function digestFingerprint(node: RecordFile<unknown>): string {
+  return recordContentSha256({ path: node.path, data: node.data, body: "" });
+}
+
+/**
+ * Whether the digest on `main` includes this merged task's work. A refresh often keeps the task and lease of the
+ * first round and may recompute its inputs, so compare with the digest recorded at assignment (null = there was none).
+ * Tasks from before that field count any published digest: at worst they get one extra refresh round.
+ */
+export function digestArrived(synthesis: string | null, node: RecordFile<unknown> | undefined): boolean {
+  if (!node) return false;
+  const prior = parseJson<{ prior_digest?: string | null }>(synthesis ?? "{}", {}).prior_digest;
+  return prior === undefined || prior !== digestFingerprint(node);
+}
+
+/** Record the first import of each merged digest, so a digest removed later is not mistaken for one still on its way. */
+function recordImportedDigests(ctx: Ctx, repo: RepoContent, requestId: string, actor: string): void {
+  const digests = new Map<string, RecordFile<unknown>>();
+  for (const n of repo.nodes) if (n.data.type === "web-digest") digests.set(`${n.data.id}#digest`, n);
+  if (digests.size === 0) return;
+  const rows = readAll<{ id: string; subject: string; synthesis: string | null }>(
+    ctx.db,
+    (sql) => sql`SELECT t.id, t.subject,
+        (SELECT data FROM audit WHERE object = t.id AND op = 'task.synthesize' ORDER BY seq LIMIT 1) AS synthesis
+      FROM tasks t WHERE t.kind = 'graph-curation' AND t.synthetic = 1 AND t.subject LIKE '%#digest' AND t.base_state = 'done'
+        AND (SELECT json_extract(data, '$.rule') FROM audit WHERE object = t.id AND op = 'task.state' ORDER BY seq DESC LIMIT 1) = 'answered-merged'
+        AND NOT EXISTS (SELECT 1 FROM audit WHERE object = t.id AND op = ${DIGEST_IMPORTED})
+      ORDER BY t.id`,
+  );
+  for (const t of rows) {
+    if (!digestArrived(t.synthesis, digests.get(t.subject))) continue;
+    appendAudit(ctx.db, { at: iso(ctx.now()), actor, op: DIGEST_IMPORTED, object: t.id, request_id: requestId });
+  }
 }
 
 /**
