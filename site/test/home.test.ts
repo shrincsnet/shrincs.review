@@ -24,15 +24,13 @@ describe("homeResults", () => {
     expect(r.byArea).toEqual({ "core-protocol": 1, "core-consensus": 1, "core-node": 1, "auxiliary-apps": 2 });
     expect(r.specAndProofs).toBe(1);
     expect(r.bitcoinCoreShrincsnet).toBe(2);
-    expect(r.shrincsItself).toBe(3);
     expect(r.otherSoftware).toBe(2);
     expect(r.specAndProofs + r.bitcoinCoreShrincsnet + r.otherSoftware).toBe(r.accepted);
-    expect(r.shrincsItself + r.otherSoftware).toBe(r.accepted);
     expect(Object.values(r.byArea).reduce((a, b) => a + b, 0)).toBe(r.accepted);
   });
 
   it("counts nothing when nothing is accepted", () => {
-    expect(homeResults([], 0)).toMatchObject({ accepted: 0, specAndProofs: 0, bitcoinCoreShrincsnet: 0, shrincsItself: 0, otherSoftware: 0, seriousInSpecAndConsensus: 0, mediumInSpecAndConsensus: 0 });
+    expect(homeResults([], 0)).toMatchObject({ accepted: 0, specAndProofs: 0, bitcoinCoreShrincsnet: 0, otherSoftware: 0, seriousInSpecAndConsensus: 0, mediumInSpecAndConsensus: 0 });
   });
 });
 
@@ -68,7 +66,6 @@ describe("where the results lead", () => {
       medium: "/atlas/?area=core-protocol,core-consensus&sev=medium&status=accepted",
       specAndProofs: "/atlas/?area=core-protocol&status=accepted",
       bitcoinCoreShrincsnet: "/atlas/?area=core-consensus,core-node&status=accepted",
-      shrincsItself: "/atlas/?area=core-protocol,core-consensus,core-node&status=accepted",
       otherSoftware: "/atlas/?area=auxiliary-apps&status=accepted",
       // The Atlas shows held checks by area and topic. The Graveyard's tally shows their total, but /graveyard/ is
       // tens of megabytes, too heavy to open from the homepage.
