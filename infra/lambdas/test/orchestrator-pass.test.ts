@@ -556,6 +556,29 @@ describe("scheduled research", () => {
     expect(r.report.actions.some((a) => a.type === "pr.task-rescope")).toBe(false);
   });
 
+  it("passes all 24 ranked blockers to task-refiner when budget allows", async () => {
+    const seenTasks: string[] = [];
+    const h = harness({ brain: (req, role) => {
+      if (req.user.includes('"sub_pass":"task-refiner"')) {
+        const parsed = JSON.parse(req.user) as { tasks: { task: string }[] };
+        seenTasks.push(...parsed.tasks.map((t) => t.task));
+        return JSON.stringify({ actions: [{ type: "propose", proposal: "task-rescope", objects: ["TASK-000024"], evidence: [] }] });
+      }
+      return honest(req, role);
+    } });
+    h.inputs.tasks = Array.from({ length: 24 }, (_, index) => ({
+      task: "TASK-" + String(index + 1).padStart(6, "0"), kind: "area-review", priority: 3, open_slots: 1, releases: {},
+    }));
+    const b = brief();
+    b.blockers = h.inputs.tasks.map((t) => ({ ...b.blockers[0]!, task: t.task }));
+    h.deps.taskApi.researchBrief = async () => b;
+    const r = await runPass(h.deps, SCHEDULED);
+    if (r.status !== "completed") throw new Error("not completed");
+    expect(seenTasks).toHaveLength(24);
+    expect(seenTasks.at(-1)).toBe("TASK-000024");
+    expect(r.report.actions).toContainEqual(expect.objectContaining({ type: "pr.task-rescope", object: "TASK-000024" }));
+  });
+
   it("does not turn different release reasons from one holder into two reports", async () => {
     const h = harness({ brain: honest });
     h.inputs.tasks[0]!.releases = {};

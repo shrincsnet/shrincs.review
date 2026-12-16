@@ -21,7 +21,7 @@ import { tx, type Db } from "./db.ts";
 import { postLedger } from "./ops.ts";
 import { runSqlSync } from "./sqlite-client.ts";
 import { runSqlRead } from "./sqlite-reads.ts";
-import { ANSWERABLE_KINDS, allSlotCounts, answeredOrPendingTaskIds, deriveCtx, ensureSynthetic, liveState, taskRow, withheldSets, type SlotCounts, type SynthSpec, type TaskRow } from "./tasks.ts";
+import { ANSWERABLE_KINDS, allSlotCounts, answeredOrPendingTaskIds, deriveCtx, ensureSynthetic, liveState, memoizedReads, taskRow, withheldSets, type SlotCounts, type SynthSpec, type TaskRow } from "./tasks.ts";
 import { ApiError, iso, parseJson } from "./util.ts";
 import { backlogCount, taskWindow } from "./window.ts";
 
@@ -266,23 +266,52 @@ interface DigestTask extends TaskRow {
   synthesis_data: string | null;
 }
 
-// A merge webhook can retire a task before the next repository import. Keep those records
-// reserved until the import records task.answered, without charging another open slot.
+// Keep paused assignments and merged-but-not-yet-imported digests reserved. A stale import after pr.merged
+// can record task.answered before the merged web-digest file actually arrives in ctx.repo.
 function digestAssignments(ctx: Ctx) {
-  return runSqlRead(
+  const rows = runSqlRead(
     ctx.db,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       return yield* sql<DigestTask>`SELECT t.*,
         (SELECT data FROM audit WHERE object = t.id AND op = 'task.synthesize' ORDER BY seq LIMIT 1) AS synthesis_data
         FROM tasks t WHERE kind = 'graph-curation' AND synthetic = 1 AND subject LIKE ${DIGEST_LIKE}
-        AND (base_state = 'open' OR (
+        AND (base_state IN ('open', 'paused') OR (
           base_state = 'done'
           AND (SELECT json_extract(data, '$.rule') FROM audit WHERE object = t.id AND op = 'task.state' ORDER BY seq DESC LIMIT 1) = 'answered-merged'
-          AND (SELECT op FROM audit WHERE object = t.id AND op IN ('task.answered', 'task.unanswered') ORDER BY seq DESC LIMIT 1) IS NOT 'task.answered'
+          AND NOT EXISTS (
+            SELECT 1 FROM tasks later
+            WHERE later.synthetic = 1 AND later.kind = 'graph-curation'
+              AND later.subject = t.subject AND later.subject_round > t.subject_round
+          )
         )) ORDER BY id`;
     }),
   );
+  if (!ctx.repo) return rows;
+  const digests = new Map<string, Record<string, unknown>>();
+  for (const n of ctx.repo.nodes) {
+    if (n.data.type === "web-digest") digests.set(n.data.id, n.data as unknown as Record<string, unknown>);
+  }
+  const hasLease = (taskId: string, leaseId: string) =>
+    runSqlRead(
+      ctx.db,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const found = yield* sql<{ n: number }>`SELECT 1 AS n FROM leases WHERE id = ${leaseId} AND task = ${taskId} LIMIT 1`;
+        return found.length > 0;
+      }),
+    );
+  return rows.filter((t) => {
+    if (t.base_state !== "done") return true;
+    const shardId = String(t.subject ?? "").slice(0, -DIGEST_SUFFIX.length);
+    const node = digests.get(shardId);
+    if (!node) return true;
+    if (node.task === t.id) return false;
+    if (typeof node.lease === "string" && hasLease(t.id, node.lease)) return false;
+    const assigned = digestAssignment(t);
+    if (assigned && node.inputs_merkle_root === assigned.root) return false;
+    return true;
+  });
 }
 
 /** Older audit entries have only the exact, server-generated task scope. Never parse contributor prose. */
@@ -337,7 +366,7 @@ export function replenishDigests(ctx: Ctx, requestId: string): DigestReplenishRe
   if (cached && cached.repo === ctx.repo && cached.fingerprint === fingerprint && cached.atlas.strataPolicy === ctx.policy.strata) {
     atlas = cached.atlas;
   } else {
-    atlas = buildKnowledgeAtlas(ctx.repo, { policy: ctx.policy, ctx: deriveCtx(ctx) });
+    atlas = buildKnowledgeAtlas(ctx.repo, { policy: ctx.policy, ctx: memoizedReads(deriveCtx(ctx)) });
     digestAtlasCache.set(ctx.db as object, { repo: ctx.repo, fingerprint, atlas });
   }
   const maxOpen = syn?.max_open_digest_tasks ?? 8;
@@ -378,7 +407,7 @@ export function replenishDigests(ctx: Ctx, requestId: string): DigestReplenishRe
         closeTask(ctx, t, p.fresh ? DIGEST_FRESH : DIGEST_CHANGED, requestId, "system:replenish", { shard_id: id });
         res.closed.push(t.id);
       } else {
-        if (t.base_state === "open") activeCount++;
+        if (t.base_state === "open" || t.base_state === "paused") activeCount++;
         stillOpenSubjects.add(id);
         if (assignment) for (const rid of assignment.ids) busy.add(rid);
         else unknown.push(id);

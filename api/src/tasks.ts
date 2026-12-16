@@ -774,6 +774,13 @@ export function importRepo(ctx: Ctx, requestId: string, actor = "system:import",
             appendAudit(ctx.db, { at: now, actor, op: "task.state", object: d.id, prior_state: prev.base_state, new_state: base, request_id: requestId, reason: "reimport" });
             res.changed++;
           }
+          if (base === "open" && (prev.baseline !== fields[5] || prev.pins !== fields[6] || prev.scope !== fields[2])) {
+            appendAudit(ctx.db, {
+              at: now, actor, op: "task.rebaseline", object: d.id, prior_state: prev.base_state, new_state: base,
+              request_id: requestId, reason: "task baseline, pins or scope changed",
+              data: { baseline: fields[5], pins: cited, prior: { baseline: prev.baseline, pins: parseJson<string[]>(prev.pins, []) } },
+            });
+          }
         }
       }
     }

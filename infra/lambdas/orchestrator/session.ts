@@ -49,7 +49,11 @@ interface Generation {
 
 /** Only validated billing fields may survive a failed generation or disposal. */
 export class SessionFailure extends Error {
-  constructor(readonly costMicros?: number, readonly usage?: ModelUsage) {
+  constructor(
+    readonly costMicros?: number,
+    readonly usage?: ModelUsage,
+    readonly beforeInference = false,
+  ) {
     super("session execution failed");
   }
 }
@@ -70,6 +74,7 @@ export class SessionProvider implements ModelProvider {
   async complete(req: ModelRequest): Promise<ModelResponse> {
     let costMicros: number | undefined;
     let usage: ModelUsage | undefined;
+    let generated = false;
     try {
       const raw = await this.auth();
       if (!/^[a-zA-Z0-9._-]{1,64}:[!-~]+$/.test(raw)) throw new Error();
@@ -97,6 +102,7 @@ export class SessionProvider implements ModelProvider {
             created.model.variant !== this.profile || !Array.isArray(rules) || rules.length !== 1 ||
             rules[0]?.action !== "*" || rules[0].resource !== "*" || rules[0].effect !== "deny") throw new Error();
         // A transient generation returns its text, usage and cost together. The queued prompt route is asynchronous.
+        generated = true;
         const { data } = await readReply(await send(path + "/generate", "POST", {
           prompt: req.system + "\n\n" + req.user,
         }, this.profile === "review" ? 120_000 : 45_000)) as { data: Generation };
@@ -123,7 +129,7 @@ export class SessionProvider implements ModelProvider {
       }
     } catch {
       // Error bodies can echo user data. Never attach the response or the original error.
-      throw new SessionFailure(costMicros, usage);
+      throw new SessionFailure(costMicros, usage, !generated);
     }
   }
 }

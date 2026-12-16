@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { computeInputsMerkleRoot, loadPolicy, loadRepo, recordContentSha256, replenishPolicy, type CommonFrontMatter, type GraveyardFrontMatter, type Policy, type RecordFile, type RepoContent } from "@shrincs/checker";
 import { allAudit } from "../src/audit.ts";
 import { defaultConfig, makeCtx } from "../src/context.ts";
-import { deleteControl, setControl } from "../src/controls.ts";
 import { all, get, openDb } from "../src/db.ts";
 import { DIGEST_CHANGED, DIGEST_SUFFIX, QUESTION_BATCH_EVENT, SOURCING_SUFFIX, issuableQuestions, rankedAreas, replenish, replenishDigests } from "../src/replenish.ts";
 import { rebuildFromAudit } from "../src/snapshot.ts";
@@ -619,11 +618,25 @@ describe("Knowledge Atlas parity with live designations & promoted misalignments
 
   it("respects a task pause when the pending answer closes unmerged, then renews on resume", async () => {
     const { env, first, pr } = await submittedDigest();
-    const scope = `pause:task:${first.id}`;
-    setControl(env.ctx, scope, {}, "Checking input changes", "system:test");
+    const m = await env.browserSignIn(1, "maint");
+    const headers = { cookie: m.cookie, origin: "https://shrincs.review", "x-csrf-token": m.csrf };
+    const scope = `task:${first.id}`;
+    expect((await env.req("POST", "/api/v1/admin/control", { headers, body: { action: "pause", scope, reason: "Checking input changes" } })).status).toBe(200);
+    expect(taskRow(env.ctx, first.id)?.base_state).toBe("paused");
     expect((await env.internal("/internal/events", { type: "pr.closed", pr })).status).toBe(200);
     expect(replenishDigests(env.ctx, "paused")).toEqual({ opened: [], closed: [] });
-    deleteControl(env.ctx, scope);
+    // Paused digests still reserve their member records and occupy a slot against max_open_digest_tasks.
+    const withMore = structuredClone(env.ctx.repo!);
+    for (const id of ["GRV-000931", "GRV-000932", "GRV-000933", "GRV-000934"]) withMore.graveyard.push(grvRecord(id, "SPC-state"));
+    importRepo(env.ctx, "more-while-paused", "system:import", withMore);
+    const partial = replenishDigests(env.ctx, "paused-slot-cap");
+    expect(partial.closed).toEqual([]);
+    expect(partial.opened).toHaveLength(1);
+    expect(taskRow(env.ctx, partial.opened[0]!)?.subject).not.toBe(first.subject);
+    expect(taskRow(env.ctx, partial.opened[0]!)?.scope).not.toContain("GRV-000921");
+    expect(replenishDigests(env.ctx, "paused-cap-full")).toEqual({ opened: [], closed: [] });
+    expect((await env.req("POST", "/api/v1/admin/control", { headers, body: { action: "resume", scope, reason: "Inputs reviewed" } })).status).toBe(200);
+    expect(taskRow(env.ctx, first.id)?.base_state).toBe("open");
     const renewed = replenishDigests(env.ctx, "resumed");
     expect(renewed.closed).toEqual([first.id]);
     expect(renewed.opened).toHaveLength(1);
@@ -635,6 +648,9 @@ describe("Knowledge Atlas parity with live designations & promoted misalignments
     expect((await env.internal("/internal/events", { type: "pr.merged", pr })).status).toBe(200);
     expect(taskRow(env.ctx, first.id)?.base_state).toBe("done");
     expect(replenishDigests(env.ctx, "awaiting-import")).toEqual({ opened: [], closed: [] });
+    // A stale import before the merged commit lands writes task.answered with empty answers; keep the records reserved.
+    importRepo(env.ctx, "stale-import-after-merge", "system:import", structuredClone(changed));
+    expect(replenishDigests(env.ctx, "still-awaiting-digest-file")).toEqual({ opened: [], closed: [] });
 
     const id = first.subject!.slice(0, -DIGEST_SUFFIX.length);
     const records = repo.graveyard.map((r) => ({ id: r.data.id, sha256: recordContentSha256(r), state: "accepted" }));
@@ -661,6 +677,8 @@ describe("Knowledge Atlas parity with live designations & promoted misalignments
     const changedAgain = changeMember(env, published);
     expect(replenishDigests(env.ctx, "gate-linked")).toEqual({ opened: [], closed: [] });
     expect((await env.internal("/internal/events", { type: "pr.merged", pr: 802 })).status).toBe(200);
+    importRepo(env.ctx, "stale-import-after-refresh-merge", "system:import", structuredClone(changedAgain));
+    expect(replenishDigests(env.ctx, "still-awaiting-updated-digest")).toEqual({ opened: [], closed: [] });
     const nextRecords = changed.graveyard.map((r) => ({ id: r.data.id, sha256: recordContentSha256(r), state: "accepted" }));
     const updated = structuredClone(changedAgain);
     Object.assign(updated.nodes.find((n) => n.data.id === id)!.data, {

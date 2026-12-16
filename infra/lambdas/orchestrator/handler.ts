@@ -4,7 +4,7 @@
 //   policy executor) → execute (or record, in dry-run) → health reporter (run report, REQ-815).
 // GitHub, the Task API, the ledger and the model providers are ports; main.ts wires the real ones.
 import { assessQuestions, withBlockers, type ResearchBrief } from "./council.ts";
-import type { ResearchCouncil } from "../../../checker/src/research-whiteboard.ts";
+import { BLOCKER_LIMIT, type ResearchCouncil } from "../../../checker/src/research-whiteboard.ts";
 import { randomUUID } from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
@@ -232,7 +232,8 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
   const plan = Effect.fnUntraced(function* (subPass: SubPass, items: (ReaderItem & { kind: string; labels: string[] })[], extra: { tasks?: TaskStat[]; queue?: QueueStats }) {
     const caps = policy.sub_passes[subPass];
     // Never size a prompt from the entire catalog. Fit the best prefix in this pass's remaining budget.
-    const batch = extra.tasks?.slice(0, policy.model_calls.max_items_per_reader_call);
+    const taskLimit = subPass === "task-refiner" ? BLOCKER_LIMIT : policy.model_calls.max_items_per_reader_call;
+    const batch = extra.tasks?.slice(0, taskLimit);
     const request = () => buildPlannerRequest({
       subPass, items, labelVocabulary: caps.labels ? vocab : [], remaining: { labels: caps.labels, prs: prPause ? 0 : caps.prs },
       queue: extra.queue, tasks: batch,
@@ -269,7 +270,7 @@ const passWorkflow = Effect.fnUntraced(function* (deps: OrchestratorDeps, event:
   // ---- queue balance (structured inputs only)
   if (tasks.length > 0 && (queue.review_backlog > 0 || queue.intake_last_24h > 0)) yield* plan("queue-balance", [], { tasks, queue });
   // ---- task refiner: tasks with repeated blocked-* / premise-doubtful releases
-  const ranked = new Map((Array.isArray(brief?.blockers) ? brief.blockers : []).slice(0, 24).map((b, i) => [b?.task, i]));
+  const ranked = new Map((Array.isArray(brief?.blockers) ? brief.blockers : []).slice(0, BLOCKER_LIMIT).map((b, i) => [b?.task, i]));
   const troubled = tasks.filter((t) => BLOCKING.reduce((a, r) => a + (t.releases[r] ?? 0), 0) >= 2)
     .sort((a, b) => (ranked.get(a.task) ?? Infinity) - (ranked.get(b.task) ?? Infinity));
   if (troubled.length > 0) yield* plan("task-refiner", [], { tasks: troubled });

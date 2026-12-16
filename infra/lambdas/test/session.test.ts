@@ -111,11 +111,73 @@ describe("Isolated model sessions", () => {
     expect(w.steps()).toEqual([1, 2, 3].flatMap((n) => ["POST /api/session", `POST /api/session/ses_${n}/generate`, `DELETE /api/session/ses_${n}`]));
     const messages = w.requests.filter((r) => r.url.pathname.endsWith("/generate"));
     expect(w.requests.filter((r) => r.url.pathname === "/api/session").map((m) => JSON.parse(m.body).agent)).toEqual(["scope", "evidence", "coverage"]);
+    const boundaries = new Set<string>();
+    const innerTexts = new Set<string>();
     for (const m of messages) {
       expect(m.body).toContain("UNTRUSTED_");
       expect(m.body).not.toContain("discard me");
+      const prompt = JSON.parse(m.body).prompt as string;
+      const items = JSON.parse(prompt.slice(prompt.indexOf("\n\n") + 2)) as { task: string; excerpt: string }[];
+      const match = /^<<<UNTRUSTED_([0-9a-f]+)>>>\n([\s\S]+)\n<<<END_UNTRUSTED_\1>>>$/.exec(items[0]!.excerpt);
+      expect(match).not.toBeNull();
+      boundaries.add(match![1]!);
+      innerTexts.add(match![2]!);
     }
+    expect(boundaries.size).toBe(3);
+    expect([...innerTexts]).toEqual(["What evidence supports the claim?"]);
     expect(gw.calls).toHaveLength(3);
+  });
+
+  it("continues council assessment after an isolated provider error on scope while stopping on budget or pricing refusal", async () => {
+    const task = "TASK-000123";
+    const brief: ResearchBrief = {
+      revision: "b".repeat(64), baseline: "R4", completed: [], blockers: [], eligible: 1, blocked: 0, flagged: 0, omitted: 0,
+      questions: [{ task, text: envelope("Does the retry path reuse state?", task, 1),
+        source: "ASK-000002", targets: ["SPC-state"], priority: 1, available_at: "2026-12-15T12:00:00Z" }],
+    };
+    const selection = { task, reason: "check-assumptions" as const };
+    const w = worker("council", (r) => {
+      if (r.url.pathname === "/api/session/ses_1/generate") return jsonResponse({ error: "transient" }, 502);
+      if (r.url.pathname.endsWith("/generate")) return jsonResponse(reply(JSON.stringify(selection)));
+    });
+    const { gateway: gw } = gateway();
+    const res = await assessQuestions(brief, w.provider, gw);
+    expect(res).toEqual({
+      revision: brief.revision,
+      assessments: [
+        { role: "scope", selection: null },
+        { role: "evidence", selection },
+        { role: "coverage", selection },
+      ],
+    });
+    expect(gw.calls).toHaveLength(3);
+
+    // Shared configuration/budget refusal still stops the loop immediately.
+    const unpriced = gateway(false).gateway;
+    const stopped = await assessQuestions(brief, w.provider, unpriced);
+    expect(stopped).toEqual({ revision: brief.revision, assessments: [{ role: "scope", selection: null }] });
+    expect(unpriced.calls).toHaveLength(1);
+  });
+
+  it("settles pre-generation session failures at 0 µUSD without charging worst-case budget", async () => {
+    for (const scenario of ["create-503", "mismatched-session", "bad-credential"] as const) {
+      const w = worker(
+        "operations",
+        (r) => {
+          if (scenario === "create-503" && r.url.pathname === "/api/session") return jsonResponse({ error: "down" }, 503);
+          if (scenario === "mismatched-session" && r.url.pathname === "/api/session") {
+            return jsonResponse({ data: { ...JSON.parse(r.body), id: "ses_1", agent: "planner" } });
+          }
+          return undefined;
+        },
+        scenario === "bad-credential" ? "invalid" : credential,
+      );
+      const { gateway: gw, store } = gateway();
+      const res = await gw.call(w.provider, "graph-gardener", "reader", request);
+      expect(res).toMatchObject({ ok: false, reason: "provider-error", actual: 0 });
+      expect(gw.calls[0]).toMatchObject({ outcome: "provider-error:rejected", actual_micros: 0 });
+      expect((await store.get(ledgerKeys.run("run")))?.committed).toBe(0);
+    }
   });
 
   it("uses existing model prices, reserves the server ceiling and retains the reservation on uncertain deletion", async () => {

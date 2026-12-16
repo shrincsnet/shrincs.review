@@ -99,6 +99,7 @@ export class BedrockProvider implements ModelProvider {
  * Anything else (5xx, timeout, network) is unknown and stays booked at the worst case.
  */
 export function rejectedBeforeInference(e: unknown): boolean {
+  if (e instanceof SessionFailure) return e.beforeInference;
   if (!e || typeof e !== "object") return false;
   const o = e as { $fault?: unknown; $metadata?: { httpStatusCode?: unknown } };
   const status = o.$metadata?.httpStatusCode;

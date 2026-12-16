@@ -316,6 +316,20 @@ export function compactFrontMatter(kind: RecordKind, raw: unknown): Record<strin
  * parsed, drops its body, and compacts its front matter to only the fields cross-record checks read. Pass `results`
  * to validateContent as `prechecked`; the issues and their order are identical to validating the full loaded tree.
  */
+function lintRecordContent(rec: RecordFile<unknown>, contentLint: Policy["contentLint"]): Issue[] {
+  const out = lintContent(rec.body, rec.path, contentLint);
+  const receipts = (rec.data as { evidence_receipts?: unknown } | undefined)?.evidence_receipts;
+  if (Array.isArray(receipts)) {
+    receipts.forEach((entry, i) => {
+      if (!entry || typeof entry !== "object") return;
+      const e = entry as { claim?: unknown; limitations?: unknown };
+      const text = [typeof e.claim === "string" ? e.claim : "", typeof e.limitations === "string" ? e.limitations : ""].filter(Boolean).join("\n");
+      if (text) out.push(...lintContent(text, rec.path, contentLint).map((x) => ({ ...x, message: `evidence_receipts[${i}]: ${x.message}` })));
+    });
+  }
+  return out;
+}
+
 export function streamChecksWhileLoading(pins: PinFrontMatter[], policy: Policy) {
   const results = new WeakMap<RecordFile<unknown>, PrecheckedRecord>();
   const pinIssuesByPath = new Map<string, Issue[]>();
@@ -325,7 +339,7 @@ export function streamChecksWhileLoading(pins: PinFrontMatter[], policy: Policy)
     if (!kind) return;
     const d = rec.data as { created?: unknown; title?: unknown; baseline?: unknown; pins?: unknown } | undefined;
     const schema = validateRecord(kind, rec);
-    const content = lintContent(rec.body, rec.path, policy.contentLint);
+    const content = lintRecordContent(rec, policy.contentLint);
     const quoteIss = lintQuotes(rec.body, rec.path, pins, quotes);
     const subagents = subagentFlags(rec);
     const plainWriting =
@@ -401,12 +415,12 @@ export function validateContent(repo: RepoContent, policy: Policy, opts: Validat
     if (cache) {
       // Per-record checks read only the record and these inputs (records from the cache are frozen and shared).
       issues.push(...cache.checksOf(`schema:${kind}`, rec, [], () => validateRecord(kind, rec)));
-      issues.push(...cache.checksOf("content", rec, [contentKey], () => lintContent(rec.body, rec.path, policy.contentLint)));
+      issues.push(...cache.checksOf("content", rec, [contentKey], () => lintRecordContent(rec, policy.contentLint)));
       issues.push(...cache.checksOf("quotes", rec, [pins, quotesKey], () => lintQuotes(rec.body, rec.path, pins, quotes)));
       continue;
     }
     issues.push(...validateRecord(kind, rec));
-    issues.push(...lintContent(rec.body, rec.path, policy.contentLint));
+    issues.push(...lintRecordContent(rec, policy.contentLint));
     issues.push(...lintQuotes(rec.body, rec.path, pins, quotes));
   }
   for (const [kind, rec] of allRecords) {

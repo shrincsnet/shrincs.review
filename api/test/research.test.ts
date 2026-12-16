@@ -5,6 +5,7 @@ import { setControl } from "../src/controls.ts";
 import { tx } from "../src/db.ts";
 import { QUESTION_ASK, storeAsk } from "../src/implementers.ts";
 import { buildSnapshot } from "../src/snapshot.ts";
+import { importRepo } from "../src/tasks.ts";
 import { DAY } from "../src/util.ts";
 import { MIN, makeEnv, type TestEnv } from "./helpers.ts";
 
@@ -105,6 +106,21 @@ describe("research board", () => {
     expect((await brief(env)).blocked).toBe(1);
     env.clock.advance(BLOCKER_DAYS * DAY + 1);
     expect((await brief(env)).blocked).toBe(0);
+
+    // Rescoping or rebaselining a repository task through importRepo also clears pre-fix blocker releases.
+    const repo = structuredClone(env.ctx.repo!);
+    const repoTask = repo.tasks[0]!;
+    const repoTaskId = repoTask.data.id;
+    importRepo(env.ctx, "reopen-repo-task", "system:import", repo);
+    db.prepare("UPDATE tasks SET available_at = ? WHERE id = ?").run(new Date(+env.clock.now() - 3 * 60 * MIN).toISOString(), repoTaskId);
+    lease(repoTaskId, holder, "blocked-tool");
+    lease(repoTaskId, holder + 1, "blocked-knowledge");
+    expect((await brief(env)).blockers.map((b) => b.task)).toContain(repoTaskId);
+    env.clock.advance(MIN);
+    const rescoped = structuredClone(repo);
+    rescoped.tasks.find((t) => t.data.id === repoTaskId)!.data.scope += " Clarified scope.";
+    importRepo(env.ctx, "rescope-repo-task", "system:import", rescoped);
+    expect((await brief(env)).blockers.map((b) => b.task)).not.toContain(repoTaskId);
   });
 
   it("excludes hidden, paused, flagged, future, held, outdated, sourcing and verification work", async () => {
