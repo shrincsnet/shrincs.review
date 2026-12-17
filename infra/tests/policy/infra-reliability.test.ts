@@ -20,20 +20,19 @@ describe("Lambda concurrency isolation and account limit math", () => {
   const ACCOUNT_LIMIT = 400;
   const MIN_UNRESERVED = 100;
 
-  it("caps hygiene, mirror-webhook, and reserves dedicated concurrency for brokers", () => {
+  it("leaves hygiene uncapped, caps mirror-webhook, and reserves dedicated concurrency for brokers", () => {
     const gabVars = "modules/github-app-broker/variables.tf";
     const gabMain = code("modules/github-app-broker/main.tf");
     const mbVars = "modules/mirror-bridge/variables.tf";
     const mbMain = code("modules/mirror-bridge/main.tf");
 
-    const hygieneDefault = Number(variableDefault(gabVars, "hygiene_reserved_concurrency"));
-    expect(hygieneDefault).toBeGreaterThanOrEqual(1);
-    expect(hygieneDefault).toBeLessThanOrEqual(80);
+    // A reservation is also a cap, and the gate peaked at 188 concurrent runs: it stays unreserved.
+    expect(variableDefault(gabVars, "hygiene_reserved_concurrency")).toBe("-1");
     expect(gabMain).toMatch(/hygiene\s*=\s*\{\s*memory\s*=\s*8192,\s*timeout\s*=\s*300,\s*reserved\s*=\s*var\.hygiene_reserved_concurrency\s*\}/);
 
     const brokerDefault = Number(variableDefault(gabVars, "broker_reserved_concurrency"));
     expect(brokerDefault).toBeGreaterThanOrEqual(1);
-    expect(gabMain).toMatch(/reserved_concurrent_executions\s*=\s*lookup\(var\.broker_reserved_concurrency_overrides,\s*each\.key,\s*var\.broker_reserved_concurrency\)/);
+    expect(gabMain).toMatch(/reserved_concurrent_executions\s*=\s*lookup\(var\.broker_reserved_concurrency_overrides,\s*startswith\(each\.key, "hygiene-read"\) \? "hygiene-read" : each\.key,\s*var\.broker_reserved_concurrency\)/);
 
     const overridesBlock = /variable\s+"broker_reserved_concurrency_overrides"\s*\{[\s\S]*?default\s*=\s*\{([\s\S]*?)\n\s*\}/.exec(code(gabVars))?.[1] ?? "";
     for (const critical of ["hygiene", "merge", "collector", "reporter", "train"]) {
@@ -50,7 +49,7 @@ describe("Lambda concurrency isolation and account limit math", () => {
     expect(mbMain).not.toMatch(/reserved_concurrent_executions\s*=\s*-1/);
   });
 
-  it("keeps worst-case total reserved concurrency across all modules safely under the 400 account limit (>= 100 unreserved)", () => {
+  it("keeps worst-case total reserved concurrency across all modules safely under the 400 account limit (>= 100 unreserved) and leaves the gate room in production", () => {
     const gabVars = "modules/github-app-broker/variables.tf";
     const mbVars = "modules/mirror-bridge/variables.tf";
 
@@ -75,7 +74,9 @@ describe("Lambda concurrency isolation and account limit math", () => {
       "orchestrator",
       "train",
     ];
-    const brokerTotal = fixedBrokers.reduce((sum, name) => sum + (overrides.get(name) ?? brokerDefault), 0);
+    const READER_APPS = 2; // reader1 and reader2 in production: one hygiene-read broker each
+    const reservedFor = (name: string) => overrides.get(name) ?? brokerDefault;
+    const brokerTotal = READER_APPS * reservedFor("hygiene-read") + fixedBrokers.reduce((sum, name) => sum + reservedFor(name), 0);
 
     const totalReserved =
       5 + // envs/mail forwarder
@@ -84,7 +85,6 @@ describe("Lambda concurrency isolation and account limit math", () => {
       1 + // orchestrator
       Number(variableDefault("envs/prod/variables.tf", "auto_reviewer_reserved_concurrency")) +
       Number(variableDefault(gabVars, "webhook_reserved_concurrency")) +
-      Number(variableDefault(gabVars, "hygiene_reserved_concurrency")) +
       Number(variableDefault(gabVars, "merge_queue_reserved_concurrency")) +
       1 + // reconciler
       1 + // sweeper
@@ -96,6 +96,16 @@ describe("Lambda concurrency isolation and account limit math", () => {
 
     expect(totalReserved).toBeLessThanOrEqual(ACCOUNT_LIMIT - MIN_UNRESERVED);
     expect(ACCOUNT_LIMIT - totalReserved).toBeGreaterThanOrEqual(MIN_UNRESERVED);
+
+    // The modules that are off by default (runner fleet, orchestrator, mirror bridge, webhost broker) are not in
+    // production. Without them the unreserved pool must hold the gate's observed peak. Raise the account limit before
+    // enabling them all: with every module on, the pool is smaller than that peak.
+    const HYGIENE_PEAK = 188;
+    const optional =
+      (1 + 5 + 1) + 1 + // runner-fleet, orchestrator
+      ["dispatcher", "collector", "webhost", "orchestrator"].reduce((sum, name) => sum + reservedFor(name), 0) +
+      ["broker", "webhook", "translator", "sync"].reduce((sum, k) => sum + Number(variableDefault(mbVars, `${k}_reserved_concurrency`)), 0);
+    expect(ACCOUNT_LIMIT - (totalReserved - optional)).toBeGreaterThanOrEqual(HYGIENE_PEAK);
   });
 });
 

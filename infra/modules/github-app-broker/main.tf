@@ -105,12 +105,14 @@ locals {
       SITE_DEPLOYER_FUNCTION_NAME = var.site_deployer_function_name
       MAX_BODY_BYTES              = tostring(var.webhook_max_body_bytes)
       BOT_SENDER_LOGINS           = join(",", var.bot_sender_logins)
+      PR_BROKER_BOT_USER_IDS      = join(",", var.pr_broker_bot_user_ids)
     }
     hygiene = {
       BROKER_FUNCTION_NAME       = "${var.name_prefix}-broker-hygiene"
       VERIFY_MERGE_GROUP_CI      = tostring(var.verify_merge_group_ci)
       QUEUE_CI_BUCKET            = aws_s3_bucket.audit.id
       ORCHESTRATOR_BOT_USER_ID   = var.orchestrator_bot_user_id
+      PR_BROKER_BOT_USER_IDS     = join(",", var.pr_broker_bot_user_ids)
       DISCUSSION_QUEUE_URL       = aws_sqs_queue.discussions.url
       DISCUSSION_RATE_PER_MINUTE = tostring(var.discussion_rate_per_minute)
       DISCUSSION_RATE_PER_HOUR   = tostring(var.discussion_rate_per_hour)
@@ -160,8 +162,8 @@ locals {
     "webhook-ingest" = { memory = 512, timeout = 60, reserved = var.webhook_reserved_concurrency }
     # Raised 2026-12-15 to 8192 MB: with the merge train asking for verdicts 10 PRs at a time (ADR 5098) a typical
     # invocation used 1,900 MB and some reached 3,070/3,072 MB and died with Runtime.OutOfMemory; the train then
-    # parks those PRs for two minutes, and verdicts took one to two minutes. Capped via hygiene_reserved_concurrency
-    # so burst traffic cannot consume the unreserved pool and deadlock broker-* calls.
+    # parks those PRs for two minutes, and verdicts took one to two minutes. Not capped by default: it reached 188
+    # concurrent runs on 2026-12-17. The brokers it waits on have their own reservations, so it cannot starve them.
     hygiene       = { memory = 8192, timeout = 300, reserved = var.hygiene_reserved_concurrency }
     "merge-queue" = { memory = 512, timeout = 300, reserved = var.merge_queue_reserved_concurrency }
     reconciler    = { memory = 512, timeout = 300, reserved = 1 }
@@ -429,7 +431,8 @@ resource "aws_iam_role_policy" "broker" {
   })
 }
 
-# One broker.zip, deployed once per caller with a fixed-scope configuration.
+# One broker.zip, deployed once per caller with a fixed-scope configuration. A reader App's broker serves the
+# gate like hygiene-read does, so it takes that broker's reserved concurrency.
 resource "aws_lambda_function" "broker" {
   for_each                       = local.brokers
   function_name                  = "${var.name_prefix}-broker-${each.key}"
@@ -441,7 +444,7 @@ resource "aws_lambda_function" "broker" {
   architectures                  = ["arm64"]
   memory_size                    = 256
   timeout                        = 30
-  reserved_concurrent_executions = lookup(var.broker_reserved_concurrency_overrides, each.key, var.broker_reserved_concurrency)
+  reserved_concurrent_executions = lookup(var.broker_reserved_concurrency_overrides, startswith(each.key, "hygiene-read") ? "hygiene-read" : each.key, var.broker_reserved_concurrency)
 
   environment {
     # infra/lambdas/broker/main.ts: BROKER_SCOPE is required unless BROKER_MODE=reconciler.

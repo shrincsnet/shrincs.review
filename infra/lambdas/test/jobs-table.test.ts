@@ -253,5 +253,16 @@ describe("DynamoJobsTable sparse GSI maintenance and querying", () => {
     await fallbackJobs.putItem(makeJob({ job_id: "j-fallback", pr: 77, state: "RUNNING", day: "2026-12-17" }));
     expect((await fallbackJobs.scanJobs()).map((j) => j.job_id)).toEqual(["j-fallback"]);
     expect(scanLimit).toBe(Number.POSITIVE_INFINITY);
+
+    // 3. The index exists but this function's IAM policy does not grant `index/*` yet; any other denial still fails.
+    const deniedTable = (resource: string): QueryableTable => ({
+      ...preGsiTable,
+      query: async () => {
+        throw Object.assign(new Error(`not authorized to perform: dynamodb:Query on resource: ${resource}`), { name: "AccessDeniedException" });
+      },
+    });
+    const denied = (resource: string) => new DynamoJobsTable(deniedTable(resource), "jobs", () => NOW);
+    expect((await denied("arn:aws:dynamodb:us-east-1:1:table/jobs/index/by-day").scanJobs()).map((j) => j.job_id)).toEqual(["j-fallback"]);
+    await expect(denied("arn:aws:dynamodb:us-east-1:1:table/jobs").scanJobs()).rejects.toThrow(/not authorized/);
   });
 });

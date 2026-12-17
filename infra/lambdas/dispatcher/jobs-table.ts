@@ -31,7 +31,10 @@ function isQueryableTable(table: ScannableTable): table is QueryableTable {
 
 function isMissingIndexError(err: unknown): boolean {
   const kind = classifyDynamoDbError(err);
-  if (kind !== "validation" && kind !== "resource_not_found") return false;
+  // One apply updates the Lambda code and its IAM policy in no fixed order, so the new code can run before it may
+  // read `index/*`. The scan it falls back to was allowed before.
+  const denied = err instanceof Error && err.name === "AccessDeniedException";
+  if (kind !== "validation" && kind !== "resource_not_found" && !denied) return false;
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /index|by-active-state|by-day|by-pr/i.test(msg);
 }
