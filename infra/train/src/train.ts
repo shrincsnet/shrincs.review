@@ -1000,12 +1000,18 @@ export const layer = Layer.effect(
                 { env: gitEnv, allowFail: true },
               );
               if (r.code !== 0) {
-                const err = new GitCommandError({ command: "push", code: r.code, stderr: r.stderr.trim().slice(0, 500) });
-                const isNonFastForward = /non-fast-forward|fetch first|\[rejected\]|remote contains work that you do not/i.test(
-                  `${r.stdout}\n${r.stderr}`,
-                );
-                if (!isNonFastForward || pushAttempt >= 2) return yield* Effect.fail(err);
-                return { ok: false as const, err };
+                // What main is now decides, not git's wording: GitHub also answers a lost race with `[remote rejected]
+                // (cannot lock ref ...)`. Unchanged: the push failed for another reason. A push can also land although
+                // git reports a failure (a lost connection): then it is done.
+                yield* git.run(["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${cfg.base}:refs/heads/${cfg.base}`], { env: gitEnv });
+                const newBase = yield* TrainGit.revParse(`refs/heads/${cfg.base}`).pipe(Effect.provideService(TrainGit.Service, git));
+                const landed = yield* TrainGit.isAncestor(batch.tip, newBase).pipe(Effect.provideService(TrainGit.Service, git));
+                if (!landed) {
+                  if (newBase === currentBase || pushAttempt >= 2) {
+                    return yield* new GitCommandError({ command: "push", code: r.code, stderr: `${r.stdout}\n${r.stderr}`.trim().slice(0, 500) });
+                  }
+                  return { ok: false as const, newBase };
+                }
               }
               const nowMs = yield* Clock.currentTimeMillis;
               for (const e of batch.entries) {
@@ -1019,13 +1025,9 @@ export const layer = Layer.effect(
             pushedAt = pushResult.nowMs;
             break;
           }
-          // `main` moved while this batch was building/checking: fetch the new tip, rebuild & check onto it, and
-          // re-verify live PR freshness (`refresh`) and `train.verdict` before pushing (SEC-05).
-          const ft = yield* Clock.currentTimeMillis;
-          yield* git.run(["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${cfg.base}:refs/heads/${cfg.base}`], { env: gitEnv });
-          const newBase = yield* TrainGit.revParse(`refs/heads/${cfg.base}`).pipe(Effect.provideService(TrainGit.Service, git));
-          ms.fetch += (yield* Clock.currentTimeMillis) - ft;
-          if (newBase === currentBase) return yield* Effect.fail(pushResult.err);
+          // `main` moved while this batch was building/checking: rebuild & check onto the new tip, and re-verify live PR
+          // freshness (`refresh`) and `train.verdict` before pushing (SEC-05).
+          const { newBase } = pushResult;
           const replayCands = batch.entries
             .map((e) => confirmed.find((c) => c.number === e.number))
             .filter((c): c is Candidate => c !== undefined);

@@ -89,6 +89,7 @@ function fakeGitHubLayer(
     lastRate?: RateLimit;
     rest?: (path: string) => unknown;
     graphql?: (query: string) => unknown;
+    gitEnv?: Record<string, string>;
   } = {},
 ) {
   return Layer.succeed(
@@ -124,7 +125,7 @@ function fakeGitHubLayer(
           const out = (opts.rest as (p: string, o?: { method?: string; body?: unknown }) => unknown)(path, restOpts);
           return (Effect.isEffect(out) ? out : Effect.succeed(out)) as Effect.Effect<T, GitHubError>;
         }),
-      gitEnv: () => Effect.succeed({}),
+      gitEnv: () => Effect.succeed(opts.gitEnv ?? {}),
       stats: () => Effect.succeed({ spent: 0, lastRate: opts.lastRate, rateLimitWaits: 0, restCalls: 0 }),
     }),
   );
@@ -450,6 +451,40 @@ describe("Train.cycle (ADR 5098)", () => {
       ),
     );
     expect(prs).toEqual([undefined, [2], [1]]);
+  });
+
+  describe("a push git reports as failed", () => {
+    const cycle = async (gitEnv: Record<string, string> = {}) => {
+      const bases: string[] = [];
+      const checks = Layer.succeed(CheckRunner, CheckRunner.of({ run: (b) => Effect.sync(() => (bases.push(b.base), passOutcome)) }));
+      const exit = await Effect.runPromiseExit(Effect.gen(function* () {
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+        return yield* t.cycle();
+      }).pipe(Effect.provide(makeTrainLayer(cfg("live"), fakeGitHubLayer(() => [pull(1)], { gitEnv }), { checks }))));
+      return { bases, exit };
+    };
+
+    it("is not retried when main has not moved", async () => {
+      const base = setup([1]);
+      writeFileSync(join(remote, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const { bases, exit } = await cycle();
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(bases).toEqual([base]);
+      expect(states).toEqual([]);
+    });
+
+    it("counts as pushed when it landed all the same (a lost connection)", async () => {
+      const base = setup([1]);
+      const bin = join(root, `late-failure-${n}`);
+      mkdirSync(bin);
+      const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+      writeFileSync(join(bin, "git"), `#!/bin/sh\n${real} "$@" || exit\ncase " $* " in *" push "*) exit 1;; esac\n`, { mode: 0o755 });
+      const { bases, exit } = await cycle({ PATH: `${bin}:${process.env.PATH}` });
+      expect(Exit.isSuccess(exit) && exit.value.pushed?.tip).toBe(g(remote, "rev-parse", "main"));
+      expect(bases).toEqual([base]);
+      expect(states).toEqual([[1, "merged"]]);
+    });
   });
 
   it("never pushes a head that moved after the batch was built", async () => {

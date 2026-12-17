@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
@@ -83,6 +83,31 @@ describe("materialize", () => {
     expect(readdirSync(staging)).toEqual([]);
   });
 
+  // The checker runs as another user: what it left in node_modules/ may be undeletable. Mode 0 stands in for that here.
+  it.skipIf(process.getuid?.() === 0)("replaces a tree it cannot fully delete, and sweeps staging leftovers later", async () => {
+    const staging = join(root, "staging-stuck");
+    const dir = join(root, "work-stuck", "batch-current");
+    expect(await run(tip, dir, env, staging)).toBeUndefined();
+    const cache = join(dir, "node_modules/.vitest-cache");
+    mkdirSync(cache);
+    writeFileSync(join(cache, "x"), "x");
+    chmodSync(cache, 0);
+
+    expect(await run(tip, dir, env, staging)).toBeUndefined();
+    expect(existsSync(cache)).toBe(false);
+    expect(readFileSync(join(dir, "big.txt")).equals(big)).toBe(true);
+    const [aside, ...rest] = readdirSync(staging);
+    expect(aside).toMatch(/^\.old-/);
+    expect(rest).toEqual([]);
+
+    // Also what a killed run leaves behind.
+    mkdirSync(join(staging, ".stage-killed"));
+    writeFileSync(join(staging, "implementer-context.1.tmp"), "{}");
+    chmodSync(join(staging, aside!, "tree/node_modules/.vitest-cache"), 0o700);
+    expect(await run(tip, dir, env, staging)).toBeUndefined();
+    expect(readdirSync(staging)).toEqual([]);
+  });
+
   it("ignores a malicious HOME/.gitconfig during git archive (SEC-03)", async () => {
     const hostileHome = join(root, "hostile-home");
     mkdirSync(hostileHome, { recursive: true });
@@ -137,5 +162,15 @@ describe("materializeIncremental", () => {
     const r4 = await Effect.runPromise(materializeIncremental(repo, tip3, dir, { dir: deps }, ["package.json"], env));
     expect(r4.incremental).toBe(false);
     expect(existsSync(join(dir, "big.txt"))).toBe(true);
+  });
+
+  it("rebuilds a tree an older release left group-writable instead of updating it in place (SEC-03)", async () => {
+    const dir = join(root, "old-layout");
+    const go = () => Effect.runPromise(materializeIncremental(repo, tip, dir, { dir: deps }, ["package.json"], env));
+    await go();
+    chmodSync(dir, 0o2775);
+    expect((await go()).incremental).toBe(false);
+    expect(statSync(dir).mode & 0o7777).toBe(0o750);
+    expect((await go()).incremental).toBe(true);
   });
 });

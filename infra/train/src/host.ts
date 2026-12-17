@@ -99,7 +99,8 @@ const CheckerErrorPayload = Schema.Struct({ error: Schema.String });
 const decodeCheckOutcome = Schema.decodeUnknownEffect(Schema.fromJsonString(CheckOutcome));
 const decodeCheckerError = Schema.decodeUnknownOption(Schema.fromJsonString(CheckerErrorPayload));
 
-export const MAX_CHECKER_RESPONSE_BYTES = 2 * 1024 * 1024;
+/** Above the largest real answer: two 512 Ki-character tails (checks.ts), each character at most 6 bytes as JSON. */
+export const MAX_CHECKER_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 /** One request to the checker over its socket: a JSON line out, a JSON line back. */
 export const askChecker = Effect.fn("TrainHost.askChecker")(function* (

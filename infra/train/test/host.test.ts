@@ -345,7 +345,7 @@ describe("host helpers (ADR 5098)", () => {
     if (Exit.isFailure(errExit)) expect(String(errExit.cause)).toMatch(/busy/);
     errServer.close();
 
-    // Response exceeding MAX_CHECKER_RESPONSE_BYTES (2 MiB) destroys the socket and fails.
+    // Response exceeding MAX_CHECKER_RESPONSE_BYTES destroys the socket and fails.
     const bigSock = join(dir, "big.sock");
     const bigServer = createServer((c) => {
       c.on("error", () => {});

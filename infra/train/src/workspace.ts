@@ -7,6 +7,7 @@ import {
   chmodSync,
   chownSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -213,6 +214,46 @@ const extractArchive = Effect.fn("TrainWorkspace.extractArchive")(function* (
   });
 });
 
+/** What a crashed or killed run can leave in the staging directory. */
+const STAGING_LEFTOVER = /^(?:\.stage-|\.old-|implementer-context\.)/;
+
+/** Best effort: the daemon is the only writer and materializes one tree at a time, so whatever is there is stale. */
+function sweepStaging(stagingRoot: string): void {
+  for (const name of readdirSync(stagingRoot)) {
+    if (!STAGING_LEFTOVER.test(name)) continue;
+    try {
+      rmSync(join(stagingRoot, name), { recursive: true, force: true });
+    } catch {
+      // Tried again at the next full materialize.
+    }
+  }
+}
+
+/**
+ * Replace `dir` with `staged`. The old tree is moved aside first and then deleted best-effort: it can hold files of the
+ * checker's user (Vitest's caches in `node_modules/`), and one the daemon may not delete must never stop the train.
+ */
+function publishTree(staged: string, dir: string, stageBase: string): void {
+  const aside = existsSync(dir) ? mkdtempSync(join(stageBase, ".old-")) : undefined;
+  if (aside) renameSync(dir, join(aside, "tree"));
+  renameSync(staged, dir);
+  if (!aside) return;
+  try {
+    rmSync(aside, { recursive: true, force: true });
+  } catch {
+    // Swept at the next full materialize.
+  }
+}
+
+/**
+ * Whether `dir` has the published layout (`0750`, a real directory). A tree an older release left behind is writable by
+ * the checker's group throughout; updating it in place would keep it that way, so it is rebuilt instead.
+ */
+function hasPublishedMode(dir: string): boolean {
+  const st = lstatSync(dir, { throwIfNoEntry: false });
+  return st !== undefined && st.isDirectory() && (st.mode & 0o777) === 0o750;
+}
+
 /**
  * Extract `tip` into a private `0700` staging directory, link every `node_modules` the deps install produced, and
  * atomically `renameSync` the finished tree into `dir`. Because extraction and linking never touch `dir` directly,
@@ -232,7 +273,10 @@ export const materialize = Effect.fn("TrainWorkspace.materialize")(function* (
     try: () => {
       mkdirSync(workParent, { recursive: true });
       const stageBase = stagingRoot ?? workParent;
-      if (stagingRoot) mkdirSync(stagingRoot, { recursive: true, mode: 0o700 });
+      if (stagingRoot) {
+        mkdirSync(stagingRoot, { recursive: true, mode: 0o700 });
+        sweepStaging(stagingRoot);
+      }
       return mkdtempSync(join(stageBase, ".stage-"));
     },
     catch: (cause) => new WorkspaceError({ operation: "materialize.mkdir", detail: "failed to prepare staging dir", cause }),
@@ -273,8 +317,7 @@ export const materialize = Effect.fn("TrainWorkspace.materialize")(function* (
 
     yield* Effect.try({
       try: () => {
-        rmSync(dir, { recursive: true, force: true });
-        renameSync(staged, dir);
+        publishTree(staged, dir, stagingRoot ?? workParent);
         published = true;
       },
       catch: (cause) => new WorkspaceError({ operation: "materialize.publish", detail: "failed to publish batch dir", cause }),
@@ -395,7 +438,7 @@ export const materializeIncremental = Effect.fn("TrainWorkspace.materializeIncre
 ) {
   const statePath = `${dir}.state.json`;
   const manifestsKey = [...manifests].sort().join("\n");
-  const prev = existsSync(dir) && existsSync(statePath)
+  const prev = hasPublishedMode(dir) && existsSync(statePath)
     ? yield* Effect.try(() => readFileSync(statePath, "utf8")).pipe(
       Effect.flatMap(decodeMaterializeState),
       Effect.catch(() => Effect.succeed(undefined)),
