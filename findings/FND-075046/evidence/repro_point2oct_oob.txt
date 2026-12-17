@@ -1,0 +1,65 @@
+p521_hybrid_max0                   ret=0   err=101 written=67  oob=67  buf0=0x07 buf1=0x10
+p521_hybrid_max16                  ret=0   err=101 written=67  oob=51  buf0=0x07 buf1=0x10
+p521_hybrid_max67                  ret=0   err=101 written=67  oob=0   buf0=0x07 buf1=0x10
+p521_form99_max0                   ret=0   err=101 written=67  oob=67  buf0=0x64 buf1=0x10
+p521_form0_max0                    ret=0   err=101 written=67  oob=67  buf0=0x01 buf1=0x10
+p384_hybrid_max0                   ret=0   err=101 written=49  oob=49  buf0=0x07 buf1=0x10
+p256_hybrid_max0                   ret=0   err=101 written=33  oob=33  buf0=0x07 buf1=0x10
+p521_hybrid_null                   ret=0   err=101 written=0   oob=0   buf0=0xcc buf1=0xcc
+p521_hybrid_inf_max0               ret=0   err=0   written=0   oob=0   buf0=0xcc buf1=0xcc
+p521_compressed_max16              ret=0   err=102 written=0   oob=0   buf0=0xcc buf1=0xcc
+p521_compressed_max67              ret=67  err=0   written=67  oob=0   buf0=0x03 buf1=0x10
+p521_uncomp_max67                  ret=0   err=102 written=0   oob=0   buf0=0xcc buf1=0xcc
+=== ASAN HEAP-BUFFER-OVERFLOW (max_out=16, POINT_CONVERSION_HYBRID) ===
+=================================================================
+==3079588==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x502000000020 at pc 0x7cafab2fb303 bp 0x7ffe83ebedc0 sp 0x7ffe83ebe568
+WRITE of size 66 at 0x502000000020 thread T0
+    #0 0x7cafab2fb302 in memcpy ../../../../src/libsanitizer/sanitizer_common/sanitizer_common_interceptors_memintrinsics.inc:115
+    #1 0x615811fbb79f in memcpy /usr/include/x86_64-linux-gnu/bits/string_fortified.h:29
+    #2 0x615811fbb79f in ec_felem_to_bytes src/internal.h:22
+    #3 0x615811fbb79f in bssl::ec_point_to_bytes(ec_group_st const*, EC_AFFINE const*, point_conversion_form_t, unsigned char*, unsigned long) src/oct.cc:53
+    #4 0x615811fbc70b in EC_POINT_point2oct(ec_group_st const*, ec_point_st const*, point_conversion_form_t, unsigned char*, unsigned long, bignum_ctx*) src/oct.cc:152
+    #5 0x615811fbd638 in main /tmp/tmp.aEwQML8jQm/repro_point2oct_oob.cc:56
+    #6 0x7cafaa22a1c9  (/lib/x86_64-linux-gnu/libc.so.6+0x2a1c9) (BuildId: 36332baa6d9a6dea0fc8a69c4fabb902da2741ed)
+    #7 0x7cafaa22a28a in __libc_start_main (/lib/x86_64-linux-gnu/libc.so.6+0x2a28a) (BuildId: 36332baa6d9a6dea0fc8a69c4fabb902da2741ed)
+    #8 0x615811fbb404 in _start (/tmp/tmp.aEwQML8jQm/repro_asan+0x4404) (BuildId: dfcb63916bc73029fdc7b82259f3d1c52a81ca70)
+
+0x502000000020 is located 0 bytes after 16-byte region [0x502000000010,0x502000000020)
+allocated by thread T0 here:
+    #0 0x7cafab2fd9c7 in malloc ../../../../src/libsanitizer/asan/asan_malloc_linux.cpp:69
+    #1 0x615811fbd609 in main /tmp/tmp.aEwQML8jQm/repro_point2oct_oob.cc:54
+
+SUMMARY: AddressSanitizer: heap-buffer-overflow ../../../../src/libsanitizer/sanitizer_common/sanitizer_common_interceptors_memintrinsics.inc:115 in memcpy
+Shadow bytes around the buggy address:
+  0x501ffffffd80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501ffffffe00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501ffffffe80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501fffffff00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x501fffffff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+=>0x502000000000: fa fa 00 00[fa]fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000080: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000100: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000180: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000200: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x502000000280: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==3079588==ABORTING
+ASAN_EXITED_NONZERO
