@@ -1,0 +1,104 @@
+[
+ {
+  "idx": 1091,
+  "sign": "+",
+  "psi3_rational": true,
+  "deg": 1
+ },
+ {
+  "idx": 1091,
+  "sign": "-",
+  "psi3_rational": true,
+  "deg": 1
+ },
+ {
+  "idx": 1107,
+  "sign": "+",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1107,
+  "sign": "-",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1109,
+  "sign": "+",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1109,
+  "sign": "-",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1113,
+  "sign": "+",
+  "psi3_rational": true,
+  "deg": 4
+ },
+ {
+  "idx": 1114,
+  "sign": "-",
+  "psi3_rational": true,
+  "deg": 1
+ },
+ {
+  "idx": 1118,
+  "sign": "+",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1118,
+  "sign": "-",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1120,
+  "sign": "+",
+  "psi3_rational": true,
+  "deg": 1
+ },
+ {
+  "idx": 1120,
+  "sign": "-",
+  "psi3_rational": true,
+  "deg": 1
+ },
+ {
+  "idx": 1123,
+  "sign": "+",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1123,
+  "sign": "-",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1128,
+  "sign": "+",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1128,
+  "sign": "-",
+  "psi3_rational": false,
+  "deg": 0
+ },
+ {
+  "idx": 1132,
+  "sign": "+",
+  "psi3_rational": true,
+  "deg": 1
+ }
+]

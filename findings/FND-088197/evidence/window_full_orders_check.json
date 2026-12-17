@@ -1,0 +1,57 @@
+[
+ {
+  "idx": 1113,
+  "sign": "-",
+  "hasse": true,
+  "nP_zero_3pts": true,
+  "n_prime": false,
+  "n_small": [
+   313
+  ],
+  "twist_nP_zero_3pts": true,
+  "twist_prime": false,
+  "twist_small": [
+   3,
+   5,
+   9,
+   15,
+   27
+  ]
+ },
+ {
+  "idx": 1114,
+  "sign": "+",
+  "hasse": true,
+  "nP_zero_3pts": true,
+  "n_prime": false,
+  "n_small": [
+   397,
+   39139,
+   61231
+  ],
+  "twist_nP_zero_3pts": true,
+  "twist_prime": false,
+  "twist_small": [
+   3,
+   5,
+   15
+  ]
+ },
+ {
+  "idx": 1132,
+  "sign": "-",
+  "hasse": true,
+  "nP_zero_3pts": true,
+  "n_prime": false,
+  "n_small": [],
+  "twist_nP_zero_3pts": true,
+  "twist_prime": false,
+  "twist_small": [
+   3,
+   9,
+   13,
+   39,
+   117
+  ]
+ }
+]
