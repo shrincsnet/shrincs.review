@@ -1,0 +1,7 @@
+p521 sz= 65 | iop(st=-138 len=66 b0=0xcc b65=0xcc b_end=0xcc lead0_in_len= 0) | sync(st=-138 len= 0 b0=0xcc b65=0xcc) | prefix_eq=0
+p521 sz= 66 | iop(st=   0 len=66 b0=0x01 b65=0xef b_end=0xef lead0_in_len= 0) | sync(st=   0 len=66 b0=0x01 b65=0xef) | prefix_eq=1
+p521 sz= 67 | iop(st=   0 len=66 b0=0x00 b65=0xa0 b_end=0xef lead0_in_len= 1) | sync(st=   0 len=66 b0=0x01 b65=0xef) | prefix_eq=0
+p521 sz=100 | iop(st=   0 len=66 b0=0x00 b65=0xbf b_end=0xef lead0_in_len=34) | sync(st=   0 len=66 b0=0x01 b65=0xef) | prefix_eq=0
+p521 sz=132 | iop(st=   0 len=66 b0=0x00 b65=0x00 b_end=0xef lead0_in_len=66) | sync(st=   0 len=66 b0=0x01 b65=0xef) | prefix_eq=0
+x25519 N=10000 double_clamped=10000/10000 iop_b0_and=0x40 iop_b0_or=0x78 iop_b31_and=0x40 iop_b31_or=0x78 iop_varying_bits=246 sync_varying_bits=251
+x448   N=10000 double_clamped=10000/10000 iop_b0_and=0x80 iop_b0_or=0xfc iop_b55_and=0x80 iop_b55_or=0xfc iop_varying_bits=442 sync_varying_bits=445
