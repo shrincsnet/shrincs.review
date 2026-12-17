@@ -156,61 +156,6 @@ function walkItems(
   return out;
 }
 
-/** Walk `findings/<FND>/evidence` relative POSIX filenames without reading file contents (matches `loadRepo`). */
-function walkEvidencePaths(relPrefix: string, dir: string, rootReal: string): string[] {
-  if (!existsSync(dir)) return [];
-  const resolvedDir = resolveContainedSymlink(dir, rootReal);
-  if (!resolvedDir || !resolvedDir.isDir) return [];
-  const out: string[] = [];
-  let visitedDirs: Set<string> | undefined;
-  const visit = (cur: string, prefix: string) => {
-    const entries = readdirSync(cur, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const ent of entries) {
-      const abs = join(cur, ent.name);
-      const rel = `${prefix}/${ent.name}`;
-      if (ent.isDirectory()) {
-        if (visitedDirs) {
-          try {
-            const st = statSync(abs);
-            const key = `${st.dev}:${st.ino}`;
-            if (visitedDirs.has(key)) continue;
-            visitedDirs.add(key);
-          } catch {
-            continue;
-          }
-        }
-        visit(abs, rel);
-      } else if (ent.isFile()) {
-        out.push(rel);
-      } else if (ent.isSymbolicLink()) {
-        if (!rootReal) continue;
-        const resolved = resolveContainedSymlink(abs, rootReal);
-        if (!resolved) continue;
-        if (resolved.isDir) {
-          if (!visitedDirs) {
-            visitedDirs = new Set();
-            try {
-              const stRoot = statSync(rootReal);
-              visitedDirs.add(`${stRoot.dev}:${stRoot.ino}`);
-              const stCur = statSync(cur);
-              visitedDirs.add(`${stCur.dev}:${stCur.ino}`);
-            } catch {
-              // ignore
-            }
-          }
-          if (resolved.dirKey && visitedDirs.has(resolved.dirKey)) continue;
-          if (resolved.dirKey) visitedDirs.add(resolved.dirKey);
-          visit(abs, rel);
-        } else {
-          out.push(rel);
-        }
-      }
-    }
-  };
-  visit(dir, relPrefix);
-  return out;
-}
-
 interface SqliteStatement {
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
@@ -440,7 +385,7 @@ export async function loadValidatedRepoAsync(
   { env = process.env, onProgress }: { env?: Env; onProgress?: (phase: string) => void } = {},
 ): Promise<ValidatedLoadResult> {
   const report = (phase: string) => onProgress?.(phase);
-  // 1. Discover every file in exact `loadRepo` order (without reading bodies yet; walk findings/*/evidence filenames only).
+  // 1. Discover every file in exact `loadRepo` order (without reading bodies yet; skip findings/*/evidence).
   const items: WalkItem[] = [];
   const addWalk = (dir: string, re: RegExp, kindOf: RecordKind | ((rel: string) => RecordKind | undefined), strict = false) => {
     const start = items.length;
@@ -474,7 +419,6 @@ export async function loadValidatedRepoAsync(
     reviewsRange: readonly [number, number];
     decisionsRange: readonly [number, number];
     withdrawalIdx: number;
-    evidence: string[];
   }
   let rootReal = "";
   try {
@@ -506,8 +450,7 @@ export async function loadValidatedRepoAsync(
         withdrawalIdx = items.length;
         items.push({ abs: wp, rel: `${dirRel}/withdrawal.md`, kind: "withdrawal", strict: false, isSymlink: dirSym || lstatSync(wp).isSymbolicLink(), parentFindingIdx: findingIdx });
       }
-      const evidence = walkEvidencePaths(`${dirRel}/evidence`, join(dir, "evidence"), rootReal);
-      findingSpecs.push({ dirRel, findingIdx, reviewsRange, decisionsRange, withdrawalIdx, evidence });
+      findingSpecs.push({ dirRel, findingIdx, reviewsRange, decisionsRange, withdrawalIdx });
     }
   }
 
@@ -780,7 +723,7 @@ export async function loadValidatedRepoAsync(
       reviews: sliceLoaded<ReviewFrontMatter>(spec.reviewsRange[0], spec.reviewsRange[1]),
       decisions: sliceLoaded<DecisionFrontMatter>(spec.decisionsRange[0], spec.decisionsRange[1]),
       withdrawal: spec.withdrawalIdx >= 0 ? (loaded[spec.withdrawalIdx] as RecordFile<WithdrawalFrontMatter> | undefined) : undefined,
-      evidence: spec.evidence,
+      evidence: safeWalk(join(root, spec.dirRel, "evidence"), () => true, root).map((p) => repoPath(root, p)),
     });
   }
 
