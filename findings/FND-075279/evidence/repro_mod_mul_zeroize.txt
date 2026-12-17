@@ -1,0 +1,4 @@
+mod_mul_optred rc=0 free=1 zeroize_free=0 bytes=152 nonzero_bytes_at_free=118 exact_X_in_freed_T=1
+mod_mul_mont   rc=0 free=1 zeroize_free=0 bytes=152 nonzero_bytes_at_free=118
+modulus_free   free=1 zeroize_free=1 bytes=72 nonzero_bytes_at_free=0
+mod_inv_optred rc=0 free=3 zeroize_free=3 bytes=216 nonzero_bytes_at_free=0
