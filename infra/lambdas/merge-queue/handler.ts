@@ -29,7 +29,8 @@ export const MAX_SCAN_CONSECUTIVE_UNPROCESSABLE = 5;
 /** Stop starting new work before Lambda's 300 s hard timeout so the scan commits its cursor cleanly. */
 export const MAX_RUN_DURATION_MS = 240_000;
 // Port calls consider() makes for one PR: gate, queue history and the PR when it stops at an uncomputed
-// `mergeable`; those three plus files and the enqueue when it goes all the way.
+// `mergeable`; those three plus files and the enqueue when it goes all the way. With handOffRecordsToTrain the files
+// are read first, so a PR that stops at an uncomputed `mergeable` costs one more.
 export const CALLS_TO_UNKNOWN = 3;
 export const CALLS_TO_ENQUEUE = 5;
 // Wait after a queue removal before the one retry (ADR 5034). Real time, independent of the scan schedule.
@@ -329,7 +330,7 @@ export class MergeQueue {
       yield* Effect.forEach(batch, (p) => this.requestMissingPrGate(p, res), { concurrency: 5 });
     }
     if (!candidates.length) return [];
-    const window = Math.max(1, Math.floor((c.maxApiCalls - this.calls) / (CALLS_TO_UNKNOWN + CALLS_TO_ENQUEUE)));
+    const window = Math.max(1, Math.floor((c.maxApiCalls - this.calls) / (CALLS_TO_UNKNOWN + (c.handOffRecordsToTrain ? 1 : 0) + CALLS_TO_ENQUEUE)));
     const start = (stride * (candidates.length > window ? window : 1)) % candidates.length;
     return candidates.slice(start).concat(candidates.slice(0, start));
   });
