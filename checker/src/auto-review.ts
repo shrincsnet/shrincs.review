@@ -517,7 +517,14 @@ export function isExecutionDeliverable(objectId: string | null | undefined): boo
   return typeof objectId === "string" && /^(TVS|ADP)-/.test(objectId);
 }
 
-const HIGH_CONFIRM_VERDICTS = new Set<AutoReviewVerdict>(["valid", "invalid", "out-of-scope", "trivial"]);
+const HIGH_CONFIRM_VERDICTS = new Set<AutoReviewVerdict>(["valid", "invalid", "duplicate", "out-of-scope", "trivial"]);
+
+function maxSeverity(a: Severity | null | undefined, b: Severity | null | undefined): Severity | null {
+  const ra = a ? SEVERITIES.indexOf(a) : -1;
+  const rb = b ? SEVERITIES.indexOf(b) : -1;
+  if (ra < 0 && rb < 0) return null;
+  return ra >= rb ? (a ?? null) : (b ?? null);
+}
 
 export function designationEffect(
   kind: AutoReviewKind,
@@ -529,14 +536,13 @@ export function designationEffect(
     if (
       verdict === "valid" &&
       isExecutionDeliverable(opts?.object) &&
-      ((hasUnverifiedExecutionCaveat(opts?.reasoning) && opts?.executionVerified !== true) ||
-        (typeof opts?.confidence === "number" && opts.confidence < DELIVERABLE_CONFIRM_MIN_CONFIDENCE))
+      (opts?.executionVerified !== true || (typeof opts?.confidence === "number" && opts.confidence < DELIVERABLE_CONFIRM_MIN_CONFIDENCE))
     ) {
       return "provisional";
     }
     return "decides";
   }
-  const effectiveSev = severity ?? opts?.claimedSeverity ?? null;
+  const effectiveSev = maxSeverity(severity, opts?.claimedSeverity);
   if (HIGH_CONFIRM_VERDICTS.has(verdict) && (effectiveSev === "high" || effectiveSev === "critical")) return "provisional";
   return "decides";
 }
@@ -547,10 +553,11 @@ const SA_LEAN_PIN = /^PIN-[A-Za-z0-9]+-sa-lean-/;
 const LIBSHRINCS_PIN = /^PIN-[A-Za-z0-9]+-libshrincs\b/;
 
 /**
- * Prover rule detection from the record alone: any target or link to a proof node (PRF-*), any reference to a
- * `PIN-*-sa-lean-*` pin, or a `PIN-*-libshrincs` pin cited at a proof path. The model's flag is ORed in by the caller.
+ * Prover rule detection from the record alone: a proof node (`PRF-*`), any target or link to a proof node (`PRF-*`),
+ * any reference to a `PIN-*-sa-lean-*` pin, or a `PIN-*-libshrincs` pin cited at a proof path. The model's flag is ORed in by the caller.
  */
-export function isProofRelated(data: { targets?: unknown; links?: unknown; pins?: unknown }): boolean {
+export function isProofRelated(data: { id?: unknown; targets?: unknown; links?: unknown; pins?: unknown }): boolean {
+  if (typeof data.id === "string" && data.id.startsWith("PRF-")) return true;
   const ids: string[] = [];
   if (Array.isArray(data.targets)) for (const t of data.targets) if (typeof t === "string") ids.push(t);
   if (Array.isArray(data.links)) for (const l of data.links as { target?: unknown }[]) if (l && typeof l.target === "string") ids.push(l.target);
@@ -600,13 +607,16 @@ export function designationAdvisory(d: Pick<Designation, "proof_related" | "prov
  * 1. Any designation explicitly marked `effect === "provisional"`;
  * 2. Any `valid`, `invalid`, `out-of-scope`, or `trivial` designation whose designated (or fallback claimed) severity is `high` or `critical`;
  * 3. Any `valid` designation on a `TVS-*` or `ADP-*` deliverable with confidence < 0.75 or an unverified-execution caveat.
+ *
+ * `designationEffect` is stricter (duplicates, the higher of the two severities, execution of every deliverable) and its answer is
+ * stored as `effect`. It is not repeated here: that would take back outcomes, and points, that were decided before it.
  */
 export function designationRequiresConfirmation(
   d: Pick<Designation, "object" | "verdict" | "severity" | "effect" | "confidence" | "unverified_execution" | "execution_verified">,
   claimedSeverity?: Severity | null,
 ): boolean {
   if (d.effect === "provisional") return true;
-  if (HIGH_CONFIRM_VERDICTS.has(d.verdict)) {
+  if (d.verdict !== "duplicate" && HIGH_CONFIRM_VERDICTS.has(d.verdict)) {
     const effectiveSev = d.severity ?? claimedSeverity ?? null;
     if (effectiveSev === "high" || effectiveSev === "critical") return true;
   }
