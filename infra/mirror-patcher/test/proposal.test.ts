@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { lintMirrorText } from "../../../checker/src/mirror-docs.ts";
+import { createMirrorLinkTargetExists, lintMirrorText, validateMirrorLinks } from "../../../checker/src/mirror-docs.ts";
+import { preparePublishedBody } from "../src/publish-links.ts";
 import {
   renderCuratedDraftPrBody,
   renderGroupedDecisionIssue,
@@ -15,15 +16,19 @@ import {
   buildPatchPrompt,
   buildZeroSecretSandboxEnv,
   checkCombinedCompatibility,
-  detectSandboxBackend,
   isDocsOnlyDiff,
+  probeSandboxIsolator,
   readRelevantFiles,
   runSandboxTestCommand,
+  type SandboxExecutionOptions,
   synthesizeAndVerifyProposal,
   verifyBaselineTestCommand,
 } from "../src/sandbox.ts";
 import { extractJsonBlock, runMirrorTriage, wrapUntrustedPayload } from "../src/triage.ts";
 import type { EnrichedMirrorFinding } from "../src/types.ts";
+
+/** Real isolation where the machine has it (CI runners do not): the default refuses to run otherwise. */
+const TEST_SANDBOX: SandboxExecutionOptions = probeSandboxIsolator("bwrap") ? { isolation: "bwrap" } : { isolation: "none", strict: false };
 
 const SAMPLE_FINDINGS: EnrichedMirrorFinding[] = [
   {
@@ -140,13 +145,13 @@ describe("mirror-patcher curated proposal pipeline", () => {
       spawnSync("git", ["commit", "-q", "-m", "initial"], { cwd: repoDir, env: gitEnv });
 
       let callCount = 0;
-      const allowHostFallback = detectSandboxBackend() === null;
+      
       const res = await synthesizeAndVerifyProposal({
         sourceRepo: "SHRINCS/shrincs-bip",
         mirrorRepo: "shrincsnet/review-shrincs-bip",
         pinnedCommit: "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
         mirrorCloneDir: repoDir,
-        allowUnsandboxedHostForTests: allowHostFallback,
+        sandboxOptions: TEST_SANDBOX,
         plan: {
           slug: "key-length-guard",
           bucket: "draft_pr",
@@ -226,6 +231,15 @@ describe("mirror-patcher curated proposal pipeline", () => {
       });
       expect(lintMirrorText(prBody)).toEqual([]);
       expect(prBody).toContain("<!-- shrincs-finding-ids: FND-001001 -->");
+      expect(
+        validateMirrorLinks(prBody, {
+          mirrorRepo: "shrincsnet/review-shrincs-bip",
+          targetExists: createMirrorLinkTargetExists({
+            main: ["app.py", "test_app.py"],
+            "proposal/key-length-guard": ["app.py", "test_app.py"],
+          }),
+        }).ok,
+      ).toBe(true);
 
       const decision = renderGroupedDecisionIssue({
         siteOrigin: "https://shrincs.review",
@@ -319,7 +333,10 @@ describe("mirror-patcher curated proposal pipeline", () => {
       expect(isDocsOnlyDiff([])).toBe(false);
 
       const cacheDir = join(repoDir, ".test-cache");
-      const env = buildZeroSecretSandboxEnv({ cacheDir });
+      const testHome = join(repoDir, ".test-home");
+      const env = buildZeroSecretSandboxEnv({ cacheDir, homeDir: testHome });
+      expect(env.HOME).toBe(testHome);
+      expect(env.HOME).not.toBe(process.env.HOME);
       expect(env.CARGO_TARGET_DIR).toBe(join(cacheDir, "cargo-target"));
       expect(env.CCACHE_DIR).toBe(join(cacheDir, "ccache"));
       expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
@@ -331,7 +348,7 @@ describe("mirror-patcher curated proposal pipeline", () => {
         mirrorCloneDir: repoDir,
         testCommand: "python3 -m unittest discover -s . -p 'test_*.py'",
         cacheDir,
-        allowUnsandboxedHostForTests: allowHostFallback,
+        sandboxOptions: TEST_SANDBOX,
       });
       expect(pre.passed).toBe(true);
     } finally {
@@ -399,8 +416,8 @@ describe("mirror-patcher curated proposal pipeline", () => {
     try {
       // 1. Fail closed when no sandbox backend is available and no explicit opt-in is passed
       const denied = runSandboxTestCommand(dir, "echo should-not-run", 10_000, undefined, {
-        sandboxBackend: "none",
-        allowUnsandboxedHostForTests: false,
+        probeIsolator: () => false,
+        env: {},
       });
       expect(denied.passed).toBe(false);
       expect(denied.exitCode).toBe(126);
@@ -413,7 +430,7 @@ describe("mirror-patcher curated proposal pipeline", () => {
         'echo "HOME=$HOME"; echo "LOGIN=$(shopt -q login_shell && echo yes || echo no)"; stat -c "%a" "$HOME"',
         10_000,
         undefined,
-        { sandboxBackend: "none", allowUnsandboxedHostForTests: true },
+        { isolation: "none", strict: false },
       );
       expect(hostRes.passed).toBe(true);
       const homeLine = hostRes.output.split("\n").find((l) => l.startsWith("HOME=")) ?? "";
@@ -426,7 +443,7 @@ describe("mirror-patcher curated proposal pipeline", () => {
       expect(existsSync(ephHome)).toBe(false);
 
       // 3. When bwrap is available on the host, verify real OS/network/HOME isolation
-      if (detectSandboxBackend() === "bwrap") {
+      if (probeSandboxIsolator("bwrap")) {
         const bwrapRes = runSandboxTestCommand(
           dir,
           [
@@ -436,6 +453,8 @@ describe("mirror-patcher curated proposal pipeline", () => {
             `python3 -c 'import socket; s=socket.socket(); s.settimeout(1); s.connect(("169.254.169.254", 80))' 2>/dev/null && echo "NET=OPEN" || echo "NET=ISOLATED"`,
           ].join("; "),
           15_000,
+          undefined,
+          { isolation: "bwrap" },
         );
         expect(bwrapRes.passed).toBe(true);
         expect(bwrapRes.output).toContain("LOGIN=no");
@@ -531,5 +550,93 @@ describe("mirror-patcher curated proposal pipeline", () => {
     expect(tsv).toContain("`https://www.github.com/SHRINCS/shrincs-bip/issues/9`");
     expect(tsv).toContain("`SHRINCS/shrincs-bip@deadbeef`");
     expect(lintMirrorText(tsv)).toEqual([]);
+  });
+
+  it("omits an unavailable mirror link from a synthesized proposal instead of dropping it", async () => {
+    const repoDir = mkdtempSync(join(tmpdir(), "shrincs-deadlink-repo-"));
+    try {
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: "test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      };
+      spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir, env: gitEnv });
+      writeFileSync(join(repoDir, "app.py"), "def check_key(k: bytes) -> bool:\n    return True\n", "utf8");
+      spawnSync("git", ["add", "-A"], { cwd: repoDir, env: gitEnv });
+      spawnSync("git", ["commit", "-q", "-m", "initial"], { cwd: repoDir, env: gitEnv });
+
+      const res = await synthesizeAndVerifyProposal({
+        sourceRepo: "SHRINCS/shrincs-bip",
+        mirrorRepo: "shrincsnet/review-shrincs-bip",
+        pinnedCommit: "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+        mirrorCloneDir: repoDir,
+        plan: {
+          slug: "dead-link-gate",
+          bucket: "draft_pr",
+          title: "Guard key length",
+          question: "Should check_key reject malformed key lengths?",
+          summary: "Adds an explicit length check.",
+          findingIds: ["FND-001001"],
+          severity: "medium",
+          findingType: "impl-bug",
+          targetFiles: ["app.py"],
+          rationale: "Concrete validation bug.",
+        },
+        findings: [SAMPLE_FINDINGS[0]!],
+        testCommand: "true",
+        limits: { maxFiles: 8, maxChangedLines: 200 },
+        sandboxOptions: TEST_SANDBOX,
+        renderPrBody: (a) =>
+          renderCuratedDraftPrBody({
+            siteOrigin: "https://shrincs.review",
+            mirrorRepo: "shrincsnet/review-shrincs-bip",
+            sourceRepo: "SHRINCS/shrincs-bip",
+            pinnedCommit: "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+            ...a,
+          }),
+        llmComplete: async () =>
+          JSON.stringify({
+            commitTitle: "Guard key length",
+            commitBody: "Adds a length check (FND-001001).",
+            edits: [{ path: "app.py", target: "    return True", replacement: "    return len(k) == 32" }],
+            // Claims a review/ file exists on the proposal branch when the diff never creates it.
+            changeNotes: [{ file: "review/evidence.md", reason: "Cited evidence bundle.", findingIds: ["FND-001001"] }],
+          }),
+        maxAttempts: 1,
+      });
+
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.verified.filesChanged).toEqual(["app.py"]);
+
+      const rendered = renderCuratedDraftPrBody({
+        siteOrigin: "https://shrincs.review",
+        mirrorRepo: "shrincsnet/review-shrincs-bip",
+        sourceRepo: "SHRINCS/shrincs-bip",
+        pinnedCommit: "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+        plan: res.verified.plan,
+        findings: [SAMPLE_FINDINGS[0]!],
+        changeNotes: res.verified.changeNotes,
+        testCommand: res.verified.testCommand,
+        testSummary: res.verified.testSummary,
+      });
+      const resolver = createMirrorLinkTargetExists({
+        main: ["app.py"],
+        "proposal/dead-link-gate": ["app.py"],
+      });
+      const prepared = preparePublishedBody(rendered, {
+        mirrorRepo: "shrincsnet/review-shrincs-bip",
+        targetExists: resolver,
+      });
+      expect(prepared.ok).toBe(true);
+      expect(prepared.omitted).toHaveLength(1);
+      expect(prepared.body).toContain("review/evidence.md");
+      expect(prepared.body).not.toContain("blob/proposal/dead-link-gate/review/evidence.md");
+      expect(validateMirrorLinks(prepared.body, { mirrorRepo: "shrincsnet/review-shrincs-bip", targetExists: resolver }).ok).toBe(true);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });

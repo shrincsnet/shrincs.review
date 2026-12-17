@@ -18,7 +18,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix as posixPath, resolve, sep } from "node:path";
+import { createMirrorLinkTargetExists } from "../../../checker/src/mirror-docs.ts";
 import { checkPatchCandidate, type PatchCheckLimits } from "./checker.ts";
+import { preparePublishedBody } from "./publish-links.ts";
 import { extractJsonBlock, wrapUntrustedPayload } from "./triage.ts";
 import type {
   ChangeNote,
@@ -53,17 +55,6 @@ const HARDENED_GIT_ARGS = [
   "-c",
   "core.quotePath=false",
 ] as const;
-
-export type SandboxBackend = "bwrap" | "podman" | "docker";
-
-export interface SandboxIsolationOptions {
-  /** Override automatic sandbox backend discovery (use `"none"` in tests to verify fail-closed behavior). */
-  sandboxBackend?: "auto" | SandboxBackend | "none";
-  /** Explicit test-only opt-in to allow running without OS/network isolation when no sandbox binary is available. */
-  allowUnsandboxedHostForTests?: boolean;
-  /** Container image for podman/docker fallback (default: `SHRINCS_MIRROR_SANDBOX_IMAGE` or `ubuntu:24.04`). */
-  containerImage?: string;
-}
 
 /**
  * Canonicalize and validate a repository-relative file path against traversal, dot-segments,
@@ -236,6 +227,43 @@ export function isDocsOnlyDiff(files: readonly string[]): boolean {
   });
 }
 
+export type SandboxIsolationMode = "auto" | "podman" | "bwrap" | "none";
+export type ResolvedSandboxBackend = "podman" | "bwrap" | "none";
+
+export interface SandboxExecutionOptions {
+  /**
+   * Isolation backend:
+   * - `"auto"` (default): prefer rootless `podman` if image is locally available, else `bwrap`,
+   *   else fail closed, or host execution with isolated ephemeral HOME when `strict` is false.
+   * - `"podman"`: require rootless `podman` container isolation (fail closed if unavailable).
+   * - `"bwrap"`: require `bwrap` namespace isolation (fail closed if unavailable).
+   * - `"none"`: direct execution with isolated ephemeral HOME (rejected when `strict` is true).
+   */
+  isolation?: SandboxIsolationMode;
+  /**
+   * Fail closed when no container/namespace isolator (`podman` or `bwrap`) is available.
+   * Defaults to true (SEC-01). Only `SHRINCS_MIRROR_ALLOW_HOST_SANDBOX=1` turns the default off, and
+   * `SHRINCS_SANDBOX_STRICT=1` wins over it.
+   */
+  strict?: boolean;
+  /** Container image used for rootless `podman` isolation. */
+  podmanImage?: string;
+  /** Optional probe override for deterministic unit testing without invoking host binaries. */
+  probeIsolator?: (backend: "podman" | "bwrap", podmanImage: string) => boolean;
+  /** Optional process environment override for reading the `SHRINCS_*` settings above and `SHRINCS_SANDBOX_IMAGE`. */
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface SandboxCommandSpec {
+  backend: ResolvedSandboxBackend;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}
+
+const DEFAULT_PODMAN_IMAGE = "docker.io/library/ubuntu:24.04";
+
 function createEphemeralSandboxDirs(): { root: string; homeDir: string; tmpDir: string } {
   const root = mkdtempSync(join(tmpdir(), "shrincs-sbx-env-"));
   chmodSync(root, 0o700);
@@ -248,28 +276,29 @@ function createEphemeralSandboxDirs(): { root: string; homeDir: string; tmpDir: 
   return { root, homeDir, tmpDir };
 }
 
-/**
- * Build a zero-secret environment for executing untrusted repository commands.
- * Never propagates host `HOME`, disables global/system git configs, and isolates cache paths.
- */
-export function buildZeroSecretSandboxEnv(opts?: {
-  cacheDir?: string;
-  homeDir?: string;
-  tmpDir?: string;
-}): Record<string, string> {
-  const cargoHome = process.env.CARGO_HOME ?? (process.env.HOME ? join(process.env.HOME, ".cargo") : undefined);
-  const rustupHome = process.env.RUSTUP_HOME ?? (process.env.HOME ? join(process.env.HOME, ".rustup") : undefined);
+/** Build a zero-secret environment for executing untrusted repository test commands.
+ * NEVER propagates host `process.env.HOME`; always uses an isolated empty ephemeral HOME directory. */
+export function buildZeroSecretSandboxEnv(opts?: { cacheDir?: string; homeDir?: string; tmpDir?: string }): Record<string, string> {
+  const hostHome = process.env.HOME;
+  const cargoHome = process.env.CARGO_HOME ?? (hostHome ? join(hostHome, ".cargo") : undefined);
+  const rustupHome = process.env.RUSTUP_HOME ?? (hostHome ? join(hostHome, ".rustup") : undefined);
   const basePath = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
   const cargoBin = cargoHome ? join(cargoHome, "bin") : null;
   const pathVal = cargoBin && !basePath.split(":").includes(cargoBin) ? `${cargoBin}:${basePath}` : basePath;
 
+  const isolatedHome = opts?.homeDir ? resolve(opts.homeDir) : mkdtempSync(join(tmpdir(), "shrincs-sandbox-home-"));
+  mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+
   const env: Record<string, string> = {
     PATH: pathVal,
-    HOME: opts?.homeDir ?? "/nonexistent",
-    TMPDIR: opts?.tmpDir ?? "/tmp",
-    GIT_TERMINAL_PROMPT: "0",
+    HOME: isolatedHome,
+    XDG_CONFIG_HOME: join(isolatedHome, ".config"),
+    XDG_CACHE_HOME: join(isolatedHome, ".cache"),
+    GNUPGHOME: join(isolatedHome, ".gnupg"),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
+    TMPDIR: opts?.tmpDir ?? "/tmp",
+    GIT_TERMINAL_PROMPT: "0",
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
   };
@@ -290,6 +319,300 @@ export function buildZeroSecretSandboxEnv(opts?: {
     env.CCACHE_SLOPPINESS = "time_macros,include_file_mtime,include_file_ctime";
   }
   return env;
+}
+
+const BWRAP_ISOLATION = [
+  "--unshare-net",
+  "--unshare-pid",
+  "--unshare-uts",
+  "--unshare-ipc",
+  "--die-with-parent",
+  "--new-session",
+  "--clearenv",
+] as const;
+
+const SYSTEM_DIRS = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"] as const;
+
+/** Read-only mounts of the system directories a toolchain needs. Nothing else of the host exists in the sandbox. */
+function systemReadOnlyMounts(): string[] {
+  const args: string[] = [];
+  for (const sysPath of SYSTEM_DIRS) {
+    const st = lstatOrNull(sysPath);
+    if (st?.isSymbolicLink()) args.push("--symlink", readlinkSync(sysPath), sysPath);
+    else if (st?.isDirectory()) args.push("--ro-bind", sysPath, sysPath);
+  }
+  return args;
+}
+
+/** A non-login shell that reads no profile: `bash -l` would run files from the HOME it is given. */
+const shellArgs = (testCommand: string): string[] => ["--noprofile", "--norc", "-c", testCommand];
+
+/** Probe whether a host container/namespace isolator is installed and functional. */
+export function probeSandboxIsolator(backend: "podman" | "bwrap", podmanImage = DEFAULT_PODMAN_IMAGE): boolean {
+  if (backend === "podman") {
+    const res = spawnSync("podman", ["image", "exists", podmanImage], {
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    return !res.error && res.status === 0;
+  }
+  const res = spawnSync(
+    "bwrap",
+    [...BWRAP_ISOLATION, ...systemReadOnlyMounts(), "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--", "/bin/sh", "-c", "true"],
+    {
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  return !res.error && res.status === 0;
+}
+
+/** Select the sandbox isolation backend, failing closed when strict mode or an explicit isolator is unavailable. */
+export function resolveSandboxIsolation(
+  options?: SandboxExecutionOptions,
+): { ok: true; backend: ResolvedSandboxBackend; podmanImage: string } | { ok: false; error: string } {
+  const mode: SandboxIsolationMode = options?.isolation ?? "auto";
+  const sourceEnv = options?.env ?? process.env;
+  // Fail closed unless someone opted out: the command is code from a repository, changed by a model.
+  const strict =
+    options?.strict ?? (sourceEnv.SHRINCS_SANDBOX_STRICT === "1" || sourceEnv.SHRINCS_MIRROR_ALLOW_HOST_SANDBOX !== "1");
+  const podmanImage = options?.podmanImage ?? sourceEnv.SHRINCS_SANDBOX_IMAGE ?? DEFAULT_PODMAN_IMAGE;
+  const probe = options?.probeIsolator ?? probeSandboxIsolator;
+
+  if (mode === "none") {
+    if (strict) {
+      return {
+        ok: false,
+        error: "Refusing unsandboxed execution (isolation='none') in strict mode (the default, or SHRINCS_SANDBOX_STRICT=1).",
+      };
+    }
+    return { ok: true, backend: "none", podmanImage };
+  }
+
+  if (mode === "podman") {
+    if (probe("podman", podmanImage)) return { ok: true, backend: "podman", podmanImage };
+    return {
+      ok: false,
+      error: `Requested podman sandbox isolation, but rootless podman (with local image ${podmanImage}) is unavailable.`,
+    };
+  }
+
+  if (mode === "bwrap") {
+    if (probe("bwrap", podmanImage)) return { ok: true, backend: "bwrap", podmanImage };
+    return {
+      ok: false,
+      error: "Requested bwrap sandbox isolation, but bwrap (--unshare-net --unshare-pid) is unavailable or blocked on this host.",
+    };
+  }
+
+  // mode === "auto"
+  if (probe("podman", podmanImage)) return { ok: true, backend: "podman", podmanImage };
+  if (probe("bwrap", podmanImage)) return { ok: true, backend: "bwrap", podmanImage };
+  if (strict) {
+    return {
+      ok: false,
+      error:
+        "Sandbox isolation required (SEC-01; the default, or SHRINCS_SANDBOX_STRICT=1), but neither rootless podman nor bwrap is available/functional on this host.",
+    };
+  }
+  return { ok: true, backend: "none", podmanImage };
+}
+
+/** Build the concrete command + argv + env for executing an untrusted test command under the chosen isolator. */
+export function buildSandboxCommandSpec(opts: {
+  backend: ResolvedSandboxBackend;
+  sandboxDir: string;
+  homeDir: string;
+  tmpDir?: string;
+  testCommand: string;
+  env: Record<string, string>;
+  cacheDir?: string;
+  podmanImage?: string;
+  hostHome?: string;
+}): SandboxCommandSpec {
+  const absSandbox = resolve(opts.sandboxDir);
+  const absHome = resolve(opts.homeDir);
+  const absTmp = opts.tmpDir ? resolve(opts.tmpDir) : undefined;
+  const absCache = opts.cacheDir ? resolve(opts.cacheDir) : undefined;
+  const hostHome = opts.hostHome !== undefined ? opts.hostHome : process.env.HOME;
+
+  if (opts.backend === "podman") {
+    const containerWorkdir = "/workspace";
+    const containerHome = "/sandbox-home";
+    const podmanImage = opts.podmanImage ?? DEFAULT_PODMAN_IMAGE;
+    const containerEnv: Record<string, string> = {
+      ...opts.env,
+      HOME: containerHome,
+      XDG_CONFIG_HOME: `${containerHome}/.config`,
+      XDG_CACHE_HOME: `${containerHome}/.cache`,
+      GNUPGHOME: `${containerHome}/.gnupg`,
+      TMPDIR: "/tmp",
+    };
+    // The host's PATH says nothing about the image: its own applies.
+    delete containerEnv.PATH;
+    // Do not leak host-home-rooted tool paths into the container.
+    if (hostHome) {
+      const absHostHome = resolve(hostHome);
+      if (containerEnv.CARGO_HOME && resolve(containerEnv.CARGO_HOME).startsWith(absHostHome)) {
+        delete containerEnv.CARGO_HOME;
+      }
+      if (containerEnv.RUSTUP_HOME && resolve(containerEnv.RUSTUP_HOME).startsWith(absHostHome)) {
+        delete containerEnv.RUSTUP_HOME;
+      }
+    }
+
+    const args: string[] = [
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges",
+      "--pids-limit",
+      "256",
+      "--tmpfs",
+      "/tmp:rw,nosuid,nodev",
+      "-v",
+      `${absSandbox}:${containerWorkdir}:rw`,
+      "-v",
+      `${absHome}:${containerHome}:rw`,
+      "-w",
+      containerWorkdir,
+    ];
+    if (absCache) {
+      args.push("-v", `${absCache}:${absCache}:rw`);
+    }
+    for (const [k, v] of Object.entries(containerEnv)) {
+      args.push("-e", `${k}=${v}`);
+    }
+    args.push(podmanImage, "bash", ...shellArgs(opts.testCommand));
+    return {
+      backend: "podman",
+      command: "podman",
+      args,
+      cwd: absSandbox,
+      // Podman CLI itself needs minimal clean env (keeping PATH/XDG_RUNTIME_DIR/HOME for rootless podman storage).
+      env: {
+        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+        ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+        ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+      },
+    };
+  }
+
+  if (opts.backend === "bwrap") {
+    const args: string[] = [...BWRAP_ISOLATION, ...systemReadOnlyMounts(), "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"];
+    const env: Record<string, string> = { ...opts.env };
+
+    // The host user's HOME is not mounted at all, so ~/.aws, ~/.ssh, ~/.config/gh and ~/.gitconfig do not exist even by
+    // hardcoded absolute path. One below a mounted system directory is masked with an empty tmpfs.
+    const absHostHome = hostHome ? resolve(hostHome) : undefined;
+    if (absHostHome && existsSync(absHostHome) && SYSTEM_DIRS.some((d) => realpathSync(absHostHome).startsWith(d + sep))) {
+      args.push("--tmpfs", absHostHome);
+    }
+
+    // Rust toolchain and registry cache, read-only under a neutral path: never the directory with the credentials.
+    const rustupHome = env.RUSTUP_HOME;
+    delete env.RUSTUP_HOME;
+    if (rustupHome && existsSync(rustupHome)) {
+      env.RUSTUP_HOME = "/shrincs-toolchain/rustup";
+      args.push("--ro-bind", realpathSync(rustupHome), env.RUSTUP_HOME);
+    }
+    const cargoHome = env.CARGO_HOME;
+    delete env.CARGO_HOME;
+    for (const sub of cargoHome ? ["bin", "registry", "git"] : []) {
+      const subPath = join(cargoHome!, sub);
+      if (!existsSync(subPath)) continue;
+      env.CARGO_HOME = "/shrincs-toolchain/cargo";
+      args.push("--ro-bind", realpathSync(subPath), `${env.CARGO_HOME}/${sub}`);
+    }
+    env.PATH = (env.PATH ?? "/usr/local/bin:/usr/bin:/bin")
+      .split(":")
+      .map((p) => (cargoHome && env.CARGO_HOME && p === join(cargoHome, "bin") ? `${env.CARGO_HOME}/bin` : p))
+      .filter((p) => !absHostHome || absHostHome === "/" || (p !== absHostHome && !p.startsWith(absHostHome + sep)))
+      .join(":");
+
+    args.push("--bind", absSandbox, absSandbox);
+    args.push("--bind", absHome, absHome);
+    if (absTmp) args.push("--bind", absTmp, absTmp);
+    if (absCache && absCache !== absSandbox && absCache !== absHome) {
+      args.push("--bind", absCache, absCache);
+    }
+    args.push("--chdir", absSandbox);
+    for (const [k, v] of Object.entries(env)) {
+      args.push("--setenv", k, v);
+    }
+    args.push("--", "bash", ...shellArgs(opts.testCommand));
+    return {
+      backend: "bwrap",
+      command: "bwrap",
+      args,
+      cwd: absSandbox,
+      env: opts.env,
+    };
+  }
+
+  return {
+    backend: "none",
+    command: "bash",
+    args: shellArgs(opts.testCommand),
+    cwd: absSandbox,
+    env: opts.env,
+  };
+}
+
+/** Run the repository's configured test command inside an isolated zero-secret sandbox. */
+export function runSandboxTestCommand(
+  sandboxDir: string,
+  testCommand: string,
+  timeoutMs = 180_000,
+  cacheDir?: string,
+  options?: SandboxExecutionOptions,
+): { passed: boolean; exitCode: number; output: string; isolation?: ResolvedSandboxBackend } {
+  const resolved = resolveSandboxIsolation(options);
+  if (!resolved.ok) {
+    return {
+      passed: false,
+      exitCode: 126,
+      output: resolved.error,
+    };
+  }
+
+  const eph = createEphemeralSandboxDirs();
+  try {
+    const sandboxEnv = buildZeroSecretSandboxEnv({ cacheDir, homeDir: eph.homeDir, tmpDir: eph.tmpDir });
+    const spec = buildSandboxCommandSpec({
+      backend: resolved.backend,
+      sandboxDir: realpathSync(resolve(sandboxDir)),
+      homeDir: eph.homeDir,
+      tmpDir: eph.tmpDir,
+      testCommand,
+      env: sandboxEnv,
+      cacheDir,
+      podmanImage: resolved.podmanImage,
+    });
+    const res = spawnSync(spec.command, spec.args, {
+      cwd: spec.cwd,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+      env: spec.env,
+    });
+    const errText = res.error ? `${res.error.message}\n` : "";
+    const combined = `${errText}${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
+    const tail = combined.length > 3000 ? combined.slice(-3000) : combined;
+    return {
+      passed: !res.error && res.status === 0,
+      exitCode: res.status ?? 1,
+      output: tail,
+      isolation: spec.backend,
+    };
+  } finally {
+    rmSync(eph.root, { recursive: true, force: true });
+  }
 }
 
 /** Run a hardened `git` subprocess with hooks/fsmonitor/symlinks/quotePath disabled and ephemeral HOME. */
@@ -315,276 +638,6 @@ function runHardenedGit(
   }
 }
 
-let cachedAutoBackend: SandboxBackend | null | undefined;
-
-function buildRootfsReadOnlyBwrapArgs(): string[] {
-  const args: string[] = [];
-  if (existsSync("/usr")) args.push("--ro-bind", "/usr", "/usr");
-  for (const sysPath of ["/bin", "/sbin", "/lib", "/lib64"]) {
-    const st = lstatOrNull(sysPath);
-    if (!st) continue;
-    if (st.isSymbolicLink()) {
-      args.push("--symlink", readlinkSync(sysPath), sysPath);
-    } else if (st.isDirectory()) {
-      args.push("--ro-bind", sysPath, sysPath);
-    }
-  }
-  if (existsSync("/etc")) args.push("--ro-bind", "/etc", "/etc");
-  if (existsSync("/opt")) args.push("--ro-bind", "/opt", "/opt");
-  return args;
-}
-
-function probeBwrap(): boolean {
-  const res = spawnSync(
-    "bwrap",
-    [
-      "--unshare-net",
-      "--unshare-pid",
-      "--unshare-uts",
-      "--unshare-ipc",
-      "--die-with-parent",
-      "--clearenv",
-      ...buildRootfsReadOnlyBwrapArgs(),
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
-      "--tmpfs",
-      "/tmp",
-      "--",
-      "/bin/sh",
-      "-c",
-      "true",
-    ],
-    { encoding: "utf8", timeout: 5_000 },
-  );
-  return res.status === 0;
-}
-
-function probeContainerRuntime(bin: "podman" | "docker", image: string): boolean {
-  const inspect = spawnSync(bin, ["image", "inspect", image], { encoding: "utf8", timeout: 5_000 });
-  return inspect.status === 0;
-}
-
-/** Detect the strongest available OS/network-isolated sandbox backend (`bwrap` > `podman` > `docker`). */
-export function detectSandboxBackend(containerImage?: string): SandboxBackend | null {
-  if (!containerImage && cachedAutoBackend !== undefined) return cachedAutoBackend;
-  const img = containerImage ?? process.env.SHRINCS_MIRROR_SANDBOX_IMAGE ?? "ubuntu:24.04";
-  let detected: SandboxBackend | null = null;
-  if (probeBwrap()) {
-    detected = "bwrap";
-  } else if (probeContainerRuntime("podman", img)) {
-    detected = "podman";
-  } else if (probeContainerRuntime("docker", img)) {
-    detected = "docker";
-  }
-  if (!containerImage) cachedAutoBackend = detected;
-  return detected;
-}
-
-function resolveShellCommand(testCommand: string): string[] {
-  if (existsSync("/bin/bash") || existsSync("/usr/bin/bash")) {
-    return ["bash", "--noprofile", "--norc", "-c", testCommand];
-  }
-  return ["/bin/sh", "-c", testCommand];
-}
-
-function buildBwrapArgs(opts: {
-  realSandboxDir: string;
-  ephemeralHome: string;
-  ephemeralTmp: string;
-  realCacheDir?: string;
-  env: Record<string, string>;
-  testCommand: string;
-}): string[] {
-  const args: string[] = [
-    "--unshare-net",
-    "--unshare-pid",
-    "--unshare-uts",
-    "--unshare-ipc",
-    "--die-with-parent",
-    "--clearenv",
-    ...buildRootfsReadOnlyBwrapArgs(),
-    "--proc",
-    "/proc",
-    "--dev",
-    "/dev",
-    "--tmpfs",
-    "/tmp",
-    "--tmpfs",
-    "/var/tmp",
-  ];
-
-  // Mount Rust toolchains read-only under a neutral path so host $HOME never exists inside the sandbox
-  // and host ~/.cargo/credentials* are never exposed.
-  const bwrapEnv: Record<string, string> = { ...opts.env };
-  const rustupHome = opts.env.RUSTUP_HOME;
-  if (rustupHome && existsSync(rustupHome)) {
-    const sandboxRustup = "/shrincs-toolchain/rustup";
-    args.push("--ro-bind", realpathSync(rustupHome), sandboxRustup);
-    bwrapEnv.RUSTUP_HOME = sandboxRustup;
-  } else {
-    delete bwrapEnv.RUSTUP_HOME;
-  }
-  const cargoHome = opts.env.CARGO_HOME;
-  if (cargoHome && existsSync(cargoHome)) {
-    const sandboxCargo = "/shrincs-toolchain/cargo";
-    let mountedAny = false;
-    for (const sub of ["bin", "registry", "git"]) {
-      const subHost = join(cargoHome, sub);
-      if (existsSync(subHost)) {
-        args.push("--ro-bind", realpathSync(subHost), `${sandboxCargo}/${sub}`);
-        mountedAny = true;
-      }
-    }
-    if (mountedAny) {
-      bwrapEnv.CARGO_HOME = sandboxCargo;
-      const oldCargoBin = join(cargoHome, "bin");
-      const newCargoBin = `${sandboxCargo}/bin`;
-      bwrapEnv.PATH = (bwrapEnv.PATH ?? "/usr/local/bin:/usr/bin:/bin")
-        .split(":")
-        .map((p) => (p === oldCargoBin ? newCargoBin : p))
-        .filter((p) => !process.env.HOME || !p.startsWith(process.env.HOME))
-        .join(":");
-    } else {
-      delete bwrapEnv.CARGO_HOME;
-    }
-  } else {
-    delete bwrapEnv.CARGO_HOME;
-  }
-
-  args.push("--bind", opts.realSandboxDir, opts.realSandboxDir);
-  args.push("--bind", opts.ephemeralHome, opts.ephemeralHome);
-  args.push("--bind", opts.ephemeralTmp, opts.ephemeralTmp);
-  if (opts.realCacheDir) {
-    args.push("--bind", opts.realCacheDir, opts.realCacheDir);
-  }
-
-  for (const [k, v] of Object.entries(bwrapEnv)) {
-    args.push("--setenv", k, v);
-  }
-  args.push("--chdir", opts.realSandboxDir, "--", ...resolveShellCommand(opts.testCommand));
-  return args;
-}
-
-/**
- * Run the repository's configured test command inside a network- and filesystem-isolated OS sandbox
- * (`bwrap`, `podman`, or `docker`) with an ephemeral `0700` `HOME`/`TMPDIR`, non-login shell, and ZERO secrets.
- * Fails closed if no network-isolated sandbox binary is available unless explicitly opted in for controlled tests.
- */
-export function runSandboxTestCommand(
-  sandboxDir: string,
-  testCommand: string,
-  timeoutMs = 180_000,
-  cacheDir?: string,
-  opts?: SandboxIsolationOptions,
-): { passed: boolean; exitCode: number; output: string } {
-  const realSandboxDir = realpathSync(resolve(sandboxDir));
-  const realCacheDir = cacheDir ? (mkdirSync(resolve(cacheDir), { recursive: true, mode: 0o700 }), realpathSync(resolve(cacheDir))) : undefined;
-  const containerImage = opts?.containerImage ?? process.env.SHRINCS_MIRROR_SANDBOX_IMAGE ?? "ubuntu:24.04";
-
-  const requested = opts?.sandboxBackend ?? "auto";
-  const backend: SandboxBackend | null =
-    requested === "none" ? null : requested === "auto" ? detectSandboxBackend(opts?.containerImage) : requested;
-
-  const allowUnsandboxed =
-    opts?.allowUnsandboxedHostForTests ?? process.env.SHRINCS_MIRROR_ALLOW_HOST_SANDBOX === "1";
-
-  if (!backend && !allowUnsandboxed) {
-    return {
-      passed: false,
-      exitCode: 126,
-      output:
-        "Sandbox isolation required (SEC-01): no working network-isolated sandbox binary (bwrap/podman/docker) is available. Refusing to execute untrusted test command directly on host.",
-    };
-  }
-
-  const eph = createEphemeralSandboxDirs();
-  try {
-    const env = buildZeroSecretSandboxEnv({
-      cacheDir: realCacheDir,
-      homeDir: eph.homeDir,
-      tmpDir: eph.tmpDir,
-    });
-
-    let res: SpawnSyncReturns<string>;
-    if (backend === "bwrap") {
-      const bwrapArgs = buildBwrapArgs({
-        realSandboxDir,
-        ephemeralHome: eph.homeDir,
-        ephemeralTmp: eph.tmpDir,
-        realCacheDir,
-        env,
-        testCommand,
-      });
-      res = spawnSync("bwrap", bwrapArgs, {
-        cwd: realSandboxDir,
-        encoding: "utf8",
-        timeout: timeoutMs,
-        maxBuffer: 10 * 1024 * 1024,
-        env,
-      });
-    } else if (backend === "podman" || backend === "docker") {
-      const containerEnv = { ...env, HOME: "/sandbox-home", TMPDIR: "/tmp" };
-      const envArgs: string[] = [];
-      for (const [k, v] of Object.entries(containerEnv)) {
-        if (k === "PATH" || k === "CARGO_HOME" || k === "RUSTUP_HOME") continue;
-        envArgs.push("-e", `${k}=${v}`);
-      }
-      const containerArgs = [
-        "run",
-        "--rm",
-        "--network=none",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        "--read-only",
-        "--tmpfs",
-        "/tmp:rw,exec",
-        "--tmpfs",
-        "/var/tmp:rw",
-        "-v",
-        `${realSandboxDir}:/workspace:rw`,
-        "-v",
-        `${eph.homeDir}:/sandbox-home:rw`,
-        ...(realCacheDir ? ["-v", `${realCacheDir}:${realCacheDir}:rw`] : []),
-        "-w",
-        "/workspace",
-        ...envArgs,
-        containerImage,
-        ...resolveShellCommand(testCommand),
-      ];
-      res = spawnSync(backend, containerArgs, {
-        cwd: realSandboxDir,
-        encoding: "utf8",
-        timeout: timeoutMs,
-        maxBuffer: 10 * 1024 * 1024,
-        env,
-      });
-    } else {
-      // Controlled test-only host execution (still uses non-login shell + ephemeral 0700 HOME/TMPDIR).
-      const [shellBin, ...shellArgs] = resolveShellCommand(testCommand);
-      res = spawnSync(shellBin!, shellArgs, {
-        cwd: realSandboxDir,
-        encoding: "utf8",
-        timeout: timeoutMs,
-        maxBuffer: 10 * 1024 * 1024,
-        env,
-      });
-    }
-
-    const spawnErr = res.error ? `${res.error.message}\n` : "";
-    const combined = `${spawnErr}${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
-    const tail = combined.length > 3000 ? combined.slice(-3000) : combined;
-    return {
-      passed: res.status === 0 && !res.error,
-      exitCode: res.status ?? 1,
-      output: tail,
-    };
-  } finally {
-    rmSync(eph.root, { recursive: true, force: true });
-  }
-}
-
 /**
  * Systemic preflight gate: verify the mirror's `test_command` compiles and passes on the unmodified pinned `main`
  * commit inside a disposable zero-secret sandbox before attempting patch synthesis.
@@ -594,12 +647,10 @@ export function verifyBaselineTestCommand(opts: {
   testCommand: string;
   cacheDir?: string;
   timeoutMs?: number;
-  sandboxBackend?: SandboxIsolationOptions["sandboxBackend"];
-  allowUnsandboxedHostForTests?: boolean;
-}): { passed: boolean; exitCode: number; output: string; durationMs: number } {
+  sandboxOptions?: SandboxExecutionOptions;
+}): { passed: boolean; exitCode: number; output: string; durationMs: number; isolation?: ResolvedSandboxBackend } {
   const started = Date.now();
   const sandboxDir = mkdtempSync(join(tmpdir(), "shrincs-preflight-"));
-  chmodSync(sandboxDir, 0o700);
   try {
     const cloneRes = runHardenedGit(["clone", "--quiet", "--no-hardlinks", opts.mirrorCloneDir, sandboxDir]);
     if (cloneRes.status !== 0) {
@@ -610,14 +661,27 @@ export function verifyBaselineTestCommand(opts: {
         durationMs: Date.now() - started,
       };
     }
-    const run = runSandboxTestCommand(sandboxDir, opts.testCommand, opts.timeoutMs ?? 300_000, opts.cacheDir, {
-      sandboxBackend: opts.sandboxBackend,
-      allowUnsandboxedHostForTests: opts.allowUnsandboxedHostForTests,
-    });
+    const run = runSandboxTestCommand(
+      sandboxDir,
+      opts.testCommand,
+      opts.timeoutMs ?? 300_000,
+      opts.cacheDir,
+      opts.sandboxOptions,
+    );
     return { ...run, durationMs: Date.now() - started };
   } finally {
     rmSync(sandboxDir, { recursive: true, force: true });
   }
+}
+
+function listGitFiles(sandboxDir: string, gitArgs: readonly string[]): string[] | null {
+  // After the test command ran: the checkout, its .git included, is whatever that command left behind.
+  const res = runHardenedGit(gitArgs, { cwd: sandboxDir });
+  if (res.status !== 0) return null;
+  return (res.stdout ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
 }
 
 export function readRelevantFiles(
@@ -780,15 +844,13 @@ export async function synthesizeAndVerifyProposal(opts: {
   }) => string;
   maxAttempts?: number;
   testTimeoutMs?: number;
-  sandboxBackend?: SandboxIsolationOptions["sandboxBackend"];
-  allowUnsandboxedHostForTests?: boolean;
+  sandboxOptions?: SandboxExecutionOptions;
 }): Promise<{ ok: true; verified: VerifiedProposal } | { ok: false; reason: string }> {
   const maxAttempts = opts.maxAttempts ?? 2;
   let priorFailure: string | undefined;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const sandboxDir = mkdtempSync(join(tmpdir(), `shrincs-patch-${opts.plan.slug.slice(0, 20)}-`));
-    chmodSync(sandboxDir, 0o700);
     try {
       // Export a clean git checkout of the mirror's frozen main commit into the disposable sandbox.
       const cloneRes = runHardenedGit(["clone", "--quiet", "--no-hardlinks", opts.mirrorCloneDir, sandboxDir]);
@@ -840,10 +902,7 @@ export async function synthesizeAndVerifyProposal(opts: {
           effectiveTestCommand,
           opts.testTimeoutMs ?? 180_000,
           opts.cacheDir,
-          {
-            sandboxBackend: opts.sandboxBackend,
-            allowUnsandboxedHostForTests: opts.allowUnsandboxedHostForTests,
-          },
+          opts.sandboxOptions,
         );
         if (!testRun.passed) {
           priorFailure = `Test command \`${effectiveTestCommand}\` failed (exit ${testRun.exitCode}):\n${testRun.output}`;
@@ -862,18 +921,40 @@ export async function synthesizeAndVerifyProposal(opts: {
         checksNote: synth.checksNote,
       });
 
+      // Fail-closed link-target resolver for the future proposal branch (staged diff) and frozen main tree.
+      const mirrorTrees = new Map<string, readonly string[]>();
+      const mainFiles = listGitFiles(sandboxDir, ["ls-tree", "-r", "--name-only", "HEAD"]);
+      if (mainFiles) mirrorTrees.set("main", mainFiles);
+      const branchFiles = listGitFiles(sandboxDir, ["ls-files"]);
+      if (branchFiles) mirrorTrees.set(`proposal/${opts.plan.slug}`, branchFiles);
+      const mirrorLinkTargetExists =
+        opts.limits.mirrorLinkTargetExists ?? createMirrorLinkTargetExists(mirrorTrees);
+
+      // Omit unavailable mirror links instead of dropping an otherwise valid proposal, then fail closed on any residue.
+      const preparedPrBody = preparePublishedBody(prBody, {
+        mirrorRepo: opts.mirrorRepo,
+        targetExists: mirrorLinkTargetExists,
+      });
+      const preparedCommitMessage = preparePublishedBody(commitMessage, {
+        mirrorRepo: opts.mirrorRepo,
+        targetExists: mirrorLinkTargetExists,
+      });
+
       const check = checkPatchCandidate(
         {
           findingId: opts.plan.findingIds[0] ?? "FND-000000",
           mirrorRepo: opts.mirrorRepo,
           pinnedCommit: opts.pinnedCommit,
           unifiedDiff,
-          commitMessage,
-          prBody,
+          commitMessage: preparedCommitMessage.body,
+          prBody: preparedPrBody.body,
           testsPassed: true,
           testCommand: effectiveTestCommand,
         },
-        opts.limits,
+        {
+          ...opts.limits,
+          mirrorLinkTargetExists,
+        },
       );
       if (!check.ok) {
         priorFailure = `ADR 0048 patch checker rejected candidate:\n${check.issues.map((i) => `- [${i.rule}] ${i.message}`).join("\n")}`;
@@ -889,7 +970,7 @@ export async function synthesizeAndVerifyProposal(opts: {
           filesChanged: check.files,
           addedLines: check.addedLines,
           removedLines: check.removedLines,
-          commitMessage,
+          commitMessage: preparedCommitMessage.body,
           changeNotes: synth.changeNotes,
           testCommand: effectiveTestCommand,
           testPassed: true,
@@ -900,7 +981,7 @@ export async function synthesizeAndVerifyProposal(opts: {
       priorFailure = err instanceof Error ? err.message : String(err);
     } finally {
       rmSync(sandboxDir, { recursive: true, force: true });
-    }
+      }
   }
 
   return { ok: false, reason: priorFailure ?? "Patch synthesis failed after retries" };
@@ -917,7 +998,6 @@ export function checkCombinedCompatibility(
     return { checkedBranches: [], cleanMerge: true, conflictingBranches: [], changedFiles: [], detail: "No proposals to combine." };
   }
   const scratch = mkdtempSync(join(tmpdir(), "shrincs-combined-"));
-  chmodSync(scratch, 0o700);
   try {
     const authorEnv = {
       GIT_AUTHOR_NAME: "shrincs-mirror-bot",
