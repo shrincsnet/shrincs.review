@@ -230,7 +230,7 @@ describe("Day-1 seed task pack", () => {
 });
 
 describe("protocol", () => {
-  const VERSION = "0.3.10";
+  const VERSION = "0.3.11";
   const pubLine = readFileSync(join(root, "protocol/shrincs-protocol.pub"), "utf8").trim().split("\n")[1]!;
   const versionsDir = join(root, "protocol/versions");
   it("SHA256SUMS matches and the versioned copy is identical", () => {

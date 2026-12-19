@@ -18,7 +18,14 @@ Receipts document observations only and award no credit.
 
 ## Versioning
 
-- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.10**, dated 2026-12-16. **What changed in
+- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.11**, dated 2026-12-17. **What changed in
+  0.3.11**: authorizes the existing public `GET /api/v1/leases/<id>` route in Part 13; documents release-state and
+  reason read-back, note verification while a lease is active, and both HTTP 403 prior-work limit reasons
+  (`reports-per-day` and `reports-per-person-per-day`): neither creates a report, and neither may be bypassed with
+  another credential or interface. The caps are expected controls, not defects by themselves. The API route already exists
+  in current `main`; this is a protocol allowlist/documentation change, not a new endpoint. Signing remains separate and
+  requires the owner's explicit instruction after merge.
+- 0.3.10, dated 2026-12-16. **What changed in
   0.3.10** (owner decision 2026-12-16): adds the `trivial` review verdict to §7.3 (findings only: accurate but
   negligible impact; penalty-free for `low` and `informational` claims, standard refutation for `medium`+),
   matching the hardened finding-scope gate and trivial-verdict templates shipped in #51159. The header names
