@@ -98,11 +98,15 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
         return;
       }
       case "hygiene":
-        // Hygiene only processes pull_request, pull_request_review, merge_group, workflow_run, and opened/edited
-        // issues (manual Protocol 9.5 c labelling); avoid invoking it on noisy check_run/check_suite/comment/discussion
-        // events (which it drops immediately on entry).
-        if (!/^(pull_request|pull_request_review|merge_group|workflow_run)\./.test(ev.kind) &&
-            !(ev.issue && /^issues\.(?:opened|edited)$/.test(ev.kind))) return;
+        // Hygiene processes pull_request, pull_request_review, merge_group, workflow_run, issues.(opened|edited|reopened),
+        // and comment/discussion events for real-time spam-guard; drop noisy check_run/check_suite events here.
+        if (
+          !/^(pull_request|pull_request_review|merge_group|workflow_run)\./.test(ev.kind) &&
+          !(ev.issue && /^issues\.(?:opened|edited|reopened)$/.test(ev.kind)) &&
+          !(ev.issue_comment && /^issue_comment\.(?:created|edited)$/.test(ev.kind)) &&
+          !(ev.pull_request_review_comment && /^pull_request_review_comment\.(?:created|edited)$/.test(ev.kind)) &&
+          !(ev.discussion && /^(?:discussion|discussion_comment)\.(?:created|edited)$/.test(ev.kind))
+        ) return;
         await ports.invoker.invokeAsync(cfg.HYGIENE_FUNCTION_NAME, ev);
         return;
       case "merge-queue":

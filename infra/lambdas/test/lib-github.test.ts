@@ -549,6 +549,8 @@ describe("no writes outside the shrincsnet organisation (protocol F4, ADR 0018)"
     expect(f.requests).toHaveLength(0);
     expect(() => assertOrgWrite("GET", "/repos/bitcoin/bips/pulls/2407")).not.toThrow(); // reading is fine
     expect(() => assertOrgWrite("POST", "/repos/shrincsnet/shrincs.review/check-runs")).not.toThrow();
+    expect(() => assertOrgWrite("PUT", "/orgs/shrincsnet/blocks/burner-user")).not.toThrow();
+    expect(() => assertOrgWrite("PUT", "/orgs/otherorg/blocks/burner-user")).toThrow(/protocol F4/);
     expect(() => assertOrgWrite("POST", "/graphql")).not.toThrow();
     expect(() => assertOrgWrite("POST", "/app/installations/1/access_tokens")).not.toThrow();
   });
@@ -643,5 +645,32 @@ describe("effectivePrAuthor (SEC-31: allowlisted PR-broker bot fork PR attributi
         prBrokerBotUserIds: TRUSTED_BOTS,
       })).toEqual({ author_id: BROKER_BOT_ID, author_login: "shrincs-review-bot[bot]" });
     }
+  });
+});
+
+describe("spam-guard moderation helpers", () => {
+  it("supports REST/GraphQL comment & discussion moderation and graceful org-block fallback", async () => {
+    const { gh, f } = client([
+      (r) => (r.method === "DELETE" && r.url.pathname.endsWith("/issues/comments/101") ? new Response(null, { status: 204 }) : undefined),
+      (r) => (r.method === "DELETE" && r.url.pathname.endsWith("/pulls/comments/202") ? new Response(null, { status: 404 }) : undefined),
+      (r) => (r.method === "PATCH" && r.url.pathname.endsWith("/issues/7") ? jsonResponse({}) : undefined),
+      (r) => (r.method === "PUT" && r.url.pathname.endsWith("/issues/7/lock") ? new Response(null, { status: 204 }) : undefined),
+      (r) => (r.method === "POST" && r.url.pathname === "/graphql" ? jsonResponse({ data: {} }) : undefined),
+      (r) => (r.method === "PUT" && r.url.pathname === "/orgs/shrincsnet/blocks/burner-ok" ? new Response(null, { status: 204 }) : undefined),
+      (r) => (r.method === "PUT" && r.url.pathname === "/orgs/shrincsnet/blocks/burner-403" ? jsonResponse({ message: "Forbidden" }, 403) : undefined),
+    ]);
+
+    await gh.deleteIssueComment(101);
+    await gh.deletePullReviewComment(202);
+    await gh.updateIssue(7, { state: "closed", state_reason: "not_planned" });
+    await gh.lockIssue(7, "spam");
+    await gh.minimizeComment("DC_1", "SPAM");
+    await gh.deleteDiscussion("D_1");
+    await gh.updateDiscussion("D_2", { body: "removed" });
+    await gh.closeDiscussion("D_2", "OUTDATED");
+    expect(await gh.blockOrgUser("burner-ok")).toBe("blocked");
+    expect(await gh.blockOrgUser("burner-403")).toBe("unavailable");
+    expect(await gh.blockOrgUser("../invalid")).toBe("unavailable");
+    expect(f.requests.some((r) => r.url.pathname.includes("invalid"))).toBe(false);
   });
 });

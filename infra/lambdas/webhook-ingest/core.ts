@@ -51,17 +51,71 @@ export interface NormalizedEvent {
   merge_group?: { head_sha: string; head_ref: string; base_sha?: string; base_ref?: string };
   workflow_run?: { id: number; run_number?: number; run_attempt?: number; workflow_id?: number; path: string; head_branch: string; head_sha: string; event: string; status: string; conclusion: string | null };
   check?: { head_sha: string; status: string; conclusion: string | null; app_slug: string | null; name: string | null; pull_requests: number[]; external_id?: string | null };
-  review?: { pr: number; state: string; user_id: number | null; commit_id: string | null };
-  discussion?: { number: number; category: string | null; author_id: number | null };
-  /** `issues.*` payload reduced to what the hygiene App's manual-issue labelling needs. */
+  review?: {
+    pr: number;
+    state: string;
+    user_id: number | null;
+    commit_id: string | null;
+    body?: string | null;
+    node_id?: string | null;
+    user_login?: string | null;
+    user_type?: string | null;
+    author_association?: string | null;
+    pr_author_id?: number | null;
+  };
+  discussion?: {
+    number: number;
+    category: string | null;
+    author_id: number | null;
+    body?: string | null;
+    title?: string | null;
+    node_id?: string | null;
+    author_login?: string | null;
+    author_type?: string | null;
+    author_association?: string | null;
+    comment_body?: string | null;
+    comment_node_id?: string | null;
+    comment_author_id?: number | null;
+    comment_author_login?: string | null;
+    comment_author_type?: string | null;
+    comment_author_association?: string | null;
+  };
+  /** `issues.*` payload reduced to what the hygiene App's manual-issue labelling and spam-guard need. */
   issue?: {
     number: number;
     title: string;
     body: string | null;
+    state?: string | null;
     labels: string[];
     author_id: number | null;
     author_login: string | null;
     author_type: string | null;
+    author_association?: string | null;
+  };
+  /** `issue_comment.*` payload for real-time spam-guard enforcement (covers both issue and PR comments). */
+  issue_comment?: {
+    id: number;
+    node_id: string | null;
+    body: string;
+    author_id: number | null;
+    author_login: string | null;
+    author_type: string | null;
+    author_association: string | null;
+    issue_number: number;
+    issue_author_id: number | null;
+    is_pr: boolean;
+  };
+  /** `pull_request_review_comment.*` payload for real-time spam-guard enforcement. */
+  pull_request_review_comment?: {
+    id: number;
+    node_id: string | null;
+    body: string;
+    author_id: number | null;
+    author_login: string | null;
+    author_type: string | null;
+    author_association: string | null;
+    pr_number: number;
+    pr_author_id: number | null;
   };
 }
 
@@ -209,10 +263,44 @@ export function normalize(
     };
   }
   if (eventName === "pull_request_review" && p.review && p.pull_request) {
-    ev.review = { pr: num(p.pull_request.number) ?? 0, state: str(p.review.state) ?? "", user_id: num(p.review.user?.id), commit_id: str(p.review.commit_id) };
+    const body = str(p.review.body);
+    ev.review = {
+      pr: num(p.pull_request.number) ?? 0,
+      state: str(p.review.state) ?? "",
+      user_id: num(p.review.user?.id),
+      commit_id: str(p.review.commit_id),
+      ...(body && body.trim() !== ""
+        ? {
+            body,
+            node_id: str(p.review.node_id),
+            user_login: str(p.review.user?.login),
+            user_type: str(p.review.user?.type),
+            author_association: str(p.review.author_association),
+            pr_author_id: num(p.pull_request.user?.id),
+          }
+        : {}),
+    };
   }
   if ((eventName === "discussion" || eventName === "discussion_comment") && p.discussion) {
-    ev.discussion = { number: num(p.discussion.number) ?? 0, category: str(p.discussion.category?.slug), author_id: num(p.discussion.user?.id) };
+    const d = p.discussion;
+    const c = eventName === "discussion_comment" ? p.comment : undefined;
+    ev.discussion = {
+      number: num(d.number) ?? 0,
+      category: str(d.category?.slug),
+      author_id: num(d.user?.id),
+      body: c ? str(c.body) : str(d.body),
+      title: str(d.title),
+      node_id: str(d.node_id),
+      author_login: str(d.user?.login),
+      author_type: str(d.user?.type),
+      author_association: str(d.author_association),
+      comment_body: c ? str(c.body) : null,
+      comment_node_id: c ? str(c.node_id) : null,
+      comment_author_id: c ? num(c.user?.id) : null,
+      comment_author_login: c ? str(c.user?.login) : null,
+      comment_author_type: c ? str(c.user?.type) : null,
+      comment_author_association: c ? str(c.author_association) : null,
+    };
   }
   if (eventName === "issues" && p.issue) {
     const issue = p.issue;
@@ -226,10 +314,43 @@ export function normalize(
       number: num(issue.number) ?? 0,
       title: str(issue.title) ?? "",
       body: str(issue.body),
+      state: str(issue.state),
       labels,
       author_id: num(issue.user?.id),
       author_login: str(issue.user?.login),
       author_type: str(issue.user?.type),
+      author_association: str(issue.author_association),
+    };
+  }
+  if (eventName === "issue_comment" && p.comment && p.issue) {
+    const c = p.comment;
+    const issue = p.issue;
+    ev.issue_comment = {
+      id: num(c.id) ?? 0,
+      node_id: str(c.node_id),
+      body: str(c.body) ?? "",
+      author_id: num(c.user?.id),
+      author_login: str(c.user?.login),
+      author_type: str(c.user?.type),
+      author_association: str(c.author_association),
+      issue_number: num(issue.number) ?? 0,
+      issue_author_id: num(issue.user?.id),
+      is_pr: issue.pull_request !== undefined && issue.pull_request !== null,
+    };
+  }
+  if (eventName === "pull_request_review_comment" && p.comment && p.pull_request) {
+    const c = p.comment;
+    const pr = p.pull_request;
+    ev.pull_request_review_comment = {
+      id: num(c.id) ?? 0,
+      node_id: str(c.node_id),
+      body: str(c.body) ?? "",
+      author_id: num(c.user?.id),
+      author_login: str(c.user?.login),
+      author_type: str(c.user?.type),
+      author_association: str(c.author_association),
+      pr_number: num(pr.number) ?? 0,
+      pr_author_id: num(pr.user?.id),
     };
   }
   return ev;
@@ -257,7 +378,7 @@ export function routesFor(eventName: string, action: string | null, p: Json): Ro
       return ["hygiene"];
     case "issue_comment":
     case "pull_request_review_comment":
-      return ["hygiene"];
+      return action === "created" || action === "edited" ? ["hygiene"] : [];
     case "installation":
     case "installation_repositories":
       return ["api"];

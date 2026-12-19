@@ -104,6 +104,47 @@ describe("webhook-ingest main", () => {
     expect((w.invoker.calls[0]!.payload as { issue: { number: number; title: string } }).issue).toMatchObject({ number: 42, title: "bug: api: broken gate" });
   });
 
+  it("forwards issue_comment, pull_request_review_comment, discussion, discussion_comment, and issues.reopened to hygiene for spam-guard", async () => {
+    const w = world();
+    expect((await w.h(event("issue_comment", {
+      action: "created", repository, sender: { id: 9, login: "bob" },
+      issue: { number: 50, user: { id: 7, login: "alice" } },
+      comment: { id: 501, node_id: "IC_1", body: "hi", user: { id: 9, login: "bob", type: "User" }, author_association: "NONE" },
+    }, "d-ic-1"))).statusCode).toBe(202);
+    expect((await w.h(event("issue_comment", {
+      action: "edited", repository, sender: { id: 9, login: "bob" },
+      issue: { number: 50, user: { id: 7, login: "alice" } },
+      comment: { id: 501, node_id: "IC_1", body: "edited", user: { id: 9, login: "bob", type: "User" }, author_association: "NONE" },
+    }, "d-ic-2"))).statusCode).toBe(202);
+    expect((await w.h(event("pull_request_review_comment", {
+      action: "created", repository, sender: { id: 9, login: "bob" },
+      pull_request: { number: 51, user: { id: 7, login: "alice" } },
+      comment: { id: 502, node_id: "PRRC_1", body: "hi", user: { id: 9, login: "bob", type: "User" }, author_association: "NONE" },
+    }, "d-prrc-1"))).statusCode).toBe(202);
+    expect((await w.h(event("discussion", {
+      action: "created", repository, sender: { id: 9, login: "bob" },
+      discussion: { number: 52, node_id: "D_1", title: "hi", body: "body", category: { slug: "q-a" }, user: { id: 9, login: "bob", type: "User" }, author_association: "NONE" },
+    }, "d-disc-1"))).statusCode).toBe(202);
+    expect((await w.h(event("discussion_comment", {
+      action: "edited", repository, sender: { id: 9, login: "bob" },
+      discussion: { number: 52, node_id: "D_1", user: { id: 7, login: "alice" }, category: { slug: "q-a" } },
+      comment: { node_id: "DC_1", body: "hi", user: { id: 9, login: "bob", type: "User" }, author_association: "NONE" },
+    }, "d-dc-1"))).statusCode).toBe(202);
+    expect((await w.h(event("issues", {
+      action: "reopened", repository, sender: { id: 9, login: "bob" },
+      issue: { number: 53, title: "reopened", body: "body", state: "open", labels: [], user: { id: 9, login: "bob", type: "User" }, author_association: "NONE" },
+    }, "d-iss-reopen"))).statusCode).toBe(202);
+
+    expect(w.invoker.calls.map((c) => (c.payload as { kind: string }).kind)).toEqual([
+      "issue_comment.created",
+      "issue_comment.edited",
+      "pull_request_review_comment.created",
+      "discussion.created",
+      "discussion_comment.edited",
+      "issues.reopened",
+    ]);
+  });
+
   it("merged PR reaches the API as pr.merged", async () => {
     const w = world();
     await w.h(event("pull_request", pr("closed", { merged: true }), "d-close-1"));

@@ -29,6 +29,7 @@ locals {
   hygiene_permissions = merge(
     { contents = "read", checks = "write", issues = "write", pull_requests = "write", discussions = "write" },
     var.verify_merge_group_ci ? { actions = "read", merge_queues = "read" } : {},
+    var.enable_hygiene_org_blocking ? { organization_user_blocking = "write" } : {},
   )
 
   # Fixed scope per broker; the broker never trusts a scope requested in the caller's event.

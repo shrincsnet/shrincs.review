@@ -56,7 +56,7 @@ export function assertOrgRepo(repo: string): void {
 export function assertOrgWrite(method: string, pathname: string): void {
   if (READ_METHODS.has(method.toUpperCase())) return;
   const p = pathname.toLowerCase();
-  if (p.startsWith(`/repos/${ALLOWED_OWNER}/`) || p === "/graphql" || p.startsWith("/app/")) return;
+  if (p.startsWith(`/repos/${ALLOWED_OWNER}/`) || p.startsWith(`/orgs/${ALLOWED_OWNER}/`) || p === "/graphql" || p.startsWith("/app/")) return;
   throw new Error(`github: refusing ${method.toUpperCase()} ${pathname} outside the ${ALLOWED_OWNER} organisation (protocol F4)`);
 }
 export const USER_AGENT = "shrincs-review-bot";
@@ -864,6 +864,82 @@ export class GitHubClient {
   /** 404 (label not on the PR) is not an error. */
   removeLabel(n: number, label: string, options: Pick<RequestOptions, "noRetry"> = {}): Promise<void> {
     return runHttpClient(this.removeLabelEffect(n, label, options));
+  }
+
+  // ---- issue & comment moderation (spam-guard)
+  async deleteIssueComment(commentId: number): Promise<void> {
+    if (!Number.isSafeInteger(commentId) || commentId <= 0) throw new Error("github: expected positive comment id");
+    await this.request("DELETE", this.r(`/issues/comments/${commentId}`), { allow: [404], noRetry: true });
+  }
+
+  async deletePullReviewComment(commentId: number): Promise<void> {
+    if (!Number.isSafeInteger(commentId) || commentId <= 0) throw new Error("github: expected positive review comment id");
+    await this.request("DELETE", this.r(`/pulls/comments/${commentId}`), { allow: [404], noRetry: true });
+  }
+
+  async commentOnIssue(issueNumber: number, body: string): Promise<void> {
+    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) throw new Error("github: expected positive issue number");
+    await this.request("POST", this.r(`/issues/${issueNumber}/comments`), { body: { body }, noRetry: true });
+  }
+
+  async updateIssue(
+    issueNumber: number,
+    patch: { title?: string; body?: string; state?: "open" | "closed"; state_reason?: "completed" | "not_planned" | "reopened" | "duplicate" },
+  ): Promise<void> {
+    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) throw new Error("github: expected positive issue number");
+    await this.request("PATCH", this.r(`/issues/${issueNumber}`), { body: patch, noRetry: true });
+  }
+
+  async lockIssue(issueNumber: number, lockReason: "off-topic" | "too heated" | "resolved" | "spam" = "spam"): Promise<void> {
+    if (!Number.isSafeInteger(issueNumber) || issueNumber <= 0) throw new Error("github: expected positive issue number");
+    await this.request("PUT", this.r(`/issues/${issueNumber}/lock`), { body: { lock_reason: lockReason }, allow: [404], noRetry: true });
+  }
+
+  /** GraphQL `minimizeComment` (works on issue comments, PR review comments, and discussion comments). */
+  async minimizeComment(
+    subjectId: string,
+    classifier: "SPAM" | "ABUSE" | "OFF_TOPIC" | "OUTDATED" | "DUPLICATE" | "RESOLVED" = "SPAM",
+  ): Promise<void> {
+    if (!subjectId || typeof subjectId !== "string") throw new Error("github: expected GraphQL node id");
+    const q = `mutation($id: ID!, $classifier: ReportedContentClassifiers!) { minimizeComment(input: { subjectId: $id, classifier: $classifier }) { minimizedComment { isMinimized } } }`;
+    await this.graphql(q, { id: subjectId, classifier }, { noRetry: true });
+  }
+
+  /** GraphQL `deleteDiscussion` (removes a malware Discussion root node; Discussions do not implement Minimizable). */
+  async deleteDiscussion(discussionId: string): Promise<void> {
+    if (!discussionId || typeof discussionId !== "string") throw new Error("github: expected GraphQL discussion node id");
+    const q = `mutation($id: ID!) { deleteDiscussion(input: { id: $id }) { discussion { id } } }`;
+    await this.graphql(q, { id: discussionId }, { noRetry: true });
+  }
+
+  /** GraphQL `updateDiscussion` (scrubs untrusted markup body on a Discussion root node). */
+  async updateDiscussion(discussionId: string, patch: { title?: string; body?: string }): Promise<void> {
+    if (!discussionId || typeof discussionId !== "string") throw new Error("github: expected GraphQL discussion node id");
+    const q = `mutation($discussionId: ID!, $title: String, $body: String) { updateDiscussion(input: { discussionId: $discussionId, title: $title, body: $body }) { discussion { id } } }`;
+    await this.graphql(q, { discussionId, ...patch }, { noRetry: true });
+  }
+
+  /** GraphQL `closeDiscussion` (closes a Discussion root node without blocking the author). */
+  async closeDiscussion(discussionId: string, reason: "OUTDATED" | "DUPLICATE" | "RESOLVED" = "OUTDATED"): Promise<void> {
+    if (!discussionId || typeof discussionId !== "string") throw new Error("github: expected GraphQL discussion node id");
+    const q = `mutation($discussionId: ID!, $reason: DiscussionCloseReason) { closeDiscussion(input: { discussionId: $discussionId, reason: $reason }) { discussion { id } } }`;
+    await this.graphql(q, { discussionId, reason }, { noRetry: true });
+  }
+
+  /**
+   * Best-effort organisation block (`PUT /orgs/{org}/blocks/{login}`).
+   * Gracefully returns `"unavailable"` on 403/404/422 (e.g. when `organization_user_blocking:write` is not enabled).
+   */
+  async blockOrgUser(login: string): Promise<"blocked" | "unavailable"> {
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(login)) {
+      return "unavailable";
+    }
+    const org = this.repo.split("/")[0]!;
+    const r = await this.request("PUT", `/orgs/${encodeURIComponent(org)}/blocks/${encodeURIComponent(login)}`, {
+      allow: [204, 403, 404, 422],
+      noRetry: true,
+    });
+    return r.status >= 200 && r.status < 300 ? "blocked" : "unavailable";
   }
 
   /**

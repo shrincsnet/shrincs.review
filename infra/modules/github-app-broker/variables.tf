@@ -124,6 +124,12 @@ variable "verify_merge_group_ci" {
   default     = false
 }
 
+variable "enable_hygiene_org_blocking" {
+  description = "Opt-in: grant broker-hygiene organization_user_blocking:write so spam-guard can org-block untrusted malware accounts."
+  type        = bool
+  default     = false
+}
+
 variable "enable_merge_train" {
   description = "Creates broker-train for the merge-train host and the train App's KMS key (ADR 5098)."
   type        = bool

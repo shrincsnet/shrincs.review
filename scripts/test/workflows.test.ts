@@ -22,9 +22,10 @@ const PINS: Record<string, { sha: string; version: string }> = {
   "opentofu/setup-opentofu": { sha: "a1320f892987e89d278cc92dc5adc984fb93aca4", version: "v2.0.2" },
 };
 
-/** The only job allowed more than `contents: read`, and exactly what it may hold. */
+/** The only jobs allowed more than `contents: read`, and exactly what they may hold. */
 const ELEVATED: Record<string, Record<string, string>> = {
   "site.yml#site-publish": { contents: "write", "id-token": "write", attestations: "write" },
+  "issue-hygiene-guard.yml#enforce": { contents: "read", issues: "write" },
 };
 
 type Step = { uses?: string; run?: string; with?: Record<string, unknown>; [k: string]: unknown };
@@ -147,6 +148,9 @@ describe("workflow files", () => {
       const p = perms(job.permissions) as Record<string, string>;
       if (p["id-token"] === "write") expect(`${f}#${id}`).toBe("site.yml#site-publish");
     }
+    // issue-hygiene-guard.yml runs on free ubuntu-24.04 (never vars.CI_PLATFORM_RUNNER).
+    const guard = parsed.get("issue-hygiene-guard.yml");
+    expect(guard?.jobs?.enforce?.["runs-on"]).toBe("ubuntu-24.04");
   });
 
   it("checkout never persists credentials", () => {

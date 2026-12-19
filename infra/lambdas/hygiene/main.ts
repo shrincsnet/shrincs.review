@@ -33,6 +33,18 @@ import {
 } from "./adapters.ts";
 import { handleHygieneEffect, PR_REEVALUATE, REVIEW_REEVALUATE, type HygieneDeps, type HygieneResult } from "./handler.ts";
 import { isManualIssueAuthor, manualIssueLabelAdditions } from "./issue-labels.ts";
+import {
+  DEFAULT_TRUSTED_BOTS,
+  evaluateSpamGuard,
+  parseExtraBlockedDomains,
+  REMOVED_MALWARE_ISSUE_BODY,
+  REMOVED_MALWARE_ISSUE_TITLE,
+  REMOVED_UNTRUSTED_ISSUE_BODY,
+  REMOVED_UNTRUSTED_ISSUE_TITLE,
+  UNTRUSTED_COMMENT_GUIDANCE,
+  type SpamGuardInput,
+  type SpamGuardSurface,
+} from "./spam-guard.ts";
 import type { QueueCheckpoint } from "./queue-attempt.ts";
 import {
   reconcileQueueEligibilityEffect,
@@ -44,7 +56,19 @@ import { isQueueTip } from "./queue-identity.ts";
 import { isTrainVerdictRequest, trainVerdict, trainVerdictPrs, TRAIN_VERDICT_KIND, type TrainVerdictRequest, type TrainVerdictResult } from "./train-verdict.ts";
 
 export const REQUIRED_ENV = ["CONTENT_REPO", "TASK_API_BASE", "INTERNAL_HMAC_SECRET_ARN", "BROKER_FUNCTION_NAME", "AWS_REGION"] as const;
-export const OPTIONAL_ENV = ["DEFAULT_BRANCH", "GITHUB_API_BASE", "GITHUB_CALL_BUDGET", "DISCUSSION_QUEUE_URL", "VERIFY_MERGE_GROUP_CI", "QUEUE_CI_BUCKET", "ORCHESTRATOR_BOT_USER_ID", "READ_BROKER_FUNCTION_NAME"] as const;
+export const OPTIONAL_ENV = [
+  "DEFAULT_BRANCH",
+  "GITHUB_API_BASE",
+  "GITHUB_CALL_BUDGET",
+  "DISCUSSION_QUEUE_URL",
+  "VERIFY_MERGE_GROUP_CI",
+  "QUEUE_CI_BUCKET",
+  "ORCHESTRATOR_BOT_USER_ID",
+  "READ_BROKER_FUNCTION_NAME",
+  "SPAM_GUARD_EXTRA_DOMAINS",
+  "SPAM_GUARD_MAX_WRITES_PER_MIN",
+  "SPAM_GUARD_GUIDANCE_REPLIES",
+] as const;
 
 export type HygieneConfig = Record<(typeof REQUIRED_ENV)[number], string> & Partial<Record<(typeof OPTIONAL_ENV)[number], string>>;
 
@@ -66,6 +90,8 @@ export interface HygienePorts {
   lookupBudgetMs?: number;
   /** Override the separate Task API write budget reserved after lookups (tests only). */
   writeBudgetMs?: number;
+  /** Override wall-clock ms for rate-limit / guidance windows (tests only). */
+  now?: () => number;
 }
 
 interface SqsEvent {
@@ -140,6 +166,399 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
   const headFiles = new HeadFileCache();
   // 01 REQ-762: hygiene owns 55% of 5,000/h; one invocation may use at most this many calls.
   const budget = intEnv(cfg.GITHUB_CALL_BUDGET, 120, 10, 2000);
+  const nowMs = ports.now ?? Date.now;
+  const extraBlockedDomains = parseExtraBlockedDomains(cfg.SPAM_GUARD_EXTRA_DOMAINS);
+  const maxSpamWritesPerMin = intEnv(cfg.SPAM_GUARD_MAX_WRITES_PER_MIN, 15, 0, 1000);
+  const guidanceRepliesEnabled = cfg.SPAM_GUARD_GUIDANCE_REPLIES !== "false";
+  const spamWriteTimes: number[] = [];
+  const guidanceRepliedAt = new Map<string, number>();
+  const GUIDANCE_TTL_MS = 24 * 60 * 60_000;
+  const GUIDANCE_MAX_KEYS = 500;
+
+  interface SpamGuardTarget {
+    surface: SpamGuardSurface;
+    action: string;
+    threadNumber: number;
+    commentId: number | null;
+    nodeId: string | null;
+    title: string | null;
+    body: string;
+    authorId: number | null;
+    authorLogin: string | null;
+    authorType: string | null;
+    authorAssociation: string | null;
+    isOwnThread: boolean;
+  }
+
+  const extractSpamTarget = (event: NormalizedEvent): SpamGuardTarget | null => {
+    if (event.sender?.login && DEFAULT_TRUSTED_BOTS.has(event.sender.login)) return null;
+    if (event.issue_comment && /^issue_comment\.(?:created|edited)$/.test(event.kind)) {
+      const c = event.issue_comment;
+      return {
+        surface: c.is_pr ? "pr_comment" : "issue_comment",
+        action: event.kind.split(".")[1] ?? "created",
+        threadNumber: c.issue_number,
+        commentId: c.id > 0 ? c.id : null,
+        nodeId: c.node_id,
+        title: null,
+        body: c.body,
+        authorId: c.author_id,
+        authorLogin: c.author_login,
+        authorType: c.author_type,
+        authorAssociation: c.author_association,
+        isOwnThread: c.author_id !== null && c.issue_author_id !== null && c.author_id === c.issue_author_id,
+      };
+    }
+    if (event.pull_request_review_comment && /^pull_request_review_comment\.(?:created|edited)$/.test(event.kind)) {
+      const c = event.pull_request_review_comment;
+      return {
+        surface: "pr_review_comment",
+        action: event.kind.split(".")[1] ?? "created",
+        threadNumber: c.pr_number,
+        commentId: c.id > 0 ? c.id : null,
+        nodeId: c.node_id,
+        title: null,
+        body: c.body,
+        authorId: c.author_id,
+        authorLogin: c.author_login,
+        authorType: c.author_type,
+        authorAssociation: c.author_association,
+        isOwnThread: c.author_id !== null && c.pr_author_id !== null && c.author_id === c.pr_author_id,
+      };
+    }
+    if (event.issue && /^issues\.(?:opened|edited|reopened)$/.test(event.kind)) {
+      const i = event.issue;
+      if (i.state === "closed") return null;
+      return {
+        surface: "issue",
+        action: event.kind.split(".")[1] ?? "opened",
+        threadNumber: i.number,
+        commentId: null,
+        nodeId: null,
+        title: i.title,
+        body: i.body ?? "",
+        authorId: i.author_id,
+        authorLogin: i.author_login,
+        authorType: i.author_type,
+        authorAssociation: i.author_association ?? null,
+        isOwnThread: true,
+      };
+    }
+    if (event.review && /^pull_request_review\.(?:submitted|edited)$/.test(event.kind) && event.review.body && event.review.body.trim() !== "") {
+      const r = event.review;
+      return {
+        surface: "pr_review",
+        action: event.kind.split(".")[1] ?? "submitted",
+        threadNumber: r.pr,
+        commentId: null,
+        nodeId: r.node_id ?? null,
+        title: null,
+        body: r.body ?? "",
+        authorId: r.user_id,
+        authorLogin: r.user_login ?? null,
+        authorType: r.user_type ?? null,
+        authorAssociation: r.author_association ?? null,
+        isOwnThread: r.user_id !== null && r.pr_author_id !== null && r.user_id === r.pr_author_id,
+      };
+    }
+    if (event.discussion && /^discussion_comment\.(?:created|edited)$/.test(event.kind)) {
+      const d = event.discussion;
+      const authorId = d.comment_author_id ?? null;
+      return {
+        surface: "discussion_comment",
+        action: event.kind.split(".")[1] ?? "created",
+        threadNumber: d.number,
+        commentId: null,
+        nodeId: d.comment_node_id ?? null,
+        title: null,
+        body: d.comment_body ?? d.body ?? "",
+        authorId,
+        authorLogin: d.comment_author_login ?? null,
+        authorType: d.comment_author_type ?? null,
+        authorAssociation: d.comment_author_association ?? null,
+        isOwnThread: authorId !== null && d.author_id !== null && authorId === d.author_id,
+      };
+    }
+    if (event.discussion && /^discussion\.(?:created|edited)$/.test(event.kind)) {
+      const d = event.discussion;
+      return {
+        surface: "discussion",
+        action: event.kind.split(".")[1] ?? "created",
+        threadNumber: d.number,
+        commentId: null,
+        nodeId: d.node_id ?? null,
+        title: d.title ?? null,
+        body: d.body ?? "",
+        authorId: d.author_id,
+        authorLogin: d.author_login ?? null,
+        authorType: d.author_type ?? null,
+        authorAssociation: d.author_association ?? null,
+        isOwnThread: true,
+      };
+    }
+    return null;
+  };
+
+  const claimSpamWrite = (meta: Record<string, unknown>): boolean => {
+    const t = nowMs();
+    const cutoff = t - 60_000;
+    while (spamWriteTimes.length > 0 && spamWriteTimes[0]! <= cutoff) spamWriteTimes.shift();
+    if (spamWriteTimes.length >= maxSpamWritesPerMin) {
+      log.warn("ALERT spam-guard-budget-capped", {
+        max_writes_per_min: maxSpamWritesPerMin,
+        window_writes: spamWriteTimes.length,
+        ...meta,
+      });
+      return false;
+    }
+    spamWriteTimes.push(t);
+    return true;
+  };
+
+  const canPostGuidance = (threadNumber: number): boolean => {
+    if (!guidanceRepliesEnabled || threadNumber <= 0) return false;
+    const key = `thread:${threadNumber}`;
+    const t = nowMs();
+    const last = guidanceRepliedAt.get(key);
+    if (last !== undefined && t - last < GUIDANCE_TTL_MS) return false;
+    return true;
+  };
+
+  const markGuidancePosted = (threadNumber: number): void => {
+    const key = `thread:${threadNumber}`;
+    guidanceRepliedAt.set(key, nowMs());
+    if (guidanceRepliedAt.size > GUIDANCE_MAX_KEYS) {
+      const oldest = guidanceRepliedAt.keys().next().value;
+      if (oldest !== undefined) guidanceRepliedAt.delete(oldest);
+    }
+  };
+
+  const enforceSpamGuardEffect = Effect.fn("hygiene.spamGuard")(
+    function* (event: NormalizedEvent, target: SpamGuardTarget): Effect.fn.Return<{ handled: boolean }, unknown> {
+      const baseInput: SpamGuardInput = {
+        surface: target.surface,
+        action: target.action,
+        title: target.title,
+        body: target.body,
+        authorLogin: target.authorLogin,
+        authorId: target.authorId,
+        authorType: target.authorType,
+        authorAssociation: target.authorAssociation,
+        isOwnThread: target.isOwnThread,
+        extraBlockedDomains,
+      };
+      // Pure CPU evaluation first: benign content short-circuits with zero GitHub or Task API calls.
+      let verdict = evaluateSpamGuard(baseInput);
+      if (verdict.action === "allow" && !verdict.promptInjection) {
+        return { handled: false };
+      }
+
+      // Only if untrusted content matched a rule, check PeopleCache for earned contributor trust.
+      let peopleLookupFailed = false;
+      if (verdict.trust === "untrusted" && target.authorId !== null) {
+        const { lookupApi } = createTaskApiClients();
+        const snapshot = yield* readPeopleEffect(lookupApi, []).pipe(
+          Effect.catch((error) => {
+            peopleLookupFailed = true;
+            log.warn("ALERT spam-guard-people-lookup-failed", {
+              delivery: event.delivery,
+              surface: target.surface,
+              number: target.threadNumber,
+              author_id: target.authorId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return Effect.succeed(new Map<number, SnapshotPerson>());
+          }),
+        );
+        const person = snapshot.get(target.authorId);
+        if (person) {
+          verdict = evaluateSpamGuard({ ...baseInput, person });
+          if (verdict.action === "allow" && !verdict.promptInjection) {
+            return { handled: false };
+          }
+        }
+      }
+
+      const telemetry = {
+        delivery: event.delivery,
+        surface: target.surface,
+        number: target.threadNumber,
+        author_login: target.authorLogin,
+        author_id: target.authorId,
+        author_association: target.authorAssociation,
+        trust: verdict.trust,
+        body_sha256: verdict.bodySha256,
+      };
+
+      if (verdict.promptInjection) {
+        log.warn("ALERT spam-guard-prompt-injection", telemetry);
+      }
+
+      if (verdict.action === "allow") {
+        return { handled: false };
+      }
+
+      log.warn("ALERT spam-guard-triggered", {
+        ...telemetry,
+        rule_id: verdict.ruleId,
+        action: verdict.action,
+        reasons: verdict.reasons,
+        should_block: verdict.shouldBlock,
+      });
+
+      if (verdict.action === "alert-only") {
+        // Never delete, close, or ban on alert-only (e.g. contributor quote-trap or prompt-injection telemetry).
+        return { handled: false };
+      }
+
+      const gh = new GitHubClient({
+        tokens,
+        readTokens,
+        repo: cfg.CONTENT_REPO,
+        baseUrl: cfg.GITHUB_API_BASE,
+        fetch: timedFetch("github_http"),
+        sleep: timedSleep,
+        budget,
+      });
+      const budgetMeta = { ...telemetry, rule_id: verdict.ruleId, action: verdict.action };
+
+      const runModerationWrite = (step: string, fn: () => Promise<unknown>) =>
+        Effect.tryPromise({ try: fn, catch: (e) => e }).pipe(
+          Effect.as(true),
+          Effect.catch((error) => {
+            log.warn("ALERT spam-guard-write-failed", {
+              ...budgetMeta,
+              step,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return Effect.succeed(false);
+          }),
+        );
+
+      const tryBlockUntrusted = Effect.gen(function* () {
+        // Defense-in-depth: ONLY untrusted accounts with shouldBlock === true AND verified PeopleCache lookup
+        // can EVER be org-blocked (fail-safe on transient trust-lookup failures).
+        if (peopleLookupFailed || !verdict.shouldBlock || verdict.trust !== "untrusted" || !target.authorLogin) return;
+        if (!claimSpamWrite({ ...budgetMeta, step: "block-org-user" })) return;
+        const blockRes = yield* Effect.tryPromise({
+          try: () => gh.blockOrgUser(target.authorLogin!),
+          catch: (e) => e,
+        }).pipe(Effect.catch(() => Effect.succeed("unavailable" as const)));
+        if (blockRes === "unavailable") {
+          log.warn("ALERT spam-guard-block-unavailable", telemetry);
+        }
+      });
+
+      if (verdict.action === "delete-and-block") {
+        // Zero bot-reply amplification on malware deletions!
+        if (target.surface === "issue_comment" || target.surface === "pr_comment") {
+          if (target.commentId && claimSpamWrite({ ...budgetMeta, step: "delete-issue-comment" })) {
+            yield* runModerationWrite("delete-issue-comment", () => gh.deleteIssueComment(target.commentId!));
+          } else {
+            return { handled: true };
+          }
+        } else if (target.surface === "pr_review_comment") {
+          if (target.commentId && claimSpamWrite({ ...budgetMeta, step: "delete-pr-review-comment" })) {
+            yield* runModerationWrite("delete-pr-review-comment", () => gh.deletePullReviewComment(target.commentId!));
+          } else {
+            return { handled: true };
+          }
+        } else if (target.surface === "discussion_comment" || target.surface === "pr_review") {
+          const step = target.surface === "pr_review" ? "minimize-pr-review" : "minimize-discussion-comment";
+          if (target.nodeId && claimSpamWrite({ ...budgetMeta, step })) {
+            yield* runModerationWrite(step, () => gh.minimizeComment(target.nodeId!, "SPAM"));
+          } else {
+            return { handled: true };
+          }
+        }
+        yield* tryBlockUntrusted;
+        return { handled: true };
+      }
+
+      if (verdict.action === "scrub-close-lock-and-block") {
+        if (target.surface === "issue" && target.threadNumber > 0) {
+          if (!claimSpamWrite({ ...budgetMeta, step: "scrub-close-issue" })) return { handled: true };
+          yield* runModerationWrite("scrub-close-issue", () => gh.updateIssue(target.threadNumber, {
+            title: REMOVED_MALWARE_ISSUE_TITLE,
+            body: REMOVED_MALWARE_ISSUE_BODY,
+            state: "closed",
+            state_reason: "not_planned",
+          }));
+          if (claimSpamWrite({ ...budgetMeta, step: "lock-issue" })) {
+            yield* runModerationWrite("lock-issue", () => gh.lockIssue(target.threadNumber, "spam"));
+          }
+        } else if (target.surface === "discussion" && target.nodeId) {
+          if (claimSpamWrite({ ...budgetMeta, step: "delete-discussion" })) {
+            yield* runModerationWrite("delete-discussion", () => gh.deleteDiscussion(target.nodeId!));
+          } else {
+            return { handled: true };
+          }
+        }
+        yield* tryBlockUntrusted;
+        return { handled: true };
+      }
+
+      if (verdict.action === "delete-untrusted-non-text") {
+        // NEVER blocks the user!
+        if (target.surface === "issue_comment" || target.surface === "pr_comment") {
+          if (target.commentId && claimSpamWrite({ ...budgetMeta, step: "delete-untrusted-comment" })) {
+            yield* runModerationWrite("delete-untrusted-comment", () => gh.deleteIssueComment(target.commentId!));
+          } else {
+            return { handled: true };
+          }
+        } else if (target.surface === "pr_review_comment") {
+          if (target.commentId && claimSpamWrite({ ...budgetMeta, step: "delete-untrusted-review-comment" })) {
+            yield* runModerationWrite("delete-untrusted-review-comment", () => gh.deletePullReviewComment(target.commentId!));
+          } else {
+            return { handled: true };
+          }
+        } else if (target.surface === "discussion_comment" || target.surface === "pr_review") {
+          const step = target.surface === "pr_review" ? "minimize-untrusted-pr-review" : "minimize-untrusted-discussion-comment";
+          if (target.nodeId && claimSpamWrite({ ...budgetMeta, step })) {
+            yield* runModerationWrite(step, () => gh.minimizeComment(target.nodeId!, "SPAM"));
+          } else {
+            return { handled: true };
+          }
+        }
+        if (
+          verdict.notifyGuidance &&
+          (target.surface === "issue_comment" || target.surface === "pr_comment" || target.surface === "pr_review_comment") &&
+          canPostGuidance(target.threadNumber) &&
+          claimSpamWrite({ ...budgetMeta, step: "guidance-reply" })
+        ) {
+          markGuidancePosted(target.threadNumber);
+          yield* runModerationWrite("guidance-reply", () => gh.commentOnIssue(target.threadNumber, UNTRUSTED_COMMENT_GUIDANCE));
+        }
+        return { handled: true };
+      }
+
+      if (verdict.action === "scrub-close-untrusted-markup") {
+        // NEVER locks or blocks the user! Scrub both title and body so phishing URLs/HTML cannot remain visible.
+        if (target.surface === "issue" && target.threadNumber > 0) {
+          if (!claimSpamWrite({ ...budgetMeta, step: "scrub-close-untrusted-issue" })) return { handled: true };
+          yield* runModerationWrite("scrub-close-untrusted-issue", () => gh.updateIssue(target.threadNumber, {
+            title: REMOVED_UNTRUSTED_ISSUE_TITLE,
+            body: REMOVED_UNTRUSTED_ISSUE_BODY,
+            state: "closed",
+            state_reason: "not_planned",
+          }));
+        } else if (target.surface === "discussion" && target.nodeId) {
+          if (claimSpamWrite({ ...budgetMeta, step: "scrub-untrusted-discussion" })) {
+            yield* runModerationWrite("scrub-untrusted-discussion", () => gh.updateDiscussion(target.nodeId!, {
+              title: REMOVED_UNTRUSTED_ISSUE_TITLE,
+              body: REMOVED_UNTRUSTED_ISSUE_BODY,
+            }));
+            if (claimSpamWrite({ ...budgetMeta, step: "close-untrusted-discussion" })) {
+              yield* runModerationWrite("close-untrusted-discussion", () => gh.closeDiscussion(target.nodeId!, "OUTDATED"));
+            }
+          }
+        }
+        return { handled: true };
+      }
+
+      return { handled: false };
+    },
+  );
 
   const loadTrustedEffect = (gh: GitHubClient) =>
     trustedLoader.load === defaultTrustedLoad
@@ -211,9 +630,11 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
         if (event.workflow_run && !checkpoint) return { evaluated: [], closed: [], intake: [] };
         if (event.merge_group && !verifyCi) yield* requireNativeQueueCiEffect(gh);
         // Manual Protocol 9.5 c issues: add missing kind/component labels without loading the trusted policy.
+        // Skip when triggered by a trusted bot (e.g. spam-guard scrubbing an issue) or when the issue is closed.
         if (event.issue && /^issues\.(?:opened|edited)$/.test(event.kind)) {
           const n = event.issue.number;
-          if (Number.isInteger(n) && n > 0 &&
+          const botSender = Boolean(event.sender?.login && DEFAULT_TRUSTED_BOTS.has(event.sender.login));
+          if (!botSender && event.issue.state !== "closed" && Number.isInteger(n) && n > 0 &&
               isManualIssueAuthor({ authorType: event.issue.author_type, authorLogin: event.issue.author_login })) {
             const add = manualIssueLabelAdditions(event.issue);
             if (add.length > 0) {
@@ -336,6 +757,16 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
     // and loading the trusted policy for passing/in-progress runs cost thousands of calls an hour (2026-12-13).
     if (/^check_(?:run|suite)\./.test(event.kind) && !isFailedRecordPrCheck) {
       return { evaluated: [], closed: [], intake: [], skipped: "check-event" };
+    }
+    // Spam-guard fast path: pure CPU first (zero GitHub/broker/Task API calls on benign comments).
+    const spamTarget = extractSpamTarget(event);
+    if (spamTarget) {
+      const spamRes = yield* enforceSpamGuardEffect(event, spamTarget);
+      if (spamRes.handled || (spamTarget.surface !== "issue" && spamTarget.surface !== "pr_review")) {
+        return { evaluated: [], closed: [], intake: [] };
+      }
+      // Clean or alert-only `issues.(opened|edited)` falls through to manual Protocol 9.5 c labelling,
+      // and clean `pull_request_review` falls through to PR gate re-evaluation.
     }
     // Queue notifications and unrelated webhooks must not trigger a cold policy reload.
     // Workflow and group events have their own checkpoint handling below.

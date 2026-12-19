@@ -989,6 +989,14 @@ export interface SnapshotPerson {
   login: string;
   tier: Tier;
   maintainer?: boolean;
+  mergedCount?: number;
+  merged_count?: number;
+  tier_inputs?: {
+    accepted_outputs?: number;
+    matched_reviews?: number;
+    findings_accepted?: number;
+    [k: string]: unknown;
+  };
   /** Throughput profile in force (ADR 0020); `limits.open_prs` raises the gate's open-PR limit. */
   throughput?: { profile: string; expires: string; limits: { open_prs?: number | null } } | null;
 }

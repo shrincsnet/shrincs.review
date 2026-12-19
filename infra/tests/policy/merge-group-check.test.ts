@@ -24,7 +24,8 @@ describe("hygiene verification of merge group CI (ADR 0036)", () => {
     expect(broker).toMatch(/hygiene\s+= \{ enabled = true,[^\n]*permissions = local\.hygiene_permissions \}/);
     expect(broker.match(/local\.hygiene_permissions\b/g)).toHaveLength(1);
     expect(broker.match(/\bactions\s*=\s*"/g)).toHaveLength(1);
-    expect(broker).toMatch(/hygiene_permissions = merge\(\s*\{ contents = "read", checks = "write", issues = "write", pull_requests = "write", discussions = "write" \},\s*var\.verify_merge_group_ci \? \{ actions = "read", merge_queues = "read" \} : \{\},\s*\)/);
+    expect(broker).toMatch(/hygiene_permissions = merge\(\s*\{ contents = "read", checks = "write", issues = "write", pull_requests = "write", discussions = "write" \},\s*var\.verify_merge_group_ci \? \{ actions = "read", merge_queues = "read" \} : \{\},\s*var\.enable_hygiene_org_blocking \? \{ organization_user_blocking = "write" \} : \{\},\s*\)/);
+    expect(varDefault("modules/github-app-broker/variables.tf", "enable_hygiene_org_blocking")).toBe("false");
   });
 
   it("rejects native check removal even during a targeted GitHub canary apply", () => {
