@@ -21,6 +21,12 @@ fn lease_id(n: &str) -> String {
     format!("LSE-{n:0>6}")
 }
 
+/// Embedded lease ID of a `COV-<digits>` or `COV-LSE-<digits>` coverage identifier, normalised to `LSE-` form.
+fn cov_lease(s: &str) -> Option<String> {
+    static COV_LEASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^COV-(?:LSE-)?([0-9]+)$").unwrap());
+    COV_LEASE.captures(s).map(|m| lease_id(&m[1]))
+}
+
 /// Parse a PR head branch per the §7.2 naming table. None when it matches no row.
 pub fn parse_branch(branch: &str) -> Option<BranchInfo> {
     static WITH_TASK: LazyLock<[(&str, Regex); 2]> = LazyLock::new(|| [
@@ -80,11 +86,131 @@ pub fn check_record_task_binding(branch: &BranchInfo, path: &str, data: &Value) 
     for named in own.into_iter().chain(subject.filter(|_| !is_generated(task))).filter(|n| n != task) {
         out.push(err(path, "record.task-mismatch", format!("this record names task {named}, but the branch is for {task}")));
     }
-    if let Some(branch_lease) = branch.lease.as_deref()
-        && let Some(record_lease) = data.get("lease").and_then(Value::as_str).filter(|s| !s.is_empty())
-        && record_lease != branch_lease
-    {
-        out.push(err(path, "record.lease-mismatch", format!("this record names lease {record_lease}, but the branch is for {branch_lease}")));
+    if let Some(branch_lease) = branch.lease.as_deref() {
+        if let Some(record_lease) = data.get("lease").and_then(Value::as_str).filter(|s| !s.is_empty())
+            && record_lease != branch_lease
+        {
+            out.push(err(path, "record.lease-mismatch", format!("this record names lease {record_lease}, but the branch is for {branch_lease}")));
+        }
+        // #58386: bind newly added coverage record filename and front-matter `id` (`COV-<digits>` or `COV-LSE-<digits>`)
+        // to the PR branch's lease so two deliverable PRs cannot collide on the same `findings/coverage/COV-*.md` path.
+        if let Some(stem) = path.strip_prefix("findings/coverage/").and_then(|s| s.strip_suffix(".md")) {
+            let path_lease = cov_lease(stem);
+            let cov_id = data.get("id").and_then(Value::as_str);
+            let id_lease = cov_id.and_then(cov_lease);
+            let path_bad = path_lease.as_deref().is_some_and(|l| l != branch_lease);
+            let id_bad = id_lease.as_deref().is_some_and(|l| l != branch_lease);
+            if path_bad && id_bad && cov_id == Some(stem) {
+                let lease = path_lease.as_deref().unwrap();
+                out.push(err(path, "record.lease-mismatch", format!("coverage record {stem} names lease {lease}, but the branch is for {branch_lease}")));
+            } else {
+                if path_bad {
+                    let lease = path_lease.as_deref().unwrap();
+                    out.push(err(path, "record.lease-mismatch", format!("coverage filename {stem}.md names lease {lease}, but the branch is for {branch_lease}")));
+                }
+                if id_bad {
+                    let id = cov_id.unwrap();
+                    let lease = id_lease.as_deref().unwrap();
+                    out.push(err(path, "record.lease-mismatch", format!("coverage id {id} names lease {lease}, but the branch is for {branch_lease}")));
+                }
+            }
+        }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cov_record_id_and_filename_bind_to_branch_lease() {
+        for branch_name in ["t/TASK-000789/789", "t/TASK-000789/LSE-000789"] {
+            let branch = parse_branch(branch_name).unwrap();
+            assert!(check_record_task_binding(
+                &branch,
+                "findings/coverage/COV-000789.md",
+                &json!({ "id": "COV-000789", "task": "TASK-000789", "lease": "LSE-000789" }),
+            ).is_empty());
+            assert!(check_record_task_binding(
+                &branch,
+                "findings/coverage/COV-LSE-000789.md",
+                &json!({ "id": "COV-LSE-000789", "task": "TASK-000789", "lease": "LSE-000789" }),
+            ).is_empty());
+        }
+
+        let long_branch = parse_branch("t/TASK-000789/1234567").unwrap();
+        assert!(check_record_task_binding(
+            &long_branch,
+            "findings/coverage/COV-LSE-1234567.md",
+            &json!({ "id": "COV-LSE-1234567", "task": "TASK-000789", "lease": "LSE-1234567" }),
+        ).is_empty());
+
+        let branch = parse_branch("t/TASK-000789/789").unwrap();
+
+        let both_lse = check_record_task_binding(
+            &branch,
+            "findings/coverage/COV-LSE-000456.md",
+            &json!({ "id": "COV-LSE-000456", "task": "TASK-000789", "lease": "LSE-000789" }),
+        );
+        assert_eq!(both_lse.len(), 1);
+        assert_eq!(both_lse[0].rule, "record.lease-mismatch");
+        assert_eq!(both_lse[0].message, "coverage record COV-LSE-000456 names lease LSE-000456, but the branch is for LSE-000789");
+
+        let both_bare = check_record_task_binding(
+            &branch,
+            "findings/coverage/COV-000456.md",
+            &json!({ "id": "COV-000456", "task": "TASK-000789", "lease": "LSE-000789" }),
+        );
+        assert_eq!(both_bare.len(), 1);
+        assert_eq!(both_bare[0].rule, "record.lease-mismatch");
+        assert_eq!(both_bare[0].message, "coverage record COV-000456 names lease LSE-000456, but the branch is for LSE-000789");
+
+        let file_only = check_record_task_binding(
+            &branch,
+            "findings/coverage/COV-000456.md",
+            &json!({ "id": "COV-000789", "task": "TASK-000789", "lease": "LSE-000789" }),
+        );
+        assert_eq!(file_only.len(), 1);
+        assert_eq!(file_only[0].rule, "record.lease-mismatch");
+        assert_eq!(file_only[0].message, "coverage filename COV-000456.md names lease LSE-000456, but the branch is for LSE-000789");
+
+        let id_only = check_record_task_binding(
+            &branch,
+            "findings/coverage/COV-000789.md",
+            &json!({ "id": "COV-LSE-000456", "task": "TASK-000789", "lease": "LSE-000789" }),
+        );
+        assert_eq!(id_only.len(), 1);
+        assert_eq!(id_only[0].rule, "record.lease-mismatch");
+        assert_eq!(id_only[0].message, "coverage id COV-LSE-000456 names lease LSE-000456, but the branch is for LSE-000789");
+
+        let distinct = check_record_task_binding(
+            &branch,
+            "findings/coverage/COV-LSE-000456.md",
+            &json!({ "id": "COV-000999", "task": "TASK-000789", "lease": "LSE-000789" }),
+        );
+        assert_eq!(distinct.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), vec!["record.lease-mismatch", "record.lease-mismatch"]);
+
+        let extra_zero = check_record_task_binding(
+            &branch,
+            "findings/coverage/COV-0000789.md",
+            &json!({ "id": "COV-0000789", "task": "TASK-000789", "lease": "LSE-000789" }),
+        );
+        assert_eq!(extra_zero.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), vec!["record.lease-mismatch"]);
+
+        // Task-only draft context and lease-free branches have no branch lease to bind against.
+        let task_only = BranchInfo { kind: "deliverable", task: Some("TASK-000789".into()), lease: None };
+        assert!(check_record_task_binding(
+            &task_only,
+            "findings/coverage/COV-LSE-000456.md",
+            &json!({ "id": "COV-LSE-000456", "task": "TASK-000789", "lease": "LSE-000789" }),
+        ).is_empty());
+        let lease_free = parse_branch("m/fix").unwrap();
+        assert!(check_record_task_binding(
+            &lease_free,
+            "findings/coverage/COV-LSE-000456.md",
+            &json!({ "id": "COV-LSE-000456", "task": "TASK-000789", "lease": "LSE-000789" }),
+        ).is_empty());
+    }
 }

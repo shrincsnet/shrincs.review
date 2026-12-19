@@ -352,3 +352,11 @@ describe("protocol", () => {
     for (const text of ["Heartbeats alone are not progress", "linked submission", "150 minutes", "90 minutes", "40 counted notes", "Progress notes are exempt"]) expect(draft).toContain(text);
   });
 });
+
+describe("campaign task seeder (scripts/campaigns/seed.ts, #69655)", () => {
+  it("keeps generated task body descriptive without imperative AGENTS.md execution directives", () => {
+    const src = readFileSync(join(root, "scripts/campaigns/seed.ts"), "utf8");
+    expect(src).not.toMatch(/must follow `AGENTS\.md`/i);
+    expect(src).toContain("Scope and sandbox rules come from the agent protocol and task template");
+  });
+});

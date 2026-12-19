@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, statSync } from "node:fs";
 import { matchGlob } from "../src/glob.ts";
-import { ORG_ONLY_TICK, checkCommits, checkFileSizes, checkOrgOnlyTick, checkPaths, checkPr, checkPrNaming, checkTreeEntries, classifyPaths, isPlatformPath, parseBranch, parseTrailers, withRenameSources } from "../src/pr.ts";
+import { ORG_ONLY_TICK, checkCommits, checkFileSizes, checkOrgOnlyTick, checkPaths, checkPr, checkPrNaming, checkRecordTaskBinding, checkTreeEntries, classifyPaths, isPlatformPath, parseBranch, parseTrailers, withRenameSources } from "../src/pr.ts";
 import { policy } from "./fixtures.ts";
 
 const msg = (task = "TASK-000001", extra = "") =>
@@ -387,5 +387,64 @@ describe("witness.json PR checks", () => {
     expect(isPlatformPath("proofs/rocq/makefile", policy)).toBe(true);
     expect(isPlatformPath("proofs/rocq/GNUmakefile", policy)).toBe(true);
     expect(isPlatformPath("proofs/rocq/Proof.v", policy)).toBe(false);
+  });
+});
+
+describe("COV coverage record id and filename lease binding (#58386)", () => {
+  const md = (fm: string) => `---\n${fm}---\nbody\n`;
+  const check = (branch: string, path: string, fm: string, status: "added" | "modified" = "added") =>
+    checkRecordTaskBinding(parseBranch(branch), [{ path, status, bytes: 100 }], { [path]: md(fm) });
+
+  it("accepts COV-<digits> and COV-LSE-<digits> matching the branch lease", () => {
+    for (const branch of ["t/TASK-000789/789", "t/TASK-000789/LSE-000789"]) {
+      expect(check(branch, "findings/coverage/COV-000789.md", "id: COV-000789\ntask: TASK-000789\nlease: LSE-000789\n")).toEqual([]);
+      expect(check(branch, "findings/coverage/COV-LSE-000789.md", "id: COV-LSE-000789\ntask: TASK-000789\nlease: LSE-000789\n")).toEqual([]);
+    }
+    expect(check("t/TASK-000789/1234567", "findings/coverage/COV-LSE-1234567.md", "id: COV-LSE-1234567\ntask: TASK-000789\nlease: LSE-1234567\n")).toEqual([]);
+  });
+
+  it("emits record.lease-mismatch when COV id or filename embeds another lease", () => {
+    // Both filename and front-matter id name another lease while front-matter `lease:` matches the branch.
+    const bothLse = check("t/TASK-000789/789", "findings/coverage/COV-LSE-000456.md", "id: COV-LSE-000456\ntask: TASK-000789\nlease: LSE-000789\n");
+    expect(rules(bothLse)).toEqual(["record.lease-mismatch"]);
+    expect(bothLse[0]?.message).toBe("coverage record COV-LSE-000456 names lease LSE-000456, but the branch is for LSE-000789");
+
+    const bothBare = check("t/TASK-000789/789", "findings/coverage/COV-000456.md", "id: COV-000456\ntask: TASK-000789\nlease: LSE-000789\n");
+    expect(rules(bothBare)).toEqual(["record.lease-mismatch"]);
+    expect(bothBare[0]?.message).toBe("coverage record COV-000456 names lease LSE-000456, but the branch is for LSE-000789");
+
+    // Only filename mismatches.
+    const fileOnly = check("t/TASK-000789/789", "findings/coverage/COV-000456.md", "id: COV-000789\ntask: TASK-000789\nlease: LSE-000789\n");
+    expect(rules(fileOnly)).toEqual(["record.lease-mismatch"]);
+    expect(fileOnly[0]?.message).toBe("coverage filename COV-000456.md names lease LSE-000456, but the branch is for LSE-000789");
+
+    // Only front-matter id mismatches.
+    const idOnly = check("t/TASK-000789/789", "findings/coverage/COV-000789.md", "id: COV-LSE-000456\ntask: TASK-000789\nlease: LSE-000789\n");
+    expect(rules(idOnly)).toEqual(["record.lease-mismatch"]);
+    expect(idOnly[0]?.message).toBe("coverage id COV-LSE-000456 names lease LSE-000456, but the branch is for LSE-000789");
+
+    // Both mismatch with different spellings.
+    const distinct = check("t/TASK-000789/789", "findings/coverage/COV-LSE-000456.md", "id: COV-000999\ntask: TASK-000789\nlease: LSE-000789\n");
+    expect(rules(distinct)).toEqual(["record.lease-mismatch", "record.lease-mismatch"]);
+
+    // Extra leading zero beyond 6 digits does not match canonical 6-digit lease.
+    const extraZero = check("t/TASK-000789/789", "findings/coverage/COV-0000789.md", "id: COV-0000789\ntask: TASK-000789\nlease: LSE-000789\n");
+    expect(rules(extraZero)).toEqual(["record.lease-mismatch"]);
+  });
+
+  it("enforces COV lease binding through checkPr and exempts modified or lease-free records", () => {
+    const res = checkPr({
+      branch: "t/TASK-000789/789",
+      title: "TASK-000789 area-review: coverage note",
+      body: "- [x] No writes outside the `shrincsnet` organisation",
+      commits: [{ message: msg("TASK-000789") }],
+      files: [{ path: "findings/coverage/COV-LSE-000456.md", status: "added", bytes: 100 }],
+      contents: { "findings/coverage/COV-LSE-000456.md": md("id: COV-LSE-000456\ntask: TASK-000789\nlease: LSE-000789\n") },
+      taskKind: "area-review",
+    }, policy);
+    expect(rules(res.issues)).toEqual(["record.lease-mismatch"]);
+
+    expect(check("t/TASK-000789/789", "findings/coverage/COV-LSE-000456.md", "id: COV-LSE-000456\ntask: TASK-000789\nlease: LSE-000789\n", "modified")).toEqual([]);
+    expect(check("m/fix", "findings/coverage/COV-LSE-000456.md", "id: COV-LSE-000456\ntask: TASK-000789\nlease: LSE-000789\n")).toEqual([]);
   });
 });

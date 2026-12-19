@@ -542,6 +542,13 @@ export function checkGraveyardTaskRequired(
 }
 
 const TASK_BOUND_RECORD_RE = /^(?:findings\/FND-[^/]+\/finding\.md|findings\/coverage\/COV-[^/]+\.md|graveyard\/GRV-[^/]+\.md|web\/dossiers\/DOS-[^/]+\.md)$/;
+const COV_LEASE_RE = /^COV-(?:LSE-)?(\d+)$/;
+
+/** Embedded lease ID of a `COV-<digits>` or `COV-LSE-<digits>` coverage identifier, normalised to `LSE-` form. */
+function covLease(s: string): string | undefined {
+  const m = COV_LEASE_RE.exec(s);
+  return m ? leaseId(m[1] ?? "") : undefined;
+}
 
 /**
  * A new finding, coverage, graveyard or dossier record answers the task and lease of the branch it comes on. Its
@@ -583,8 +590,30 @@ export function checkRecordTaskBinding(branch: BranchInfo | undefined, files: Pr
         out.push(err(f.path, "record.task-mismatch", `this record names task ${String(v)}, but the branch is for ${branch.task}`));
       }
     }
-    if (branch.lease && typeof data.lease === "string" && data.lease !== "" && data.lease !== branch.lease) {
-      out.push(err(f.path, "record.lease-mismatch", `this record names lease ${data.lease}, but the branch is for ${branch.lease}`));
+    if (branch.lease) {
+      if (typeof data.lease === "string" && data.lease !== "" && data.lease !== branch.lease) {
+        out.push(err(f.path, "record.lease-mismatch", `this record names lease ${data.lease}, but the branch is for ${branch.lease}`));
+      }
+      // #58386: bind newly added coverage record filename and front-matter `id` (`COV-<digits>` or `COV-LSE-<digits>`)
+      // to the PR branch's lease so two deliverable PRs cannot collide on the same `findings/coverage/COV-*.md` path.
+      if (f.path.startsWith("findings/coverage/")) {
+        const stem = f.path.slice("findings/coverage/".length, -".md".length);
+        const pathLease = covLease(stem);
+        const covId = typeof data.id === "string" ? data.id : undefined;
+        const idLease = covId ? covLease(covId) : undefined;
+        const pathBad = pathLease !== undefined && pathLease !== branch.lease;
+        const idBad = idLease !== undefined && idLease !== branch.lease;
+        if (pathBad && idBad && stem === covId) {
+          out.push(err(f.path, "record.lease-mismatch", `coverage record ${stem} names lease ${pathLease}, but the branch is for ${branch.lease}`));
+        } else {
+          if (pathBad) {
+            out.push(err(f.path, "record.lease-mismatch", `coverage filename ${stem}.md names lease ${pathLease}, but the branch is for ${branch.lease}`));
+          }
+          if (idBad) {
+            out.push(err(f.path, "record.lease-mismatch", `coverage id ${covId} names lease ${idLease}, but the branch is for ${branch.lease}`));
+          }
+        }
+      }
     }
   }
   return out;

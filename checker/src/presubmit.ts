@@ -12,7 +12,10 @@ import { parseFrontMatter } from "./frontmatter.ts";
 import { err, type Issue } from "./issues.ts";
 import { TASK_KINDS, type TaskKind } from "./model.ts";
 import type { Policy } from "./policy.ts";
-import { checkPr, parseBranch, parsePrForm, type CommitInput, type PrFile } from "./pr.ts";
+import { checkPr, MAX_PR_COMMITS, parseBranch, parsePrForm, type CommitInput, type PrFile } from "./pr.ts";
+
+/** Fail-fast upper bound on commits in `mergeBase..HEAD` before walking commit logs or blobs (#54206). */
+export const MAX_PRESUBMIT_COMMITS = Math.max(MAX_PR_COMMITS, 200);
 
 /** Rules of the gate that a local run cannot see. Printed after every run so a pass is not read as more than it is. */
 export const NOT_CHECKED = [
@@ -136,8 +139,43 @@ export function presubmitFromGit(o: PresubmitGitOptions, policy: Policy): Presub
   }
   if (o.kind !== undefined && !(TASK_KINDS as readonly string[]).includes(o.kind)) throw new PresubmitUsageError(`unknown task kind ${o.kind}`);
   o.progress?.phase("reading commits");
-  const shas = git(o.root, ["rev-list", "--reverse", `${mergeBase}..${head}`]).toString("utf8").split("\n").filter(Boolean);
-  const commits = shas.map((sha) => ({ sha, message: git(o.root, ["log", "-1", "--format=%B", sha]).toString("utf8") }));
+  const countRaw = git(o.root, ["rev-list", "--count", `${mergeBase}..${head}`]).toString("utf8").trim();
+  const commitCount = Number.parseInt(countRaw, 10);
+  if (!Number.isFinite(commitCount)) {
+    throw new PresubmitUsageError(`cannot count commits between ${base} and ${head}`);
+  }
+  const policyMaxCommits = (policy as { pr?: { max_commits?: number } }).pr?.max_commits;
+  const maxCommits = Math.max(typeof policyMaxCommits === "number" ? policyMaxCommits : MAX_PR_COMMITS, MAX_PRESUBMIT_COMMITS);
+  if (commitCount > maxCommits) {
+    let hint = base === "upstream/main"
+      ? `fetch ${base} or pass --base=<ref>`
+      : `fetch ${base} or pass --base=upstream/main (or --base=<ref>)`;
+    if (base !== "upstream/main") {
+      const up = spawnSync("git", ["rev-list", "--count", `--max-count=${maxCommits + 1}`, `upstream/main..${head}`], {
+        cwd: o.root,
+        encoding: "utf8",
+      });
+      if (up.status === 0) {
+        const upCount = Number.parseInt(up.stdout.trim(), 10);
+        if (Number.isFinite(upCount) && upCount <= maxCommits) {
+          hint = `fetch ${base} or pass --base=upstream/main (upstream/main is ${upCount} commit(s) behind HEAD)`;
+        }
+      }
+    }
+    throw new PresubmitUsageError(
+      `branch has ${commitCount} commits ahead of ${base} (presubmit bound: ${maxCommits}; PRs allow at most ${MAX_PR_COMMITS}); ${base} may be stale — ${hint}`,
+    );
+  }
+  const commits: CommitInput[] = [];
+  if (commitCount > 0) {
+    const rawLog = git(o.root, ["log", "--reverse", "--format=%H%x00%B", "-z", `${mergeBase}..${head}`]).toString("utf8");
+    const parts = rawLog.split("\0");
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const sha = parts[i];
+      if (!sha) continue;
+      commits.push({ sha, message: parts[i + 1] ?? "" });
+    }
+  }
   const { files, contents } = changedFiles(o.root, mergeBase, head, o.progress);
   o.progress?.phase(`checking pull request rules (${commits.length} commit(s), ${files.length} file(s))`);
   return presubmit({ branch, title: o.title, body: o.body, commits, files, contents, taskKind: (o.kind as TaskKind | undefined) ?? taskKindOf(o.root, branch) }, policy);
