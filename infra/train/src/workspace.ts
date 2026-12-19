@@ -184,16 +184,18 @@ const extractArchive = Effect.fn("TrainWorkspace.extractArchive")(function* (
     };
     git.on("error", spawnFailed("git-archive"));
     tar.on("error", spawnFailed("tar"));
-    // A tar that exits early breaks the pipe; its exit code below says why. Without the destroy, git's unread output keeps
-    // its `close` event from ever firing.
-    let stopped = false;
-    const stopGit = () => {
-      // Still running: whatever git exits with from here on is the broken pipe, not a failure of its own.
-      if (git.exitCode === null && git.signalCode === null) stopped = true;
-      git.stdout.destroy();
-      git.kill("SIGKILL");
+    let gitStdoutEnded = false;
+    git.stdout.on("end", () => {
+      gitStdoutEnded = true;
+    });
+    // When tar exits early before git finishes writing, destroy git's stdout pipe so git receives SIGPIPE / EPIPE
+    // instead of blocking forever on a full pipe buffer. Never SIGKILL git here: GNU tar exits 0 as soon as it sees
+    // the end-of-archive blocks (often before git's own close event fires), and on a missing commit tar exits 2 on
+    // empty EOF before git's exit-128 close event fires.
+    const closeGitPipe = () => {
+      if (!gitStdoutEnded) git.stdout.destroy();
     };
-    tar.stdin.on("error", stopGit);
+    tar.stdin.on("error", closeGitPipe);
     git.stdout.pipe(tar.stdin);
 
     // Both must exit 0: tar accepts an archive cut off at a file boundary, so its exit code alone does not prove the
@@ -203,8 +205,11 @@ const extractArchive = Effect.fn("TrainWorkspace.extractArchive")(function* (
     const settle = () => {
       if (gitExit === undefined || tarExit === undefined) return;
       if (gitExit === "0" && tarExit === "0") return resume(Effect.void);
-      // When tar fails first, git only dies of the broken pipe (by signal, or with exit 128 and "Broken pipe"): report tar.
-      const tarFirst = tarExit !== "0" && (stopped || gitExit === "0");
+      // When tar fails first, git either already exited 0 (small archive) or died from the broken pipe
+      // (SIGPIPE, or exit 128 with "Broken pipe" / "Connection reset by peer" on libuv socketpair stdio).
+      // A real git error (e.g. missing commit) always reports git.
+      const gitDiedFromPipe = gitExit === "SIGPIPE" || (gitExit === "128" && /broken pipe|connection reset by peer/i.test(gitErr));
+      const tarFirst = tarExit !== "0" && (gitExit === "0" || gitDiedFromPipe);
       const detail = tarFirst ? `tar exited ${tarExit}: ${tarErr.trim().slice(-500)}` : `git archive exited ${gitExit}: ${gitErr.trim().slice(-500)}`;
       resume(Effect.fail(new WorkspaceError({ operation: tarFirst ? "tar" : "git-archive", detail })));
     };
@@ -214,7 +219,7 @@ const extractArchive = Effect.fn("TrainWorkspace.extractArchive")(function* (
     });
     tar.on("close", (code, signal) => {
       tarExit = String(code ?? signal);
-      if (gitExit === undefined) stopGit();
+      if (gitExit === undefined) closeGitPipe();
       settle();
     });
     return Effect.sync(kill);
