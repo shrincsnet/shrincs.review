@@ -27,6 +27,9 @@ Environment=CONTENT_STATE_DIR=/var/lib/shrincs/content
 Environment=CONTENT_SYNC_INTERVAL_SECONDS=150
 Environment=CONTENT_SYNC_MIN_GAP_SECONDS=300
 Environment=DB_PATH=/var/lib/shrincs/api.sqlite
+# Litestream owns WAL checkpointing on the API host (#67445, #101240); disabling SQLite's inline 1000-page
+# autocheckpoint avoids WAL_CKPT_LOCK contention with Litestream while holding the API writer mutex.
+Environment=SQLITE_WAL_AUTOCHECKPOINT=0
 # The services it may call. The program has no address of its own: an address outside this machine needs ALLOW_REAL_CLIENTS=1, so
 # a test or a comparison reaches nothing by accident. LAMBDA_BASE depends on the region and is in ExecStart.
 Environment=ALLOW_REAL_CLIENTS=1
