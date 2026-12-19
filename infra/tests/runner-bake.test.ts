@@ -20,6 +20,7 @@ const AGENT_FILES: Record<string, string> = {
   "infra/images/runner/agent/run-harness.sh": "#!/bin/sh\nexit 0\n",
   "crosstest/harness/run_tvs.py": "#!/usr/bin/env python3\nprint('tvs stub')\n",
   "scripts/runner/check-lean-axioms.py": "#!/usr/bin/env python3\nprint('lean stub')\n",
+  "scripts/runner/check-rocq-axioms.py": "#!/usr/bin/env python3\nprint('rocq stub')\n",
   "infra/images/runner/agent/shrincs-agent.service": "[Unit]\nDescription=stub\n[Service]\nExecStart=/opt/shrincs/agent/shrincs-agent.py\n",
   "infra/images/runner/agent/nftables.conf": "flush ruleset\n",
 };
@@ -256,6 +257,7 @@ beforeAll(() => {
     "infra/images/runner/agent/run-harness.sh": "agent/run-harness.sh /opt/shrincs/harness/run-harness.sh",
     "crosstest/harness/run_tvs.py": "harness/run_tvs.py /opt/shrincs/harness/run_tvs.py",
     "scripts/runner/check-lean-axioms.py": "harness/check-lean-axioms.py /opt/shrincs/harness/check-lean-axioms.py",
+    "scripts/runner/check-rocq-axioms.py": "harness/check-rocq-axioms.py /opt/shrincs/harness/check-rocq-axioms.py",
     "infra/images/runner/agent/shrincs-agent.service": "agent/shrincs-agent.service /etc/systemd/system/shrincs-agent.service",
     "infra/images/runner/agent/nftables.conf": "agent/nftables.conf /etc/nftables.conf",
   };
@@ -367,7 +369,7 @@ describe("bake.sh against a stub aws", () => {
   it("bundle holds provision.sh, pins.json, the agent files and the isolation script", () => {
     const r = spawnSync("tar", ["-tzf", join(tmp, "stub-ok", "bundle.tar.gz")], { encoding: "utf8" });
     const names = r.stdout.split("\n").map((n) => n.replace(/^\.\//, ""));
-    for (const n of ["provision.sh", "pins.json", "FILES.sha256", "bake-info.json", "agent/shrincs-agent.py", "agent/run-harness.sh", "harness/run_tvs.py", "harness/check-lean-axioms.py", "agent/shrincs-agent.service", "agent/nftables.conf", "tests/check-isolation.sh"]) {
+    for (const n of ["provision.sh", "pins.json", "FILES.sha256", "bake-info.json", "agent/shrincs-agent.py", "agent/run-harness.sh", "harness/run_tvs.py", "harness/check-lean-axioms.py", "harness/check-rocq-axioms.py", "agent/shrincs-agent.service", "agent/nftables.conf", "tests/check-isolation.sh"]) {
       expect(names).toContain(n);
     }
   });

@@ -132,6 +132,9 @@ describe("dispatcher/main Effect wiring", () => {
     const logger = makeLogger({ fn: "dispatcher" }, (line) => logLines.push(line));
     const f = fakeFetch(
       (req) => {
+        if (req.url.origin === GH && req.url.pathname === `/repos/${REPO}/pulls/7`) {
+          return jsonResponse({ number: 7, state: "open", head: { sha: SHA }, base: { ref: "main" } });
+        }
         if (req.url.origin === GH && req.url.pathname === `/repos/${REPO}/compare/main...${SHA}`) {
           return jsonResponse({ status: "ahead", ahead_by: 1, behind_by: 0, commits: [], files: [{ filename: "findings/FND-000010/evidence/poc.py", status: "added" }] });
         }
@@ -196,7 +199,7 @@ describe("dispatcher/main Effect wiring", () => {
     const allLogs = logLines.join("\n");
     expect(allLogs).not.toContain(HMAC_SECRET);
     expect(allLogs).not.toContain(BROKER_TOKEN);
-    expect(logLines.map((l) => JSON.parse(l)).some((l) => l.msg === "dispatcher.github" && l.github_calls === 3)).toBe(true);
+    expect(logLines.map((l) => JSON.parse(l)).some((l) => l.msg === "dispatcher.github" && l.github_calls === 4)).toBe(true);
   });
 
   it("uses native getStreamEffect in quarantine mode and surfaces staging failure cleanly", async () => {

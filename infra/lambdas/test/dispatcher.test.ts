@@ -45,6 +45,7 @@ function setup(over: { files?: CompareFile[]; quota?: (b: QuotaConsumeRequest) =
       baseRef: "main", capRetrySeconds: 300, maxDeferrals: 2, testPersonIds: over.testPersonIds ?? [77],
     },
     github: {
+      getPr: async () => ({ state: "open", base_ref: "main" }),
       compareCommits: async () => ({ files: over.files ?? [{ filename: "findings/FND-000010/evidence/poc.py", status: "added" }, { filename: "findings/FND-000010/finding.md", status: "added" }] }),
       downloadTarballArchive: async () => ({ body: bytes(over.tarball ?? 1000), contentLength: over.contentLength }),
     },

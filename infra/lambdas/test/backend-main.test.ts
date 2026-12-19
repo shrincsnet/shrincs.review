@@ -51,6 +51,7 @@ describe("dispatcher main", () => {
     const quota: boolean[] = [];
     const findingMd = "---\nid: FND-000010\ntype: finding\ntitle: Example\nclaim: Claim\n---\nBody text.\n";
     const f = fakeFetch(
+      gh("GET", `/repos/${REPO}/pulls/7`, () => jsonResponse({ number: 7, state: "open", head: { sha: SHA }, base: { ref: "main" } })),
       gh("GET", `/repos/${REPO}/compare/main...${SHA}`, () => jsonResponse({ status: "ahead", ahead_by: 1, behind_by: 0, commits: [], files: [{ filename: "findings/FND-000010/evidence/poc.py", status: "added" }] })),
       gh("GET", `/repos/${REPO}/contents/findings/FND-000010/finding.md`, () => jsonResponse({ encoding: "base64", content: Buffer.from(findingMd).toString("base64") })),
       gh("GET", `/repos/${REPO}/tarball/${SHA}`, () => new Response(new Uint8Array(4096), { status: 200, headers: { "content-length": "4096" } })),

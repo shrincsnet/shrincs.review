@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/runner/check-lean-axioms.py (SEC-38)."""
+"""Unit tests for scripts/runner/check-lean-axioms.py (SEC-38 / T-18)."""
 
 from __future__ import annotations
 
@@ -59,9 +59,11 @@ class CheckLeanAxiomsTests(unittest.TestCase):
             ("theorem t : False := by admit", "admit"),
             ("theorem t : true = true := by native_decide", "native_decide"),
             ("def b := Lean.ofReduceBool true", "ofReduceBool"),
+            ("def c := Lean.trustCompiler", "trustCompiler"),
             ("noncomputable axiom bad1 : False", "custom-axiom"),
             ("local axiom bad2 : False", "custom-axiom"),
             ("private noncomputable axiom bad3 : False", "custom-axiom"),
+            ("opaque hidden : Nat := 0", "custom-axiom"),
             ("unsafe def loop : Nat := 0", "unsafe"),
             ("partial def diverge (n : Nat) : Nat := diverge (n + 1)", "partial"),
             ("@[implemented_by fakeImpl] def f : Nat := 0", "implemented_by"),
@@ -72,17 +74,101 @@ class CheckLeanAxiomsTests(unittest.TestCase):
                 kinds = [v["kind"] for v in self._scan_text(snippet)]
                 self.assertIn(expected_kind, kinds)
 
-        # unsafe axiom triggers both custom-axiom and unsafe
         ua_kinds = {v["kind"] for v in self._scan_text("unsafe axiom bad4 : False")}
         self.assertEqual(ua_kinds, {"custom-axiom", "unsafe"})
 
-    def test_run_lean_inspects_all_constants_without_100_cap_and_fails_closed(self) -> None:
+    def test_guillemet_bypass_vectors_are_caught(self) -> None:
+        cases = [
+            ("def x := «sorryAx»", "sorryAx"),
+            ("theorem t : True := by «native_decide»", "native_decide"),
+            ("def x := Lean.«ofReduceBool» true", "ofReduceBool"),
+            ("def x := Lean.«trustCompiler»", "trustCompiler"),
+            ("theorem t : False := «sorry»", "sorry"),
+            ("theorem t : False := by «admit»", "admit"),
+            ("@[«implemented_by» evil] def f : Nat := 0", "implemented_by"),
+            ('attribute [«extern» "c_fn"] bar', "extern"),
+        ]
+        for snippet, expected_kind in cases:
+            with self.subTest(snippet=snippet):
+                kinds = [v["kind"] for v in self._scan_text(snippet)]
+                self.assertIn(expected_kind, kinds)
+
+    def test_nested_bracket_attribute_bypasses_are_caught(self) -> None:
+        cases = [
+            ("@[simp [a], implemented_by foo] def f : Nat := 0", "implemented_by"),
+            ("@[simp [a, [b]], ext, implemented_by foo] def f : Nat := 0", "implemented_by"),
+            ('attribute [simp [a], extern "c_fn"] bar', "extern"),
+            ('local attribute [simp [a, b], scoped extern "c_fn"] bar', "extern"),
+            ("@[simp [a]] axiom x : False", "custom-axiom"),
+            ("@[simp [a, [b]]]\nprivate noncomputable axiom y : False", "custom-axiom"),
+            ("@[simp [a]] opaque z : Nat := 0", "custom-axiom"),
+        ]
+        for snippet, expected_kind in cases:
+            with self.subTest(snippet=snippet):
+                kinds = [v["kind"] for v in self._scan_text(snippet)]
+                self.assertIn(expected_kind, kinds)
+
+    def test_non_line_start_axiom_and_opaque_are_caught(self) -> None:
+        cases = [
+            ("open Foo in axiom x : False", "custom-axiom"),
+            ("open Foo in private opaque y : Nat := 0", "custom-axiom"),
+            ("section; axiom bad : False", "custom-axiom"),
+            ("section;axiom bad2 : False", "custom-axiom"),
+            ("section; opaque bad3 : Nat := 0", "custom-axiom"),
+            ("open Foo in @[simp [a]] axiom bad4 : False", "custom-axiom"),
+        ]
+        for snippet, expected_kind in cases:
+            with self.subTest(snippet=snippet):
+                kinds = [v["kind"] for v in self._scan_text(snippet)]
+                self.assertIn(expected_kind, kinds)
+
+    def test_symlinks_under_lean_tree_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside_td:
+            root = Path(td)
+            review = root / "review"
+            review.mkdir()
+            (review / "Good.lean").write_text("theorem ok : True := trivial\n", encoding="utf-8")
+
+            outside_file = Path(outside_td) / "Evil.lean"
+            outside_file.write_text("theorem ok : True := trivial\n", encoding="utf-8")
+            (review / "Link.lean").symlink_to(outside_file)
+
+            with self.assertRaises(MOD.SymlinkError) as ctx:
+                MOD.collect_lean_files([str(root)])
+            self.assertEqual(ctx.exception.violations[0]["kind"], "symlink-rejected")
+
+            r_file = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--lean-dir", str(root), str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r_file.returncode, 1)
+            payload = json.loads(r_file.stdout)
+            self.assertIn("symlink-rejected", [v["kind"] for v in payload["violations"]])
+
+            # Directory symlink must also fail closed without being traversed.
+            (review / "Link.lean").unlink()
+            (review / "sublink").symlink_to(outside_td)
+            with self.assertRaises(MOD.SymlinkError):
+                MOD.collect_lean_files([str(root)])
+
+            r_dir = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--lean-dir", str(root), str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r_dir.returncode, 1)
+            payload = json.loads(r_dir.stdout)
+            self.assertIn("symlink-rejected", [v["kind"] for v in payload["violations"]])
+
+    def test_run_lean_uses_import_modules_never_imports_untrusted_module_and_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             review = root / "review"
             review.mkdir()
             lean_file = review / "ManyDecls.lean"
-            # Generate 150 theorems + 1 def to verify there is no [:100] truncation
             decls = [f"theorem t_{i} : True := trivial" for i in range(150)]
             decls.append("def d_proof : True := trivial")
             lean_file.write_text("\n".join(decls) + "\n", encoding="utf-8")
@@ -104,6 +190,9 @@ if mode == "ok":
 elif mode == "violation":
     print("SHRINCS_VIOLATION non-standard-axiom t_149: [sorryAx]")
     print("SHRINCS_VIOLATION unsafe-decl d_proof")
+    print("SHRINCS_VIOLATION implemented-by smuggled_fn")
+    print("SHRINCS_VIOLATION extern-decl c_bridge")
+    print("SHRINCS_VIOLATION opaque-decl hidden_opaque")
     print("SHRINCS_AUDIT_OK checked=151")
     sys.exit(1)
 elif mode == "missing_sentinel":
@@ -119,7 +208,7 @@ else:
 
             base_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
 
-            # 1. Clean run passes and emits full module-wide Lean metaprogram (no [:100] cap)
+            # 1. Clean run passes and emits safe `Lean.importModules` script (NEVER `import ManyDecls`!).
             r_ok = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "--lean-dir", str(root), "--run-lean", str(lean_file)],
                 env={**base_env, "FAKE_LAKE_MODE": "ok"},
@@ -131,13 +220,21 @@ else:
             payload = json.loads(r_ok.stdout)
             self.assertEqual(payload["violations"], [])
             sent = captured.read_text(encoding="utf-8")
-            self.assertIn("import ManyDecls", sent)
-            self.assertIn("modData.constants", sent)
-            self.assertIn("Lean.collectAxioms", sent)
+            self.assertIn("import Lean", sent)
+            self.assertNotIn("import ManyDecls", sent)
+            self.assertNotIn("#print axioms", sent)
+            self.assertIn("Lean.initSearchPath", sent)
+            self.assertIn("Lean.importModules", sent)
+            self.assertIn("env.header.moduleNames", sent)
+            self.assertIn("env.header.moduleData", sent)
+            self.assertIn(".axiomInfo _", sent)
+            self.assertIn(".opaqueInfo _", sent)
             self.assertIn("info.isUnsafe", sent)
-            self.assertNotIn("[:100]", sent)
+            self.assertIn("Lean.Compiler.getImplementedBy?", sent)
+            self.assertIn("Lean.isExtern", sent)
+            self.assertIn("Lean.collectAxioms", sent)
 
-            # 2. Violations from Lean metaprogram are parsed and fail exit code
+            # 2. Violations from Lean metaprogram are parsed and fail exit code.
             r_viol = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "--lean-dir", str(root), "--run-lean", str(lean_file)],
                 env={**base_env, "FAKE_LAKE_MODE": "violation"},
@@ -149,10 +246,16 @@ else:
             v_payload = json.loads(r_viol.stdout)
             self.assertEqual(
                 [(v["kind"], v["detail"]) for v in v_payload["violations"]],
-                [("non-standard-axiom", "t_149: [sorryAx]"), ("unsafe-decl", "d_proof")],
+                [
+                    ("non-standard-axiom", "t_149: [sorryAx]"),
+                    ("unsafe-decl", "d_proof"),
+                    ("implemented-by", "smuggled_fn"),
+                    ("extern-decl", "c_bridge"),
+                    ("opaque-decl", "hidden_opaque"),
+                ],
             )
 
-            # 3. Missing SHRINCS_AUDIT_OK sentinel fails closed even with exit 0 from lake
+            # 3. Missing SHRINCS_AUDIT_OK sentinel fails closed even with exit 0 from lake.
             r_nosent = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH), "--lean-dir", str(root), "--run-lean", str(lean_file)],
                 env={**base_env, "FAKE_LAKE_MODE": "missing_sentinel"},
@@ -163,7 +266,7 @@ else:
             self.assertEqual(r_nosent.returncode, 1)
             self.assertEqual(json.loads(r_nosent.stdout)["violations"][0]["kind"], "lean-check-failed")
 
-            # 4. File outside review/ fails closed in --run-lean mode
+            # 4. File outside review/ fails closed in --run-lean mode.
             outside = root / "Outside.lean"
             outside.write_text("theorem ok : True := trivial\n", encoding="utf-8")
             r_out = subprocess.run(

@@ -195,6 +195,20 @@ export function makeDispatcherHandlerEffect(env: Record<string, string | undefin
       const jobs = new DynamoJobsTable(ports.table, e.JOBS_TABLE, invocationNow);
       const gh = new GitHubClient({ tokens, repo: e.CONTENT_REPO, baseUrl: e.GITHUB_API_BASE, fetch: ports.fetch, sleep: ports.sleep, budget });
 
+      const getPrEffect = Effect.fn("dispatcher.github.getPr")(function* (prNumber: number) {
+        const res = yield* gh.requestEffect<{ state?: string; head?: { sha?: string }; base?: { ref?: string } }>(
+          "GET",
+          `/repos/${e.CONTENT_REPO}/pulls/${prNumber}`,
+          { allow: [404] },
+        );
+        if (res.status === 404 || typeof res.data?.state !== "string") return undefined;
+        return {
+          state: res.data.state,
+          ...(typeof res.data.head?.sha === "string" ? { head_sha: res.data.head.sha } : {}),
+          ...(typeof res.data.base?.ref === "string" ? { base_ref: res.data.base.ref } : {}),
+        };
+      });
+
       const compareCommitsEffect = Effect.fn("dispatcher.github.compareCommits")(function* (base: string, head: string) {
         const res = yield* gh.requestEffect<{ files?: { filename: string; status: string; sha?: string }[] }>(
           "GET",
@@ -227,6 +241,7 @@ export function makeDispatcherHandlerEffect(env: Record<string, string | undefin
       const deps: DispatcherDeps = {
         config,
         github: {
+          getPr: (prNumber) => runHttpClient(getPrEffect(prNumber)),
           compareCommits: (base, head) => runHttpClient(compareCommitsEffect(base, head)),
           downloadTarballArchive: (ref) => runHttpClient(downloadTarballArchiveEffect(ref)),
           getFileText: (path, ref) => runHttpClient(getFileTextEffect(path, ref)),

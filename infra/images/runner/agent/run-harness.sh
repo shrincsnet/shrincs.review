@@ -8,8 +8,10 @@
 # Dispatches by `job_type`:
 #   - harness-untrusted: executes declarative `witness.json` (shrincs-witness/1) or falls back to `sh run.sh`
 #   - crosstest:         runs read-only `/harness/run_tvs.py` offline against mounted pins (never from PR checkout)
-#   - lean-build:        runs read-only `/harness/check-lean-axioms.py` (static + `--run-lean`) + offline `lake build`
-#   - rocq-build:        runs offline Nix/Rocq check against pinned `PIN-R4-libshrincs` in `proofs/rocq`
+#   - lean-build:        runs read-only `/harness/check-lean-axioms.py` (full tree static + `--run-lean`) + offline `lake build`
+#   - lean-check:        runs read-only `/harness/check-lean-axioms.py` (static + `--run-lean` without `lake build`)
+#   - rocq-build:        runs read-only `/harness/check-rocq-axioms.py` (static + `--run-rocq`) + offline `rocq compile`/`coqc`
+#   - rocq-check:        runs read-only `/harness/check-rocq-axioms.py` (static + `--run-rocq` without compiling)
 #
 # Exit: 0 all passed, 1 any failed (or an entry was refused), 3 unpack failed or harness script missing, 4 bad job file,
 #       5 nothing ran (evidence_dirs non-empty on harness-untrusted, none refused, none had witness.json or run.sh),
@@ -31,7 +33,7 @@ export HOME=/tmp TMPDIR=/tmp LC_ALL=C.UTF-8
 META_FILE=$(mktemp) || exit 4
 if ! python3 -I - "$INPUT/job.json" >"$META_FILE" <<'PY'
 import json, re, sys
-ALLOWED_TYPES = {"harness-untrusted", "crosstest", "lean-build", "rocq-build"}
+ALLOWED_TYPES = {"harness-untrusted", "crosstest", "lean-build", "lean-check", "rocq-build", "rocq-check"}
 try:
     with open(sys.argv[1], "rb") as f:
         raw = f.read(65537)
@@ -85,12 +87,45 @@ if ! tar -xzf "$INPUT/input.tar.gz" -C "$SRC" --strip-components=1 --no-same-own
 fi
 SRC_REAL=$(realpath -e -- "$SRC") || exit 3
 
+# Resolve `p` and guarantee it is not a symlink and lives strictly inside `$SRC_REAL`.
+resolve_under_src() {
+  local p="$1"
+  [ ! -L "$p" ] || return 1
+  local rp
+  rp=$(realpath -e -- "$p" 2>/dev/null) || return 1
+  case "$rp" in
+    "$SRC_REAL"/*)
+      printf '%s' "$rp"
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+check_lakefiles() {
+  local lean_dir="$1"
+  local lf
+  for lf in "$lean_dir/lakefile.lean" "$lean_dir/lakefile.toml"; do
+    if [ -e "$lf" ] || [ -L "$lf" ]; then
+      if ! resolve_under_src "$lf" >/dev/null; then
+        echo "shrincs-harness: refused ($(basename "$lf") is a symlink or escapes the source tree)"
+        return 1
+      fi
+    fi
+  done
+  return 0
+}
+
 run_witness() {
   local dir="$1"
   local wfile="$dir/witness.json"
-  local parsed
-  parsed=$(python3 -I - "$wfile" <<'PY'
+  local w_meta
+  w_meta=$(mktemp) || return 2
+  if ! python3 -I - "$wfile" >"$w_meta" <<'PY'
 import json, re, sys
+ENTRY_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\Z")
 try:
     with open(sys.argv[1], "rb") as f:
         raw = f.read(65537)
@@ -106,7 +141,7 @@ try:
     pins = w.get("pins")
     if kind not in ("python", "rust", "cpp", "shell"):
         sys.exit(1)
-    if not isinstance(entry, str) or not entry or len(entry) > 256 or entry.startswith("/") or "\\" in entry or "//" in entry:
+    if not isinstance(entry, str) or not entry or len(entry) > 256 or not ENTRY_RE.fullmatch(entry):
         sys.exit(1)
     if any(seg in ("", ".", "..") for seg in entry.split("/")):
         sys.exit(1)
@@ -116,16 +151,36 @@ try:
         sys.exit(1)
     if isinstance(tsec, bool) or not isinstance(tsec, int) or not 1 <= tsec <= 600:
         sys.exit(1)
-    print(f"{kind}\t{entry}\t{exp}\t{tsec}")
+    sys.stdout.write(f"{kind}\0{entry}\0{exp}\0{tsec}\0")
 except Exception:
     sys.exit(1)
 PY
-  ) || return 2
-  IFS=$'\t' read -r w_kind w_entry w_expected w_timeout <<<"$parsed"
+  then
+    rm -f -- "$w_meta"
+    return 2
+  fi
+  local w_kind="" w_entry="" w_expected="" w_timeout=""
+  if ! {
+    IFS= read -r -d '' w_kind &&
+    IFS= read -r -d '' w_entry &&
+    IFS= read -r -d '' w_expected &&
+    IFS= read -r -d '' w_timeout
+  } <"$w_meta"; then
+    rm -f -- "$w_meta"
+    return 2
+  fi
+  rm -f -- "$w_meta"
   local target_real
   target_real=$(realpath -e -- "$dir/$w_entry" 2>/dev/null) || return 2
+  if [ ! -f "$target_real" ]; then
+    return 2
+  fi
   case "$target_real" in
     "$dir"/*) ;;
+    *) return 2 ;;
+  esac
+  case "$target_real" in
+    "$SRC_REAL"/*) ;;
     *) return 2 ;;
   esac
   local rc=0
@@ -268,25 +323,59 @@ case "$JOB_TYPE" in
     # Run the platform-baked verification script from the read-only /harness mount (never from the untrusted PR tree).
     RUNNER="$HARNESS_DIR/run_tvs.py"
     [ -f "$RUNNER" ] || { echo "shrincs-harness: missing read-only harness script $RUNNER"; exit 3; }
+    VECTORS_ROOT="$SRC/crosstest/vectors"
+    if [ -e "$VECTORS_ROOT" ] || [ -L "$VECTORS_ROOT" ]; then
+      VECTORS_REAL=$(resolve_under_src "$VECTORS_ROOT") || {
+        echo "shrincs-harness: refused (crosstest/vectors is a symlink or escapes the source tree)"
+        exit 1
+      }
+      [ -d "$VECTORS_REAL" ] || { echo "shrincs-harness: refused (crosstest/vectors is not a directory)"; exit 1; }
+    else
+      echo "shrincs-harness: no TVS-* vector directories found"
+      exit 5
+    fi
     TARGETS=()
-    for d in "$SRC"/crosstest/vectors/TVS-*; do
-      [ -d "$d" ] && [ -f "$d/vectors.jsonl" ] && TARGETS+=("$d")
+    for d in "$VECTORS_REAL"/TVS-*; do
+      [ -e "$d" ] || [ -L "$d" ] || continue
+      d_real=$(resolve_under_src "$d") || {
+        echo "shrincs-harness: refused (crosstest target $d is a symlink or escapes the source tree)"
+        exit 1
+      }
+      if [ -d "$d_real" ] && { [ -e "$d_real/vectors.jsonl" ] || [ -L "$d_real/vectors.jsonl" ]; }; then
+        v_real=$(resolve_under_src "$d_real/vectors.jsonl") || {
+          echo "shrincs-harness: refused ($d/vectors.jsonl is a symlink or escapes the source tree)"
+          exit 1
+        }
+        [ -f "$v_real" ] && TARGETS+=("$d_real")
+      fi
     done
     if [[ "$TARGET_OBJECT_ID" =~ ^TVS-[0-9]+$ ]]; then
-      TARGET_DIR="$SRC/crosstest/vectors/$TARGET_OBJECT_ID"
-      if [ ! -d "$TARGET_DIR" ] || [ ! -f "$TARGET_DIR/vectors.jsonl" ]; then
+      TARGET_DIR="$VECTORS_REAL/$TARGET_OBJECT_ID"
+      if [ ! -e "$TARGET_DIR" ] && [ ! -L "$TARGET_DIR" ]; then
         echo "shrincs-harness: target $TARGET_OBJECT_ID has no vectors.jsonl"
         exit 5
       fi
+      TARGET_REAL=$(resolve_under_src "$TARGET_DIR") || {
+        echo "shrincs-harness: refused (target $TARGET_OBJECT_ID is a symlink or escapes the source tree)"
+        exit 1
+      }
+      if [ ! -d "$TARGET_REAL" ] || { [ ! -e "$TARGET_REAL/vectors.jsonl" ] && [ ! -L "$TARGET_REAL/vectors.jsonl" ]; }; then
+        echo "shrincs-harness: target $TARGET_OBJECT_ID has no vectors.jsonl"
+        exit 5
+      fi
+      resolve_under_src "$TARGET_REAL/vectors.jsonl" >/dev/null || {
+        echo "shrincs-harness: refused (target $TARGET_OBJECT_ID vectors.jsonl escapes the source tree)"
+        exit 1
+      }
       FOUND=0
       for d in "${TARGETS[@]}"; do
-        if [ "$d" = "$TARGET_DIR" ]; then FOUND=1; fi
+        if [ "$d" = "$TARGET_REAL" ]; then FOUND=1; fi
       done
       if [ "$FOUND" -ne 1 ]; then
         echo "shrincs-harness: target $TARGET_OBJECT_ID is not an executable vector directory"
         exit 5
       fi
-      TARGETS=("$TARGET_DIR")
+      TARGETS=("$TARGET_REAL")
     fi
     if [ "${#TARGETS[@]}" -eq 0 ]; then
       echo "shrincs-harness: no TVS-* vector directories found"
@@ -318,45 +407,136 @@ case "$JOB_TYPE" in
     # and fail closed if it is missing.
     AXIOM_CHECK="$HARNESS_DIR/check-lean-axioms.py"
     [ -f "$AXIOM_CHECK" ] || { echo "shrincs-harness: missing read-only harness script $AXIOM_CHECK"; exit 3; }
-    LEAN_DIR="$SRC/proofs/lean"
-    [ -d "$LEAN_DIR" ] || { echo "shrincs-harness: missing proofs/lean"; exit 3; }
+    if [ ! -e "$SRC/proofs/lean" ] && [ ! -L "$SRC/proofs/lean" ]; then
+      echo "shrincs-harness: missing proofs/lean"
+      exit 3
+    fi
+    LEAN_DIR=$(resolve_under_src "$SRC/proofs/lean") || {
+      echo "shrincs-harness: refused (proofs/lean is a symlink or escapes the source tree)"
+      exit 1
+    }
+    [ -d "$LEAN_DIR" ] || { echo "shrincs-harness: refused (proofs/lean is not a directory)"; exit 1; }
+    check_lakefiles "$LEAN_DIR" || exit 1
+    if [ -e "$LEAN_DIR/.lake" ] || [ -L "$LEAN_DIR/.lake" ]; then
+      echo "shrincs-harness: refused (untrusted PR must not contain pre-populated proofs/lean/.lake)"
+      exit 1
+    fi
     FAILED=0
-    # Static scan before `lake build` so build-time code cannot tamper with source files before inspection.
-    python3 -I "$AXIOM_CHECK" --lean-dir "$LEAN_DIR" "$LEAN_DIR/review" 2>&1 || FAILED=1
+    # Static scan over the FULL `$LEAN_DIR` tree before `lake build` so helper `.lean` files or symlinks
+    # outside `review/` cannot smuggle axioms, `@[implemented_by]`, or `@[extern]`.
+    python3 -I "$AXIOM_CHECK" --lean-dir "$LEAN_DIR" "$LEAN_DIR" 2>&1 || FAILED=1
     if command -v lake >/dev/null 2>&1; then
       (cd -- "$LEAN_DIR" && LAKE_NO_FETCH=1 lake build) </dev/null 2>&1 || FAILED=1
     else
       echo "shrincs-harness: lake toolchain not installed in container"
       FAILED=1
     fi
-    # Dynamic `#print axioms` check against compiled `.olean` outputs via `--run-lean`.
-    python3 -I "$AXIOM_CHECK" --lean-dir "$LEAN_DIR" --run-lean "$LEAN_DIR/review" 2>&1 || FAILED=1
+    # Dynamic `.olean` environment audit via `Lean.importModules` (`--run-lean`).
+    LEAN_AUDIT_TARGET="$LEAN_DIR"
+    if [ -d "$LEAN_DIR/review" ] && [ ! -L "$LEAN_DIR/review" ]; then
+      LEAN_AUDIT_TARGET="$LEAN_DIR/review"
+    fi
+    python3 -I "$AXIOM_CHECK" --lean-dir "$LEAN_DIR" --run-lean "$LEAN_AUDIT_TARGET" 2>&1 || FAILED=1
+    exit "$FAILED"
+    ;;
+
+  lean-check)
+    # Isolated ChkVM verification: static scan + dynamic `--run-lean` without running `lake build`.
+    AXIOM_CHECK="$HARNESS_DIR/check-lean-axioms.py"
+    [ -f "$AXIOM_CHECK" ] || { echo "shrincs-harness: missing read-only harness script $AXIOM_CHECK"; exit 3; }
+    if [ ! -e "$SRC/proofs/lean" ] && [ ! -L "$SRC/proofs/lean" ]; then
+      echo "shrincs-harness: missing proofs/lean"
+      exit 3
+    fi
+    LEAN_DIR=$(resolve_under_src "$SRC/proofs/lean") || {
+      echo "shrincs-harness: refused (proofs/lean is a symlink or escapes the source tree)"
+      exit 1
+    }
+    [ -d "$LEAN_DIR" ] || { echo "shrincs-harness: refused (proofs/lean is not a directory)"; exit 1; }
+    check_lakefiles "$LEAN_DIR" || exit 1
+    FAILED=0
+    # Scan all non-.lake entries under `$LEAN_DIR` statically (including dotfiles; rejecting any symlinks).
+    STATIC_TARGETS=()
+    while IFS= read -r -d '' entry; do
+      STATIC_TARGETS+=("$entry")
+    done < <(find "$LEAN_DIR" -mindepth 1 -maxdepth 1 ! -name '.lake' -print0 | sort -z)
+    if [ "${#STATIC_TARGETS[@]}" -gt 0 ]; then
+      python3 -I "$AXIOM_CHECK" --lean-dir "$LEAN_DIR" "${STATIC_TARGETS[@]}" 2>&1 || FAILED=1
+    fi
+    LEAN_AUDIT_TARGET="$LEAN_DIR"
+    if [ -d "$LEAN_DIR/review" ] && [ ! -L "$LEAN_DIR/review" ]; then
+      LEAN_AUDIT_TARGET="$LEAN_DIR/review"
+    fi
+    python3 -I "$AXIOM_CHECK" --lean-dir "$LEAN_DIR" --run-lean "$LEAN_AUDIT_TARGET" 2>&1 || FAILED=1
     exit "$FAILED"
     ;;
 
   rocq-build)
-    ROCQ_DIR="$SRC/proofs/rocq"
-    [ -d "$ROCQ_DIR" ] || { echo "shrincs-harness: missing proofs/rocq"; exit 3; }
-    if [ -f "$ROCQ_DIR/flake.nix" ] && command -v nix >/dev/null 2>&1; then
-      (cd -- "$ROCQ_DIR" && nix build --offline --no-link) </dev/null 2>&1
-      exit $?
+    # Run the platform-baked Rocq axiom/kernel checker from the read-only /harness mount;
+    # NEVER execute untrusted PR `flake.nix` (`nix build`).
+    ROCQ_CHECK="$HARNESS_DIR/check-rocq-axioms.py"
+    [ -f "$ROCQ_CHECK" ] || { echo "shrincs-harness: missing read-only harness script $ROCQ_CHECK"; exit 3; }
+    if [ ! -e "$SRC/proofs/rocq" ] && [ ! -L "$SRC/proofs/rocq" ]; then
+      echo "shrincs-harness: missing proofs/rocq"
+      exit 3
     fi
-    COQC=$(command -v rocq || command -v coqc || true)
-    if [ -z "$COQC" ]; then
-      echo "shrincs-harness: neither nix nor rocq/coqc toolchain installed in container"
+    ROCQ_DIR=$(resolve_under_src "$SRC/proofs/rocq") || {
+      echo "shrincs-harness: refused (proofs/rocq is a symlink or escapes the source tree)"
+      exit 1
+    }
+    [ -d "$ROCQ_DIR" ] || { echo "shrincs-harness: refused (proofs/rocq is not a directory)"; exit 1; }
+    FAILED=0
+    # Static scan before compilation so build-time commands cannot tamper with files before inspection.
+    python3 -I "$ROCQ_CHECK" --rocq-dir "$ROCQ_DIR" "$ROCQ_DIR" 2>&1 || FAILED=1
+    ROCQ_BIN=$(command -v rocq || true)
+    COQC_BIN=$(command -v coqc || true)
+    if [ -z "$ROCQ_BIN" ] && [ -z "$COQC_BIN" ]; then
+      echo "shrincs-harness: neither rocq nor coqc toolchain installed in container"
       exit 1
     fi
-    FAILED=0
     RAN=0
     while IFS= read -r -d '' vf; do
+      if ! resolve_under_src "$vf" >/dev/null; then
+        echo "shrincs-harness: refused ($vf is a symlink or escapes the source tree)"
+        FAILED=1
+        continue
+      fi
       RAN=$((RAN + 1))
-      (cd -- "$ROCQ_DIR" && "$COQC" "$vf") </dev/null 2>&1 || FAILED=1
-    done < <(find "$ROCQ_DIR" -type f -name '*.v' -print0 | sort -z)
+      if [ -n "$ROCQ_BIN" ]; then
+        (cd -- "$ROCQ_DIR" && "$ROCQ_BIN" compile -Q "$ROCQ_DIR" "" "$vf") </dev/null 2>&1 || FAILED=1
+      else
+        (cd -- "$ROCQ_DIR" && "$COQC_BIN" -Q "$ROCQ_DIR" "" "$vf") </dev/null 2>&1 || FAILED=1
+      fi
+    done < <(find "$ROCQ_DIR" -name '*.v' -print0 | sort -z)
     if [ "$RAN" -eq 0 ]; then
       echo "shrincs-harness: no .v files found in proofs/rocq"
       exit 5
     fi
+    # Dynamic kernel (`rocqchk`/`coqchk`) + `Print Assumptions` check.
+    python3 -I "$ROCQ_CHECK" --rocq-dir "$ROCQ_DIR" --run-rocq "$ROCQ_DIR" 2>&1 || FAILED=1
     exit "$FAILED"
+    ;;
+
+  rocq-check)
+    # Isolated ChkVM verification: static scan + dynamic `rocqchk`/`coqchk` + `Print Assumptions` without compiling.
+    ROCQ_CHECK="$HARNESS_DIR/check-rocq-axioms.py"
+    [ -f "$ROCQ_CHECK" ] || { echo "shrincs-harness: missing read-only harness script $ROCQ_CHECK"; exit 3; }
+    if [ ! -e "$SRC/proofs/rocq" ] && [ ! -L "$SRC/proofs/rocq" ]; then
+      echo "shrincs-harness: missing proofs/rocq"
+      exit 3
+    fi
+    ROCQ_DIR=$(resolve_under_src "$SRC/proofs/rocq") || {
+      echo "shrincs-harness: refused (proofs/rocq is a symlink or escapes the source tree)"
+      exit 1
+    }
+    [ -d "$ROCQ_DIR" ] || { echo "shrincs-harness: refused (proofs/rocq is not a directory)"; exit 1; }
+    V_COUNT=$(find "$ROCQ_DIR" -name '*.v' -print | wc -l)
+    if [ "$V_COUNT" -eq 0 ]; then
+      echo "shrincs-harness: no .v files found in proofs/rocq"
+      exit 5
+    fi
+    python3 -I "$ROCQ_CHECK" --rocq-dir "$ROCQ_DIR" --run-rocq "$ROCQ_DIR" 2>&1
+    exit $?
     ;;
 
   *)

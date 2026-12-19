@@ -30,6 +30,7 @@ AGENT_FILES=(
   "agent/run-harness.sh:/opt/shrincs/harness/run-harness.sh:0755"
   "harness/run_tvs.py:/opt/shrincs/harness/run_tvs.py:0755"
   "harness/check-lean-axioms.py:/opt/shrincs/harness/check-lean-axioms.py:0755"
+  "harness/check-rocq-axioms.py:/opt/shrincs/harness/check-rocq-axioms.py:0755"
   "tests/check-isolation.sh:/opt/shrincs/tests/check-isolation.sh:0755"
   "agent/shrincs-agent.service:/etc/systemd/system/shrincs-agent.service:0644"
   "agent/nftables.conf:/etc/nftables.conf:0644"
@@ -431,6 +432,7 @@ main() {
   python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' /opt/shrincs/agent/shrincs-agent.py
   python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' /opt/shrincs/harness/run_tvs.py
   python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' /opt/shrincs/harness/check-lean-axioms.py
+  python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' /opt/shrincs/harness/check-rocq-axioms.py
   bash -n /opt/shrincs/harness/run-harness.sh
   bash -n /opt/shrincs/tests/check-isolation.sh
   nft -c -f /etc/nftables.conf || die "/etc/nftables.conf does not parse"

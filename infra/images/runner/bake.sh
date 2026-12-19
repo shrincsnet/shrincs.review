@@ -42,6 +42,7 @@ BUNDLE_FILES=(
   "infra/images/runner/agent/run-harness.sh:agent/run-harness.sh"
   "crosstest/harness/run_tvs.py:harness/run_tvs.py"
   "scripts/runner/check-lean-axioms.py:harness/check-lean-axioms.py"
+  "scripts/runner/check-rocq-axioms.py:harness/check-rocq-axioms.py"
   "infra/images/runner/agent/shrincs-agent.service:agent/shrincs-agent.service"
   "infra/images/runner/agent/nftables.conf:agent/nftables.conf"
   "infra/tests/isolation/check-isolation.sh:tests/check-isolation.sh"

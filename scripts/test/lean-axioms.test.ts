@@ -74,6 +74,7 @@ describe("check-lean-axioms.py", () => {
       ["custom-axiom", 4],
       ["custom-axiom", 5],
       ["custom-axiom", 6],
+      ["unsafe", 4],
     ]);
   });
 
@@ -94,7 +95,7 @@ describe("check-lean-axioms.py", () => {
     ]);
   });
 
-  it("flags sorryAx, native_decide, sorry and admit as whole words", () => {
+  it("flags sorryAx, native_decide, sorry and admit as whole words including guillemet-escaped tokens", () => {
     const result = runCheck([
       "def sorryCount := 0",
       'def label := "sorry sorryAx native_decide"',
@@ -108,6 +109,7 @@ describe("check-lean-axioms.py", () => {
     ].join("\n"));
     expect(result.status).toBe(1);
     expect(result.summary.violations.map(v => [v.kind, v.line])).toEqual([
+      ["sorryAx", 5],
       ["native_decide", 6],
       ["sorryAx", 7],
       ["sorry", 8],

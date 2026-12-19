@@ -18,8 +18,8 @@ export interface DispatcherGithubPort {
   downloadTarballArchive(ref: string): Promise<{ body: ReadableStream<Uint8Array>; contentLength?: number }>;
   /** Optional GET /repos/{owner}/{repo}/contents/{path}?ref={ref} to inspect declarative `witness.json` metadata. */
   getFileText?(path: string, ref: string): Promise<string | undefined>;
-  /** Optional live PR check to verify `state === "open"` (and head/base) before consuming quota or launching VMs. */
-  getPr?(prNumber: number): Promise<{ state: string; head_sha?: string; base_ref?: string } | undefined>;
+  /** Live PR check (SEC-06 / T-10) to verify `state === "open"` (and head/base) before diffing, consuming quota, or launching VMs. */
+  getPr(prNumber: number): Promise<{ state: string; head_sha?: string; base_ref?: string } | undefined>;
 }
 
 export interface QuotaConsumeRequest {

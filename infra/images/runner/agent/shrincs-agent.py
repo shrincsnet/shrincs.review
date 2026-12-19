@@ -188,12 +188,13 @@ WITNESS_KINDS = {"python", "rust", "cpp", "shell"}
 OBJECT_ID_RE = re.compile(r"^[A-Z]+-[A-Za-z0-9-]{1,56}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 PIN_ID_RE = re.compile(r"^PIN-(?:R[0-9]+|EXT)-[a-z0-9][a-z0-9-]*$")
+WITNESS_ENTRY_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*\Z")
 
 
 def _safe_rel_path(p: str) -> bool:
-    if not isinstance(p, str) or not p or len(p) > 256 or any(ch in p for ch in ("\r", "\n", "\0", "\\")):
+    if not isinstance(p, str) or not p or len(p) > 256:
         return False
-    if p.startswith("/") or "//" in p or "<<<" in p:
+    if not WITNESS_ENTRY_RE.fullmatch(p):
         return False
     return all(part not in ("", ".", "..") for part in p.split("/"))
 
