@@ -931,7 +931,7 @@ resource "aws_wafv2_web_acl" "site" {
 resource "aws_wafv2_web_acl" "artifacts" {
   count       = var.enable_artifacts_waf ? 1 : 0
   name        = "${var.name_prefix}-artifacts-waf"
-  description = "CloudFront WAF for ${var.artifacts_hostname}: per-IP download rate limit (T-30)"
+  description = "CloudFront WAF for ${var.artifacts_hostname}: per-IP download rate limit - T-30"
   scope       = "CLOUDFRONT"
 
   default_action {

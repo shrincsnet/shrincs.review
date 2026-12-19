@@ -128,12 +128,12 @@ variable "translator_reserved_concurrency" {
 }
 
 variable "sync_reserved_concurrency" {
-  description = "Reserved concurrency for the 4 GiB single-writer mirror-sync Lambda."
+  description = "Reserved concurrency for the 4 GiB mirror-sync Lambda (must be >= 2 to satisfy SQS event source mapping maximum_concurrency = 2)."
   type        = number
-  default     = 1
+  default     = 2
   validation {
-    condition     = var.sync_reserved_concurrency >= 1
-    error_message = "sync_reserved_concurrency must be at least 1."
+    condition     = var.sync_reserved_concurrency >= 2
+    error_message = "sync_reserved_concurrency must be at least 2 (AWS SQS ESM minimum maximum_concurrency)."
   }
 }
 
