@@ -15,7 +15,7 @@ import type { TaskKind, Tier } from "../../../checker/src/model.ts";
 import { BudgetExhaustedError } from "../lib/github.ts";
 import { HttpPortFailure } from "../lib/http-attempt.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
-import { OPEN_PR_LIMIT_LABEL, evaluateGate, formatGateCloseComment, formatRecordPrCloseComment, gatePassedCleanly, unreservedRecordIds, waitsOnOthers, type Approval, type GateDecision, type GateInput, type LeaseVerification } from "./gate.ts";
+import { OPEN_PR_LIMIT_LABEL, evaluateGate, formatGateCloseComment, formatGateHoldComment, formatRecordPrCloseComment, gatePassedCleanly, unreservedRecordIds, waitsOnOthers, type Approval, type GateDecision, type GateInput, type LeaseVerification } from "./gate.ts";
 import { isManualIssueAuthor, manualIssueLabelAdditions } from "./issue-labels.ts";
 
 export const CHECK_NAME = "shrincs-gate";
@@ -55,7 +55,7 @@ export interface GithubPort {
    */
   queueHeadChanged?(number: number, groupSha: string): Promise<boolean>;
   isMaintainer(userId: number): Promise<boolean>;
-  postCheckRun(run: { name: string; head_sha: string; external_id: string; conclusion: "success" | "failure"; output: { title: string; summary: string } }): Promise<void>;
+  postCheckRun(run: { name: string; head_sha: string; external_id: string; conclusion: "success" | "failure"; details_url?: string; output: { title: string; summary: string } }): Promise<void>;
   setLabels(number: number, change: { add: string[]; remove: string[] }): Promise<void>;
   close(number: number, reason: string): Promise<void>;
   /** Optional structured feedback review comment posted before auto-closing a failing PR. */
@@ -410,13 +410,26 @@ export const evaluatePrEffect = Effect.fnUntraced(function* (deps: HygieneDeps, 
   return { pr, decision, lease };
 });
 
+const GITHUB_REPO_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/?$/;
+
+/** Validated PR checks tab URL for `details_url` on PR check runs (never falls back to the App homepage URL). */
+export function prChecksDetailsUrl(repoUrl: string, prNumber: number): string | undefined {
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) return undefined;
+  const m = GITHUB_REPO_URL_RE.exec(repoUrl);
+  return m ? `https://github.com/${m[1]}/pull/${prNumber}/checks` : undefined;
+}
+
 /** Check-run text is built only from structured fields (REQ-577): reason codes, rule IDs and paths. */
 export function checkOutput(d: GateDecision): { title: string; summary: string } {
   const lines = [`status: ${d.summary.status}`, `reasons: ${d.summary.reasons.join(", ")}`, `errors: ${d.summary.error_count}`, `flags: ${d.summary.flag_count}`];
   for (const n of d.notes) lines.push(`note: ${n}`);
   for (const i of d.issues.slice(0, 50)) lines.push(`- ${i.rule} ${JSON.stringify(i.path)}`);
   if (d.issues.length > 50) lines.push(`- (+${d.issues.length - 50} more)`);
-  return { title: `${CHECK_NAME}: ${d.conclusion}`, summary: "```\n" + lines.join("\n") + "\n```" };
+  const failureReasons = d.conclusion === "failure" ? d.summary.reasons.filter((r) => r !== "ok") : [];
+  const title = failureReasons.length > 0
+    ? `${CHECK_NAME}: ${d.conclusion} (${failureReasons.join(", ")})`
+    : `${CHECK_NAME}: ${d.conclusion}`;
+  return { title, summary: "```\n" + lines.join("\n") + "\n```" };
 }
 
 /**
@@ -595,7 +608,15 @@ const handlePrGate = Effect.fnUntraced(function* (deps: HygieneDeps, number: num
   if (Result.isSuccess(tip)) {
     if (tip.success) res.skipped = "queue-tip";
     else if (Result.isSuccess(reconciliation) || decision.conclusion === "failure") {
-      yield* port(() => deps.github.postCheckRun({ name: CHECK_NAME, head_sha: pr.head_sha, external_id: `pr:${pr.number}`, conclusion: decision.conclusion, output: checkOutput(decision) }));
+      const detailsUrl = prChecksDetailsUrl(deps.repoUrl, pr.number);
+      yield* port(() => deps.github.postCheckRun({
+        name: CHECK_NAME,
+        head_sha: pr.head_sha,
+        external_id: `pr:${pr.number}`,
+        conclusion: decision.conclusion,
+        ...(detailsUrl ? { details_url: detailsUrl } : {}),
+        output: checkOutput(decision),
+      }));
     }
   }
   const close = decision.close;
@@ -621,7 +642,7 @@ const handlePrGate = Effect.fnUntraced(function* (deps: HygieneDeps, number: num
     decision.conclusion === "failure" &&
     !pr.draft &&
     !pr.head_ref.startsWith("m/") &&
-    /^pull_request\.(?:opened|synchronize|edited)$/.test(kind) &&
+    /^pull_request\.(?:opened|synchronize|edited|ready_for_review)$/.test(kind) &&
     !waitsOnOthers(decision.reasons)
   ) {
     // Keep fixable PRs open and post structured remediation feedback so contributors can edit or push in place.
@@ -633,6 +654,22 @@ const handlePrGate = Effect.fnUntraced(function* (deps: HygieneDeps, number: num
       lease: lease.lease,
       leaseActive: lease.status === "active" || lease.status === "grace",
       closed: false,
+    });
+    yield* commentOrLog(deps, pr.number, comment, "feedback");
+  } else if (
+    deps.github.commentOnPr &&
+    decision.conclusion === "failure" &&
+    !pr.draft &&
+    !pr.head_ref.startsWith("m/") &&
+    /^pull_request\.(?:opened|ready_for_review)$/.test(kind) &&
+    waitsOnOthers(decision.reasons)
+  ) {
+    // Post concise structured hold feedback once on open/ready so contributors see why `shrincs-gate` is red
+    // without pushing or opening duplicate PRs (issue #80657; REQ-577 structured-only).
+    const comment = formatGateHoldComment({
+      number: pr.number,
+      headSha: pr.head_sha,
+      decision,
     });
     yield* commentOrLog(deps, pr.number, comment, "feedback");
   }

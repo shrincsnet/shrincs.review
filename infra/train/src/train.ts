@@ -212,6 +212,8 @@ export class StateSink extends Context.Service<StateSink, StateSinkInterface>()(
   "@shrincs/train/StateSink",
 ) {}
 
+export type ObservedVerdict = Verdict & { readonly checkedAtMs?: number };
+
 export interface Interface {
   readonly config: TrainConfig;
   readonly ensureMirror: () => Effect.Effect<void, GitError | TrainStateError>;
@@ -222,7 +224,7 @@ export interface Interface {
   /** When the last scan that read every page it needed started (epoch ms), or 0 before one has. */
   readonly lastScanAt: () => Effect.Effect<number>;
   readonly skipCounts: () => Effect.Effect<Record<string, number>>;
-  readonly verdicts: () => Effect.Effect<ReadonlyArray<readonly [number, Verdict]>>;
+  readonly verdicts: () => Effect.Effect<ReadonlyArray<readonly [number, ObservedVerdict]>>;
   readonly eligibleCount: () => Effect.Effect<number>;
 }
 
@@ -236,7 +238,7 @@ const HOLD_QUERY = `query($owner: String!, $name: String!, $base: String!) {
 }`;
 
 /** Skips that can clear without the PR's updatedAt changing (a check run finishing or being re-run). */
-const WAITING: ReadonlySet<string> = new Set([
+export const WAITING: ReadonlySet<string> = new Set([
   "gate-missing",
   "gate-pending",
   "gate-failed",
@@ -245,6 +247,25 @@ const WAITING: ReadonlySet<string> = new Set([
   "record-pr-missing",
   "check-missing",
 ]);
+
+/** Max WAITING PRs refreshed per periodic waiting-refresh pass. */
+export const WAITING_REFRESH_LIMIT = 500;
+
+/**
+ * Select up to `limit` unique PR numbers in ascending order starting strictly above `cursor` and wrapping around
+ * once without duplicates, so persistent waiting PRs at lower numbers cannot starve higher-numbered PRs (#72840).
+ */
+export function selectWaitingRefresh(
+  numbers: readonly number[],
+  cursor: number,
+  limit = WAITING_REFRESH_LIMIT,
+): number[] {
+  if (numbers.length === 0 || limit <= 0) return [];
+  const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+  const idx = sorted.findIndex((n) => n > cursor);
+  if (idx === -1) return sorted.slice(0, limit);
+  return [...sorted.slice(idx), ...sorted.slice(0, idx)].slice(0, limit);
+}
 
 export const DEFAULT_REF_PRUNE_INTERVAL_MS = 10 * 60_000;
 export const DEFAULT_PRUNE_PACKED_INTERVAL_MS = 10 * 60_000;
@@ -297,9 +318,13 @@ interface ParkedEntry {
 interface TrainInternalState {
   readonly eligible: Map<number, Extract<Verdict, { ok: true }>>;
   readonly skips: Map<number, Extract<Verdict, { ok: false }>>;
+  /** Epoch ms when `applyPull` last read each open PR from GitHub. */
+  readonly checkedAtMs: Map<number, number>;
   scanCheckpoint: string;
   lastFullScan: number;
   lastWaitingRefresh: number;
+  /** Last PR number refreshed by a waiting-refresh pass; the next pass starts strictly above it (#72840). */
+  waitingRefreshCursor: number;
   lastScanAt: number;
   firstCycleAt: number | undefined;
   lastRefPruneAt: number | undefined;
@@ -376,9 +401,11 @@ export const layer = Layer.effect(
     const stRef = yield* Ref.make<TrainInternalState>({
       eligible: new Map(),
       skips: new Map(),
+      checkedAtMs: new Map(),
       scanCheckpoint: "",
       lastFullScan: 0,
       lastWaitingRefresh: 0,
+      waitingRefreshCursor: 0,
       lastScanAt: 0,
       firstCycleAt: undefined,
       lastRefPruneAt: undefined,
@@ -418,18 +445,21 @@ export const layer = Layer.effect(
       if (v.ok) {
         st.eligible.set(p.number, v);
         st.skips.delete(p.number);
+        st.checkedAtMs.set(p.number, nowMs);
       } else {
         st.eligible.delete(p.number);
         if (v.skip === "closed") {
           if (p.headRefOid && st.heads.get(p.headRefOid) === p.number) st.heads.delete(p.headRefOid);
           if (prevEligible && st.heads.get(prevEligible.headOid) === p.number) st.heads.delete(prevEligible.headOid);
           st.skips.delete(p.number);
+          st.checkedAtMs.delete(p.number);
           st.parked.delete(p.number);
           st.refused.delete(p.number);
           st.pushed.delete(p.number);
           pendingCloses.delete(p.number);
         } else {
           st.skips.set(p.number, v);
+          st.checkedAtMs.set(p.number, nowMs);
         }
       }
     };
@@ -520,6 +550,9 @@ export const layer = Layer.effect(
         }
         for (const num of st.skips.keys()) {
           if (!seenNumbers.has(num)) st.skips.delete(num);
+        }
+        for (const num of st.checkedAtMs.keys()) {
+          if (!seenNumbers.has(num)) st.checkedAtMs.delete(num);
         }
         for (const num of st.refused.keys()) {
           if (!seenNumbers.has(num)) st.refused.delete(num);
@@ -626,12 +659,17 @@ export const layer = Layer.effect(
         (nowMs - st.lastWaitingRefresh >= 5 * 60_000 && pick(st, nowMs).length < cfg.maxBatch);
       if (waitingDue) {
         st.lastWaitingRefresh = nowMs;
-        const waiting = [...st.skips.values()]
-          .filter((v) => WAITING.has(v.skip))
-          .map((v) => v.number)
-          .sort((a, b) => a - b)
-          .slice(0, 500);
-        if (waiting.length) yield* refresh(waiting);
+        const waiting = selectWaitingRefresh(
+          [...st.skips.values()].filter((v) => WAITING.has(v.skip)).map((v) => v.number),
+          st.waitingRefreshCursor,
+          WAITING_REFRESH_LIMIT,
+        );
+        if (waiting.length) {
+          yield* refresh(waiting);
+          st.waitingRefreshCursor = waiting[waiting.length - 1]!;
+        } else {
+          st.waitingRefreshCursor = 0;
+        }
       }
     });
 
@@ -1515,7 +1553,11 @@ export const layer = Layer.effect(
 
     const verdicts = Effect.fnUntraced(function* () {
       const st = yield* Ref.get(stRef);
-      return [...st.eligible.entries(), ...st.skips.entries()] as ReadonlyArray<readonly [number, Verdict]>;
+      const attach = ([num, v]: readonly [number, Verdict]): readonly [number, ObservedVerdict] => {
+        const checkedAtMs = st.checkedAtMs.get(num);
+        return [num, checkedAtMs === undefined ? v : { ...v, checkedAtMs }];
+      };
+      return [...st.eligible.entries(), ...st.skips.entries()].map(attach);
     });
 
     const eligibleCount = Effect.fnUntraced(function* () {

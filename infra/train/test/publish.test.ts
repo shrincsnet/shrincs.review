@@ -49,4 +49,35 @@ describe("status documents (ADR 5098)", () => {
     ]);
     expect(puts[0]!.headers["cache-control"]).toBe("public, max-age=15");
   });
+
+  it("preserves shrincs-merge-train-status/1 and state=skipped while exposing additive waiting and checked_at (#100431)", () => {
+    const pubNow = Date.parse("2026-12-19T16:50:00Z");
+    const checkedAt = "2026-12-19T16:42:00.000Z";
+    const book = new StatusBook();
+    book.set(10, { state: "skipped", reason: "gate-missing", waiting: true, checked_at: checkedAt }, pubNow);
+    book.set(11, { state: "skipped", reason: "draft", checked_at: checkedAt }, pubNow);
+    book.set(12, { state: "eligible", head: "a".repeat(40), checked_at: checkedAt }, pubNow);
+    const docs = book.documents({ mode: "live", eligible: 1, skips: { "gate-missing": 1, draft: 1 } }, pubNow) as Record<string, any>;
+    expect(docs["prs.json"].schema).toBe("shrincs-merge-train-status/1");
+    expect(docs["prs.json"].prs["10"]).toEqual({
+      state: "skipped",
+      reason: "gate-missing",
+      waiting: true,
+      checked_at: checkedAt,
+      at: "2026-12-19T16:50:00.000Z",
+    });
+    expect(docs["prs.json"].prs["11"]).toEqual({
+      state: "skipped",
+      reason: "draft",
+      checked_at: checkedAt,
+      at: "2026-12-19T16:50:00.000Z",
+    });
+    expect(docs["prs.json"].prs["11"].waiting).toBeUndefined();
+    expect(docs["prs.json"].prs["12"]).toEqual({
+      state: "eligible",
+      head: "a".repeat(40),
+      checked_at: checkedAt,
+      at: "2026-12-19T16:50:00.000Z",
+    });
+  });
 });

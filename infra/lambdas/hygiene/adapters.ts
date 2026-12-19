@@ -768,13 +768,28 @@ export function keepTreeIssues(issues: Issue[], paths: string[]): Issue[] {
 /** Extra attempts for a check-run post that failed without an HTTP response. */
 export const POST_NETWORK_RETRIES = 3;
 
+const VALID_REPO_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+const PR_CHECK_EXTERNAL_ID_RE = /^pr:([1-9]\d{0,9})$/;
+
+function prChecksDetailsUrlFromRepo(repo: string | undefined, externalId: string): string | undefined {
+  if (!repo || !VALID_REPO_RE.test(repo)) return undefined;
+  const m = PR_CHECK_EXTERNAL_ID_RE.exec(externalId);
+  return m ? `https://github.com/${repo}/pull/${m[1]}/checks` : undefined;
+}
+
 /** Effect workflow that posts a completed check run with exponential retry on connection-level TypeError failures. */
 export const postCheckRunEffect = Effect.fn("hygiene.github.postCheckRun")(function* (
-  gh: Pick<GitHubClient, "createCheckRun">,
+  gh: Pick<GitHubClient, "createCheckRun"> & { readonly repo?: string },
   run: Parameters<GithubPort["postCheckRun"]>[0],
 ): Effect.fn.Return<void, unknown> {
   const completedAt = new Date(yield* Clock.currentTimeMillis).toISOString();
-  const body = { ...run, status: "completed" as const, completed_at: completedAt };
+  const detailsUrl = run.details_url ?? prChecksDetailsUrlFromRepo(gh.repo, run.external_id);
+  const body = {
+    ...run,
+    ...(detailsUrl ? { details_url: detailsUrl } : {}),
+    status: "completed" as const,
+    completed_at: completedAt,
+  };
   // A connection-level failure ("fetch failed": no HTTP response) is retried. Without this, one dropped connection
   // lost a merge group's result and the queue waited out check_response_timeout (2026-12-13). A duplicate completed
   // run is harmless: GitHub reads the newest run of a name. HTTP errors (rate limits, 4xx, 5xx) are not retried here.

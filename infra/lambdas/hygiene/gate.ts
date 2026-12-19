@@ -927,6 +927,37 @@ export function formatGateCloseComment(opts: {
   return lines.join("\n");
 }
 
+/**
+ * Structured, untrusted-text-free feedback comment posted when a PR is held while waiting on others
+ * (transient verification outage or required approvals). Never echoes raw PR text (REQ-577).
+ */
+export function formatGateHoldComment(opts: {
+  number: number;
+  headSha: string;
+  decision: GateDecision;
+}): string {
+  const { number, headSha, decision } = opts;
+  const reasons = decision.reasons.filter((r) => r !== "ok");
+  const lines: string[] = [
+    "### Automated check hold (`shrincs-gate`)",
+    "",
+    `Pull request #${number} (commit \`${headSha.slice(0, 12)}\`) is currently held on \`shrincs-gate\` with reason(s): \`${reasons.join(", ")}\`.`,
+  ];
+  const details: string[] = decision.notes.slice(0, 10).map((n) => n.replace(/@/g, ""));
+  if (reasons.includes("approval-required") && !details.some((n) => n.startsWith("approval-required:"))) {
+    details.push("approval-required: this pull request requires independent peer or maintainer approval before merging. It stays open and `shrincs-gate` re-runs automatically when approvals are submitted.");
+  }
+  if (reasons.includes("platform-approval-required") && !details.some((n) => n.startsWith("platform-approval-required:"))) {
+    details.push("platform-approval-required: this pull request touches a maintainer-gated path and waits for maintainer approval. It stays open and `shrincs-gate` re-runs automatically when approved.");
+  }
+  if (details.length > 0) {
+    lines.push("", "**Details:**");
+    for (const d of details) lines.push(`- ${d}`);
+  }
+  lines.push("", "No push or replacement pull request is needed while this hold is active.");
+  return lines.join("\n");
+}
+
 /** Structured feedback comment when GitHub Actions `record-pr` fails on an open contributor PR. */
 export function formatRecordPrCloseComment(number: number, headSha: string): string {
   return [

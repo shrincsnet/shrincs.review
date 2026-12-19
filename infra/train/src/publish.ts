@@ -24,8 +24,10 @@ export class PublishError extends Schema.TaggedError<PublishError>()(
 export interface PrEntry {
   readonly state: "eligible" | "skipped" | "would-merge" | "merged" | "dropped";
   readonly reason?: string;
+  readonly waiting?: true;
   readonly head?: string;
   readonly tip?: string;
+  readonly checked_at?: string;
   readonly at: string;
 }
 

@@ -316,7 +316,13 @@ export class MergeQueue {
       const why = this.screen(p, now);
       if (why) {
         res.skipped[p.number] = why;
-        if (why === "gate-missing" && (!p.updated_at || now - Date.parse(p.updated_at) >= 5 * 60_000)) {
+        // Record-only PRs handed off to the merge train still need the scheduled missing-gate backstop when their
+        // initial opened/synchronize hygiene webhook was lost (issues #74231, #68966, #97582). Keep skipped='train'
+        // so merge-queue never spends per-PR admission calls or enqueues record PRs.
+        const missingPrGate =
+          why === "gate-missing" ||
+          (why === "train" && p.gateRuns !== undefined && p.gateRuns.length === 0);
+        if (missingPrGate && (!p.updated_at || now - Date.parse(p.updated_at) >= 5 * 60_000)) {
           missingGate.push(p);
         }
       }

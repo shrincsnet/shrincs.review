@@ -36,7 +36,9 @@ import {
   TrainConfigService,
   TrainStateError,
   VerdictProvider,
+  WAITING,
   type CycleReport,
+  type ObservedVerdict,
   type PrRecordState,
   type VerdictDecision,
 } from "./train.ts";
@@ -222,18 +224,22 @@ export const hygieneVerdictLayer = (fn: string, repo: string) =>
     }),
   );
 
+const PR_EXTERNAL_ID = /^pr:([1-9]\d{0,9})$/;
+
 const TrainEventSchema = Schema.Struct({
   pr: Schema.optionalKey(Schema.NullOr(Schema.Struct({ number: Schema.optionalKey(Schema.Unknown) }))),
   review: Schema.optionalKey(Schema.NullOr(Schema.Struct({ pr: Schema.optionalKey(Schema.Unknown) }))),
   check: Schema.optionalKey(Schema.NullOr(Schema.Struct({
     pull_requests: Schema.optionalKey(Schema.Unknown),
     head_sha: Schema.optionalKey(Schema.Unknown),
+    external_id: Schema.optionalKey(Schema.Unknown),
   }))),
 });
 const decodeTrainEvent = Schema.decodeUnknownOption(Schema.fromJsonString(TrainEventSchema));
 
 /**
  * PR numbers named by train events (NormalizedEvent JSON from webhook-ingest): the PR, a review's PR, a check's PRs,
+ * a check's `pr:<n>` external ID (e.g. fork-PR `shrincs-gate` completion before `st.heads` has seen the PR),
  * and for checks without PR numbers (fork PRs) the PR whose head is the check's SHA, when the train has seen it.
  */
 export function prsFromEvents(
@@ -251,6 +257,10 @@ export function prsFromEvents(
       for (const p of e.check.pull_requests) {
         if (typeof p === "number") out.add(p);
       }
+    }
+    if (typeof e.check?.external_id === "string") {
+      const m = PR_EXTERNAL_ID.exec(e.check.external_id);
+      if (m) out.add(Number(m[1]));
     }
     if (typeof e.check?.head_sha === "string") {
       const num = numberForHead(e.check.head_sha);
@@ -853,6 +863,39 @@ export const MAX_BOOK_PRS = 20_000;
 const STATUS_BOOK_FINAL_TTL_MS = 24 * 3600_000;
 
 /**
+ * Sync live train verdicts into `StatusBook`, exposing additive `checked_at` (when the PR was actually read from
+ * GitHub) and `waiting: true` (for retryable `WAITING` skips) while preserving final states (`merged`, `would-merge`,
+ * `dropped`) and `shrincs-merge-train-status/1` compatibility.
+ */
+export function syncStatusBookVerdicts(
+  book: StatusBook,
+  liveVerdicts: ReadonlyArray<readonly [number, ObservedVerdict]>,
+  finishedMs: number,
+): Set<number> {
+  const activePrs = new Set<number>();
+  for (const [num, v] of liveVerdicts) {
+    activePrs.add(num);
+    const prev = book.prs.get(num);
+    if (!prev || prev.state === "eligible" || prev.state === "skipped") {
+      const checkedAt = v.checkedAtMs !== undefined ? new Date(v.checkedAtMs).toISOString() : undefined;
+      book.set(
+        num,
+        v.ok
+          ? { state: "eligible", head: v.headOid, ...(checkedAt !== undefined ? { checked_at: checkedAt } : {}) }
+          : {
+            state: "skipped",
+            reason: v.skip,
+            ...(WAITING.has(v.skip) ? { waiting: true as const } : {}),
+            ...(checkedAt !== undefined ? { checked_at: checkedAt } : {}),
+          },
+        finishedMs,
+      );
+    }
+  }
+  return activePrs;
+}
+
+/**
  * Bound `StatusBook.prs` by removing expired final states (>24 h), open-PR entries no longer in `activePrs`,
  * and oldest entries beyond `maxEntries`.
  */
@@ -1050,14 +1093,7 @@ export const runDaemon = (env: Record<string, string | undefined> = process.env)
 
               const finishedMs = yield* Clock.currentTimeMillis;
               const liveVerdicts = yield* train.verdicts();
-              const activePrs = new Set<number>();
-              for (const [num, v] of liveVerdicts) {
-                activePrs.add(num);
-                const prev = book.prs.get(num);
-                if (!prev || prev.state === "eligible" || prev.state === "skipped") {
-                  book.set(num, v.ok ? { state: "eligible", head: v.headOid } : { state: "skipped", reason: v.skip }, finishedMs);
-                }
-              }
+              const activePrs = syncStatusBookVerdicts(book, liveVerdicts, finishedMs);
               pruneStatusBook(book, activePrs, finishedMs);
               return { r, eligible, skips, finishedMs, graphqlRemaining: ghStats.lastRate?.remaining };
             }),

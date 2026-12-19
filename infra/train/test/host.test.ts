@@ -35,6 +35,7 @@ import {
   pruneStatusBook,
   readHostConfig,
   STALE_MARGIN_MS,
+  syncStatusBookVerdicts,
   withLockHeartbeat,
   writeContextFileAtomic,
 } from "../src/host.ts";
@@ -98,9 +99,23 @@ describe("host helpers (ADR 5098)", () => {
 
   it("takes PR numbers from train events, ignoring junk and tolerating null fields", () => {
     expect(prsFromEvents([JSON.stringify({ pr: { number: 5 }, check: null }), JSON.stringify({ check: { pull_requests: [7, "x", -1] } }), "not json", JSON.stringify({ push: {} })]).sort()).toEqual([5, 7]);
-    // Reviews, and checks on fork PRs (no PR numbers) by head SHA.
+    // Reviews, checks on fork PRs by head SHA, and fork-PR check external_id (`pr:<n>`) even before head is known.
     const byHead = (sha: string) => (sha === "a".repeat(40) ? 11 : undefined);
-    expect(prsFromEvents([JSON.stringify({ review: { pr: 9 } }), JSON.stringify({ check: { pull_requests: [], head_sha: "a".repeat(40) } }), JSON.stringify({ check: { head_sha: "b".repeat(40) } })], byHead).sort((a, b) => a - b)).toEqual([9, 11]);
+    expect(
+      prsFromEvents(
+        [
+          JSON.stringify({ review: { pr: 9 } }),
+          JSON.stringify({ check: { pull_requests: [], head_sha: "a".repeat(40) } }),
+          JSON.stringify({ check: { head_sha: "b".repeat(40) } }),
+          JSON.stringify({ check: { pull_requests: [], head_sha: "c".repeat(40), external_id: "pr:99780" } }),
+          JSON.stringify({ check: { pull_requests: [], head_sha: "d".repeat(40), external_id: "merge-group" } }),
+          JSON.stringify({ check: { pull_requests: [], head_sha: "e".repeat(40), external_id: "pr:0" } }),
+          JSON.stringify({ check: { pull_requests: [], head_sha: "f".repeat(40), external_id: "pr:-7" } }),
+          JSON.stringify({ check: { pull_requests: [], head_sha: "0".repeat(40), external_id: "pr:abc" } }),
+        ],
+        byHead,
+      ).sort((a, b) => a - b),
+    ).toEqual([9, 11, 99780]);
   });
 
   it("the lock is a conditional put: free, expired, or already ours", async () => {
@@ -597,5 +612,51 @@ describe("host helpers (ADR 5098)", () => {
     const capped = pruneStatusBook(book, new Set([1, 2]), now, 2);
     expect(capped).toBe(1);
     expect([...book.prs.keys()]).toEqual([2, 5]);
+  });
+
+  it("syncStatusBookVerdicts publishes checked_at and waiting: true without overwriting final states (#100431)", () => {
+    const book = new StatusBook();
+    const checkedMs = Date.parse("2026-12-19T16:40:00Z");
+    const finishedMs = Date.parse("2026-12-19T16:50:00Z");
+    book.set(4, { state: "merged", tip: "d".repeat(40) }, checkedMs);
+
+    const active = syncStatusBookVerdicts(
+      book,
+      [
+        [1, { ok: true, number: 1, headOid: "a".repeat(40), title: "t", gateAt: "2026-12-19T16:39:00Z", checkedAtMs: checkedMs }],
+        [2, { ok: false, number: 2, skip: "gate-missing", checkedAtMs: checkedMs }],
+        [3, { ok: false, number: 3, skip: "draft", checkedAtMs: checkedMs }],
+        [4, { ok: true, number: 4, headOid: "b".repeat(40), title: "t", gateAt: "2026-12-19T16:39:00Z", checkedAtMs: finishedMs }],
+      ],
+      finishedMs,
+    );
+
+    expect([...active].sort((a, b) => a - b)).toEqual([1, 2, 3, 4]);
+    expect(book.prs.get(1)).toEqual({
+      state: "eligible",
+      head: "a".repeat(40),
+      checked_at: "2026-12-19T16:40:00.000Z",
+      at: "2026-12-19T16:50:00.000Z",
+    });
+    expect(book.prs.get(2)).toEqual({
+      state: "skipped",
+      reason: "gate-missing",
+      waiting: true,
+      checked_at: "2026-12-19T16:40:00.000Z",
+      at: "2026-12-19T16:50:00.000Z",
+    });
+    expect(book.prs.get(3)).toEqual({
+      state: "skipped",
+      reason: "draft",
+      checked_at: "2026-12-19T16:40:00.000Z",
+      at: "2026-12-19T16:50:00.000Z",
+    });
+    expect(book.prs.get(3)?.waiting).toBeUndefined();
+    // Final state is preserved.
+    expect(book.prs.get(4)).toEqual({
+      state: "merged",
+      tip: "d".repeat(40),
+      at: "2026-12-19T16:40:00.000Z",
+    });
   });
 });

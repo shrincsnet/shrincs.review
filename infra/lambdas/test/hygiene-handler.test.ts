@@ -7,7 +7,7 @@ import { loadGovernance } from "../../../checker/src/loader.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { BudgetExhaustedError, GitHubError } from "../lib/github.ts";
-import { CHECK_NAME, RECHECK_DEADLINE_MS, RECHECK_MAX, authorChecks, formLeaseId, handleHygiene, handleHygieneEffect, parsePrForm, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
+import { CHECK_NAME, RECHECK_DEADLINE_MS, RECHECK_MAX, authorChecks, checkOutput, formLeaseId, handleHygiene, handleHygieneEffect, parsePrForm, prChecksDetailsUrl, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
 import { normalize, routesFor, sideRoutesFor } from "../webhook-ingest/core.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
@@ -1108,4 +1108,84 @@ it("labels a manual Protocol 9.5 c issue through the handler port too", async ()
   expect(await handleHygiene(event, deps)).toEqual({ evaluated: [], closed: [], intake: [] });
   expect(calls.labels).toEqual([{ add: ["kind:platform", "bug", "component:api"], remove: [] }]);
   expect(calls.checks).toEqual([]);
+});
+
+describe("shrincs-gate check-run and hold-feedback visibility (#80657, SEC-08, REQ-577)", () => {
+  it("includes structured reason codes in checkOutput().title on failure and omits them on success", () => {
+    const pass = checkOutput({
+      conclusion: "success",
+      reasons: ["ok"],
+      issues: [],
+      labels: { add: [], remove: [] },
+      close: null,
+      notes: [],
+      intake: null,
+      summary: { status: "success", reasons: ["ok"], error_count: 0, flag_count: 0, head_sha: "b".repeat(40) },
+    });
+    expect(pass.title).toBe("shrincs-gate: success");
+
+    const fail = checkOutput({
+      conclusion: "failure",
+      reasons: ["lease-unverified", "author-unverified"],
+      issues: [],
+      labels: { add: ["hygiene:lease-unverified", "hygiene:author-unverified"], remove: [] },
+      close: null,
+      notes: [],
+      intake: null,
+      summary: { status: "failure", reasons: ["lease-unverified", "author-unverified"], error_count: 0, flag_count: 0, head_sha: "b".repeat(40) },
+    });
+    expect(fail.title).toBe("shrincs-gate: failure (lease-unverified, author-unverified)");
+  });
+
+  it("validates repoUrl before setting PR check-run details_url", () => {
+    expect(prChecksDetailsUrl("https://github.com/shrincsnet/shrincs.review", 80657)).toBe(
+      "https://github.com/shrincsnet/shrincs.review/pull/80657/checks",
+    );
+    expect(prChecksDetailsUrl("https://github.com/shrincsnet/shrincs.review/", 5)).toBe(
+      "https://github.com/shrincsnet/shrincs.review/pull/5/checks",
+    );
+    expect(prChecksDetailsUrl("https://evil.example/shrincsnet/shrincs.review", 5)).toBeUndefined();
+    expect(prChecksDetailsUrl("https://github.com/bad/repo/extra", 5)).toBeUndefined();
+    expect(prChecksDetailsUrl("https://github.com/shrincsnet/shrincs.review", 0)).toBeUndefined();
+  });
+
+  it("posts structured reason title, PR checks details_url, and hold feedback on opened and ready_for_review without echoing PR text", async () => {
+    const down = async () => { throw new Error("ECONNREFUSED"); };
+    const comments: [number, string][] = [];
+    const { deps, calls } = fake({
+      pr: { title: "FND-000010 sec: SECRET_UNTRUSTED_PR_TEXT", body: FORM + "\nSECRET_BODY_TEXT" },
+      api: { verifyLease: down, person: down, postEvent: down },
+      gh: { commentOnPr: async (n, body) => void comments.push([n, body]) },
+    });
+
+    await handleHygiene(ev("pull_request.opened"), deps);
+    expect(calls.checks[0]).toMatchObject({
+      conclusion: "failure",
+      details_url: "https://github.com/example/repo/pull/5/checks",
+      output: {
+        title: "shrincs-gate: failure (author-unverified, lease-unverified)",
+      },
+    });
+    expect(calls.closed).toEqual([]);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]![1]).toContain("currently held on `shrincs-gate`");
+    expect(comments[0]![1]).toContain("author-unverified");
+    expect(comments[0]![1]).toContain("lease-unverified");
+    expect(comments[0]![1]).toContain("No push or replacement pull request is needed");
+    // REQ-577: never echoes raw PR title or body text.
+    expect(comments[0]![1]).not.toContain("SECRET_UNTRUSTED_PR_TEXT");
+    expect(comments[0]![1]).not.toContain("SECRET_BODY_TEXT");
+    expect(JSON.stringify(calls.checks[0])).not.toContain("SECRET_UNTRUSTED_PR_TEXT");
+
+    // Also posts on ready_for_review, but does NOT spam on synchronize/edited/reopened.
+    comments.length = 0;
+    await handleHygiene(ev("pull_request.ready_for_review"), deps);
+    expect(comments).toHaveLength(1);
+
+    comments.length = 0;
+    await handleHygiene(ev("pull_request.synchronize"), deps);
+    await handleHygiene(ev("pull_request.edited"), deps);
+    await handleHygiene(ev("pull_request.reopened"), deps);
+    expect(comments).toEqual([]);
+  });
 });

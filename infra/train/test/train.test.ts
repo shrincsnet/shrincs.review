@@ -22,10 +22,12 @@ import { GitHubHttpError, TrainGitHub, type GitHubError, type RateLimit } from "
 import {
   CheckRunner,
   createCycleVerdictMemo,
+  selectWaitingRefresh,
   StateSink,
   Train,
   TrainConfigService,
   VerdictProvider,
+  WAITING_REFRESH_LIMIT,
   type TrainConfig,
   type VerdictDecision,
 } from "../src/train.ts";
@@ -1628,5 +1630,157 @@ describe("Train.cycle (ADR 5098)", () => {
     expect(Option.getOrUndefined(beforeHead)).toBe(1);
     expect(Option.isNone(afterHead)).toBe(true);
     expect(afterEligible).toBe(0);
+  });
+
+  it("selectWaitingRefresh rotates past >500 waiting PRs, handles wrap-around, removed cursor PR, and <500 entries (#72840)", () => {
+    expect(WAITING_REFRESH_LIMIT).toBe(500);
+    const ids751 = Array.from({ length: 751 }, (_, i) => i + 1);
+    const pass1 = selectWaitingRefresh(ids751, 0);
+    expect(pass1).toHaveLength(500);
+    expect(pass1[0]).toBe(1);
+    expect(pass1[499]).toBe(500);
+
+    // Pass 2 starts strictly above 500 and wraps once without duplicates, reaching 501..751.
+    const pass2 = selectWaitingRefresh(ids751, pass1[pass1.length - 1]!);
+    expect(pass2).toHaveLength(500);
+    expect(new Set(pass2).size).toBe(500);
+    expect(pass2.slice(0, 251)).toEqual(Array.from({ length: 251 }, (_, i) => 501 + i));
+    expect(pass2.slice(251)).toEqual(Array.from({ length: 249 }, (_, i) => 1 + i));
+
+    // Removed cursor PR (500 closed/eligible): next pass still starts at 501 and wraps without skipping.
+    const without500 = ids751.filter((x) => x !== 500);
+    const afterRemoved = selectWaitingRefresh(without500, 500);
+    expect(afterRemoved).toHaveLength(500);
+    expect(afterRemoved[0]).toBe(501);
+    expect(afterRemoved[250]).toBe(751);
+    expect(afterRemoved[251]).toBe(1);
+    expect(afterRemoved[499]).toBe(249);
+    expect(new Set(afterRemoved).size).toBe(500);
+
+    // Fewer than 500 entries: returns all once without duplicates, wrapping past a cursor at or above max.
+    expect(selectWaitingRefresh([10, 20, 30], 0)).toEqual([10, 20, 30]);
+    expect(selectWaitingRefresh([10, 20, 30], 20)).toEqual([30, 10, 20]);
+    expect(selectWaitingRefresh([10, 20, 30], 30)).toEqual([10, 20, 30]);
+    expect(selectWaitingRefresh([10, 20, 30], 999)).toEqual([10, 20, 30]);
+    expect(selectWaitingRefresh([], 50)).toEqual([]);
+  });
+
+  it("catchUp waiting refresh advances its cursor across passes to reach PR #501 and tracks per-PR checkedAtMs (#72840, #100431)", async () => {
+    setup([501]);
+    const head501 = heads.get(501)!;
+    const makeWaitingPull = (num: number, green = false): GqlPull => {
+      const oid = num === 501 ? head501 : String(num).padStart(40, "a");
+      return {
+        number: num,
+        id: `PR_${num}`,
+        isDraft: false,
+        headRefName: `t/TASK-${num}/1`,
+        headRefOid: oid,
+        baseRefName: "main",
+        isCrossRepository: true,
+        mergeable: "MERGEABLE",
+        changedFiles: 1,
+        isInMergeQueue: false,
+        title: `PR ${num}`,
+        updatedAt: "2026-12-17T10:00:00Z",
+        labels: { nodes: [] },
+        files: null,
+        commits: {
+          nodes: [{
+            commit: {
+              oid,
+              checkSuites: {
+                nodes: green
+                  ? [
+                    { app: { slug: "shrincs-review-bot" }, checkRuns: { nodes: [{ databaseId: num * 10, name: "shrincs-gate", status: "COMPLETED", conclusion: "SUCCESS", externalId: `pr:${num}`, completedAt: "2026-12-17T10:01:00Z" }] } },
+                    { app: { slug: "github-actions" }, checkRuns: { nodes: [{ databaseId: num * 10 + 1, name: "record-pr", status: "COMPLETED", conclusion: "SUCCESS", externalId: null, completedAt: null }] } },
+                  ]
+                  : [],
+              },
+            },
+          }],
+        },
+      };
+    };
+
+    // A newer draft PR sets scanCheckpoint to 10:05Z so Cycle 2's incremental scan stops before the 501 older PRs.
+    const anchorDraft: GqlPull = {
+      ...makeWaitingPull(999, false),
+      isDraft: true,
+      updatedAt: "2026-12-17T10:05:00Z",
+    };
+
+    let pr501Green = false;
+    const refreshedBatches: number[][] = [];
+    const currentPulls = () => [anchorDraft, ...Array.from({ length: 501 }, (_, i) => makeWaitingPull(i + 1, i + 1 === 501 && pr501Green))];
+    const ghLayer = Layer.succeed(
+      TrainGitHub.Service,
+      TrainGitHub.Service.of({
+        graphql: <T>(query: string) =>
+          Effect.sync(() => {
+            if (query.includes("mergeQueue")) {
+              return { repository: { mergeQueue: { entries: { totalCount: 0, nodes: [] } } } } as T;
+            }
+            if (query.includes("pullRequests(states: OPEN")) {
+              return { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: "" }, nodes: currentPulls() } } } as T;
+            }
+            const asked = [...query.matchAll(/p(\d+): pullRequest/g)].map((m) => Number(m[1]));
+            refreshedBatches.push(asked);
+            const all = new Map(currentPulls().map((p) => [p.number, p]));
+            const repo: Record<string, GqlPull> = {};
+            for (const num of asked) {
+              const found = all.get(num);
+              if (found) repo[`p${num}`] = { ...found, state: "OPEN" };
+            }
+            return { repository: repo } as T;
+          }),
+        rest: () => Effect.die("unexpected rest"),
+        gitEnv: () => Effect.succeed({}),
+        stats: () => Effect.succeed({ spent: 0, lastRate: undefined, rateLimitWaits: 0, restCalls: 0 }),
+      }),
+    );
+
+    const t0 = Date.parse("2026-12-17T12:00:00Z");
+    const layer = makeTrainLayer(cfg("dry-run"), ghLayer).pipe(Layer.merge(TestClock.layer()));
+
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(t0);
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+
+        // Cycle 1 at t0: full scan + waiting refresh pass 1 refreshes PRs 1..500 (cursor -> 500).
+        const r1 = yield* t.cycle();
+        const afterPass1 = new Map(yield* t.verdicts());
+
+        // PR 501 gets green checks without its updatedAt changing; advance 6 min (before 30-min full scan).
+        pr501Green = true;
+        yield* TestClock.adjust(Duration.minutes(6));
+        // Cycle 2 at t0+6m: waiting refresh pass 2 starts at 501 and wraps to 1..499, picking up PR 501!
+        const r2 = yield* t.cycle();
+        const afterPass2 = new Map(yield* t.verdicts());
+
+        return { r1, r2, afterPass1, afterPass2 };
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(out.r1.candidates).toBe(0);
+    expect(out.r2.pushed?.prs).toEqual([501]);
+    // Pass 1 refreshed 1..500; pass 2 refreshed 501 + 1..499 (and verify refresh of 501).
+    const pass1Nums = refreshedBatches.slice(0, 10).flat();
+    expect(pass1Nums).toHaveLength(500);
+    expect(pass1Nums[0]).toBe(1);
+    expect(pass1Nums[499]).toBe(500);
+    const pass2Nums = refreshedBatches.slice(10, 20).flat();
+    expect(pass2Nums).toHaveLength(500);
+    expect(pass2Nums[0]).toBe(501);
+    expect(new Set(pass2Nums).size).toBe(500);
+    expect(pass2Nums).not.toContain(500);
+
+    // PR 500 was NOT refreshed in pass 2, so its checkedAtMs stayed at t0 while PR 1 and PR 501 updated to t0+6m.
+    expect(out.afterPass1.get(500)?.checkedAtMs).toBe(t0);
+    expect(out.afterPass2.get(500)?.checkedAtMs).toBe(t0);
+    expect(out.afterPass2.get(1)?.checkedAtMs).toBe(t0 + 6 * 60_000);
+    expect(out.afterPass2.get(501)?.checkedAtMs).toBe(t0 + 6 * 60_000);
   });
 });

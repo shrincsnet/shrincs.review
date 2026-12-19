@@ -515,6 +515,45 @@ describe("postCheckRunEffect (TestClock)", () => {
     expect(Exit.isFailure(exit)).toBe(true);
     if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBe(httpError);
   }));
+
+  it.effect("derives validated PR checks details_url from gh.repo and pr:<n> external_id while preserving explicit details_url (#80657)", () => Effect.gen(function* () {
+    const bodies: unknown[] = [];
+    const gh = {
+      repo: "shrincsnet/shrincs.review",
+      createCheckRun: async (body: unknown) => {
+        bodies.push(body);
+        return { id: 100 };
+      },
+    };
+    yield* postCheckRunEffect(gh, {
+      name: "shrincs-gate",
+      head_sha: HEAD,
+      external_id: "pr:80657",
+      conclusion: "failure",
+      output: { title: "shrincs-gate: failure (lease-unverified)", summary: "summary" },
+    });
+    yield* postCheckRunEffect(gh, {
+      name: "shrincs-gate",
+      head_sha: HEAD,
+      external_id: "merge-group",
+      conclusion: "success",
+      output: { title: "shrincs-gate: merge group", summary: "summary" },
+    });
+    yield* postCheckRunEffect(
+      { ...gh, repo: "invalid/repo/extra" },
+      {
+        name: "shrincs-gate",
+        head_sha: HEAD,
+        external_id: "pr:80657",
+        conclusion: "success",
+        output: { title: "shrincs-gate: success", summary: "summary" },
+      },
+    );
+
+    expect(bodies[0]).toMatchObject({ details_url: "https://github.com/shrincsnet/shrincs.review/pull/80657/checks" });
+    expect((bodies[1] as Record<string, unknown>).details_url).toBeUndefined();
+    expect((bodies[2] as Record<string, unknown>).details_url).toBeUndefined();
+  }));
 });
 
 describe("PeopleCache.getEffect & port adapters", () => {

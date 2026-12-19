@@ -1093,4 +1093,51 @@ describe("merge-queue", () => {
     expect(r.merged).toEqual([1]);
     expect(r.truncated).toBe(true);
   });
+
+  it("handOffRecordsToTrain still triggers bounded requestPrGate backstop for train-skipped record PRs with empty gateRuns (#74231, #68966, #97582)", async () => {
+    const oldTs = "2026-12-17T17:00:00Z";
+    const freshTs = "2026-12-17T17:58:00Z";
+    // PR 1: old record PR with zero shrincs-gate runs -> backstop MUST request gate, while keeping skipped='train'.
+    const oldMissing = pr(1, { files: ["graveyard/GRV-068419.md"], checks: [] });
+    // PR 2: fresh (<5 min) record PR with zero shrincs-gate runs -> still within grace period, not requested yet.
+    const freshMissing = pr(2, { files: ["graveyard/GRV-069155.md"], checks: [] });
+    // PR 3: old record PR that already has a green shrincs-gate -> not requested.
+    const alreadyGated = pr(3, { files: ["graveyard/GRV-068651.md"] });
+    // PR 4: old record PR whose GraphQL listing omitted gateRuns (undefined) -> not requested.
+    const unreadableGate = pr(4, { files: ["graveyard/GRV-068359.md"], checks: [] });
+
+    const { mq, deps } = setup([oldMissing, freshMissing, alreadyGated, unreadableGate], {
+      handOffRecordsToTrain: true,
+      pageSize: 10,
+    });
+    const origList = deps.github.listOpenPulls.bind(deps.github);
+    deps.github.listOpenPulls = async (q) => {
+      const r = await origList(q);
+      return {
+        ...r,
+        pulls: r.pulls.map((p) => ({
+          ...p,
+          updated_at: p.number === 2 ? freshTs : oldTs,
+          ...(p.number === 4 ? { gateRuns: undefined } : {}),
+        })),
+      };
+    };
+    const requested: number[] = [];
+    deps.requestPrGate = async (p) => void requested.push(p.number);
+    const checksSpy = vi.spyOn(deps.github, "listCheckRunsForRef");
+    const getPullSpy = vi.spyOn(deps.github, "getPull");
+
+    const now = Date.parse("2026-12-17T18:00:00Z");
+    const r = await runAt(mq, now, { source: "aws.events", time: "2026-12-17T18:00:00Z" });
+    expect(r.skipped[1]).toBe("train");
+    expect(r.skipped[2]).toBe("train");
+    expect(r.skipped[3]).toBe("train");
+    expect(r.skipped[4]).toBe("train");
+    expect(r.pr_gate_requested).toEqual([1]);
+    expect(requested).toEqual([1]);
+    expect(r.enqueued).toEqual([]);
+    // Zero per-PR GitHub calls spent on train-handed-off PRs.
+    expect(checksSpy).not.toHaveBeenCalled();
+    expect(getPullSpy).not.toHaveBeenCalled();
+  });
 });
