@@ -18,7 +18,11 @@ export class ArchiveCheckout implements RecordCheckout {
   private bytes = 0;
   private spilled = false;
 
-  constructor(private readonly root: string, private readonly byteLimit = 512 * 1024 * 1024) {}
+  constructor(
+    private readonly root: string,
+    private readonly byteLimit = 512 * 1024 * 1024,
+    private readonly entryLimit = 1_000_000,
+  ) {}
 
   get source(): RecordCheckout | undefined {
     return this.spilled ? undefined : this;
@@ -34,7 +38,7 @@ export class ArchiveCheckout implements RecordCheckout {
     const keep = needsBytes(path);
     const stored = keep ? data : EMPTY;
     this.bytes += stored.length;
-    if (!this.spilled && (this.bytes > this.byteLimit || this.files.size + this.dirs.size >= 150_000 || path.length > 512)) {
+    if (!this.spilled && (this.bytes > this.byteLimit || this.files.size + this.dirs.size >= this.entryLimit || path.length > 512)) {
       for (const [p, bytes] of this.files) this.writeDisk(p, bytes);
       this.files.clear();
       this.dirs.clear();
