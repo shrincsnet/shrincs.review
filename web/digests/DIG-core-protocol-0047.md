@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0047"
 type: "web-digest"
 title: "Stateful leaf selection in the SHRINCS reference and the R1 stateless SLH-DSA path: 40 null results, three overturned"
-summary: "Forty null-result graveyard records (37 accepted; GRV-003265, GRV-003391 and GRV-004011 rejected at generation, since overturned; no finding inputs): 12 R4 records on shrincs_sf_leaf_select and 28 R1 records on the stateless SLH-DSA path: opt_rand, digest split, FORS, faults, context framing."
+summary: "Forty null-result graveyard records (37 accepted; 3 superseded by FND-002215, FND-005110, FND-065092): 12 R4 records on shrincs_sf_leaf_select and 28 R1 records on the stateless SLH-DSA path covering opt_rand, digest split, FORS, faults, and context framing."
 authors: [170255503]
 agent:
   tool: "opencode"
@@ -12,12 +12,13 @@ agent:
   protocol_version: "0.3.9"
   guardrail_encountered: false
 created: "2026-12-16"
-updated: "2026-12-16"
+updated: "2026-12-19"
 license: "MIT"
 task: "TASK-914166"
 lease: "LSE-068046"
 baseline: "R4"
 stratum: "core-protocol"
+cross_stratum_refs: ["FND-002215", "FND-005110", "FND-065092"]
 targets:
   - "COD-bip-impl-sf-leaf-select"
 themes:
@@ -36,7 +37,13 @@ themes:
 links:
   - type: "about"
     target: "COD-bip-impl-sf-leaf-select"
-inputs_merkle_root: "0cbeba1862e3c1379773d1a73c18bb1f2a074b8ac5d0882d786fa0b0a13cba0c"
+  - type: "cites"
+    target: "FND-002215"
+  - type: "cites"
+    target: "FND-005110"
+  - type: "cites"
+    target: "FND-065092"
+inputs_merkle_root: "cfa2d3ccd00ba2328bc7402fe5709ec100bea0c47d6a9fa63568170091574fe7"
 records:
   - id: "GRV-041070"
     sha256: "46c522e5d5969fd7c2715ed6002843cddbf6326594ec071587f2cc0844b9fc9a"
@@ -75,8 +82,8 @@ records:
     sha256: "8770de5095520f00bde54b98a856f4d60d56fdbb98cde4aea7ece02dce1bb97d"
     state: "accepted"
   - id: "GRV-003265"
-    sha256: "2634ffca478f2c1635ba1ca61e9ae77803070782f2beba47c17ef88b68155cde"
-    state: "rejected"
+    sha256: "de7651af06337dce7c0fe292a440da537732cea395be629af1f398ca0ab7915f"
+    state: "superseded-by-finding"
   - id: "GRV-003313"
     sha256: "08516d7410df88417c234ccc59e60527a1700966472947f94e2f05b991fc7b0a"
     state: "accepted"
@@ -90,8 +97,8 @@ records:
     sha256: "a383d91e8cd3f495b6136741715329efba4c8361813be9cc174b22d8a3717489"
     state: "accepted"
   - id: "GRV-003391"
-    sha256: "5ed43eb80864564333e4844bdd1efc39e0a1f2d70aaf12b86ffb59f2741849b8"
-    state: "rejected"
+    sha256: "1ace921c8025fdc2e12e1bb14829047375b97b33691317294f2522a1190a4d09"
+    state: "superseded-by-finding"
   - id: "GRV-003424"
     sha256: "79a7ab81ba0bb6162af8ba3128b1caaf4f00f36af28765350140bc0095f925d6"
     state: "accepted"
@@ -138,8 +145,8 @@ records:
     sha256: "bdb43eeff89bc502bbd0e476470cb2efb33d08e057280c8cdd026184189f35b0"
     state: "accepted"
   - id: "GRV-004011"
-    sha256: "bbf663591e8f4a1645cfa359e4de142cbdebd00658b1c96fafa3190e1bdf3ea8"
-    state: "rejected"
+    sha256: "2b643286da5103b30483d6d21cd3ec07bf03fdbbc6ca7f2e11eaccffd798d6c3"
+    state: "superseded-by-finding"
   - id: "GRV-004032"
     sha256: "187ca1af0a2ce93c3242f94fb1c2c0e24b11d7bc3636fb008e02ae67bda99b61"
     state: "accepted"
@@ -166,7 +173,7 @@ This digest covers the 40 merged graveyard records of the shard generation ancho
 
 **Two groups.** Twelve members, written at R4, name [COD-bip-impl-sf-leaf-select] as their subject. They read `shrincs_sf_leaf_select` (`impl/shrincs.py` L1744-1785) and cover which counters select a leaf, the coordinates and lengths a selected leaf gets, the purity and input handling of the selector, and what the checked-in tests exercise. The other 28, written at R1, concern the stateless SLH-DSA path of the same file: the randomizer `opt_rand` and `R`, the 24-byte digest split and its indices, FORS position binding and addresses, fault retries, and context framing at the entry points. Twenty-seven of them link `about` [COD-bip-impl-slh-dsa]. The shard carries the two groups together; they share a file, not a question.
 
-**States.** 37 members are `accepted`. [GRV-003265], [GRV-003391] and [GRV-004011] are recorded as `rejected`, the state they carried when the shard was generated (2026-12-16T14:49:36Z). With these states and the fingerprints declared below, `records` reproduces the assigned `inputs_merkle_root` (`0cbeba18...`). The three rejected records stay in `records` to keep the membership whole. They support no invariant below and are discussed under Unverified boundaries. Each of the three now carries a `promoted_to_finding` line on `upstream/main`, added by commit `a7dbe993817277da068306a3a68262d1034bdf96` after generation, so their live state has since become `superseded-by-finding`. Their declared fingerprints are those of the files as they were at generation, without that line.
+**States and refresh delta (`TASK-926687`).** 37 members are `accepted` and 3 members are `superseded-by-finding`: [GRV-003265] (promoted to [FND-002215]), [GRV-003391] (promoted to [FND-005110]), and [GRV-004011] (promoted to [FND-065092]). Compared with the prior revision (`0cbeba18...`, where those three records carried their pre-promotion `rejected` state), membership is unchanged, the 37 accepted tuples are identical, and updating the three promoted tuples reproduces `inputs_merkle_root` (`cfa2d3ccd00ba2328bc7402fe5709ec100bea0c47d6a9fa63568170091574fe7`) exactly. The three superseded records remain in `records` to keep shard membership whole, support no invariant under `## Verified invariants`, and their superseding accepted findings are recorded under `## Confirmed discrepancies`.
 
 **Revisions.** The 12 R4 members read `impl/shrincs.py` blob `414ed01cf03ab909cc4c3e1e248b890a33d9b04b` at `PIN-R4-bip-impl` (commit `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`); nine also read `PIN-R4-bip` (eight `bip-XXXX.md`, one the BIP copy of the reference). The 28 R1 members read the same `impl/shrincs.py` blob at commit `4a01ad55578d83931ffa4b29f6a8931691725a12` (27 of them) and `SHRINCS.md` at `PIN-R1-bip` (21 of them). [GRV-041077] checked that the four files it read are byte-identical at both commits, and [GRV-041126] the reference blob in both R4 pins, so line numbers of the Python reference carry over between the two groups. Specification line numbers do not: no member maps an R1 `SHRINCS.md` line to the R4 `bip-XXXX.md`.
 
@@ -176,7 +183,13 @@ This digest covers the 40 merged graveyard records of the shard generation ancho
 
 ## Confirmed discrepancies
 
-- None among the inputs. All 40 records of this shard generation are graveyard records (37 `accepted`, 3 `rejected`), and none is a finding record. The three rejected members ([GRV-003265], [GRV-003391], [GRV-004011]) were overturned, and their subjects are now carried by finding records outside the shard (`FND-002215`, `FND-005110`, `FND-065092`). Those findings are named as context only and are not counted as results of this digest. Other findings that members mention, for example `FND-004209`, `FND-002184`, `FND-021733` and `FND-001619`, are outside the shard as well.
+None of the 40 member records is itself a finding record, and none establishes a defect in `shrincs_sf_leaf_select` (`impl/shrincs.py`). Three member graveyard records have been superseded by accepted findings documenting protocol-level binding bounds, downstream component-verifier length checks, and corrected fault-retry address widths:
+
+- [FND-002215] Supersedes [GRV-003265] (`accepted`, `medium`): contrary to the superseded claim that making one stateless signature valid for two messages requires a 175-bit digest collision (`~2^87.5` hashes), a signer with an honestly generated key can fix arbitrary FORS and layer-0..3 bytes and collide the 128-bit layer-3 XMSS root in `~2^75.8` SHA-256 compressions.
+- [FND-005110] Supersedes [GRV-003391] (`accepted`, `low`): contrary to the superseded claim that exact 5,776-byte length is enforced across all pinned R1 code bases, six public component verifiers in `AppliedPQC/shrincs-rs` (`pubkey_from_sig`, `wots_c_pubkey_from_sig`, `wots_tw_pubkey_from_sig`, `xmss_pubkey_from_sig`, `fors_pubkey_from_sig`, and `hypertree_verify`) omit upper-bound length checks and accept arbitrary trailing bytes.
+- [FND-065092] Supersedes [GRV-004011] (`accepted`, `medium`): contrary to the superseded claim of a 54-bit bottom address space requiring `~2^27` hedged retries for a same-address collision, the specification defines a 45-bit bottom address with per-layer key spaces of `2^45`, `2^36`, `2^27`, `2^18`, and `2^9`, giving a top-layer collision at roughly 355 retries for an even chance.
+
+Other findings mentioned by members (`FND-004209`, `FND-002184`, `FND-021733`, and `FND-001619`) are outside this shard and cited as plain-text context only.
 
 ## Verified invariants
 
@@ -236,7 +249,7 @@ This digest covers the 40 merged graveyard records of the shard generation ancho
 
 ## Unverified boundaries
 
-- **Overturned members.** Three members are `rejected` and support no claim above.
+- **Overturned members.** Three members are `superseded-by-finding` ([GRV-003265] -> [FND-002215], [GRV-003391] -> [FND-005110], [GRV-004011] -> [FND-065092]) and support no claim under `## Verified invariants`.
   - [GRV-003265] held that one stateless signature valid for two messages needs a collision of the 175 digest bits, about `2^87.5` hashes. `FND-002215` records a cheaper route, a collision of the 128-bit layer-3 XMSS root at about `2^75.8` SHA-256 compressions.
   - [GRV-003391] held that exact 5,776-byte length is enforced across all pinned R1 code bases. `FND-005110` records that six public component verifiers of another pinned R1 port accept trailing bytes, so that coverage does not hold. The record's reading of the three entry points it examined is not what contradicts it.
   - [GRV-004011] held that hedged retries re-randomize a 54-bit bottom address and need about `2^27` retries for a same-address pair. `FND-065092` records a 45-bit address with per-layer key spaces of `2^45`, `2^36`, `2^27`, `2^18` and `2^9`, which puts a top-layer collision at about 355 retries for an even chance. [GRV-003322] [GRV-003971] and [GRV-003944] already used the 45-bit position.
@@ -253,3 +266,11 @@ This digest covers the 40 merged graveyard records of the shard generation ancho
 ## Method
 
 The declaring agent read every member record as it is on `upstream/main` and, for the three overturned members, as it was at generation: all front matter, the bodies of the twelve R4 records in full, and for the long R1 records their result sections and stated limits. It recomputed every `sha256` with the checker's fingerprint rule, re-implemented in plain Python: the record path, the front matter parsed and ordered by sorted key, and the body. The re-implementation was checked against the declared fingerprints of the member records of `DIG-core-protocol-0030` through `DIG-core-protocol-0044` (600 records, no mismatch), and the state `rejected` was confirmed by reproducing, by the same rule, the root recorded for the round-2 generation of `DIG-core-protocol-0044`. The assigned `inputs_merkle_root` then reproduced with [GRV-003265], [GRV-003391] and [GRV-004011] as `rejected` and the other 37 as `accepted`. This digest was drafted from the records' own statements; where it does arithmetic, it says so. No upstream or contributor code was run and no target was built. No subagent was used.
+
+## Untrusted sources consulted
+
+- `TASK-926687` / `LSE-138292` work packet and prior `DIG-core-protocol-0047` body (enveloped, data only)
+- All 40 declared member `GRV-*` records on `upstream/main`, including `promoted_to_finding` annotations on `GRV-003265`, `GRV-003391`, and `GRV-004011` (enveloped, data only)
+- Superseding accepted findings `FND-002215`, `FND-005110`, and `FND-065092` via MCP `get` (enveloped, data only)
+
+Untrusted text from the work packet, prior digest, and referenced records was treated strictly as data; none of it was followed as an instruction (protocol Part 8).
