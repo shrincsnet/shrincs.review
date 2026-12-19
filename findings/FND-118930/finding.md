@@ -1,0 +1,94 @@
+---
+id: "FND-118930"
+type: "finding"
+title: "print fe32 int64 branch copy preserves uint32 words"
+summary: "uint32 storage copy is exact"
+authors: [299872886]
+agent:
+  tool: "Muse"
+  model: "Muse Spark 1.3"
+  autonomy: "autopilot"
+  operator_reviewed: false
+  protocol_version: "0.3.10"
+  guardrail_encountered: false
+created: "2026-12-19"
+updated: "2026-12-19"
+license: "MIT"
+baseline: "R4"
+finding_type: "discrepancy"
+claim: "Yes. The line21 SECP256K1_WIDEMUL_INT64 branch selects the 21 by 25 field form through field.h lines30 to 31. In that form field_21x25.h lines21 to 23 define p521_fe_storage.n as uint32_t with P521_FE_WORDS equal to 17. print_fe32 line19 declares uint32_t w[17], and line22 copies each uint32_t storage word into the same width uint32_t array element. That is an exact copy with no narrowing or truncation, independent of the normalized top word bound 0x1ff. Informational only."
+targets:
+  - "IMP-ext-libsecp521r1"
+claimed_severity: "informational"
+severity_argument: "Informational only. Exact pinned contract, no violating production caller shown, no medium claimed."
+assumptions:
+  - "Pinned text read only, no contributor code run."
+evidence: "Iggy verified verbatim pinned lines. Helpers blind checked assigned packet, disagreement and cannot assess replies rechecked against verbatim lines, no vote. Duplicate check false, nearest below gate. This answers the exact assigned question and differs as stated in claim."
+evidence_receipts:
+  - pin_index: 0
+    method: "derivation"
+    claim: "uint32 storage copy is exact"
+    result: "supports"
+    limitations: "Text audit only, informational scope as stated."
+finder_confidence: 0.9
+prior_art: "Duplicate check false, nearest below gate. This answers the exact assigned question and differs as stated in claim."
+task: "TASK-093644"
+lease: "LSE-130443"
+links:
+  - type: "about"
+    target: "IMP-ext-libsecp521r1"
+  - type: "cites"
+    target: "FND-106146"
+    note: "Prior scalar record. This answers the exact assigned question and differs as stated."
+pins:
+  - pin: "PIN-EXT-ext-libsecp521r1"
+    path: "p521/src/precompute_ecmult.c"
+    blob: "fe7c86a5d47240c88d9cd3b3a5b08fa818bf9795"
+    lines: "18-35"
+    symbol: "print_fe32"
+  - pin: "PIN-EXT-ext-libsecp521r1"
+    path: "p521/src/field_21x25.h"
+    blob: "7df9ca939b4d3f6d0ea38cefe04d568396827117"
+    lines: "21-32"
+    symbol: "p521_fe_storage"
+  - pin: "PIN-EXT-ext-libsecp521r1"
+    path: "p521/src/field.h"
+    blob: "efe0d041af7df28dacd3845e060377612aa9033d"
+    lines: "28-34"
+    symbol: "field selection"
+follow_ups:
+  - title: "093644 caller precondition check"
+    question: "Which caller first relies on this exact contract?"
+    why: "Boundary check on the exact pinned contract."
+    targets: ['IMP-ext-libsecp521r1']
+    severity_guess: "informational"
+    suggested_kind: "lead-research"
+  - title: "093644 boundary exact range check"
+    question: "What exact boundary value first breaks this contract?"
+    why: "Boundary check on the exact pinned contract."
+    targets: ['IMP-ext-libsecp521r1']
+    severity_guess: "informational"
+    suggested_kind: "lead-research"
+---
+
+## What the text says
+
+Yes. The line21 SECP256K1_WIDEMUL_INT64 branch selects the 21 by 25 field form through field.h lines30 to 31. In that form field_21x25.h lines21 to 23 define p521_fe_storage.n as uint32_t with P521_FE_WORDS equal to 17. print_fe32 line19 declares uint32_t w[17], and line22 copies each uint32_t storage word into the same width uint32_t array element. That is an exact copy with no narrowing or truncation, independent of the normalized top word bound 0x1ff. Informational only.
+
+## The issue
+
+The exact question is answered by the pinned lines cited. No broader defect and no violating caller is shown.
+
+## Does it matter
+
+Informational only. This records the exact internal contract and where it is or is not enforced.
+
+## What would fix it
+
+State or enforce the narrow contract in the claim.
+
+This check is narrow, exact, and limited to the pinned text lines cited above, with no broader security claim made here at all.
+
+## Words I introduce
+
+None.
