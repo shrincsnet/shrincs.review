@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -5,9 +6,11 @@ import { describe, expect, it } from "vitest";
 import {
   buildSandboxCommandSpec,
   buildZeroSecretSandboxEnv,
+  isDocsOnlyDiff,
   probeSandboxIsolator,
   resolveSandboxIsolation,
   runSandboxTestCommand,
+  synthesizeAndVerifyProposal,
 } from "../src/sandbox.ts";
 
 describe("mirror-patcher sandbox containment", () => {
@@ -246,6 +249,122 @@ describe("mirror-patcher sandbox containment", () => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("isDocsOnlyDiff enforces a strict allowlist (blocks CMakeLists.txt, requirements.txt, and arbitrary docs/ files)", () => {
+    for (const ok of [
+      "README.md",
+      "README",
+      "README.txt",
+      "LICENSE.txt",
+      "CHANGELOG.txt",
+      "AUTHORS.txt",
+      "NOTICE.txt",
+      "docs/design.md",
+      "docs/spec.rst",
+      "docs/guide.adoc",
+    ]) {
+      expect(isDocsOnlyDiff([ok]), ok).toBe(true);
+    }
+    for (const notDocs of [
+      "CMakeLists.txt",
+      "src/CMakeLists.txt",
+      "requirements.txt",
+      "requirements-dev.txt",
+      "constraints.txt",
+      "pip-requirements.txt",
+      "setup.txt",
+      "notes.txt",
+      "docs/Makefile",
+      "docs/build.pl",
+      "docs/helper.rb",
+    ]) {
+      expect(isDocsOnlyDiff([notDocs]), notDocs).toBe(false);
+    }
+  });
+
+  it("isolates or cleans shared build caches on failed candidates and computes git file lists before running sandbox tests", async () => {
+    const root = mkdtempSync(join(tmpdir(), "shrincs-cache-git-order-"));
+    try {
+      const repoDir = join(root, "repo");
+      const cacheDir = join(root, "shared-cache");
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(join(cacheDir, "cargo-target"), { recursive: true });
+      mkdirSync(join(cacheDir, "ccache"), { recursive: true });
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: "test",
+        GIT_AUTHOR_EMAIL: "test@example.com",
+        GIT_COMMITTER_NAME: "test",
+        GIT_COMMITTER_EMAIL: "test@example.com",
+      };
+      spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir, env: gitEnv });
+      writeFileSync(join(repoDir, "app.py"), "x = 1\n", "utf8");
+      spawnSync("git", ["add", "-A"], { cwd: repoDir, env: gitEnv });
+      spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir, env: gitEnv });
+
+      // 1. Failed sandbox test cannot leave poisoned artifacts in shared cacheDir.
+      const failRun = runSandboxTestCommand(
+        repoDir,
+        'echo poison > "$CARGO_TARGET_DIR/poison.o" && echo poison > "$CCACHE_DIR/poison" && exit 1',
+        10_000,
+        cacheDir,
+        { isolation: "none", strict: false },
+      );
+      expect(failRun.passed).toBe(false);
+      expect(existsSync(join(cacheDir, "cargo-target", "poison.o"))).toBe(false);
+      expect(existsSync(join(cacheDir, "ccache", "poison"))).toBe(false);
+
+      // 2. Untrusted test command that destroys `.git` inside sandboxDir must not break link target resolution
+      //    because `mainFiles` and `branchFiles` are computed BEFORE `runSandboxTestCommand` runs.
+      const res = await synthesizeAndVerifyProposal({
+        sourceRepo: "SHRINCS/shrincs-bip",
+        mirrorRepo: "shrincsnet/review-shrincs-bip",
+        pinnedCommit: "a".repeat(40),
+        mirrorCloneDir: repoDir,
+        cacheDir,
+        sandboxOptions: { isolation: "none", strict: false },
+        plan: {
+          slug: "pre-test-git-list",
+          bucket: "draft_pr",
+          title: "Update value in app.py",
+          question: "Should x be 2?",
+          summary: "Updates x to 2.",
+          findingIds: ["FND-001001"],
+          severity: "low",
+          findingType: "impl-bug",
+          targetFiles: ["app.py"],
+          rationale: "Test pre-execution git tree listing.",
+        },
+        findings: [
+          {
+            findingId: "FND-001001",
+            mirrorKey: "demo",
+            pinKey: "bip-impl",
+            title: "Update value",
+            severity: "low",
+            findingType: "impl-bug",
+            summary: "Update x.",
+            supportingReviews: 1,
+            pinnedPaths: [{ path: "app.py" }],
+          },
+        ],
+        testCommand: "rm -rf .git && true",
+        limits: { maxFiles: 4, maxChangedLines: 20 },
+        renderPrBody: () => "Clean update referencing https://github.com/shrincsnet/review-shrincs-bip/blob/main/app.py.",
+        llmComplete: async () =>
+          JSON.stringify({
+            commitTitle: "Update value in app.py",
+            commitBody: "Updates x from 1 to 2.",
+            edits: [{ path: "app.py", target: "x = 1", replacement: "x = 2" }],
+            changeNotes: [{ file: "app.py", reason: "Update x.", findingIds: ["FND-001001"] }],
+          }),
+        maxAttempts: 1,
+      });
+      expect(res.ok).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

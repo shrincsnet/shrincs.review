@@ -268,7 +268,7 @@ describe("tar extractor", () => {
       dir,
     );
     expect(r.files).toBe(2);
-    expect(r.special).toEqual(["link"]);
+    expect(r.special).toEqual(["link", "top/../escape.md"]);
     expect(readFileSync(join(dir, "a/b.md"), "utf8")).toBe("hello");
     expect(readFileSync(join(dir, "d".repeat(120), "long.md"), "utf8")).toBe("LONG");
     expect(existsSync(join(dir, "link"))).toBe(false);

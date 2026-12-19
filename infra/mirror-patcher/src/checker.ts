@@ -67,8 +67,11 @@ const SECRET_PATTERNS: ReadonlyArray<{ re: RegExp; name: string }> = [
   { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/, name: "private key block" },
 ];
 
+// eslint-disable-next-line no-control-regex
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
 function validateDiffPath(rawPath: string): string | null {
-  if (!rawPath || rawPath.startsWith("/") || rawPath.includes("\0") || rawPath.includes("\\") || rawPath.includes('"')) {
+  if (!rawPath || rawPath.startsWith("/") || CTRL_CHAR_RE.test(rawPath) || rawPath.includes("\\") || rawPath.includes('"')) {
     return null;
   }
   const rawSegs = rawPath.split("/");
@@ -83,6 +86,8 @@ function validateDiffPath(rawPath: string): string | null {
   return norm;
 }
 
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
 export function parseUnifiedDiffStats(diff: string): {
   files: string[];
   addedLines: number;
@@ -96,10 +101,18 @@ export function parseUnifiedDiffStats(diff: string): {
   let addedLines = 0;
   let removedLines = 0;
   let inHunk = false;
+  let hunkOldRemaining = 0;
+  let hunkNewRemaining = 0;
+  let activeHeader: { a: string; b: string } | null = null;
+  let sawHunkForHeader = false;
 
   for (const line of diff.split(/\r?\n/)) {
     if (line.startsWith("diff --git ")) {
       inHunk = false;
+      hunkOldRemaining = 0;
+      hunkNewRemaining = 0;
+      activeHeader = null;
+      sawHunkForHeader = false;
       if (line.startsWith('diff --git "') || line.includes(' "a/') || line.includes(' "b/')) {
         unsafeFeatures.push(`quoted diff --git header not allowed: ${line.slice(0, 120)}`);
         continue;
@@ -109,81 +122,139 @@ export function parseUnifiedDiffStats(diff: string): {
         unsafeFeatures.push(`malformed diff --git header: ${line.slice(0, 120)}`);
         continue;
       }
-      for (const p of [hdr[1]!, hdr[2]!]) {
-        const safe = validateDiffPath(p);
-        if (!safe) invalidPaths.push(p);
-        else files.add(safe);
+      const safeA = validateDiffPath(hdr[1]!);
+      const safeB = validateDiffPath(hdr[2]!);
+      if (!safeA) invalidPaths.push(hdr[1]!);
+      else files.add(safeA);
+      if (!safeB) invalidPaths.push(hdr[2]!);
+      else files.add(safeB);
+      if (safeA && safeB) {
+        if (safeA !== safeB) {
+          unsafeFeatures.push(`mismatched diff --git paths (${safeA} != ${safeB})`);
+        }
+        activeHeader = { a: safeA, b: safeB };
       }
       continue;
     }
 
-    if (!inHunk) {
-      if (line.startsWith('+++ "') || line.startsWith('--- "')) {
-        unsafeFeatures.push(`quoted diff path header not allowed: ${line.slice(0, 120)}`);
+    if (inHunk) {
+      if (line.startsWith(" ") || (line === "" && hunkOldRemaining > 0 && hunkNewRemaining > 0)) {
+        hunkOldRemaining--;
+        hunkNewRemaining--;
+        if (hunkOldRemaining <= 0 && hunkNewRemaining <= 0) inHunk = false;
         continue;
       }
-      if (line.startsWith("+++ ")) {
-        const rest = line.slice(4);
-        if (rest === "/dev/null") continue;
-        if (!rest.startsWith("b/")) {
-          invalidPaths.push(rest);
-          continue;
+      if (line.startsWith("+") && (hunkNewRemaining > 0 || !line.startsWith("+++ "))) {
+        addedLines++;
+        hunkNewRemaining--;
+        if (hunkOldRemaining <= 0 && hunkNewRemaining <= 0) inHunk = false;
+        continue;
+      }
+      if (line.startsWith("-") && (hunkOldRemaining > 0 || !line.startsWith("--- "))) {
+        removedLines++;
+        hunkOldRemaining--;
+        if (hunkOldRemaining <= 0 && hunkNewRemaining <= 0) inHunk = false;
+        continue;
+      }
+      if (line.startsWith("\\ ")) {
+        continue;
+      }
+      inHunk = false;
+    }
+
+    if (line.startsWith('+++ "') || line.startsWith('--- "')) {
+      unsafeFeatures.push(`quoted diff path header not allowed: ${line.slice(0, 120)}`);
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      if (!activeHeader || sawHunkForHeader) {
+        unsafeFeatures.push(`file header without matching diff --git header: ${line.slice(0, 120)}`);
+        continue;
+      }
+      const rest = line.slice(4);
+      if (rest === "/dev/null") continue;
+      if (!rest.startsWith("b/")) {
+        invalidPaths.push(rest);
+        continue;
+      }
+      const p = rest.slice(2);
+      const safe = validateDiffPath(p);
+      if (!safe) {
+        invalidPaths.push(p);
+      } else {
+        files.add(safe);
+        if (safe !== activeHeader.b) {
+          unsafeFeatures.push(`+++ path "${safe}" does not match diff --git header "${activeHeader.b}"`);
         }
-        const p = rest.slice(2);
-        const safe = validateDiffPath(p);
-        if (!safe) invalidPaths.push(p);
-        else files.add(safe);
-        continue;
-      }
-      if (line.startsWith("--- ")) {
-        const rest = line.slice(4);
-        if (rest === "/dev/null") continue;
-        if (!rest.startsWith("a/")) {
-          invalidPaths.push(rest);
-          continue;
-        }
-        const p = rest.slice(2);
-        const safe = validateDiffPath(p);
-        if (!safe) invalidPaths.push(p);
-        else files.add(safe);
-        continue;
-      }
-      const newFileMode = /^new file mode (\d+)$/.exec(line);
-      if (newFileMode) {
-        if (!ALLOWED_FILE_MODES.has(newFileMode[1]!)) {
-          unsafeFeatures.push(`disallowed new file mode ${newFileMode[1]!} (only 100644/100755 permitted)`);
-        }
-        continue;
-      }
-      const newMode = /^new mode (\d+)$/.exec(line);
-      if (newMode) {
-        if (!ALLOWED_FILE_MODES.has(newMode[1]!)) {
-          unsafeFeatures.push(`disallowed file mode change ${newMode[1]!} (only 100644/100755 permitted)`);
-        }
-        continue;
-      }
-      if (
-        line.startsWith("rename from ") ||
-        line.startsWith("rename to ") ||
-        line.startsWith("copy from ") ||
-        line.startsWith("copy to ")
-      ) {
-        unsafeFeatures.push(`diff rename/copy header not allowed: ${line.slice(0, 120)}`);
-        continue;
-      }
-      if (line === "GIT binary patch" || /^Binary files .+ differ$/.test(line)) {
-        unsafeFeatures.push(`binary patch not allowed: ${line.slice(0, 120)}`);
-        continue;
-      }
-      if (line.startsWith("@@ ")) {
-        inHunk = true;
-        continue;
       }
       continue;
     }
-
-    if (line.startsWith("+") && !line.startsWith("+++")) addedLines++;
-    else if (line.startsWith("-") && !line.startsWith("---")) removedLines++;
+    if (line.startsWith("--- ")) {
+      if (!activeHeader || sawHunkForHeader) {
+        unsafeFeatures.push(`file header without matching diff --git header: ${line.slice(0, 120)}`);
+        continue;
+      }
+      const rest = line.slice(4);
+      if (rest === "/dev/null") continue;
+      if (!rest.startsWith("a/")) {
+        invalidPaths.push(rest);
+        continue;
+      }
+      const p = rest.slice(2);
+      const safe = validateDiffPath(p);
+      if (!safe) {
+        invalidPaths.push(p);
+      } else {
+        files.add(safe);
+        if (safe !== activeHeader.a) {
+          unsafeFeatures.push(`--- path "${safe}" does not match diff --git header "${activeHeader.a}"`);
+        }
+      }
+      continue;
+    }
+    const newFileMode = /^new file mode (\d+)$/.exec(line);
+    if (newFileMode) {
+      if (!ALLOWED_FILE_MODES.has(newFileMode[1]!)) {
+        unsafeFeatures.push(`disallowed new file mode ${newFileMode[1]!} (only 100644/100755 permitted)`);
+      }
+      continue;
+    }
+    const newMode = /^new mode (\d+)$/.exec(line);
+    if (newMode) {
+      if (!ALLOWED_FILE_MODES.has(newMode[1]!)) {
+        unsafeFeatures.push(`disallowed file mode change ${newMode[1]!} (only 100644/100755 permitted)`);
+      }
+      continue;
+    }
+    if (
+      line.startsWith("rename from ") ||
+      line.startsWith("rename to ") ||
+      line.startsWith("copy from ") ||
+      line.startsWith("copy to ")
+    ) {
+      unsafeFeatures.push(`diff rename/copy header not allowed: ${line.slice(0, 120)}`);
+      continue;
+    }
+    if (line === "GIT binary patch" || /^Binary files .+ differ$/.test(line)) {
+      unsafeFeatures.push(`binary patch not allowed: ${line.slice(0, 120)}`);
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      if (!activeHeader) {
+        unsafeFeatures.push(`hunk without matching diff --git header: ${line.slice(0, 120)}`);
+        continue;
+      }
+      const m = HUNK_HEADER_RE.exec(line);
+      if (!m) {
+        unsafeFeatures.push(`malformed hunk header: ${line.slice(0, 120)}`);
+        continue;
+      }
+      hunkOldRemaining = m[2] !== undefined ? Number(m[2]) : 1;
+      hunkNewRemaining = m[4] !== undefined ? Number(m[4]) : 1;
+      sawHunkForHeader = true;
+      inHunk = hunkOldRemaining > 0 || hunkNewRemaining > 0;
+      continue;
+    }
   }
 
   return { files: [...files].sort(), addedLines, removedLines, invalidPaths, unsafeFeatures };

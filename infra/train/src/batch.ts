@@ -243,12 +243,33 @@ const singleCommitHistoryCheck = Effect.fnUntraced(function* (parent: string, he
   return { offence: Option.none<string>(), changes } satisfies SingleCommitCheck;
 });
 
-/** Check which `<base>:<path>` entries already exist in `base` via one `git cat-file --batch-check` call. */
+function ancestorPrefixes(path: string): string[] {
+  const out: string[] = [];
+  let idx = path.indexOf("/");
+  while (idx >= 0) {
+    out.push(path.slice(0, idx));
+    idx = path.indexOf("/", idx + 1);
+  }
+  return out;
+}
+
+/**
+ * Check which `<base>:<path>` entries (and ancestor prefixes) already exist in `base` via one
+ * `git cat-file --batch-check` call:
+ * - `existing`: any path that exists as any object type (blob, tree, commit) — collides if a PR adds a file at that path.
+ * - `nonTree`: any path that exists as a non-tree (e.g. blob) — collides if a PR adds a descendant under that prefix.
+ */
 const existingBasePaths = Effect.fnUntraced(function* (base: string, paths: ReadonlyArray<string>) {
   const existing = new Set<string>();
-  if (paths.length === 0) return existing;
+  const nonTree = new Set<string>();
+  if (paths.length === 0) return { existing, nonTree };
   const git = yield* TrainGit.Service;
-  const unique = [...new Set(paths)];
+  const all = new Set<string>();
+  for (const p of paths) {
+    all.add(p);
+    for (const anc of ancestorPrefixes(p)) all.add(anc);
+  }
+  const unique = [...all];
   const input = `${unique.map((p) => `${base}:${p}`).join("\n")}\n`;
   const res = yield* git.run(["cat-file", "--batch-check=%(objecttype)"], { input }).pipe(
     Effect.catchTag("TrainGit.CommandError", () => Effect.succeed({ stdout: "" })),
@@ -257,9 +278,12 @@ const existingBasePaths = Effect.fnUntraced(function* (base: string, paths: Read
   for (let i = 0; i < unique.length; i++) {
     const line = lines[i]?.trim() ?? "";
     // Any non-missing output (blob, tree, commit, or empty on parse mismatch) conservatively marks the path as existing.
-    if (!line.endsWith(" missing")) existing.add(unique[i]!);
+    if (!line.endsWith(" missing")) {
+      existing.add(unique[i]!);
+      if (line !== "tree") nonTree.add(unique[i]!);
+    }
   }
-  return existing;
+  return { existing, nonTree };
 });
 
 interface FastImportSpec {
@@ -429,8 +453,22 @@ export const buildBatch = Effect.fn("TrainBatch.buildBatch")(function* (
       for (const f of files) candidateFastPaths.push(f.path);
     }
   }
-  const inBase = yield* existingBasePaths(base, candidateFastPaths);
+  const basePaths = yield* existingBasePaths(base, candidateFastPaths);
   const canFastImportWho = isCleanFastImportIdent(who);
+
+  const seenPaths = new Set<string>();
+  const seenDirs = new Set<string>();
+  const recordSeenPath = (p: string) => {
+    seenPaths.add(p);
+    for (const anc of ancestorPrefixes(p)) seenDirs.add(anc);
+  };
+  const collidesWithBaseOrSeen = (p: string): boolean => {
+    if (basePaths.existing.has(p) || seenPaths.has(p) || seenDirs.has(p)) return true;
+    for (const anc of ancestorPrefixes(p)) {
+      if (basePaths.nonTree.has(anc) || seenPaths.has(anc)) return true;
+    }
+    return false;
+  };
 
   const mergeSingle = Effect.fnUntraced(function* (c: Candidate) {
     const treeOpt = yield* TrainGit.mergeTree(tip, c.headOid);
@@ -469,13 +507,12 @@ export const buildBatch = Effect.fn("TrainBatch.buildBatch")(function* (
         author ? TrainGit.commitTree(tree, [tip, c.headOid], mergeMessage(c, trailers), who, undefined) : Effect.fail(e)),
     );
     const paths = changes.map((ch) => ch.path);
-    for (const p of paths) seenPaths.add(p);
+    for (const p of paths) recordSeenPath(p);
     entries.push({ number: c.number, headOid: c.headOid, commit, scope, paths });
     tip = commit;
     tipTree = tree;
   });
 
-  const seenPaths = new Set<string>();
   let pendingFast: FastImportSpec[] = [];
   const flushFast = Effect.fnUntraced(function* () {
     if (pendingFast.length === 0) return;
@@ -519,9 +556,9 @@ export const buildBatch = Effect.fn("TrainBatch.buildBatch")(function* (
         files.length > 0 &&
         scope?.records &&
         isCleanFastImportIdent(author) &&
-        files.every((f) => !inBase.has(f.path) && !seenPaths.has(f.path))
+        files.every((f) => !collidesWithBaseOrSeen(f.path))
       ) {
-        for (const f of files) seenPaths.add(f.path);
+        for (const f of files) recordSeenPath(f.path);
         pendingFast.push({
           candidate: c,
           scope,

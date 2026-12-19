@@ -95,6 +95,25 @@ describe("snapshot shape check", () => {
     expect(snapshotProblems({ ...blank, ledger: [{}] }, { contentHasTasks: false }, now)).toEqual(["people is empty but the project has people"]);
     expect(snapshotProblems(blank, { contentHasTasks: false, previous: { tasks: 0, people: 2 } }, now)).toEqual(["people is empty but the project has people"]);
   });
+  it("validates mirrors.publications[].github_url strictly when mirrors is present", () => {
+    const validPub = { github_url: "https://github.com/shrincsnet/review-libshrincs/issues/12" };
+    const validPull = { github_url: "https://github.com/shrincsnet/review-bitcoin-dev/pull/7" };
+    expect(snapshotProblems({ ...fresh, mirrors: { publications: [validPub, validPull], feedback: [] } }, ctx, now)).toEqual([]);
+    expect(snapshotProblems({ ...fresh, mirrors: "bad" }, ctx, now)).toEqual(["mirrors is not an object"]);
+    expect(snapshotProblems({ ...fresh, mirrors: { publications: "bad" } }, ctx, now)).toEqual(["mirrors.publications is not an array"]);
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "https://evil.example/shrincsnet/review-libshrincs/issues/12",
+      "https://github.com/SHRINCS/libshrincs/issues/12",
+      "https://github.com/shrincsnet/shrincs.review/issues/12",
+      "https://github.com/shrincsnet/review-libshrincs/issues/12#evil",
+      "",
+    ]) {
+      expect(snapshotProblems({ ...fresh, mirrors: { publications: [{ github_url: badUrl }], feedback: [] } }, ctx, now), badUrl).toEqual([
+        "invalid mirror publication github_url",
+      ]);
+    }
+  });
   it("finds task records in a content checkout", () => {
     const dir = mkdtempSync(join(tmpdir(), "content-"));
     expect(contentHasTasks(dir)).toBe(false);

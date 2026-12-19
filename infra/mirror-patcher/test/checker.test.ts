@@ -209,4 +209,72 @@ describe("mirror-patcher mechanical ADR 0048 checker", () => {
     );
     expect(external.ok).toBe(true);
   });
+
+  it("rejects control chars (including tabs) in diff paths, traditional diffs without diff --git, and mismatched ---/+++ headers", () => {
+    const base = {
+      findingId: "FND-024664",
+      mirrorRepo: "shrincsnet/review-libshrincs",
+      pinnedCommit: "e33b4a62a686330f68b043e1c75ff70deeb8db71",
+      commitMessage: "Fix input validation",
+      prBody: "Clean description.",
+      testsPassed: true,
+    };
+    const limits = { maxFiles: 12, maxChangedLines: 400 };
+
+    // 1. Tab / control character in diff path (prevents git apply timestamp-separator smuggling).
+    const tabDiff = [
+      "diff --git a/src/verify.c\t2026-01-01 b/src/verify.c\t2026-01-01",
+      "--- a/src/verify.c\t2026-01-01",
+      "+++ b/src/verify.c\t2026-01-01",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    const tabRes = checkPatchCandidate({ ...base, unifiedDiff: tabDiff }, limits);
+    expect(tabRes.ok).toBe(false);
+    expect(tabRes.issues.some((i) => i.rule === "patch.unsafe-path")).toBe(true);
+
+    // 2. Traditional unified diff lacking `diff --git` header.
+    const traditionalDiff = [
+      "--- a/src/verify.c",
+      "+++ b/src/verify.c",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    const tradRes = checkPatchCandidate({ ...base, unifiedDiff: traditionalDiff }, limits);
+    expect(tradRes.ok).toBe(false);
+    expect(tradRes.issues.some((i) => i.rule === "patch.unsafe-diff")).toBe(true);
+
+    // 3. Smuggled traditional diff appended after a clean hunk without a second `diff --git` header.
+    const smuggledDiff = [
+      "diff --git a/src/verify.c b/src/verify.c",
+      "--- a/src/verify.c",
+      "+++ b/src/verify.c",
+      "@@ -1,1 +1,1 @@",
+      "-a",
+      "+b",
+      "--- a/.github/workflows/ci.yml",
+      "+++ b/.github/workflows/ci.yml",
+      "@@ -1,1 +1,1 @@",
+      "-x",
+      "+y",
+    ].join("\n");
+    const smugRes = checkPatchCandidate({ ...base, unifiedDiff: smuggledDiff }, limits);
+    expect(smugRes.ok).toBe(false);
+    expect(smugRes.issues.some((i) => i.rule === "patch.unsafe-diff")).toBe(true);
+
+    // 4. Mismatched `+++` path vs active `diff --git` header.
+    const mismatchDiff = [
+      "diff --git a/src/verify.c b/src/verify.c",
+      "--- a/src/verify.c",
+      "+++ b/src/other.c",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    const misRes = checkPatchCandidate({ ...base, unifiedDiff: mismatchDiff }, limits);
+    expect(misRes.ok).toBe(false);
+    expect(misRes.issues.some((i) => i.rule === "patch.unsafe-diff")).toBe(true);
+  });
 });

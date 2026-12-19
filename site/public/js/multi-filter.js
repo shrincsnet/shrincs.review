@@ -3,6 +3,12 @@
 // AND across distinct facet groups and the search input. Syncs state to URL query parameters for shareable links.
 // Strict CSP compliance: external script only, zero inline styles.
 (() => {
+  function cssEscape(value) {
+    const s = String(value);
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(s);
+    return s.replace(/[\0-\x1f\x7f"'\\]/g, (ch) => `\\${ch.charCodeAt(0).toString(16)} `);
+  }
+
   function splitTokens(raw) {
     return String(raw || "")
       .trim()
@@ -27,7 +33,7 @@
     const countOut = root.querySelector("output[data-mf-count]");
     const activeWrap = root.querySelector("[data-mf-active]");
     const activeList = root.querySelector("[data-mf-active-list]");
-    const emptyMsg = scope.querySelector("[data-mf-empty]") || document.querySelector(`[data-mf-empty-for="${targetId}"]`);
+    const emptyMsg = scope.querySelector("[data-mf-empty]") || (targetId ? document.querySelector(`[data-mf-empty-for="${cssEscape(targetId)}"]`) : null);
 
     // Map<group, Set<value>>
     const selected = new Map();

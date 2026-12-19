@@ -11,6 +11,14 @@
   const TASK_ID_RE = /^TASK-\d{4,}$/;
   const RSV_ID_RE = /^RSV-[A-Za-z0-9_-]{6,90}$/;
 
+  function cssEscape(value) {
+    const s = String(value);
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(s);
+    return s.replace(/[\0-\x1f\x7f"'\\]/g, function (ch) {
+      return "\\" + ch.charCodeAt(0).toString(16) + " ";
+    });
+  }
+
   const standingEl = root.querySelector("[data-pick-standing]");
   const searchForm = root.querySelector("[data-pick-form]");
   const searchInput = root.querySelector("[data-pick-q]");
@@ -344,11 +352,12 @@
     if (Array.isArray(data.areas)) {
       for (let i = 0; i < data.areas.length; i++) {
         const a = data.areas[i];
-        const countNode = root.querySelector("[data-area-count='" + a.id + "']");
+        const escapedAreaId = cssEscape(a.id);
+        const countNode = root.querySelector("[data-area-count='" + escapedAreaId + "']");
         if (countNode && a.counts) {
           countNode.textContent = BOARD_LIVE.areaCountText(a.counts.available, true);
         }
-        const metaNode = root.querySelector("[data-area-meta='" + a.id + "']");
+        const metaNode = root.querySelector("[data-area-meta='" + escapedAreaId + "']");
         if (metaNode && a.counts) {
           const parts = [];
           if (a.counts.leased > 0) parts.push(a.counts.leased + " leased");

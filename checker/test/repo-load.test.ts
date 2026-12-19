@@ -49,7 +49,12 @@ it("matches sync order, missing data and skipped malformed bundles with independ
   writeFileSync(join(root, "crosstest/adapters/ADP-a/ADP-a.md"), "bad");
   writeFileSync(join(root, "graph/spec/SPC-root.md"), "bad");
   await expect(loadRepoAsync(root)).rejects.toThrow("ADP-a.md: missing front matter");
-  await expect(loadRepoAsync(root, [])).rejects.toThrow("ADP-a.md: missing front matter");
+  const adapterIssuesAsync: Issue[] = [];
+  const adapterIssuesSync: Issue[] = [];
+  await loadRepoAsync(root, adapterIssuesAsync);
+  loadRepo(root, adapterIssuesSync);
+  expect(adapterIssuesAsync.some((i) => i.path === "crosstest/adapters/ADP-a/ADP-a.md" && i.rule === "schema.front-matter")).toBe(true);
+  expect(adapterIssuesSync.some((i) => i.path === "crosstest/adapters/ADP-a/ADP-a.md" && i.rule === "schema.front-matter")).toBe(true);
   await expect(Effect.runPromise(loadCheckout(root, { order: "cli" }).pipe(Effect.provide(checkoutLayer))))
     .rejects.toThrow("SPC-root.md: missing front matter");
 });

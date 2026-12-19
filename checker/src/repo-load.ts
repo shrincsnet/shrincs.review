@@ -186,9 +186,9 @@ export const loadCheckout = Effect.fn("Checker.loadCheckout")(function* (
   }
   const current = join(root, "baseline", "CURRENT");
   const baselineCurrent = isSafeDiskPath(current) && (yield* files.exists(current)) ? (yield* files.read(current)).trim() : "R0";
-  // The importer historically checks strict adapters first. CLI errors follow loadRepo's graph-first order.
+  // Collect malformed adapter front matter into `issues` when provided, matching loadRepoWith.
   function* readAdapters() {
-    return yield* batch<CommonFrontMatter>(yield* files.walk(join(root, "crosstest/adapters"), isAdapterRecord, root), nodeKindOf, true);
+    return yield* batch<CommonFrontMatter>(yield* files.walk(join(root, "crosstest/adapters"), isAdapterRecord, root), nodeKindOf, false);
   }
   const adapters = order === "import" ? yield* readAdapters() : undefined;
   const nodes = [

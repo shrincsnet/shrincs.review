@@ -282,6 +282,25 @@ describe("mail-forwarder: forwarding", () => {
       "Subject: [list] hello world",
     ]);
   });
+
+  it("drops duplicate Subject headers so a second Subject cannot hide subjectPrefix (RFC 5322 §3.6)", () => {
+    const raw = [
+      "From: Alice <alice@example.com>",
+      "Subject: First subject",
+      "Subject: Smuggled unprefixed subject",
+      "To: ops@shrincs.review",
+      "",
+      "body",
+    ].join("\r\n");
+    const out = rewriteForForward(Buffer.from(raw, "latin1"), {
+      forwardFrom: FROM,
+      via: "via shrincs.review",
+      subjectPrefix: "[UNVERIFIED-SENDER] ",
+    });
+    const subjects = parseMessage(out.raw).headers.filter((h) => h.name === "subject");
+    expect(subjects).toHaveLength(1);
+    expect(subjects[0]!.value).toBe("[UNVERIFIED-SENDER] First subject");
+  });
 });
 
 describe("mail-forwarder: notices instead of the original", () => {

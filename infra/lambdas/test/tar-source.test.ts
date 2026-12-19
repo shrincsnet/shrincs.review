@@ -116,6 +116,8 @@ describe("extractTarGz predicate path filter", () => {
       tarEntry("repo/scripts/run.sh", "#!/bin/sh\n", "0", "0000755"),
       tarEntry("repo/findings/link", "", "2"),
       tarEntry("repo/../escape.md", "bad"),
+      tarEntry("repo/../bad-link", "", "2"),
+      tarEntry("repo/../bad-dir/", "", "5"),
     );
 
     const keep = (relPath: string) => {
@@ -133,7 +135,7 @@ describe("extractTarGz predicate path filter", () => {
     expect(r.files).toBe(1);
     expect(r.bytes).toBe("kept-finding".length);
     expect(r.skipped).toEqual([]); // filtered-out oversized file is skipped by filter, not reported as oversized
-    expect(r.special).toEqual(["findings/link"]);
+    expect(r.special).toEqual(["findings/link", "repo/../escape.md", "repo/../bad-link", "repo/../bad-dir/"]);
     expect(r.executable).toEqual(["scripts/run.sh"]);
     expect(sunk).toEqual([join(dir, "findings/FND-000001/finding.md")]);
     expect(seenByFilter).toEqual(["findings/FND-000001/finding.md", "tasks/TASK-000001.md", "scripts/run.sh"]);

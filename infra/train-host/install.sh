@@ -106,7 +106,7 @@ elif [ "$REL_DIR" != "$DEST" ]; then
   rm -rf "$DEST.tmp"
   cp -a "$REL_DIR" "$DEST.tmp"
   chown -R root:root "$DEST.tmp"
-  chmod -R go-w "$DEST.tmp"
+  chmod -R u-s,g-s,go-w "$DEST.tmp"
   rm -rf "$DEST"
   mv "$DEST.tmp" "$DEST"
 fi

@@ -142,7 +142,18 @@ describe("implementer-dossier record schema and PR validation", () => {
     );
     expect(overwrite.issues.some((i) => i.rule === "paths.immutable")).toBe(true);
 
-    // Also refused when a graph-curation PR tries to overwrite an existing dossier.
+    // Refused when a graph-curation PR tries to add or modify a dossier (scoped to web/digests/** and web/topics/** only).
+    const graphAdd = checkPr(
+      {
+        ...baseInput,
+        title: "TASK-900050 graph-curation: add dossier",
+        taskKind: "graph-curation",
+        files: [{ path: "web/dossiers/DOS-IMN-000001.md", status: "added", bytes: dossierMd.length }],
+      },
+      POLICY,
+    );
+    expect(graphAdd.issues.some((i) => i.rule === "paths.not-allowed")).toBe(true);
+
     const graphOverwrite = checkPr(
       {
         ...baseInput,
@@ -152,7 +163,7 @@ describe("implementer-dossier record schema and PR validation", () => {
       },
       POLICY,
     );
-    expect(graphOverwrite.issues.some((i) => i.rule === "paths.immutable")).toBe(true);
+    expect(graphOverwrite.issues.some((i) => i.rule === "paths.not-allowed")).toBe(true);
 
     // Enforces front-matter task binding on added dossiers.
     const mismatchMd = `---\nid: DOS-IMN-000001\ntype: implementer-dossier\ntask: TASK-900099\n---\nBody\n`;

@@ -37,6 +37,14 @@ describe("Activity Atom entry IDs", () => {
     expect(ids[0]).toBe("tag:shrincs.review,2026:activity:TASK-000001:task claimed:2026-12-15T10:00:00.000Z");
     expect(ids[1]).toBe(`${ids[0]}:2`);
   });
+
+  it("replaces lone UTF-16 surrogates before XML escaping while keeping valid surrogate pairs", async () => {
+    const lone = { ...item("TASK-000001", "task claimed", "2026-12-15T10:00:00Z"), detail: "bad \uD800 high \uDC00 low ok \uD83D\uDE00" };
+    const res = activityAtomFeed("https://shrincs.review", "Activity", "/activity.xml", [lone], (id) => `/node/${id}/`, "2026-12-16T00:00:00Z");
+    const xml = await res.text();
+    expect(xml.isWellFormed()).toBe(true);
+    expect(xml).toContain("bad \uFFFD high \uFFFD low ok \uD83D\uDE00");
+  });
 });
 
 describe("task board record links", () => {

@@ -8,8 +8,9 @@ import { computeInputsMerkleRoot, validateKnowledgeWeb } from "../src/knowledge-
 import { checkLinks } from "../src/links.ts";
 import { lintNotifications } from "../src/lint-notify.ts";
 import type { CommonFrontMatter, FindingBundle, WebDigestFrontMatter } from "../src/model.ts";
+import { buildPinMap, checkNodePinCitations } from "../src/pins.ts";
 import { checkPaths, checkTreeEntries } from "../src/pr.ts";
-import { statedLicense } from "../src/lint-quotes.ts";
+import { findQuotes, statedLicense, type QuotesPolicy } from "../src/lint-quotes.ts";
 import { renderMarkdown } from "../src/render.ts";
 import { validateRecord } from "../src/schema.ts";
 import { COMMIT, common, conRec, emptyRepo, findingData, pinRec, policy, rec, reviewRec } from "./fixtures.ts";
@@ -394,5 +395,54 @@ it("SEC-R2-01: the stated-license parse is linear and keeps dotted licence versi
       data: { id: "FND-000001" },
       body: "",
     });
+  });
+
+  it("Wave 2: hardens pin permalink parsing, quote prototype-key lookup, and malformed adapter collection", () => {
+    const pinMap = buildPinMap([pinRec().data]);
+    const check = (permalink: string) =>
+      checkNodePinCitations("findings/FND-000001/finding.md", "R0", [{ pin: "PIN-R0-bip", path: "SHRINCS.md", permalink }], pinMap);
+
+    // Valid commit-anchored permalink matching pin.repo passes cleanly.
+    expect(check(`https://github.com/SHRINCS/shrincs-bip/blob/${COMMIT}/SHRINCS.md#L1`)).toEqual([]);
+
+    // Non-https, non-github.com, userinfo, or unparseable URL rejected.
+    for (const badUrl of [
+      `http://github.com/SHRINCS/shrincs-bip/blob/${COMMIT}/SHRINCS.md`,
+      `https://evil.example/SHRINCS/shrincs-bip/blob/${COMMIT}/SHRINCS.md`,
+      `https://github.com@evil.example/SHRINCS/shrincs-bip/blob/${COMMIT}/SHRINCS.md`,
+      "javascript:alert(1)",
+    ]) {
+      expect(check(badUrl).some((i) => i.level === "error" && i.rule === "pin.permalink-url"), badUrl).toBe(true);
+    }
+
+    // Commit SHA must be anchored immediately after /blob/ or /tree/, never smuggled in path/query/hash.
+    for (const smuggled of [
+      `https://github.com/SHRINCS/shrincs-bip/blob/main/fake/${COMMIT}/SHRINCS.md`,
+      `https://github.com/SHRINCS/shrincs-bip/blob/main/SHRINCS.md?ref=/${COMMIT}/`,
+      `https://github.com/SHRINCS/shrincs-bip/tree/main#/${COMMIT}/`,
+    ]) {
+      expect(check(smuggled).some((i) => i.level === "error" && i.rule === "pin.permalink-commit"), smuggled).toBe(true);
+    }
+
+    // Traversal segments (`..` or percent-encoded `%2e%2e`) rejected.
+    for (const trav of [
+      `https://github.com/SHRINCS/shrincs-bip/blob/${COMMIT}/../secret.md`,
+      `https://github.com/SHRINCS/shrincs-bip/blob/${COMMIT}/%2e%2e/secret.md`,
+    ]) {
+      expect(check(trav).some((i) => i.level === "error" && i.rule === "pin.permalink-traversal"), trav).toBe(true);
+    }
+
+    // Repository mismatch against pin.repo emits a flag without breaking legacy merged records.
+    const repoMismatch = check(`https://github.com/other/repo/blob/${COMMIT}/SHRINCS.md`);
+    expect(repoMismatch.some((i) => i.level === "flag" && i.rule === "pin.permalink-repo")).toBe(true);
+
+    // lint-quotes must use Object.hasOwn so prototype keys like `toString` never select a permissive pin.
+    const unlicensedPin = { ...pinRec().data, id: "PIN-R0-unlicensed", license: "none", paths: { "secret.c": "a".repeat(40) } };
+    const mitPin = { ...pinRec().data, id: "PIN-R0-mit", license: "MIT", paths: { "SHRINCS.md": "b".repeat(40) } };
+    const body = `> quoted words here\n\nQuoted from \`SHRINCS/shrincs-bip\`, \`${COMMIT}\`, \`toString\`, \`L1-L2\`.`;
+    const found = findQuotes(body, [unlicensedPin, mitPin], policy.quotes as unknown as QuotesPolicy);
+    expect(found.quotes).toHaveLength(1);
+    expect(found.quotes[0]?.pin).toBe("PIN-R0-unlicensed");
+    expect(found.quotes[0]?.license).toBe("none");
   });
 });

@@ -206,10 +206,10 @@ export function applyFileEdits(sandboxDir: string, edits: readonly FileEdit[]): 
   return { ok: true, touched: [...new Set(touched)] };
 }
 
-const DOCS_EXT_RE = /\.(?:md|markdown|txt|rst|adoc)$/i;
-const CODE_EXT_RE = /\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|rs|py|sh|bash|ts|tsx|js|mjs|cjs|v|ml|mli|cmake|toml|json|yaml|yml|kat|csv|lock|nix)$/i;
+const DOCS_EXT_RE = /\.(?:md|markdown|rst|adoc)$/i;
+const DOCS_BASENAME_RE = /^(?:README|CHANGELOG|LICENSE|COPYING|SECURITY|CONTRIBUTING|AUTHORS|NOTICE)(?:\.txt)?$/i;
 
-/** Return true iff every touched path is strictly documentation (never executable code, tests, headers, or build files). */
+/** Return true iff every touched path is strictly documentation via allowlist (never executable code, build/requirements .txt, or arbitrary docs/ scripts). */
 export function isDocsOnlyDiff(files: readonly string[]): boolean {
   if (files.length === 0) return false;
   return files.every((raw) => {
@@ -221,8 +221,7 @@ export function isDocsOnlyDiff(files: readonly string[]): boolean {
     }
     const base = norm.split("/").pop() ?? norm;
     if (DOCS_EXT_RE.test(base)) return true;
-    if (/^(?:README|CHANGELOG|LICENSE|COPYING|SECURITY|CONTRIBUTING)$/i.test(base)) return true;
-    if (/^(?:doc|docs)\//i.test(norm) && !CODE_EXT_RE.test(base)) return true;
+    if (DOCS_BASENAME_RE.test(base)) return true;
     return false;
   });
 }
@@ -564,6 +563,55 @@ export function buildSandboxCommandSpec(opts: {
   };
 }
 
+/** Remove mutable build caches (`cargo-target`, `ccache`) after a failed/rejected candidate so poison cannot persist. */
+function cleanBuildCache(cacheDir: string | undefined): void {
+  if (!cacheDir) return;
+  const rootCache = resolve(cacheDir);
+  rmSync(join(rootCache, "cargo-target"), { recursive: true, force: true });
+  rmSync(join(rootCache, "ccache"), { recursive: true, force: true });
+}
+
+/**
+ * Prepare a per-sandbox cache directory. When `sharedCacheDir` exists on a reflink-capable filesystem, creates an
+ * instant copy-on-write clone so untrusted candidate code can never mutate the shared cache; otherwise falls back
+ * to `sharedCacheDir` and marks `isolated: false` so callers wipe build caches on failure.
+ */
+function prepareCandidateCache(sharedCacheDir: string | undefined): {
+  cacheDir: string | undefined;
+  isolated: boolean;
+  cleanup: (failed: boolean) => void;
+} {
+  if (!sharedCacheDir) {
+    return { cacheDir: undefined, isolated: true, cleanup: () => {} };
+  }
+  const absShared = resolve(sharedCacheDir);
+  if (existsSync(absShared)) {
+    const ephCache = mkdtempSync(join(tmpdir(), "shrincs-sbx-cache-"));
+    chmodSync(ephCache, 0o700);
+    const cpRes = spawnSync("cp", ["-a", "--reflink=always", `${absShared}/.`, ephCache], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    if (!cpRes.error && cpRes.status === 0) {
+      return {
+        cacheDir: ephCache,
+        isolated: true,
+        cleanup: () => {
+          rmSync(ephCache, { recursive: true, force: true });
+        },
+      };
+    }
+    rmSync(ephCache, { recursive: true, force: true });
+  }
+  return {
+    cacheDir: absShared,
+    isolated: false,
+    cleanup: (failed) => {
+      if (failed) cleanBuildCache(absShared);
+    },
+  };
+}
+
 /** Run the repository's configured test command inside an isolated zero-secret sandbox. */
 export function runSandboxTestCommand(
   sandboxDir: string,
@@ -604,8 +652,10 @@ export function runSandboxTestCommand(
     const errText = res.error ? `${res.error.message}\n` : "";
     const combined = `${errText}${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
     const tail = combined.length > 3000 ? combined.slice(-3000) : combined;
+    const passed = !res.error && res.status === 0;
+    if (!passed) cleanBuildCache(cacheDir);
     return {
-      passed: !res.error && res.status === 0,
+      passed,
       exitCode: res.status ?? 1,
       output: tail,
       isolation: spec.backend,
@@ -675,7 +725,7 @@ export function verifyBaselineTestCommand(opts: {
 }
 
 function listGitFiles(sandboxDir: string, gitArgs: readonly string[]): string[] | null {
-  // After the test command ran: the checkout, its .git included, is whatever that command left behind.
+  // Always invoked BEFORE untrusted sandbox code runs, never after.
   const res = runHardenedGit(gitArgs, { cwd: sandboxDir });
   if (res.status !== 0) return null;
   return (res.stdout ?? "")
@@ -851,6 +901,8 @@ export async function synthesizeAndVerifyProposal(opts: {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const sandboxDir = mkdtempSync(join(tmpdir(), `shrincs-patch-${opts.plan.slug.slice(0, 20)}-`));
+    const candidateCache = prepareCandidateCache(opts.cacheDir);
+    let candidateAccepted = false;
     try {
       // Export a clean git checkout of the mirror's frozen main commit into the disposable sandbox.
       const cloneRes = runHardenedGit(["clone", "--quiet", "--no-hardlinks", opts.mirrorCloneDir, sandboxDir]);
@@ -888,6 +940,16 @@ export async function synthesizeAndVerifyProposal(opts: {
         continue;
       }
 
+      // Compute file trees BEFORE running untrusted sandbox test commands so host `git` is never
+      // invoked on `sandboxDir` after untrusted code executes inside it.
+      const mirrorTrees = new Map<string, readonly string[]>();
+      const mainFiles = listGitFiles(sandboxDir, ["ls-tree", "-r", "--name-only", "HEAD"]);
+      if (mainFiles) mirrorTrees.set("main", mainFiles);
+      const branchFiles = listGitFiles(sandboxDir, ["ls-files"]);
+      if (branchFiles) mirrorTrees.set(`proposal/${opts.plan.slug}`, branchFiles);
+      const mirrorLinkTargetExists =
+        opts.limits.mirrorLinkTargetExists ?? createMirrorLinkTargetExists(mirrorTrees);
+
       const docsOnly = isDocsOnlyDiff(applied.touched);
       let effectiveTestCommand = opts.testCommand;
       let testSummary: string;
@@ -901,7 +963,7 @@ export async function synthesizeAndVerifyProposal(opts: {
           sandboxDir,
           effectiveTestCommand,
           opts.testTimeoutMs ?? 180_000,
-          opts.cacheDir,
+          candidateCache.cacheDir,
           opts.sandboxOptions,
         );
         if (!testRun.passed) {
@@ -920,15 +982,6 @@ export async function synthesizeAndVerifyProposal(opts: {
         testSummary,
         checksNote: synth.checksNote,
       });
-
-      // Fail-closed link-target resolver for the future proposal branch (staged diff) and frozen main tree.
-      const mirrorTrees = new Map<string, readonly string[]>();
-      const mainFiles = listGitFiles(sandboxDir, ["ls-tree", "-r", "--name-only", "HEAD"]);
-      if (mainFiles) mirrorTrees.set("main", mainFiles);
-      const branchFiles = listGitFiles(sandboxDir, ["ls-files"]);
-      if (branchFiles) mirrorTrees.set(`proposal/${opts.plan.slug}`, branchFiles);
-      const mirrorLinkTargetExists =
-        opts.limits.mirrorLinkTargetExists ?? createMirrorLinkTargetExists(mirrorTrees);
 
       // Omit unavailable mirror links instead of dropping an otherwise valid proposal, then fail closed on any residue.
       const preparedPrBody = preparePublishedBody(prBody, {
@@ -961,6 +1014,7 @@ export async function synthesizeAndVerifyProposal(opts: {
         continue;
       }
 
+      candidateAccepted = true;
       return {
         ok: true,
         verified: {
@@ -980,8 +1034,9 @@ export async function synthesizeAndVerifyProposal(opts: {
     } catch (err) {
       priorFailure = err instanceof Error ? err.message : String(err);
     } finally {
+      candidateCache.cleanup(!candidateAccepted);
       rmSync(sandboxDir, { recursive: true, force: true });
-      }
+    }
   }
 
   return { ok: false, reason: priorFailure ?? "Patch synthesis failed after retries" };

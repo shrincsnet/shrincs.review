@@ -58,6 +58,8 @@ const targetPins = (fm?.targets ?? []).flatMap((t) => ((nodeIndex.get(t)?.data.p
 const allPins: PinRow[] = [...pins, ...targetPins];
 const shares = fm?.co_finder_shares;
 const isHttps = (u: string) => u.startsWith("https://");
+const MIRROR_GITHUB_URL_RE = /^https:\/\/github\.com\/shrincsnet\/review-[A-Za-z0-9._-]+\/(?:issues|pull)\/\d+$/;
+const isMirrorGithubUrl = (u: unknown): u is string => typeof u === "string" && MIRROR_GITHUB_URL_RE.test(u);
 const duplicates = Object.entries(o?.duplicate ?? {});
 // Implementer entries (ADR 0025): on the finding itself, and on its reviews.
 const implEntries = implementerEntriesFor(f.id);
@@ -385,7 +387,11 @@ const pendingHumanReview = isMisalignmentPendingReview(f);
           <ul class="link-list">
             {mirrorInfo.publications.map((pub) => (
               <li>
-                <a href={pub.github_url} rel="noopener">{pub.mirror_repo} #{pub.github_number}</a> ({pub.kind}, {pub.state}, pinned <code>{pub.pinned_commit.slice(0, 12)}</code>)
+                {isMirrorGithubUrl(pub.github_url) ? (
+                  <a href={pub.github_url} rel="ugc nofollow noopener">{pub.mirror_repo} #{pub.github_number}</a>
+                ) : (
+                  <span class="mono">{pub.mirror_repo} #{pub.github_number}</span>
+                )} ({pub.kind}, {pub.state}, pinned <code>{pub.pinned_commit.slice(0, 12)}</code>)
               </li>
             ))}
           </ul>

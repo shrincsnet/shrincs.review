@@ -118,6 +118,8 @@ export const ensureDeps = Effect.fn("TrainWorkspace.ensureDeps")(function* (
   const nowMs = yield* Clock.currentTimeMillis;
   yield* Effect.try({
     try: () => {
+      const rootNm = join(tmp, "node_modules");
+      if (existsSync(rootNm)) chmodSync(rootNm, 0o755);
       writeFileSync(join(tmp, ".complete"), new Date(nowMs).toISOString());
       rmSync(dir, { recursive: true, force: true });
       renameSync(tmp, dir);
@@ -281,17 +283,20 @@ function publishTree(staged: string, dir: string, stageBase: string): void {
 }
 
 /**
- * Whether `dir` has the published layout (`0750`, a real directory). A tree an older release left behind is writable by
- * the checker's group throughout; updating it in place would keep it that way, so it is rebuilt instead.
+ * Whether `dir` has the published layout (`0750` root directory, and root `node_modules` is a read-only symlink to the
+ * shared deps install rather than a group-writable directory). A tree an older release left behind is rebuilt instead.
  */
 function hasPublishedMode(dir: string): boolean {
   const st = lstatSync(dir, { throwIfNoEntry: false });
-  return st !== undefined && st.isDirectory() && (st.mode & 0o777) === 0o750;
+  if (st === undefined || !st.isDirectory() || (st.mode & 0o777) !== 0o750) return false;
+  const nm = lstatSync(join(dir, "node_modules"), { throwIfNoEntry: false });
+  return nm === undefined || nm.isSymbolicLink();
 }
 
 /**
- * Link every `node_modules` the deps install produced into `staged`, and set the modes and group the checker gets:
- * `0750` on the root, `0770` on the root `node_modules` only.
+ * Link every `node_modules` the deps install produced into `staged` as read-only symlinks into `deps/<key>`, and set
+ * the batch root mode to `0750` (`shrincs-train:shrincs-work`). Vitest caches live under the checker's own
+ * `/var/lib/shrincs-validate/vitest-cache`, so `shrincs-validate` never needs write access to `node_modules` or `work/`.
  */
 const linkNodeModules = Effect.fn("TrainWorkspace.linkNodeModules")(function* (
   staged: string,
@@ -310,17 +315,16 @@ const linkNodeModules = Effect.fn("TrainWorkspace.linkNodeModules")(function* (
         const sub = dirname(m) === "." ? "" : dirname(m);
         const target = join(deps.dir, sub, "node_modules");
         if (!existsSync(target)) continue;
-        const dst = join(staged, sub, "node_modules");
         if (sub === "") {
-          // A real root node_modules of links: tools that write caches there (Vitest's .vite) write into the batch tree,
-          // never into the shared, read-only install.
-          mkdirSync(dst, { mode: 0o770 });
-          setWorkGroup(dst);
-          chmodSync(dst, 0o770);
-          for (const entry of readdirSync(target)) symlinkSync(join(target, entry), join(dst, entry));
-        } else {
-          symlinkSync(target, dst);
+          // Ensure shared root deps/<key>/node_modules is 0755 (never group-writable by shrincs-work).
+          try {
+            if ((statSync(target).mode & 0o777) !== 0o755) chmodSync(target, 0o755);
+          } catch {
+            // Best-effort when deps is pre-provisioned read-only in tests.
+          }
         }
+        const dst = join(staged, sub, "node_modules");
+        symlinkSync(target, dst);
       }
       setWorkGroup(staged);
       chmodSync(staged, 0o750);

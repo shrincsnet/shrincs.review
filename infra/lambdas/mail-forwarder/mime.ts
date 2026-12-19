@@ -173,10 +173,14 @@ export function rewriteForForward(raw: Buffer, opts: RewriteOptions): Rewritten 
   let sawSubject = false;
   for (const h of msg.headers) {
     if (dropped(h.name)) continue;
-    if (h.name === "subject" && subjectPrefix && !sawSubject) {
+    if (h.name === "subject") {
+      // RFC 5322 §3.6 allows at most one Subject header; drop duplicates so a second Subject cannot hide subjectPrefix.
+      if (sawSubject) continue;
       sawSubject = true;
-      out.push(`Subject: ${subjectPrefix}${headerTail(h).replace(/^[ \t]+/, "")}`);
-      continue;
+      if (subjectPrefix) {
+        out.push(`Subject: ${subjectPrefix}${headerTail(h).replace(/^[ \t]+/, "")}`);
+        continue;
+      }
     }
     out.push(h.raw);
   }

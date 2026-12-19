@@ -107,6 +107,82 @@ describe("buildBatch (ADR 5098)", async () => {
   });
 });
 
+describe("buildBatch D/F collision guard (fast-import -> mergeSingle fallback)", () => {
+  const dfDir = mkdtempSync(join(tmpdir(), "train-df-"));
+  afterAll(() => rmSync(dfDir, { recursive: true, force: true }));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@e",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@e",
+    GIT_CONFIG_NOSYSTEM: "1",
+    HOME: dfDir,
+  };
+  const g = (...args: string[]) => execFileSync("git", ["-C", dfDir, ...args], { encoding: "utf8", env: gitEnv }).trim();
+  const put = (path: string, text: string) => {
+    mkdirSync(join(dfDir, path, ".."), { recursive: true });
+    writeFileSync(join(dfDir, path), text);
+  };
+  const makePr = (n: number, from: string, files: Record<string, string>) => {
+    g("checkout", "-q", "--detach", from);
+    for (const [p, t] of Object.entries(files)) put(p, t);
+    g("add", "-A");
+    g("commit", "-qm", `PR ${n}\n\n${TRAILERS}`);
+    const head = g("rev-parse", "HEAD");
+    g("update-ref", `refs/pull/${n}/head`, head);
+    return head;
+  };
+
+  g("init", "-q", "-b", "main");
+  put("README.md", "root\n");
+  g("add", "-A");
+  g("commit", "-qm", "init");
+  const fork = g("rev-parse", "HEAD");
+
+  // Advance main with both a file (`base-file`) and a nested dir (`base-dir/existing.txt`) under evidence/.
+  put("findings/FND-000010/evidence/base-file", "from base\n");
+  put("findings/FND-000010/evidence/base-dir/existing.txt", "nested\n");
+  g("add", "-A");
+  g("commit", "-qm", "base evidence");
+  const baseSha = g("rev-parse", "main");
+
+  // Intra-batch D/F (file then descendant): PR 101 adds `.../foo`, PR 102 adds `.../foo/bar`.
+  const p101 = makePr(101, fork, { "findings/FND-000011/evidence/foo": "file\n" });
+  const p102 = makePr(102, fork, { "findings/FND-000011/evidence/foo/bar": "child\n" });
+  // Intra-batch D/F (descendant then file): PR 103 adds `.../baz/child`, PR 104 adds `.../baz`.
+  const p103 = makePr(103, fork, { "findings/FND-000012/evidence/baz/child": "child\n" });
+  const p104 = makePr(104, fork, { "findings/FND-000012/evidence/baz": "file\n" });
+  // Against-base D/F: PR 105 adds descendant under base file, PR 106 adds file over base directory.
+  const p105 = makePr(105, fork, { "findings/FND-000010/evidence/base-file/sub.txt": "clash\n" });
+  const p106 = makePr(106, fork, { "findings/FND-000010/evidence/base-dir": "clash\n" });
+  // Unrelated healthy PR after collisions must still merge cleanly.
+  const p107 = makePr(107, fork, { "reviews/REV-000107.md": "ok\n" });
+
+  it("drops only colliding PRs via merge-tree without clobbering earlier PRs or aborting the batch", async () => {
+    const batch = await Effect.runPromise(
+      buildBatch(
+        baseSha,
+        [c(101, p101), c(102, p102), c(103, p103), c(104, p104), c(105, p105), c(106, p106), c(107, p107)],
+        who,
+      ).pipe(Effect.provide(TrainGit.layer(dfDir))),
+    );
+    expect(batch.entries.map((e) => e.number)).toEqual([101, 103, 107]);
+    expect(batch.dropped).toEqual([
+      { number: 102, reason: "conflict" },
+      { number: 104, reason: "conflict" },
+      { number: 105, reason: "conflict" },
+      { number: 106, reason: "conflict" },
+    ]);
+    // Earlier PR files and base files remain intact in the final batch tree.
+    expect(g("show", `${batch.tip}:findings/FND-000011/evidence/foo`)).toBe("file");
+    expect(g("show", `${batch.tip}:findings/FND-000012/evidence/baz/child`)).toBe("child");
+    expect(g("show", `${batch.tip}:findings/FND-000010/evidence/base-file`)).toBe("from base");
+    expect(g("show", `${batch.tip}:findings/FND-000010/evidence/base-dir/existing.txt`)).toBe("nested");
+    expect(g("show", `${batch.tip}:reviews/REV-000107.md`)).toBe("ok");
+  });
+});
+
 describe("historyOffence when commit dates on main are out of order (2026-12-15: 351 PRs parked)", () => {
   const skew = mkdtempSync(join(tmpdir(), "train-skew-"));
   afterAll(() => rmSync(skew, { recursive: true, force: true }));

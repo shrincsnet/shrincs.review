@@ -408,15 +408,16 @@ describe("host helpers (ADR 5098)", () => {
     // SEC-03 + SEC-04 in checker systemd unit.
     expect(checkerUnit).toMatch(/^PrivateNetwork=yes$/m);
     expect(checkerUnit).toMatch(/^Environment=CONTEXT_DIR=\/var\/lib\/shrincs-train\/context$/m);
-    expect(checkerUnit).toMatch(/^ReadOnlyPaths=[^\n]*\/var\/lib\/shrincs-train\/context/m);
+    expect(checkerUnit).toMatch(/^Environment=SHRINCS_VITEST_CACHE_DIR=\/var\/lib\/shrincs-validate\/vitest-cache$/m);
+    expect(checkerUnit).toMatch(/^Environment=VITEST_FS_MODULE_CACHE_PATH=\/var\/lib\/shrincs-validate\/vitest-cache\/fs-module-cache$/m);
+    expect(checkerUnit).toMatch(/^ReadOnlyPaths=[^\n]*\/var\/lib\/shrincs-train\/work\b/m);
+    expect(checkerUnit).toMatch(/^ReadOnlyPaths=[^\n]*\/var\/lib\/shrincs-train\/context\b/m);
     expect(checkerUnit).toMatch(/^InaccessiblePaths=[^\n]*\/var\/lib\/shrincs-train\/staging/m);
-    expect(checkerUnit).not.toMatch(/^ReadWritePaths=[^\n]*\/var\/lib\/shrincs-train\/(staging|context)/m);
+    expect(checkerUnit).not.toMatch(/^ReadWritePaths=[^\n]*\/var\/lib\/shrincs-train\/(staging|context|work)/m);
 
-    // SEC-04: nftables rejects loopback port 53 (systemd-resolved) for shrincs-validate before non-lo rule.
-    const dnsRule = /meta skuid "shrincs-validate" oifname "lo" meta l4proto \{ udp, tcp \} th dport 53 counter reject/;
-    const nonLoRule = /meta skuid "shrincs-validate" oifname != "lo" counter reject/;
-    expect(nft).toMatch(dnsRule);
-    expect(nft.search(dnsRule)).toBeLessThan(nft.search(nonLoRule));
+    // SEC-04: nftables rejects ALL IP traffic (including loopback) for shrincs-validate; IPC uses AF_UNIX.
+    expect(nft).toMatch(/meta skuid "shrincs-validate" counter reject/);
+    expect(nft).not.toMatch(/oifname != "lo"/);
   });
 
   describe("draining the events queue", () => {

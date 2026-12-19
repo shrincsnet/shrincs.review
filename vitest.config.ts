@@ -30,6 +30,10 @@ function resolveMaxWorkers(): number {
 }
 
 const IS_BUN = Boolean(process.versions.bun);
+const VITEST_CACHE_DIR = process.env.SHRINCS_VITEST_CACHE_DIR?.trim() || undefined;
+const VITEST_FS_MODULE_CACHE_PATH =
+  process.env.VITEST_FS_MODULE_CACHE_PATH?.trim() ||
+  (VITEST_CACHE_DIR ? `${VITEST_CACHE_DIR}/fs-module-cache` : undefined);
 
 // Keep forked worker heaps tightly bounded so V8 runs incremental GC instead of hoarding hundreds of MB
 // of dead objects across `isolate: false` suites. Distinct `groupOrder` values prevent projects from overlapping.
@@ -38,7 +42,9 @@ const WORKER_EXEC_ARGV = IS_BUN
   : ["--max-old-space-size=512", "--max-semi-space-size=8"];
 
 export default defineConfig({
+  ...(VITEST_CACHE_DIR ? { cacheDir: VITEST_CACHE_DIR } : {}),
   test: {
+    ...(VITEST_FS_MODULE_CACHE_PATH ? { fsModuleCachePath: VITEST_FS_MODULE_CACHE_PATH } : {}),
     maxWorkers: resolveMaxWorkers(),
     testTimeout: 120_000,
     projects: [

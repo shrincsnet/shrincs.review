@@ -394,7 +394,7 @@ export async function loadValidatedRepoAsync(
   };
   const addAdapters = () => {
     const start = items.length;
-    walkItems("crosstest/adapters", join(root, "crosstest/adapters"), (_name, rel) => isAdapterRecord(`/${rel}`), nodeKindOf, true, items, root);
+    walkItems("crosstest/adapters", join(root, "crosstest/adapters"), (_name, rel) => isAdapterRecord(`/${rel}`), nodeKindOf, false, items, root);
     return [start, items.length] as const;
   };
 

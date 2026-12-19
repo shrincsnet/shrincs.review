@@ -138,9 +138,14 @@ const checkerEnvConfig = Config.all({
 if (process.argv[1] && /(?:checker-main\.ts|checker\.js)$/.test(process.argv[1])) {
   const { socket, workDir, contextDir } = Effect.runSync(checkerEnvConfig);
   const childEnv: Record<string, string> = { ...(process.env as Record<string, string>) };
-  if (childEnv.SHRINCS_VALIDATE_CACHE === undefined && childEnv.HOME) {
-    childEnv.SHRINCS_VALIDATE_CACHE = "1";
-    childEnv.SHRINCS_VALIDATE_CACHE_DIR ??= resolve(childEnv.HOME, "validate-cache");
+  if (childEnv.HOME) {
+    if (childEnv.SHRINCS_VALIDATE_CACHE === undefined) {
+      childEnv.SHRINCS_VALIDATE_CACHE = "1";
+      childEnv.SHRINCS_VALIDATE_CACHE_DIR ??= resolve(childEnv.HOME, "validate-cache");
+    }
+    childEnv.SHRINCS_VITEST_CACHE_DIR ??= resolve(childEnv.HOME, "vitest-cache");
+    childEnv.VITEST_FS_MODULE_CACHE_PATH ??= resolve(childEnv.SHRINCS_VITEST_CACHE_DIR, "fs-module-cache");
+    childEnv.XDG_CACHE_HOME ??= resolve(childEnv.HOME, ".cache");
   }
   serve(socket, workDir, childEnv, Option.getOrUndefined(contextDir));
 }

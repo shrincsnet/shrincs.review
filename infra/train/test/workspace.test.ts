@@ -38,7 +38,9 @@ describe("materialize", () => {
     expect(await run(tip, dir)).toBeUndefined();
     expect(readFileSync(join(dir, "big.txt")).equals(big)).toBe(true);
     expect(existsSync(join(dir, ".git"))).toBe(false);
-    expect(lstatSync(join(dir, "node_modules/left")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(dir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(dir, "node_modules"))).toBe(join(deps, "node_modules"));
+    expect(existsSync(join(dir, "node_modules/left"))).toBe(true);
   });
 
   it("fails with git's own error when the commit does not exist", async () => {
@@ -66,7 +68,7 @@ describe("materialize", () => {
     expect(err).toMatchObject({ operation: "git-archive" });
   });
 
-  it("stages in a private 0700 directory, atomically publishes with 0750 root / 0770 node_modules, and cleans up on failure (SEC-03)", async () => {
+  it("stages in a private 0700 directory, atomically publishes with 0750 root and read-only node_modules symlink (0755), and cleans up on failure (SEC-03)", async () => {
     const staging = join(root, "staging");
     const work = join(root, "work");
     const okDir = join(work, "batch-0123456789ab");
@@ -74,7 +76,8 @@ describe("materialize", () => {
     expect(statSync(staging).mode & 0o777).toBe(0o700);
     expect(readdirSync(staging)).toEqual([]);
     expect(statSync(okDir).mode & 0o777).toBe(0o750);
-    expect(statSync(join(okDir, "node_modules")).mode & 0o777).toBe(0o770);
+    expect(lstatSync(join(okDir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(statSync(join(okDir, "node_modules")).mode & 0o777).toBe(0o755);
 
     const failDir = join(work, "batch-fedcba987654");
     const err = await run("0".repeat(40), failDir, env, staging);
@@ -83,18 +86,18 @@ describe("materialize", () => {
     expect(readdirSync(staging)).toEqual([]);
   });
 
-  // The checker runs as another user: what it left in node_modules/ may be undeletable. Mode 0 stands in for that here.
+  // Publish must survive an undeletable leftover directory inside the previous tree. Mode 0 stands in for that here.
   it.skipIf(process.getuid?.() === 0)("replaces a tree it cannot fully delete, and sweeps staging leftovers later", async () => {
     const staging = join(root, "staging-stuck");
     const dir = join(root, "work-stuck", "batch-current");
     expect(await run(tip, dir, env, staging)).toBeUndefined();
-    const cache = join(dir, "node_modules/.vitest-cache");
-    mkdirSync(cache);
-    writeFileSync(join(cache, "x"), "x");
-    chmodSync(cache, 0);
+    const stuck = join(dir, ".stuck-dir");
+    mkdirSync(stuck);
+    writeFileSync(join(stuck, "x"), "x");
+    chmodSync(stuck, 0);
 
     expect(await run(tip, dir, env, staging)).toBeUndefined();
-    expect(existsSync(cache)).toBe(false);
+    expect(existsSync(stuck)).toBe(false);
     expect(readFileSync(join(dir, "big.txt")).equals(big)).toBe(true);
     const [aside, ...rest] = readdirSync(staging);
     expect(aside).toMatch(/^\.old-/);
@@ -103,7 +106,7 @@ describe("materialize", () => {
     // Also what a killed run leaves behind.
     mkdirSync(join(staging, ".stage-killed"));
     writeFileSync(join(staging, "implementer-context.1.tmp"), "{}");
-    chmodSync(join(staging, aside!, "tree/node_modules/.vitest-cache"), 0o700);
+    chmodSync(join(staging, aside!, "tree/.stuck-dir"), 0o700);
     expect(await run(tip, dir, env, staging)).toBeUndefined();
     expect(readdirSync(staging)).toEqual([]);
   });
@@ -197,7 +200,7 @@ describe("materializeIncremental", () => {
     expect(existsSync(join(dir, "big.txt"))).toBe(true);
   });
 
-  it("rebuilds a tree an older release left group-writable instead of updating it in place (SEC-03)", async () => {
+  it("rebuilds a tree an older release left group-writable or with a real node_modules dir instead of updating it in place (SEC-03)", async () => {
     const dir = join(root, "old-layout");
     const go = () => Effect.runPromise(materializeIncremental(repo, tip, dir, { dir: deps }, ["package.json"], env));
     await go();
@@ -205,6 +208,13 @@ describe("materializeIncremental", () => {
     expect((await go()).incremental).toBe(false);
     expect(statSync(dir).mode & 0o7777).toBe(0o750);
     expect((await go()).incremental).toBe(true);
+
+    // Replace node_modules symlink with an old-style real 0770 directory -> rebuilt cleanly as a symlink.
+    rmSync(join(dir, "node_modules"));
+    mkdirSync(join(dir, "node_modules"), { mode: 0o770 });
+    expect((await go()).incremental).toBe(false);
+    expect(lstatSync(join(dir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(statSync(join(dir, "node_modules")).mode & 0o777).toBe(0o755);
   });
 
   it("handles file-to-symlink type changes (status T) incrementally without falling back", async () => {
@@ -250,7 +260,8 @@ describe("materializeIncremental", () => {
     expect(existsSync(join(baseDir, "batch-only.md"))).toBe(false);
     expect(existsSync(join(baseDir, "node_modules"))).toBe(false);
     expect(readFileSync(join(workDir, "batch-only.md"), "utf8")).toBe("batch\n");
-    expect(lstatSync(join(workDir, "node_modules/left")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(workDir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(workDir, "node_modules/left"))).toBe(true);
 
     // Wiping workDir (or switching deps) clones from warm base/ instead of a full git archive
     rmSync(workDir, { recursive: true, force: true });
@@ -261,7 +272,8 @@ describe("materializeIncremental", () => {
     );
     expect(rWarm).toEqual({ incremental: true, changed: 1 });
     expect(readFileSync(join(workDir, "batch-only.md"), "utf8")).toBe("batch\n");
-    expect(lstatSync(join(workDir, "node_modules/right")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(workDir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(workDir, "node_modules/right"))).toBe(true);
   });
 });
 
@@ -277,7 +289,8 @@ describe("syncBaseTree and materializeFromBase", () => {
     expect((await go()).incremental).toBe(true);
     expect(statSync(stagingRoot).mode & 0o777).toBe(0o700);
     expect(statSync(dir).mode & 0o777).toBe(0o750);
-    expect(statSync(join(dir, "node_modules")).mode & 0o777).toBe(0o770);
+    expect(lstatSync(join(dir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(statSync(join(dir, "node_modules")).mode & 0o777).toBe(0o755);
     expect(readdirSync(stagingRoot).sort()).toEqual(["base", "base.state.json"]);
   });
 
@@ -324,7 +337,8 @@ describe("syncBaseTree and materializeFromBase", () => {
     );
     expect(r.fromBase).toBe(false);
     expect(existsSync(join(outDir, "big.txt"))).toBe(true);
-    expect(lstatSync(join(outDir, "node_modules/left")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(outDir, "node_modules")).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(outDir, "node_modules/left"))).toBe(true);
   });
 
   it("parseRawIncrementalDiff parses A/M/D/T and rejects submodules, unsafe paths, and oversized diffs", () => {

@@ -12,6 +12,7 @@ import {
   buildFeedbackGithubEventId,
   translateMirrorFeedback,
 } from "../mirror-feedback-translator/core.ts";
+import { OPTIONAL_ENV as TRANSLATOR_OPTIONAL_ENV, parseBotLogins } from "../mirror-feedback-translator/main.ts";
 import { configFromEnv as syncConfigFromEnv, REQUIRED_ENV as SYNC_REQUIRED_ENV, shouldExtractMirrorPath } from "../mirror-sync/main.ts";
 import {
   DEFAULT_MIRROR_BOT_LOGINS,
@@ -401,6 +402,30 @@ describe("mirror bridge: multi-repo KMS broker, webhook ingest, and feedback tra
     expect(DELIVERY_ID_RE.test(d2)).toBe(true);
     expect(d1).not.toBe(d2);
     expect(buildFeedbackDeliveryId(longId, "FND-024664")).toBe(d1);
+
+    // Rejects non-positive / non-integer github_number before any lookup or outbound request.
+    for (const badNum of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "../other" as unknown as number]) {
+      const badRes = await translateMirrorFeedback(
+        { ...queued[0]!, github_number: badNum },
+        {
+          apiBase: "http://10.42.1.10:8080",
+          internalHmacSecret: "internal-secret",
+          siteOrigin: "https://shrincs.review",
+          mirrorKeyByRepo: new Map([["shrincsnet/review-libshrincs", "libshrincs"]]),
+        },
+        {
+          fetch: (async () => {
+            throw new Error("should not fetch for invalid github_number");
+          }) as typeof fetch,
+        },
+      );
+      expect(badRes).toEqual({ forwarded: false, reason: "invalid-github-number" });
+    }
+
+    // Translator honors BOT_LOGINS env var when configured, falling back to DEFAULT_MIRROR_BOT_LOGINS.
+    expect(TRANSLATOR_OPTIONAL_ENV).toContain("BOT_LOGINS");
+    expect([...parseBotLogins("Custom-Bot[bot], Second-Bot[bot]")]).toEqual(["custom-bot[bot]", "second-bot[bot]"]);
+    expect([...parseBotLogins(undefined)]).toEqual([...DEFAULT_MIRROR_BOT_LOGINS]);
   });
 
   it("mirror-sync exports REQUIRED_ENV, parses defaults, and filters tarball paths to mirror inputs only", () => {

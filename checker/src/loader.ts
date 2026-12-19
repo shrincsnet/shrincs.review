@@ -359,11 +359,9 @@ function loadRepoWith(root: string, files: RecordCheckout, issues?: Issue[], cac
     ...records<CommonFrontMatter>("explainer/modules", /^EXP-.+\.md$/, nodeKindOf),
     ...records<CommonFrontMatter>("proofs/registry", /^PRF-.+\.md$/, nodeKindOf),
     ...records<CommonFrontMatter>("crosstest/vectors", /^TVS-.+\.md$/, nodeKindOf),
-    ...files.walk(join(root, "crosstest/adapters"), isAdapterRecord).map((p) => {
-      const rec = readRecord<CommonFrontMatter>(root, p, cache, files);
-      if (onRecord) onRecord(rec as RecordFile<unknown>, nodeKindOf(rec.path));
-      return rec;
-    }),
+    ...files.walk(join(root, "crosstest/adapters"), isAdapterRecord).flatMap((p) =>
+      tryRead<CommonFrontMatter>(root, p, issues, cache, onRecord, nodeKindOf, files),
+    ),
   ];
   return {
     root,

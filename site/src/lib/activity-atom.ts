@@ -2,10 +2,11 @@
 // Kept free of data.ts runtime imports so unit tests can check feed entry identity without loading records.
 import type { ActivityItem } from "./data.ts";
 
-// Strip XML 1.0 illegal control characters and non-characters (\uFFFE, \uFFFF) before XML escaping.
+// Strip XML 1.0 illegal control characters and non-characters (\uFFFE, \uFFFF) before XML escaping,
+// and replace lone UTF-16 surrogates via `toWellFormed()` so emitted XML is always valid UTF-8.
 // eslint-disable-next-line no-control-regex
 const XML10_ILLEGAL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
-const esc = (s: string) => s.replace(XML10_ILLEGAL_RE, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const esc = (s: string) => s.toWellFormed().replace(XML10_ILLEGAL_RE, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const iso = (s: string) => {
   const t = Date.parse(s);
   return Number.isFinite(t) ? new Date(t).toISOString() : "1970-01-01T00:00:00.000Z";

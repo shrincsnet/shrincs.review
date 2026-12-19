@@ -68,7 +68,7 @@ function resolveLicense(attr: string, template: "A" | "B", pins: PinFrontMatter[
     // Several pins can share a commit (one per file group): judge the quote by the pin that lists the quoted file.
     // A pin with license_paths licenses only those files; any other file, or a quote that names none, is unlicensed.
     const files = quotedPaths(attr);
-    const lists = (p: PinFrontMatter) => files.length > 0 && files.every((f) => f in (p.paths ?? {}));
+    const lists = (p: PinFrontMatter) => files.length > 0 && files.every((f) => Object.hasOwn(p.paths ?? {}, f));
     const pin = matches.find(lists) ?? matches[0]!;
     const covered = pin.license_paths === undefined || (files.length > 0 && files.every((f) => pin.license_paths!.includes(f)));
     return { license: covered ? String(pin.license) : "none", pin: pin.id };

@@ -239,14 +239,22 @@ export const extractTarGzEffect = Effect.fn("tar.extractTarGz")(
             nextSize = undefined;
           }
           const regular = type === "0" || type === "\0" || type === "7";
-          // Filter only the materialized files. Still parse metadata, record special/executable entries,
+          // Filter only the materialized files. Still parse metadata, record special/executable/unsafe entries,
           // and charge the entire archive to all limits.
           const relPath = regular ? safeRelative(rawName) : undefined;
+          if (regular && relPath === undefined) {
+            res.special.push(rawName);
+          }
           if (regular && relPath !== undefined && (mode & 0o111) !== 0) res.executable?.push(relPath);
           const path = relPath && keep && !keep(relPath) ? undefined : relPath;
           if (!meta && !regular && type !== "5") {
             const rel = safeRelative(rawName);
-            if (rel !== undefined) res.special.push(rel);
+            res.special.push(rel ?? rawName);
+          } else if (type === "5") {
+            const dirParts = rawName.split("/").filter((p) => p !== "" && p !== ".");
+            if (dirParts.some((p) => p === ".." || p.includes("\\") || p.includes("\0"))) {
+              res.special.push(rawName);
+            }
           }
           const collect = meta ? type !== "g" && size <= 1024 * 1024 : regular && path !== undefined && size <= limits.maxFileBytes;
           state = { kind: "data", remaining: size, pad: (512 - (size % 512)) % 512, type, path, chunks: collect ? [] : null, size };

@@ -143,15 +143,18 @@ describe("merge-train checker isolation (train-host)", () => {
     expect(checker).toMatch(/^InaccessiblePaths=[^\n]*\/var\/lib\/shrincs-train\/mirror\.git/m);
     expect(checker).toMatch(/^InaccessiblePaths=[^\n]*\/etc\/shrincs/m);
     expect(checker).toMatch(/^PrivateNetwork=yes$/m);
-    // The daemon must be able to delete what the checker writes into the batch tree.
+    expect(checker).toMatch(/^ReadOnlyPaths=[^\n]*\/var\/lib\/shrincs-train\/work\b/m);
+    expect(checker).not.toMatch(/^ReadWritePaths=[^\n]*\/var\/lib\/shrincs-train\/work\b/m);
+    expect(checker).toMatch(/^Environment=SHRINCS_VITEST_CACHE_DIR=\/var\/lib\/shrincs-validate\/vitest-cache$/m);
     expect(checker).toMatch(/^Group=shrincs-work$/m);
     expect(checker).toMatch(/^SupplementaryGroups=shrincs-work$/m);
     expect(checker).toMatch(/^Requires=shrincs-train-firewall\.service$/m);
     expect(checker).not.toMatch(/EnvironmentFile/);
   });
 
-  it("train.nft rejects every non-loopback packet of the checker user", () => {
-    expect(nft).toMatch(/meta skuid "shrincs-validate" oifname != "lo" counter reject/);
+  it("train.nft rejects every packet (including loopback) of the checker user", () => {
+    expect(nft).toMatch(/meta skuid "shrincs-validate" counter reject/);
+    expect(nft).not.toMatch(/oifname != "lo"/);
   });
 
   it("the daemon runs unprivileged with the usual hardening", () => {

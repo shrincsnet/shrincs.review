@@ -72,7 +72,8 @@ pub fn build_pin_map<'a>(pins: impl IntoIterator<Item = &'a Value> + Clone) -> H
 /// Check one node's `pins[]` citations (the entries that are objects) against the pre-indexed baseline pin map.
 pub fn check_node_pin_citations(path: &str, baseline: Option<&str>, refs: &[&Value], pins: &HashMap<String, IndexedPin>) -> Vec<Issue> {
     static PIN_ID: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("^PIN-(R[0-9]+|EXT)-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$").unwrap());
-    static GITHUB_FILE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^https://github\.com/[^/]+/[^/]+/(?:blob|tree)/").unwrap());
+    static SCHEME_HOST: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^https?://[^/]*").unwrap());
+    static OWNER_REPO: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[^/\s]+/[^/\s]+$").unwrap());
     let mut issues = vec![];
     for (i, r) in refs.iter().enumerate() {
         // Schema reports a pin ID that is no text.
@@ -118,10 +119,48 @@ pub fn check_node_pin_citations(path: &str, baseline: Option<&str>, refs: &[&Val
                 }
             }
         }
-        if let Some(link) = r.get("permalink").and_then(Value::as_str).filter(|l| GITHUB_FILE.is_match(l))
-            && let Some(commit) = pin.data.get("commit").and_then(Value::as_str).filter(|c| !link.contains(&format!("/{c}/")))
-        {
-            issues.push(err(path, "pin.permalink-commit", format!("{at}: permalink must be pinned to commit {commit}")));
+        if let Some(link) = r.get("permalink").and_then(Value::as_str) {
+            let parsed = url::Url::parse(link).ok();
+            let raw_before_q = link.split(['?', '#']).next().unwrap_or("");
+            let raw_path = SCHEME_HOST.replace(raw_before_q, "");
+            let has_dot_dot = |p: &str| {
+                p.split('/').any(|seg| seg == ".." || js::decode_uri_component(seg).as_deref() == Some(".."))
+            };
+            let valid_host = parsed.as_ref().is_some_and(|u| {
+                u.scheme() == "https"
+                    && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.port().is_none()
+            });
+            if !valid_host {
+                issues.push(err(path, "pin.permalink-url", format!("{at}: permalink must be a plain https://github.com/ URL")));
+            } else if let Some(u) = parsed {
+                if has_dot_dot(&raw_path) || has_dot_dot(u.path()) {
+                    issues.push(err(path, "pin.permalink-traversal", format!("{at}: permalink must not contain '..' path segments")));
+                } else {
+                    let segs: Vec<&str> = u.path().split('/').skip(1).collect();
+                    let owner = segs.first().copied().unwrap_or("");
+                    let repo_name = segs.get(1).copied().unwrap_or("");
+                    let kind = segs.get(2).copied().unwrap_or("");
+                    let commit_seg = segs.get(3).copied().unwrap_or("");
+                    if matches!(kind, "blob" | "tree" | "raw") {
+                        if let Some(commit) = pin.data.get("commit").and_then(Value::as_str)
+                            && commit_seg != commit
+                        {
+                            issues.push(err(path, "pin.permalink-commit", format!("{at}: permalink must be pinned to commit {commit}")));
+                        }
+                        if let Some(pin_repo) = pin.data.get("repo").and_then(Value::as_str)
+                            && OWNER_REPO.is_match(pin_repo)
+                        {
+                            let actual_repo = format!("{owner}/{repo_name}");
+                            if !actual_repo.eq_ignore_ascii_case(pin_repo) {
+                                issues.push(flag(path, "pin.permalink-repo", format!("{at}: permalink repository {actual_repo} does not match {pin_repo} recorded in {id}")));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     issues

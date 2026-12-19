@@ -116,9 +116,43 @@ export function checkNodePinCitations(path: string, baseline: string | undefined
         issues.push(err(path, "pin.blob-mismatch", `${where}: blob ${ref.blob} does not match ${recorded} recorded in ${ref.pin} (02 §7.4)`));
       }
     }
-    if (typeof ref.permalink === "string" && /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:blob|tree)\//.test(ref.permalink)) {
-      if (typeof pin.commit === "string" && !ref.permalink.includes(`/${pin.commit}/`)) {
-        issues.push(err(path, "pin.permalink-commit", `${where}: permalink must be pinned to commit ${pin.commit}`));
+    if (typeof ref.permalink === "string") {
+      let url: URL | null = null;
+      try {
+        url = new URL(ref.permalink);
+      } catch {
+        url = null;
+      }
+      const rawPath = ref.permalink.split(/[?#]/, 1)[0]?.replace(/^https?:\/\/[^/]*/i, "") ?? "";
+      const hasDotDot = (segs: readonly string[]) =>
+        segs.some((seg) => {
+          if (seg === "..") return true;
+          try {
+            return decodeURIComponent(seg) === "..";
+          } catch {
+            return false;
+          }
+        });
+      if (!url || url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com" || url.username || url.password || url.port) {
+        issues.push(err(path, "pin.permalink-url", `${where}: permalink must be a plain https://github.com/ URL`));
+      } else if (hasDotDot(rawPath.split("/")) || hasDotDot(url.pathname.split("/"))) {
+        issues.push(err(path, "pin.permalink-traversal", `${where}: permalink must not contain '..' path segments`));
+      } else {
+        const segs = url.pathname.split("/").slice(1);
+        const owner = segs[0] ?? "";
+        const repoName = segs[1] ?? "";
+        const kind = segs[2] ?? "";
+        const commitSeg = segs[3] ?? "";
+        if (kind === "blob" || kind === "tree" || kind === "raw") {
+          if (typeof pin.commit === "string" && commitSeg !== pin.commit) {
+            issues.push(err(path, "pin.permalink-commit", `${where}: permalink must be pinned to commit ${pin.commit}`));
+          }
+          if (typeof pin.repo === "string" && /^[^/\s]+\/[^/\s]+$/.test(pin.repo)) {
+            if (`${owner}/${repoName}`.toLowerCase() !== pin.repo.toLowerCase()) {
+              issues.push(flag(path, "pin.permalink-repo", `${where}: permalink repository ${owner}/${repoName} does not match ${pin.repo} recorded in ${ref.pin}`));
+            }
+          }
+        }
       }
     }
   }

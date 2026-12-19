@@ -1,6 +1,6 @@
 //! Quotation limits (REQ-314, REQ-1106, 02 §3.3, policy/quotes.yaml). Mirrors checker/src/lint-quotes.ts.
 //! A quote is a Markdown blockquote (or fenced code block) followed immediately by a Template A or B attribution.
-use super::{issues::{Issue, err, flag}, schema::has_key};
+use super::issues::{Issue, err, flag};
 use crate::{js::{self, Folded}, util::strings};
 use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
@@ -72,7 +72,7 @@ fn resolve_license(attr: &str, template: char, pins: &[&Value]) -> (String, bool
         // Several pins can share a commit (one per file group): judge the quote by the pin that lists the quoted file. A pin
         // with license_paths licenses only those files; any other file, or a quote that names none, is unlicensed.
         let files = quoted_paths(attr);
-        let lists = |p: &Value| !files.is_empty() && files.iter().all(|f| has_key(p.get("paths").unwrap_or(&Value::Null), f));
+        let lists = |p: &Value| !files.is_empty() && files.iter().all(|f| p.get("paths").and_then(Value::as_object).is_some_and(|o| o.contains_key(f)));
         let pin = matches.iter().find(|p| lists(p)).unwrap_or(first);
         let covered = pin.get("license_paths").is_none_or(|l| !files.is_empty() && files.iter().all(|f| l.as_array().is_some_and(|l| l.iter().any(|x| x == f))));
         return (if covered { js::string_of(pin.get("license")) } else { "none".into() }, true);

@@ -2,6 +2,14 @@
 // Preserves single-<select> compatibility while supporting multi-value selections per facet and URL query sync.
 // Without JavaScript the pre-built facet pages are used.
 (function () {
+  function cssEscape(value) {
+    var s = String(value);
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(s);
+    return s.replace(/[\0-\x1f\x7f"'\\]/g, function (ch) {
+      return "\\" + ch.charCodeAt(0).toString(16) + " ";
+    });
+  }
+
   function splitWords(s) {
     return String(s || "").trim().split(/\s+/).filter(Boolean);
   }
@@ -46,7 +54,7 @@
         Array.prototype.forEach.call(pills, function (btn) {
           var f = btn.getAttribute("data-multi-facet");
           var v = btn.getAttribute("data-multi-val");
-          var sel = form.querySelector('select[name="' + f + '"]');
+          var sel = form.querySelector('select[name="' + cssEscape(f) + '"]');
           var on = (multi[f] && multi[f].has(v)) || (sel && sel.value === v);
           btn.setAttribute("aria-pressed", on ? "true" : "false");
         });
@@ -56,7 +64,7 @@
             var vals = activeValuesFor(sel.name, sel);
             vals.forEach(function (v) {
               totalTags++;
-              var opt = sel.querySelector('option[value="' + CSS.escape(v) + '"]');
+              var opt = sel.querySelector('option[value="' + cssEscape(v) + '"]');
               var shownVal = opt ? opt.textContent : v;
               var tag = document.createElement("button");
               tag.type = "button";
@@ -165,7 +173,7 @@
         btn.addEventListener("click", function () {
           var f = btn.getAttribute("data-multi-facet");
           var v = btn.getAttribute("data-multi-val");
-          var sel = form.querySelector('select[name="' + f + '"]');
+          var sel = form.querySelector('select[name="' + cssEscape(f) + '"]');
           var set = getSet(f);
           if (set.has(v)) {
             set.delete(v);
@@ -187,7 +195,7 @@
       Array.prototype.forEach.call(form.querySelectorAll("button[data-add-select]"), function (addBtn) {
         addBtn.addEventListener("click", function () {
           var name = addBtn.getAttribute("data-add-select");
-          var sel = form.querySelector('select[name="' + name + '"]');
+          var sel = form.querySelector('select[name="' + cssEscape(name) + '"]');
           if (!sel || !sel.value) return;
           getSet(name).add(sel.value);
           sel.value = "";

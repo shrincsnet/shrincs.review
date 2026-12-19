@@ -56,7 +56,7 @@ export const runStep = Effect.fn("TrainChecks.runStep")(function* (
   const start = yield* Clock.currentTimeMillis;
   const runChild = Effect.callback<StepResult>((resume) => {
     const [bin, ...args] = step.argv;
-    const child = spawn(bin!, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(bin!, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let out = "";
     const take = (b: Buffer) => {
       out = (out + b.toString("utf8")).slice(-TAIL);
@@ -82,6 +82,14 @@ export const runStep = Effect.fn("TrainChecks.runStep")(function* (
       })));
     });
     return Effect.sync(() => {
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+        }
+      }
       child.kill("SIGKILL");
     });
   });

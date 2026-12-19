@@ -26,6 +26,9 @@ Environment=CONTEXT_DIR=/var/lib/shrincs-train/context
 Environment=NODE_ENV=test
 Environment=SHRINCS_VALIDATE_CACHE=1
 Environment=SHRINCS_VALIDATE_CACHE_DIR=/var/lib/shrincs-validate/validate-cache
+Environment=SHRINCS_VITEST_CACHE_DIR=/var/lib/shrincs-validate/vitest-cache
+Environment=VITEST_FS_MODULE_CACHE_PATH=/var/lib/shrincs-validate/vitest-cache/fs-module-cache
+Environment=XDG_CACHE_HOME=/var/lib/shrincs-validate/.cache
 ExecStart=/opt/shrincs-train/current/bin/bun /opt/shrincs-train/current/app/checker.js
 Restart=always
 RestartSec=2
@@ -47,11 +50,11 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
-# work/ is 0750 shrincs-train:shrincs-work so the checker cannot unlink/replace batch dirs or plant symlinks;
-# only batch-<sha12>/node_modules (0770) is group-writable for Vitest caches. context/ and deps/ are read-only,
-# and staging/ is completely inaccessible. /run/shrincs-train holds the socket only the daemon can reach.
-ReadWritePaths=/var/lib/shrincs-validate /var/lib/shrincs-train/work /run/shrincs-train
-ReadOnlyPaths=/var/lib/shrincs-train/deps /var/lib/shrincs-train/context
+# work/ is read-only to the checker (0750 shrincs-train:shrincs-work, with root node_modules as a read-only
+# symlink to deps/<key>/node_modules): all checker caches live under /var/lib/shrincs-validate. context/ and
+# deps/ are read-only, staging/ is completely inaccessible, and /run/shrincs-train holds the IPC socket.
+ReadWritePaths=/var/lib/shrincs-validate /run/shrincs-train
+ReadOnlyPaths=/var/lib/shrincs-train/work /var/lib/shrincs-train/deps /var/lib/shrincs-train/context
 InaccessiblePaths=/var/lib/shrincs-train/mirror.git /var/lib/shrincs-train/staging /etc/shrincs /var/log
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

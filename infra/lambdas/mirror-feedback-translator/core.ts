@@ -91,6 +91,9 @@ export async function translateMirrorFeedback(
   cfg: TranslatorConfig,
   deps: TranslatorDeps,
 ): Promise<TranslateResult> {
+  if (typeof msg.github_number !== "number" || !Number.isSafeInteger(msg.github_number) || msg.github_number <= 0) {
+    return { forwarded: false, reason: "invalid-github-number" };
+  }
   const mirrorKey = cfg.mirrorKeyByRepo.get(msg.mirror_repo.toLowerCase());
   if (!mirrorKey) return { forwarded: false, reason: "unknown-mirror-repo" };
 
