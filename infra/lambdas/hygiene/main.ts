@@ -25,6 +25,7 @@ import {
   StepTimes,
   TreeValidation,
   TrustedConfigLoader,
+  cleanupLeakedHygieneScratchDirs,
   makeGithubPort,
   makeTaskApiPort,
   validateMergeTreeEffect,
@@ -197,6 +198,7 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
 
   const runNormalizedEventEffect = Effect.fn("hygiene.handleNormalizedEvent")(
     function* (event: NormalizedEvent) {
+      cleanupLeakedHygieneScratchDirs(ports.scratchDir);
       const steps = times = new StepTimes();
       const { lookupApi: api, writeApi } = createTaskApiClients();
       const gh = new GitHubClient({ tokens, readTokens, repo: cfg.CONTENT_REPO, baseUrl: cfg.GITHUB_API_BASE, fetch: timedFetch("github_http"), sleep: timedSleep, budget });

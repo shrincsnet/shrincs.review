@@ -4,7 +4,7 @@
 //   runs on the merge result (GitHub's test merge commit, or the merge group's commit), a second tarball. The per-PR
 //   GitHub cost stays at roughly thirteen calls (01 REQ-762 hygiene share).
 // - Labels are differential and never touch `triage:` or `gate:` (01 §7.4); no PR comments are ever posted.
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -261,11 +261,36 @@ export function downloadArchiveWithRetryEffect(
 
 /**
  * In-memory byte cap for `ArchiveCheckout` during merged-tree validation.
- * `hygiene` runs with 8 GiB RAM (and `TreeValidation` keeps bodies off-heap in `LeanRecordCache`),
- * while `.md`/`.yaml` content on `main` passed 735 MiB on 2026-12-17 — overflowing the old 512 MiB
- * default and forcing a synchronous ~125k-file spill to `/tmp` on every PR.
+ * `hygiene` runs with 10 GiB RAM (and `TreeValidation` keeps bodies off-heap in `LeanRecordCache`),
+ * while `.md`/`.yaml` content on `main` passed 1.15 GiB on 2026-12-19. Keeping the cap at 3 GiB avoids
+ * synchronous ~180k-file spills to `/tmp` (which take ~40s and risk `/tmp` ENOSPC on timed-out containers).
  */
-export const VALIDATION_ARCHIVE_BYTE_LIMIT = 2 * 1024 * 1024 * 1024;
+export const VALIDATION_ARCHIVE_BYTE_LIMIT = 3 * 1024 * 1024 * 1024;
+
+/**
+ * Remove leaked `/tmp/validation-*` and `/tmp/tree-*` directories left behind if a previous Lambda invocation was
+ * SIGKILLed on timeout (skipping `Effect.acquireRelease` cleanup). Best-effort; returns count of removed dirs.
+ */
+export function cleanupLeakedHygieneScratchDirs(scratchRoot = tmpdir()): number {
+  let entries;
+  try {
+    entries = readdirSync(scratchRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue;
+    if (!ent.name.startsWith("validation-") && !ent.name.startsWith("tree-")) continue;
+    try {
+      rmSync(join(scratchRoot, ent.name), { recursive: true, force: true });
+      removed++;
+    } catch {
+      // best effort
+    }
+  }
+  return removed;
+}
 
 const VALIDATION_ROOT_PREFIXES: ReadonlySet<string> = new Set([
   "baseline/",

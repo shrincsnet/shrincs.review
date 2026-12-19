@@ -1,6 +1,6 @@
 // Effect-level tests for hygiene/adapters.ts Effect.fn workflows: scoped cleanup, TestClock schedules,
 // bounded concurrency, interruption safety, and exact error identity preservation.
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -27,6 +27,7 @@ import {
   TreeValidation,
   TrustedConfigLoader,
   VALIDATION_ARCHIVE_BYTE_LIMIT,
+  cleanupLeakedHygieneScratchDirs,
   designationsKey,
   makeGithubPort,
   makeTaskApiPort,
@@ -692,7 +693,7 @@ describe("DesignationsCache.getEffect & TreeValidation designationsKey", () => {
   });
 
   it("raises ArchiveCheckout byte limit above 512 MiB, filters non-record dirs, and avoids /tmp spill", async () => {
-    expect(VALIDATION_ARCHIVE_BYTE_LIMIT).toBe(2 * 1024 * 1024 * 1024);
+    expect(VALIDATION_ARCHIVE_BYTE_LIMIT).toBe(3 * 1024 * 1024 * 1024);
     expect(shouldKeepValidationPath("findings/FND-000001/finding.md")).toBe(true);
     expect(shouldKeepValidationPath("tasks/TASK-000001.md")).toBe(true);
     expect(shouldKeepValidationPath("graveyard/GRV-000001.md")).toBe(true);
@@ -743,5 +744,16 @@ describe("DesignationsCache.getEffect & TreeValidation designationsKey", () => {
     expect(spillTimes.report().tree_spill).toBe(1);
     expect(spillTimes.report().tree_memory).toBeUndefined();
     expect(readdirSync(scratch)).toEqual([]);
+  });
+
+  it("sweeps leaked validation-* and tree-* scratch directories while preserving unrelated files", () => {
+    const scratch = makeScratch();
+    mkdirSync(join(scratch, "validation-leaked-1"), { recursive: true });
+    mkdirSync(join(scratch, "tree-leaked-2"), { recursive: true });
+    mkdirSync(join(scratch, "keep-other-dir"), { recursive: true });
+
+    const removed = cleanupLeakedHygieneScratchDirs(scratch);
+    expect(removed).toBe(2);
+    expect(readdirSync(scratch)).toEqual(["keep-other-dir"]);
   });
 });

@@ -5,7 +5,7 @@
 //    across isolated parallel Astro workspace roots (each with its own private .astro/ and .vite-cache/ directories
 //    so concurrent ContentLayer and Vite dependency optimizers never race on atomic renames), then merges outputs.
 // 3. Honors SITE_SAMPLE_ROUTES=1 (single-worker stratified live-corpus verification build for merge-group CI).
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import {
   copyFileSync,
   cpSync,
@@ -84,6 +84,7 @@ function runAstroWorker(opts: {
   shardCount: number;
   heapMb: number;
   preloadedJson: string;
+  children: Set<ChildProcess>;
 }): Promise<void> {
   return new Promise((done, fail) => {
     const env: NodeJS.ProcessEnv = {
@@ -104,10 +105,15 @@ function runAstroWorker(opts: {
     ];
     const stdio: ("ignore" | "inherit")[] = opts.shardIndex === 0 ? ["ignore", "inherit", "inherit"] : ["ignore", "ignore", "inherit"];
     const child = spawn("node", args, { cwd: opts.workDir, env, stdio });
-    child.on("error", fail);
-    child.on("close", (code) => {
+    opts.children.add(child);
+    child.on("error", (err) => {
+      opts.children.delete(child);
+      fail(err);
+    });
+    child.on("close", (code, signal) => {
+      opts.children.delete(child);
       if (code === 0) done();
-      else fail(new Error(`astro build shard ${opts.shardIndex}/${opts.shardCount} exited with code ${code ?? 1}`));
+      else fail(new Error(`astro build shard ${opts.shardIndex}/${opts.shardCount} exited with code ${code ?? signal ?? 1}`));
     });
   });
 }
@@ -149,15 +155,22 @@ async function main(): Promise<void> {
 
     const isSampled = process.env.SITE_SAMPLE_ROUTES === "1";
     const totalMemMb = Math.floor(totalmem() / (1024 * 1024));
-    const maxShardsByMem = Math.max(1, Math.floor((totalMemMb - 2048) / 3200));
+    const maxShardsByMem = Math.max(1, Math.floor((totalMemMb - 2048) / 4800));
     const requestedShards = process.env.SITE_SHARDS ? Number.parseInt(process.env.SITE_SHARDS, 10) : 0;
     const shardCount = isSampled || totalRecords < 2000
       ? 1
       : Math.max(1, requestedShards || Math.min(availableParallelism(), maxShardsByMem, 8));
 
-    const heapMb = shardCount === 1
-      ? Math.min(12288, Math.max(4096, Math.floor(totalMemMb * 0.75)))
-      : Math.min(6144, Math.max(3072, Math.floor((totalMemMb - 1536) / shardCount)));
+    const workerHeapMb = shardCount === 1
+      ? Math.min(16384, Math.max(4096, Math.floor(totalMemMb * 0.75)))
+      : Math.min(10240, Math.max(3072, Math.floor((totalMemMb - 2048) / shardCount)));
+    // Shard 0 renders all non-sharded index/aggregate pages (/graveyard/, /findings/, /atlas/, /results.txt) in
+    // addition to its sharded slice; give it extra V8 headroom on >=32 GiB runners so 180k+ records never OOM it.
+    const primaryHeapMb = shardCount === 1
+      ? workerHeapMb
+      : totalMemMb >= 32768
+        ? Math.min(14336, Math.max(workerHeapMb, Math.floor(totalMemMb * 0.25)))
+        : workerHeapMb;
 
     const primaryOutAbs = isAbsolute(outDir) ? outDir : join(SITE_DIR, outDir);
     rmSync(primaryOutAbs, { recursive: true, force: true });
@@ -166,21 +179,31 @@ async function main(): Promise<void> {
       shardRoots.push(prepareShardRoot(k));
     }
 
-    console.log(`[site-build] preloaded ${totalRecords} records under Bun in ${preloadSec}s (shards=${shardCount}, sampled=${isSampled}, heap=${heapMb}MB)`);
+    console.log(`[site-build] preloaded ${totalRecords} records under Bun in ${preloadSec}s (shards=${shardCount}, sampled=${isSampled}, heap=${primaryHeapMb}MB/${workerHeapMb}MB)`);
 
-    await Promise.all(
-      Array.from({ length: shardCount }, (_, k) =>
-        runAstroWorker({
-          workDir: k === 0 ? SITE_DIR : shardRoots[k - 1]!,
-          outDir: k === 0 ? primaryOutAbs : join(shardRoots[k - 1]!, "dist"),
-          passthrough,
-          shardIndex: k,
-          shardCount,
-          heapMb,
-          preloadedJson,
-        }),
-      ),
-    );
+    const children = new Set<ChildProcess>();
+    try {
+      await Promise.all(
+        Array.from({ length: shardCount }, (_, k) =>
+          runAstroWorker({
+            workDir: k === 0 ? SITE_DIR : shardRoots[k - 1]!,
+            outDir: k === 0 ? primaryOutAbs : join(shardRoots[k - 1]!, "dist"),
+            passthrough,
+            shardIndex: k,
+            shardCount,
+            heapMb: k === 0 ? primaryHeapMb : workerHeapMb,
+            preloadedJson,
+            children,
+          }),
+        ),
+      );
+    } catch (err) {
+      // Stop surviving shard workers before `finally` deletes their `.site-shard-*` working directories.
+      for (const child of children) {
+        try { child.kill("SIGTERM"); } catch { /* best effort */ }
+      }
+      throw err;
+    }
 
     for (let k = 1; k < shardCount; k++) {
       const shardDist = join(shardRoots[k - 1]!, "dist");

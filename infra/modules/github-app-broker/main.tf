@@ -164,7 +164,7 @@ locals {
     # invocation used 1,900 MB and some reached 3,070/3,072 MB and died with Runtime.OutOfMemory; the train then
     # parks those PRs for two minutes, and verdicts took one to two minutes. Not capped by default: it reached 188
     # concurrent runs on 2026-12-17. The brokers it waits on have their own reservations, so it cannot starve them.
-    hygiene       = { memory = 8192, timeout = 300, reserved = var.hygiene_reserved_concurrency }
+    hygiene       = { memory = 10240, timeout = 600, reserved = var.hygiene_reserved_concurrency }
     "merge-queue" = { memory = 512, timeout = 300, reserved = var.merge_queue_reserved_concurrency }
     reconciler    = { memory = 512, timeout = 300, reserved = 1 }
     # sweeper derives every finding outcome (`deriveAll`) from main's records after unpacking the tarball: at 1024 MB it

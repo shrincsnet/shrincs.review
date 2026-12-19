@@ -240,9 +240,9 @@ variable "orchestrator_events_queue_url" {
 }
 
 variable "webhook_reserved_concurrency" {
-  description = "03 §2.3 D webhook flow step 1 (raised from 20 to 100 for high-volume review bursts; account limit 400)."
+  description = "03 §2.3 D webhook flow step 1 (raised from 100 to 110 while preserving >=188 unreserved for hygiene; account limit 400)."
   type        = number
-  default     = 100
+  default     = 110
 }
 
 variable "hygiene_reserved_concurrency" {
