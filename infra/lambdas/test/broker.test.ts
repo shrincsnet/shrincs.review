@@ -99,12 +99,13 @@ describe("broker", () => {
 
   it("validates BROKER_SCOPE and refuses forbidden permissions", () => {
     expect(parseScope('{"contents":"read"}', "installation-token")).toEqual({ contents: "read" });
+    expect(parseScope('{"actions":"read"}', "installation-token")).toEqual({ actions: "read" });
+    expect(() => parseScope('{"actions":"write"}', "installation-token")).toThrow(/never brokered/);
     expect(() => parseScope("[]", "installation-token")).toThrow(BrokerConfigError);
     expect(() => parseScope("{}", "installation-token")).toThrow(/empty/);
     expect(() => parseScope('{"workflows":"write"}', "installation-token")).toThrow(/never brokered/);
     for (const perm of [
       "members",
-      "actions",
       "actions_variables",
       "organization_secrets",
       "organization_self_hosted_runners",
@@ -118,6 +119,7 @@ describe("broker", () => {
     }
     expect(() => parseScope('{"contents":"admin"}', "installation-token")).toThrow(/read or write/);
     expect(parseScope(undefined, "reconciler")).toEqual({});
+    expect(parseScope(undefined, "reporter")).toEqual({});
   });
 
   it("reconciler mode lists and redelivers itself and never returns a token or JWT", async () => {
@@ -282,9 +284,83 @@ describe("broker", () => {
     const signer = new FakeKmsSigner();
     expect(brokerFromEnv(env, { signer }).config.scope).toEqual({ contents: "read" });
     expect(brokerFromEnv({ ...env, BROKER_MODE: "reconciler", BROKER_SCOPE: undefined }, { signer }).config.mode).toBe("reconciler");
+    expect(brokerFromEnv({ ...env, BROKER_MODE: "reporter", BROKER_SCOPE: undefined }, { signer }).config.mode).toBe("reporter");
+    expect(() => brokerFromEnv({ ...env, BROKER_MODE: "invalid", BROKER_SCOPE: undefined }, { signer })).toThrow(/BROKER_MODE/);
     expect(() => brokerFromEnv({ ...env, BROKER_SCOPE: undefined }, { signer })).toThrow(/BROKER_SCOPE/);
     expect(() => brokerFromEnv({ ...env, KMS_KEY_ID: "" }, { signer })).toThrow(/KMS_KEY_ID/);
     expect(() => brokerFromEnv({ ...env, GITHUB_APP_ID: "abc" }, { signer })).toThrow(/numeric/);
+  });
+
+  it("reporter mode creates/comments/searches issues with internal tokens, blocks PR comments, and only returns read-only tokens", async () => {
+    const { broker, f } = setup({ mode: "reporter", scope: {} }, undefined, (r) => {
+      if (r.method === "POST" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues") {
+        return jsonResponse({ number: 77, html_url: "https://github.com/shrincsnet/shrincs.review/issues/77", body: "ignored" }, 201);
+      }
+      if (r.method === "GET" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues/77") {
+        return jsonResponse({ number: 77, state: "open", labels: [{ name: "bug" }] });
+      }
+      if (r.method === "GET" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues/88") {
+        return jsonResponse({ number: 88, state: "open", pull_request: { url: "https://api.github.com/..." }, labels: [{ name: "bug" }] });
+      }
+      if (r.method === "GET" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues/89") {
+        return jsonResponse({ number: 89, state: "closed", labels: [{ name: "bug" }] });
+      }
+      if (r.method === "GET" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues/90") {
+        return jsonResponse({ number: 90, state: "open", labels: [{ name: "governance" }] });
+      }
+      if (r.method === "POST" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues/77/comments") {
+        return jsonResponse({ html_url: "https://github.com/shrincsnet/shrincs.review/issues/77#issuecomment-1", id: 1 }, 201);
+      }
+      if (r.method === "GET" && r.url.pathname === "/repos/shrincsnet/shrincs.review/issues") {
+        return jsonResponse([{ number: 77, html_url: "https://github.com/shrincsnet/shrincs.review/issues/77", title: "Bug: x", labels: [{ name: "bug" }], body: "details" }]);
+      }
+      return undefined;
+    });
+    await expect(broker.handle({})).rejects.toThrow(/supports only/);
+    await expect(broker.installationToken()).rejects.toThrow(/never returns tokens/);
+
+    // Read-only token path (for api-host ReadCredential::Broker): strictly read-only, never issues:write.
+    const readTok = await broker.handle({ action: "token" }) as { permissions: Record<string, string> };
+    expect(readTok.permissions).toEqual({ contents: "read", pull_requests: "read", metadata: "read" });
+    expect(readTok.permissions.issues).toBeUndefined();
+
+    expect(await broker.handle({ action: "capabilities" })).toEqual({ issues_write: true });
+
+    const created = await broker.handle({
+      action: "create-issue",
+      title: "API 500 on lease claim",
+      body: "Steps to reproduce",
+      labels: ["kind:platform", "bug", "reported-via-api", "component:api"],
+    });
+    expect(created).toEqual({ number: 77, html_url: "https://github.com/shrincsnet/shrincs.review/issues/77" });
+
+    const commented = await broker.handle({ action: "comment-issue", issue_number: 77, body: "+1 seen here too" });
+    expect(commented).toEqual({ html_url: "https://github.com/shrincsnet/shrincs.review/issues/77#issuecomment-1" });
+
+    // Refuse commenting on pull requests, closed issues, or non-bug/enhancement issues.
+    await expect(broker.handle({ action: "comment-issue", issue_number: 88, body: "hijack" })).rejects.toThrow(/pull requests/);
+    await expect(broker.handle({ action: "comment-issue", issue_number: 89, body: "closed" })).rejects.toThrow(/open bug or enhancement/);
+    await expect(broker.handle({ action: "comment-issue", issue_number: 90, body: "wrong label" })).rejects.toThrow(/bug or enhancement/);
+
+    const searched = await broker.handle({ action: "search-open-issues", label: "bug", page: 1, per_page: 50 });
+    expect(searched).toEqual({
+      issues: [{ number: 77, html_url: "https://github.com/shrincsnet/shrincs.review/issues/77", title: "Bug: x", labels: ["bug"], body: "details" }],
+    });
+
+    // Reject disallowed labels, multiline/empty/oversized titles, oversized bodies, and bad issue numbers.
+    await expect(broker.handle({ action: "create-issue", title: "x", body: "y", labels: ["hygiene:approved"] })).rejects.toThrow(/allowlist/);
+    await expect(broker.handle({ action: "create-issue", title: "", body: "y", labels: ["bug"] })).rejects.toThrow(/title/);
+    await expect(broker.handle({ action: "create-issue", title: "line1\nline2", body: "y", labels: ["bug"] })).rejects.toThrow(/title/);
+    await expect(broker.handle({ action: "create-issue", title: "a".repeat(257), body: "y", labels: ["bug"] })).rejects.toThrow(/title/);
+    await expect(broker.handle({ action: "create-issue", title: "ok", body: "b".repeat(65_537), labels: ["bug"] })).rejects.toThrow(/body/);
+    await expect(broker.handle({ action: "comment-issue", issue_number: 0, body: "hi" })).rejects.toThrow(/issue_number/);
+    await expect(broker.handle({ action: "search-open-issues", label: "hygiene:lease-unverified" })).rejects.toThrow(/bug or enhancement/);
+
+    // No raw write token or JWT ever appears in any action-scoped response.
+    expect(JSON.stringify([created, commented, searched])).not.toMatch(/eyJ|ghs_|Bearer/);
+    // Token mints used only read-only public scope, issues:write (internal only), and issues:read (internal only).
+    const mintReqs = f.requests.filter((r) => r.url.pathname === "/app/installations/42/access_tokens").map((r) => JSON.parse(r.body).permissions);
+    expect(mintReqs).toEqual([{ contents: "read", pull_requests: "read" }, { issues: "write" }, { issues: "read" }]);
   });
 
   it("callers reach the broker through BrokerTokenSource and reuse the token until near expiry", async () => {

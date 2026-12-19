@@ -66,20 +66,23 @@ impl FindingMirrorView {
     }
 }
 
-fn match_identity(list: &[Value], id: i64, login: &str) -> bool {
-    let login = login.to_lowercase();
+/// Match strictly on immutable numeric GitHub user IDs (A-12); login strings are ignored/rejected.
+fn match_identity(list: &[Value], id: i64) -> bool {
+    if id <= 0 {
+        return false;
+    }
     list.iter().any(|item| match item {
-        Value::Number(n) => n.as_f64() == Some(id as f64),
-        Value::String(s) => (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && js::to_number(s) == id as f64) || s.to_lowercase() == login,
+        Value::Number(n) => n.as_i64() == Some(id),
+        Value::String(s) => !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<i64>().ok() == Some(id),
         _ => false,
     })
 }
 
 /// Determine actor trust tier for a mirror repository event.
-pub fn resolve_mirror_actor_tier(ctx: &Ctx, mirror_key: &str, id: i64, login: &str, repo_permission: Option<&str>) -> Res<&'static str> {
+pub fn resolve_mirror_actor_tier(ctx: &Ctx, mirror_key: &str, id: i64, _login: &str, repo_permission: Option<&str>) -> Res<&'static str> {
     let mirrors = load_mirrors(Path::new(&*ctx.repo_root))?;
     let mirror = mirrors.iter().find(|m| m.key == mirror_key);
-    if mirror.is_some_and(|m| match_identity(&m.upstream_maintainers, id, login)) {
+    if mirror.is_some_and(|m| match_identity(&m.upstream_maintainers, id)) {
         return Ok("upstream_maintainer");
     }
     if is_implementer(ctx, id)? {
@@ -92,7 +95,7 @@ pub fn resolve_mirror_actor_tier(ctx: &Ctx, mirror_key: &str, id: i64, login: &s
     let reporter = || ctx.governance.trusted_reporters.iter().any(|r| r.get("id").and_then(Value::as_f64) == Some(id as f64));
     Ok(match permission.as_str() {
         "admin" | "maintain" => "upstream_maintainer",
-        p if mirror.is_some_and(|m| match_identity(&m.trusted_reviewers, id, login)) || reporter() || matches!(p, "write" | "triage") => "trusted",
+        p if mirror.is_some_and(|m| match_identity(&m.trusted_reviewers, id)) || reporter() || matches!(p, "write" | "triage") => "trusted",
         _ => "community",
     })
 }
@@ -377,4 +380,22 @@ pub fn mirror_learning_index(ctx: &Ctx) -> Res<MirrorLearning> {
         out.by_finding.insert(finding.to_owned(), resolved);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn match_identity_accepts_only_numeric_github_ids() {
+        let list = vec![json!(42), json!("99"), json!("alice"), json!(-5), json!(0), json!("42abc"), json!(null)];
+        assert!(match_identity(&list, 42));
+        assert!(match_identity(&list, 99));
+        // Login strings must never match (A-12).
+        assert!(!match_identity(&list, 100));
+        assert!(!match_identity(&[json!("alice")], 42));
+        // Zero/negative IDs are never matched.
+        assert!(!match_identity(&list, 0));
+        assert!(!match_identity(&list, -5));
+    }
 }

@@ -11,17 +11,24 @@ use crate::{
     audit::{AuditInput, append_audit}, checker::{loader, model::RepoContent, policy::Policy}, context::App, db::{Db, Shared}, http_client::{Base, Fault, Http, Stop, read_json, send, within},
     issuefiler::ReadCredential, js, tasks::{ImportResult, forget_answered_duplicates, import_repo, prepare_content_for_import}, util::{Error, Object},
 };
+use flate2::read::GzDecoder;
 use futures_util::{FutureExt, StreamExt, future::{BoxFuture, Shared as SharedFuture}};
 use parking_lot::Mutex;
 use regex::Regex;
 use reqwest::{Method, Response, header};
 use serde_json::{Value, json};
 use std::{
-    fs, io::Write as _, os::unix::fs::{DirBuilderExt, MetadataExt, symlink}, path::{Path, PathBuf}, process::Stdio, sync::{Arc, LazyLock, OnceLock}, time::{Duration, SystemTime},
+    fs, io::{Read as _, Write as _}, os::unix::fs::{DirBuilderExt, MetadataExt, symlink}, path::{Path, PathBuf}, process::Stdio, sync::{Arc, LazyLock, OnceLock}, time::{Duration, SystemTime},
 };
 use tokio::{io::AsyncReadExt, sync::mpsc, task::{AbortHandle, spawn_blocking}, time::Instant};
 
 const KEEP: usize = 3;
+/// Maximum compressed tarball download size (512 MiB).
+pub const DEFAULT_MAX_TARBALL_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum number of file/directory entries permitted in a synced content tarball.
+pub const DEFAULT_MAX_TARBALL_ENTRIES: usize = 250_000;
+/// Maximum total uncompressed file bytes permitted in a synced content tarball (4 GiB).
+pub const DEFAULT_MAX_TARBALL_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 pub fn is_commit_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -84,7 +91,7 @@ pub trait ContentFetcher: Send + Sync {
 /// A `GitHubContentFetcher` error: a request path of commit IDs and a fixed message, nothing foreign.
 static SAFE_FETCH_DETAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(concat!(
     r"^(?:commits/(?:main|[0-9a-f]{40})|compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}|tarball/[0-9a-f]{40}): (?:request timed out|request failed|aborted|",
-    r"invalid response(?: body or JSON)?|HTTP [0-9]{3}|no sha or invalid commit metadata|GitHub read credential unavailable|tarball file close failed|",
+    r"invalid response(?: body or JSON)?|HTTP [0-9]{3}|no sha or invalid commit metadata|GitHub read credential unavailable|tarball file close failed|tarball too large|",
     r"Transport error(?:: (?:[A-Z_]+|connection refused|DNS lookup failed|TLS failure))?)$",
 )).unwrap());
 
@@ -107,6 +114,8 @@ pub struct GitHubContentFetcher {
     pub token: Option<ReadCredential>,
     /// Of one request, its credential and body included; four times as long for the tarball.
     pub timeout: Duration,
+    /// Maximum compressed tarball download size in bytes.
+    pub max_tarball_bytes: u64,
     etags: Mutex<Etags>,
 }
 
@@ -151,7 +160,7 @@ async fn read_commit(r: Response) -> Result<CommitInfo, Failure> {
 
 impl GitHubContentFetcher {
     pub fn new(http: Http, api: Base, repo: &str, token: Option<ReadCredential>, timeout: Duration) -> GitHubContentFetcher {
-        GitHubContentFetcher { http, api, repo: repo.to_owned(), token, timeout, etags: Mutex::default() }
+        GitHubContentFetcher { http, api, repo: repo.to_owned(), token, timeout, max_tarball_bytes: DEFAULT_MAX_TARBALL_BYTES, etags: Mutex::default() }
     }
 
     async fn open(&self, path: &str, etag: Option<&str>) -> Result<Response, Failure> {
@@ -181,9 +190,18 @@ impl GitHubContentFetcher {
         if !response.status().is_success() {
             return Err(Failure::Status(response.status().as_u16()));
         }
+        if response.content_length().is_some_and(|len| len > self.max_tarball_bytes) {
+            return Err(Failure::Text("tarball too large"));
+        }
+        let mut downloaded: u64 = 0;
         let mut body = response.bytes_stream();
         while let Some(chunk) = body.next().await {
-            if chunks.send(chunk.map_err(|_| Failure::Fault(Fault::Body))?).await.is_err() {
+            let chunk = chunk.map_err(|_| Failure::Fault(Fault::Body))?;
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            if downloaded > self.max_tarball_bytes {
+                return Err(Failure::Text("tarball too large"));
+            }
+            if chunks.send(chunk).await.is_err() {
                 break; // The writer failed and says so.
             }
         }
@@ -738,8 +756,17 @@ impl ContentSync {
         }).await)
     }
 
-    /// Never returns while tar still writes into the workspace.
+    /// Validate a regular gzipped tar file before extraction, then extract with `tar`. Never returns while `tar` still
+    /// writes into the workspace.
     async fn untar(&self, file: &Path, out: &Path) -> Result<Result<(), SyncError>, Cancelled> {
+        if fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_file()) {
+            let (path, stop) = (file.to_owned(), self.stop.clone());
+            let checked = blocking(move || validate_tar_gz(&path, DEFAULT_MAX_TARBALL_ENTRIES, DEFAULT_MAX_TARBALL_EXTRACTED_BYTES, &stop)).await;
+            self.check()?;
+            if let Err(e) = checked {
+                return Ok(Err(e));
+            }
+        }
         let child = tokio::process::Command::new("tar").arg("-xzf").arg(file).arg("-C").arg(out).args(["--no-same-owner", "--no-same-permissions"])
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn();
         let mut child = match child { Ok(c) => c, Err(e) => return Ok(Err(SyncError::new(format!("tar: {e}")))) };
@@ -880,6 +907,230 @@ struct Progress {
 
 fn internal(e: Error) -> SyncError {
     SyncError::from(match e { Error::Api(e) => e.message(), Error::Internal(text) => text, Error::NotPorted(what) => format!("not ported: {what}") })
+}
+
+struct BoundedReader<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+}
+impl<R: std::io::Read> std::io::Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read = self.read.saturating_add(n as u64);
+        if self.read > self.limit {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "extracted archive too large"));
+        }
+        Ok(n)
+    }
+}
+
+fn parse_tar_octal(field: &[u8]) -> Option<u64> {
+    let trimmed = field.split(|&b| b == 0).next().unwrap_or(&[]);
+    let s = std::str::from_utf8(trimmed).ok()?.trim();
+    if s.is_empty() { Some(0) } else { u64::from_str_radix(s, 8).ok() }
+}
+
+fn parse_tar_size(field: &[u8]) -> Option<u64> {
+    if field.first().is_some_and(|&b| b & 0x80 != 0) {
+        if field.len() != 12 || (field[0] & 0x40) != 0 {
+            return None; // Negative or unsupported base-256 size.
+        }
+        let mut n: u64 = u64::from(field[0] & 0x7f);
+        for &b in &field[1..] {
+            n = n.checked_shl(8)?.checked_add(u64::from(b))?;
+        }
+        return Some(n);
+    }
+    parse_tar_octal(field)
+}
+
+fn verify_tar_checksum(header: &[u8; 512]) -> bool {
+    let Some(expected) = parse_tar_octal(&header[148..156]) else { return false };
+    let mut unsigned: u64 = 0;
+    let mut signed: i64 = 0;
+    for (i, &b) in header.iter().enumerate() {
+        let v = if (148..156).contains(&i) { b' ' } else { b };
+        unsigned += u64::from(v);
+        signed += i64::from(v as i8);
+    }
+    unsigned == expected || (signed >= 0 && signed as u64 == expected)
+}
+
+fn tar_header_string(field: &[u8]) -> Result<String, SyncError> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    String::from_utf8(field[..end].to_vec()).map_err(|_| SyncError::new("tar: non-utf8 archive entry path"))
+}
+
+fn parse_pax_records(data: &[u8]) -> Result<(Option<String>, Option<u64>), SyncError> {
+    let (mut path, mut size, mut pos) = (None, None, 0usize);
+    while pos < data.len() {
+        let Some(sp) = data[pos..].iter().position(|&b| b == b' ') else { break };
+        let len = std::str::from_utf8(&data[pos..pos + sp]).ok().and_then(|s| s.parse::<usize>().ok())
+            .filter(|&l| l > sp + 1 && pos + l <= data.len())
+            .ok_or_else(|| SyncError::new("tar: invalid pax header"))?;
+        let record = &data[pos + sp + 1..pos + len];
+        let record = record.strip_suffix(b"\n").unwrap_or(record);
+        if let Some(eq) = record.iter().position(|&b| b == b'=') {
+            let key = &record[..eq];
+            let val = &record[eq + 1..];
+            if key == b"path" {
+                path = Some(String::from_utf8(val.to_vec()).map_err(|_| SyncError::new("tar: non-utf8 pax path"))?);
+            } else if key == b"size" {
+                size = Some(std::str::from_utf8(val).ok().and_then(|s| s.parse::<u64>().ok()).ok_or_else(|| SyncError::new("tar: invalid pax size"))?);
+            }
+        }
+        pos += len;
+    }
+    Ok((path, size))
+}
+
+fn is_safe_archive_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') || path.starts_with('/') || path.starts_with('\\') {
+        return false;
+    }
+    let trimmed = path.trim_end_matches('/');
+    !trimmed.is_empty() && trimmed.split('/').all(|seg| seg != ".." && !seg.contains('\\'))
+}
+
+fn read_exact_or_eof<R: std::io::Read>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match reader.read(&mut buf[got..])? {
+            0 => break,
+            n => got += n,
+        }
+    }
+    Ok(got)
+}
+
+fn skip_bytes<R: std::io::Read>(reader: &mut R, mut remaining: u64, stop: &Stop) -> Result<(), SyncError> {
+    let mut buf = [0u8; 16_384];
+    while remaining > 0 {
+        if stop.stopped() {
+            return Err(SyncError::new(CANCELLED));
+        }
+        let want = remaining.min(buf.len() as u64) as usize;
+        let n = reader.read(&mut buf[..want]).map_err(|e| SyncError::new(format!("tar: {e}")))?;
+        if n == 0 {
+            return Err(SyncError::new("tar: unexpected EOF in archive entry"));
+        }
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+/// Validate a `.tar.gz` archive before extraction: rejects symlinks, hardlinks, device nodes, FIFOs,
+/// path traversal, excessive entry counts, and decompressed size bombs.
+pub fn validate_tar_gz(file: &Path, max_entries: usize, max_extracted_bytes: u64, stop: &Stop) -> Result<(), SyncError> {
+    let f = fs::File::open(file).map_err(|e| SyncError::new(format!("tar: {e}")))?;
+    let stream_limit = max_extracted_bytes.saturating_add((max_entries as u64).saturating_mul(2048)).saturating_add(16 * 1024 * 1024);
+    let mut reader = BoundedReader { inner: GzDecoder::new(f), read: 0, limit: stream_limit };
+    let mut entries: usize = 0;
+    let mut extracted_bytes: u64 = 0;
+    let mut saw_header = false;
+    let mut pax_path: Option<String> = None;
+    let mut pax_size: Option<u64> = None;
+    let mut gnu_longname: Option<String> = None;
+    let mut header = [0u8; 512];
+
+    loop {
+        if stop.stopped() {
+            return Err(SyncError::new(CANCELLED));
+        }
+        let n = read_exact_or_eof(&mut reader, &mut header).map_err(|e| SyncError::new(format!("tar: {e}")))?;
+        if n == 0 {
+            if !saw_header {
+                return Err(SyncError::new("tar: empty archive"));
+            }
+            break;
+        }
+        if n < 512 {
+            return Err(SyncError::new("tar: truncated archive header"));
+        }
+        if header.iter().all(|&b| b == 0) {
+            // Drain any trailing zero padding so GzDecoder validates the gzip CRC32/ISIZE footer.
+            let mut pad = [0u8; 4096];
+            let mut drained = 0usize;
+            loop {
+                let k = reader.read(&mut pad).map_err(|e| SyncError::new(format!("tar: {e}")))?;
+                if k == 0 {
+                    break;
+                }
+                drained += k;
+                if drained > 1024 * 1024 {
+                    return Err(SyncError::new("tar: excessive trailing archive data"));
+                }
+            }
+            if !saw_header {
+                return Err(SyncError::new("tar: empty archive"));
+            }
+            break;
+        }
+        if !verify_tar_checksum(&header) {
+            return Err(SyncError::new("tar: invalid archive header checksum"));
+        }
+        saw_header = true;
+        let typeflag = header[156];
+        let header_size = parse_tar_size(&header[124..136]).ok_or_else(|| SyncError::new("tar: invalid entry size"))?;
+        let pad_len = |sz: u64| -> u64 { (512 - (sz % 512)) % 512 };
+
+        match typeflag {
+            b'x' | b'g' => {
+                if header_size > 1024 * 1024 {
+                    return Err(SyncError::new("tar: pax header too large"));
+                }
+                let mut data = vec![0u8; header_size as usize];
+                reader.read_exact(&mut data).map_err(|e| SyncError::new(format!("tar: {e}")))?;
+                skip_bytes(&mut reader, pad_len(header_size), stop)?;
+                if typeflag == b'x' {
+                    let (p, s) = parse_pax_records(&data)?;
+                    if p.is_some() { pax_path = p; }
+                    if s.is_some() { pax_size = s; }
+                }
+            }
+            b'L' => {
+                if header_size > 65_536 {
+                    return Err(SyncError::new("tar: long name header too large"));
+                }
+                let mut data = vec![0u8; header_size as usize];
+                reader.read_exact(&mut data).map_err(|e| SyncError::new(format!("tar: {e}")))?;
+                skip_bytes(&mut reader, pad_len(header_size), stop)?;
+                while data.last() == Some(&0) {
+                    data.pop();
+                }
+                gnu_longname = Some(String::from_utf8(data).map_err(|_| SyncError::new("tar: non-utf8 long name"))?);
+            }
+            b'0' | 0 | b'5' => {
+                let size = pax_size.take().unwrap_or(header_size);
+                let path = match pax_path.take().or_else(|| gnu_longname.take()) {
+                    Some(p) => p,
+                    None => {
+                        let name = tar_header_string(&header[0..100])?;
+                        let prefix = tar_header_string(&header[345..500])?;
+                        if prefix.is_empty() { name } else { format!("{prefix}/{name}") }
+                    }
+                };
+                if !is_safe_archive_path(&path) {
+                    return Err(SyncError::new("tar: unsafe archive entry path"));
+                }
+                entries += 1;
+                if entries > max_entries {
+                    return Err(SyncError::new("tar: too many archive entries"));
+                }
+                if typeflag != b'5' {
+                    extracted_bytes = extracted_bytes.saturating_add(size);
+                    if extracted_bytes > max_extracted_bytes {
+                        return Err(SyncError::new("tar: extracted archive too large"));
+                    }
+                }
+                let skip = size.checked_add(pad_len(size)).ok_or_else(|| SyncError::new("tar: entry size overflow"))?;
+                skip_bytes(&mut reader, skip, stop)?;
+            }
+            _ => return Err(SyncError::new("tar: unsupported archive entry type")),
+        }
+    }
+    Ok(())
 }
 
 /// `mkdtemp`: a new directory for this process only, `prefix` and six random characters.

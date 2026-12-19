@@ -432,3 +432,37 @@ fn issue_map_keeps_open_focus_slots_visible_and_next_task_respects_reservations(
     let claim_for_303 = claim_task(&ctx, 303, &claim_body(&focus_task_id, "gemini-2.5-pro"), "req-claim-303").unwrap();
     assert_eq!(claim_for_303["lease"]["task"], focus_task_id, "reserver must be able to claim their reserved slot: {claim_for_303}");
 }
+
+#[test]
+fn watch_json_envelopes_contributor_authored_finding_and_dossier_titles() {
+    let env = Env::new();
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let items = vec![
+        WatchItem {
+            id: "FND-000101".into(), kind: "finding".into(), title: "Attacker can exploit DoS".into(),
+            link: "/findings/FND-000101/".into(), at: "2026-12-15".into(), subject: "FND-000101".into(),
+            state: Some("in-review".into()), provisional: None, severity: Some("high".into()), fix_status: Some("reported".into()), pins: None,
+        },
+        WatchItem {
+            id: "DOS-IMN-000001".into(), kind: "dossier".into(), title: "Dossier on vulnerability".into(),
+            link: "/node/DOS-IMN-000001/".into(), at: "2026-12-15".into(), subject: "IMN-000001".into(),
+            state: None, provisional: None, severity: None, fix_status: None, pins: None,
+        },
+        WatchItem {
+            id: "REV-000101".into(), kind: "review".into(), title: "Review REV-000101 of FND-000101".into(),
+            link: "/findings/FND-000101/#REV-000101".into(), at: "2026-12-15".into(), subject: "FND-000101".into(),
+            state: Some("in-review".into()), provisional: None, severity: Some("high".into()), fix_status: Some("reported".into()), pins: None,
+        },
+    ];
+    let out = shrincs_api::implementers::watch_json_items(&ctx, &items);
+    assert_eq!(out[0]["title"]["_untrusted"], true);
+    assert_eq!(out[0]["title"]["object_id"], "FND-000101");
+    assert!(out[0]["title"]["content"].as_str().unwrap().contains("Arbitrary-input caller can trigger resource-bound"));
+    assert_eq!(out[1]["title"]["_untrusted"], true);
+    assert_eq!(out[1]["title"]["object_id"], "DOS-IMN-000001");
+    assert!(out[1]["title"]["content"].as_str().unwrap().contains("Dossier on specification discrepancy"));
+    // Both items share one boundary token per response (REQ-572).
+    assert_eq!(out[0]["title"]["boundary"], out[1]["title"]["boundary"]);
+    // Server-generated review title remains a plain string.
+    assert_eq!(out[2]["title"], "Review REV-000101 of FND-000101");
+}

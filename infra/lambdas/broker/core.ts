@@ -8,6 +8,10 @@
 //   `POST /app/hook/deliveries/{id}/attempts` itself with an App JWT, and the lease-unverified listing
 //   (`GET /repos/{o}/{r}/issues?labels=hygiene:lease-unverified`) with an internal read-only installation token
 //   (RESYNC_SCOPE, label fixed here), and returns only the results (ADR 5035, 5061).
+// - `reporter`: never returns a token or JWT. Accepts action-scoped bug/feature filing requests (`create-issue`,
+//   `comment-issue`, `search-open-issues`, `capabilities`), validates title/body/labels against an explicit
+//   allowlist, executes GitHub API calls internally with an `issues: write` (or `issues: read`) token, and returns
+//   only the result ({number, html_url}, {html_url}, {issues}, or {issues_write}).
 // Delivery IDs travel as decimal strings: GitHub's are int64 and a JSON number above 2^53 loses digits (ADR 5061).
 import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -31,11 +35,39 @@ export const AUTHOR_UNVERIFIED_LABEL = "hygiene:author-unverified";
 export const RESYNC_SCOPE: Record<string, "read"> = { issues: "read", pull_requests: "read" };
 /** Maximum GitHub issues page accepted by `list-lease-unverified` (10 × 100 = 1,000 issues). */
 export const MAX_ISSUE_PAGES = 10;
+/** Action-scoped reporter broker scopes and limits (never returns tokens to the caller). */
+export const REPORTER_WRITE_SCOPE: Record<string, "write"> = { issues: "write" };
+export const REPORTER_READ_SCOPE: Record<string, "read"> = { issues: "read" };
+export const REPORTER_MAX_TITLE_LEN = 256;
+export const REPORTER_MAX_BODY_LEN = 65_536;
+export const REPORTER_MAX_LABELS = 10;
+export const REPORTER_MAX_SEARCH_PAGES = 40;
+export const REPORTER_SEARCH_LABELS = new Set(["bug", "enhancement"]);
+export const REPORTER_ALLOWED_LABELS = new Set([
+  "bug",
+  "bug-report",
+  "enhancement",
+  "kind:platform",
+  "needs-triage",
+  "platform-bug",
+  "reported-via-api",
+  "trusted-reporter",
+  "component:site",
+  "component:api",
+  "component:mcp",
+  "component:gate",
+  "component:merge-queue",
+  "component:leases",
+  "component:auth",
+  "component:docs",
+  "component:protocol",
+  "component:other",
+]);
 
 const LEVELS: Record<string, number> = { read: 1, write: 2, admin: 3 };
 const PERMISSION_NAME = /^[a-z_]{1,64}$/;
 
-export type BrokerMode = "installation-token" | "reconciler";
+export type BrokerMode = "installation-token" | "reconciler" | "reporter";
 
 export interface BrokerConfig {
   app: string; // informational: "bot" | "orchestrator"
@@ -57,7 +89,24 @@ export interface BrokerDeps {
   now?: () => number;
 }
 
-export type BrokerEvent = { action?: unknown; repo?: unknown; ids?: unknown; since?: unknown; max_pages?: unknown; cursor?: unknown; page?: unknown; per_page?: unknown } | null | undefined;
+export type BrokerEvent =
+  | {
+      action?: unknown;
+      repo?: unknown;
+      ids?: unknown;
+      since?: unknown;
+      max_pages?: unknown;
+      cursor?: unknown;
+      page?: unknown;
+      per_page?: unknown;
+      title?: unknown;
+      body?: unknown;
+      labels?: unknown;
+      issue_number?: unknown;
+      label?: unknown;
+    }
+  | null
+  | undefined;
 
 export interface TokenResult {
   token: string;
@@ -79,6 +128,30 @@ export interface UnverifiedResult {
   issues: { number: number; pull_request: boolean }[];
 }
 
+export interface CreateIssueResult {
+  number: number;
+  html_url: string;
+}
+
+export interface CommentIssueResult {
+  html_url: string;
+}
+
+export interface ReporterCapabilitiesResult {
+  issues_write: boolean;
+}
+
+export interface SearchIssuesResult {
+  issues: {
+    number: number;
+    html_url: string;
+    title: string;
+    labels: string[];
+    body?: string | null;
+    pull_request?: boolean;
+  }[];
+}
+
 export class BrokerConfigError extends Error {
   override name = "BrokerConfigError";
 }
@@ -86,9 +159,9 @@ export class BrokerRequestError extends Error {
   override name = "BrokerRequestError";
 }
 
-/** Parse and validate BROKER_SCOPE. Only `read`/`write` levels; `administration`, `workflows` etc. are refused. */
+/** Parse and validate BROKER_SCOPE. Only `read`/`write` levels; `administration`, `workflows`, `actions: write` etc. are refused. */
 export function parseScope(json: string | undefined, mode: BrokerMode): Record<string, "read" | "write"> {
-  if (mode === "reconciler") return {};
+  if (mode === "reconciler" || mode === "reporter") return {};
   let v: unknown;
   try {
     v = JSON.parse(json ?? "");
@@ -101,11 +174,15 @@ export function parseScope(json: string | undefined, mode: BrokerMode): Record<s
     if (!PERMISSION_NAME.test(k)) throw new BrokerConfigError(`BROKER_SCOPE: bad permission name ${JSON.stringify(k)}`);
     if (FORBIDDEN.has(k)) throw new BrokerConfigError(`BROKER_SCOPE: ${k} is never brokered`);
     if (lvl !== "read" && lvl !== "write") throw new BrokerConfigError(`BROKER_SCOPE: ${k} must be read or write`);
+    if (READ_ONLY_ALLOWED.has(k) && lvl !== "read") throw new BrokerConfigError(`BROKER_SCOPE: ${k} write is never brokered`);
     out[k] = lvl;
   }
   if (Object.keys(out).length === 0) throw new BrokerConfigError("BROKER_SCOPE is empty");
   return out;
 }
+
+/** Permissions allowed only at `read` level (e.g. `actions: read` for verify_merge_group_ci, never `write`). */
+const READ_ONLY_ALLOWED = new Set(["actions"]);
 
 /** Permissions no broker ever mints (03 §2.3 D: Administration, Workflows, Secrets, Environments = None). */
 const FORBIDDEN = new Set([
@@ -115,7 +192,6 @@ const FORBIDDEN = new Set([
   "environments",
   "organization_administration",
   "members",
-  "actions",
   "actions_variables",
   "organization_secrets",
   "organization_self_hosted_runners",
@@ -203,12 +279,26 @@ export class Broker {
     return new GitHubClient({ tokens, repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 60, maxWaitMs: 10_000 });
   }
 
-  async handle(event: BrokerEvent): Promise<TokenResult | DeliveriesResult | RedeliverResult | UnverifiedResult> {
-    const action = typeof event?.action === "string" ? event.action : this.config.mode === "reconciler" ? "" : "token";
+  async handle(
+    event: BrokerEvent,
+  ): Promise<TokenResult | DeliveriesResult | RedeliverResult | UnverifiedResult | CreateIssueResult | CommentIssueResult | SearchIssuesResult | ReporterCapabilitiesResult> {
+    const action = typeof event?.action === "string" ? event.action : this.config.mode === "installation-token" ? "token" : "";
     if (this.config.mode === "installation-token") {
       if (action !== "token") throw new BrokerRequestError(`unsupported action for an installation-token broker`);
       const requestedRepo = typeof event?.repo === "string" && event.repo.trim() ? event.repo.trim() : undefined;
       return this.installationToken(requestedRepo);
+    }
+    if (this.config.mode === "reporter") {
+      if (action === "capabilities") return { issues_write: true };
+      if (action === "create-issue") return this.createIssue(event);
+      if (action === "comment-issue") return this.commentIssue(event);
+      if (action === "search-open-issues") return this.searchOpenIssues(event);
+      // Read-only fallback for api-host ReadCredential::Broker (content_sync, pull_reader, recheck-tier) when
+      // enable_prelaunch_brokers=false: strictly read-only on public repo, NEVER issues:write or any write scope.
+      if (action === "token" || action === "read-token") {
+        return this.mint({ contents: "read", pull_requests: "read" });
+      }
+      throw new BrokerRequestError("reporter broker supports only create-issue, comment-issue, search-open-issues, capabilities and read-token");
     }
     let job: Effect.Effect<DeliveriesResult | RedeliverResult | UnverifiedResult, Cause.UnknownError>;
     if (action === "list-deliveries") job = this.listDeliveries(event);
@@ -252,6 +342,108 @@ export class Broker {
     const value: TokenResult = { token: r.token, expires_at: r.expires_at, permissions: r.permissions };
     this.cache.set(key, { value, at: now });
     return value;
+  }
+
+  /** Action-scoped issue creation for `reporter` mode: mints `issues: write` internally and returns only `{ number, html_url }`. */
+  private async createIssue(event: BrokerEvent): Promise<CreateIssueResult> {
+    if (typeof event?.title !== "string") throw new BrokerRequestError("title must be a non-empty string");
+    const title = event.title.trim();
+    if (!title || title.length > REPORTER_MAX_TITLE_LEN || /[\r\n\0]/.test(title)) {
+      throw new BrokerRequestError(`title must be 1..${REPORTER_MAX_TITLE_LEN} single-line characters`);
+    }
+    if (typeof event?.body !== "string" || event.body.length > REPORTER_MAX_BODY_LEN) {
+      throw new BrokerRequestError(`body must be a string of at most ${REPORTER_MAX_BODY_LEN} characters`);
+    }
+    const rawLabels = event?.labels === undefined ? [] : event.labels;
+    if (!Array.isArray(rawLabels) || rawLabels.length > REPORTER_MAX_LABELS) {
+      throw new BrokerRequestError(`labels must be an array of at most ${REPORTER_MAX_LABELS} allowlisted labels`);
+    }
+    const labels: string[] = [];
+    for (const item of rawLabels) {
+      if (typeof item !== "string" || !REPORTER_ALLOWED_LABELS.has(item)) {
+        throw new BrokerRequestError(`label ${JSON.stringify(item)} is not in the reporter allowlist`);
+      }
+      if (!labels.includes(item)) labels.push(item);
+    }
+    const t = await this.mint(REPORTER_WRITE_SCOPE);
+    const gh = new GitHubClient({ tokens: new StaticTokenSource(t.token), repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 5, maxWaitMs: 8_000 });
+    const r = await gh.request<{ number?: unknown; html_url?: unknown }>("POST", `/repos/${this.config.contentRepo}/issues`, {
+      noRetry: true,
+      body: { title, body: event.body, labels },
+    });
+    if (typeof r.data?.number !== "number" || !Number.isSafeInteger(r.data.number) || typeof r.data?.html_url !== "string" || !r.data.html_url) {
+      throw new BrokerRequestError("GitHub returned malformed issue response");
+    }
+    return { number: r.data.number, html_url: r.data.html_url };
+  }
+
+  /** Action-scoped issue comment for `reporter` mode: verifies target is an open bug/enhancement issue (never a PR), mints `issues: write` internally, and returns only `{ html_url }`. */
+  private async commentIssue(event: BrokerEvent): Promise<CommentIssueResult> {
+    const issueNumber = event?.issue_number;
+    if (typeof issueNumber !== "number" || !Number.isSafeInteger(issueNumber) || issueNumber < 1 || issueNumber > 999_999_999) {
+      throw new BrokerRequestError("issue_number must be a positive integer");
+    }
+    if (typeof event?.body !== "string" || !event.body.trim() || event.body.length > REPORTER_MAX_BODY_LEN) {
+      throw new BrokerRequestError(`body must be a non-empty string of at most ${REPORTER_MAX_BODY_LEN} characters`);
+    }
+    const readTok = await this.mint(REPORTER_READ_SCOPE);
+    const readGh = new GitHubClient({ tokens: new StaticTokenSource(readTok.token), repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 5, maxWaitMs: 8_000 });
+    const target = await readGh.request<{ state?: unknown; pull_request?: unknown; labels?: unknown }>("GET", `/repos/${this.config.contentRepo}/issues/${issueNumber}`);
+    if (target.data?.pull_request) {
+      throw new BrokerRequestError("reporter broker refuses to comment on pull requests");
+    }
+    if (target.data?.state !== "open") {
+      throw new BrokerRequestError("reporter broker only comments on open bug or enhancement issues");
+    }
+    const targetLabels = Array.isArray(target.data?.labels)
+      ? target.data.labels.map((l) => (typeof l === "string" ? l : l && typeof l === "object" && typeof (l as { name?: unknown }).name === "string" ? (l as { name: string }).name : ""))
+      : [];
+    if (!targetLabels.some((l) => REPORTER_SEARCH_LABELS.has(l))) {
+      throw new BrokerRequestError("reporter broker only comments on bug or enhancement issues");
+    }
+    const t = await this.mint(REPORTER_WRITE_SCOPE);
+    const gh = new GitHubClient({ tokens: new StaticTokenSource(t.token), repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 5, maxWaitMs: 8_000 });
+    const r = await gh.request<{ html_url?: unknown }>("POST", `/repos/${this.config.contentRepo}/issues/${issueNumber}/comments`, {
+      noRetry: true,
+      body: { body: event.body },
+    });
+    if (typeof r.data?.html_url !== "string" || !r.data.html_url) {
+      throw new BrokerRequestError("GitHub returned malformed comment response");
+    }
+    return { html_url: r.data.html_url };
+  }
+
+  /** Action-scoped open-issue search for `reporter` mode: mints `issues: read` internally and returns projected rows. */
+  private async searchOpenIssues(event: BrokerEvent): Promise<SearchIssuesResult> {
+    const label = event?.label === undefined ? "bug" : event.label;
+    if (typeof label !== "string" || !REPORTER_SEARCH_LABELS.has(label)) {
+      throw new BrokerRequestError("label must be bug or enhancement");
+    }
+    const int = (v: unknown, d: number, max: number) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? Math.min(v, max) : d);
+    const t = await this.mint(REPORTER_READ_SCOPE);
+    const gh = new GitHubClient({ tokens: new StaticTokenSource(t.token), repo: this.config.contentRepo, baseUrl: this.config.apiBase, fetch: this.deps.fetch, sleep: this.deps.sleep, budget: 5, maxWaitMs: 8_000 });
+    const q = { state: "open", labels: label, per_page: int(event?.per_page, 100, 100), page: int(event?.page, 1, REPORTER_MAX_SEARCH_PAGES) };
+    const r = await gh.request<{ number?: unknown; html_url?: unknown; title?: unknown; labels?: unknown; body?: unknown; pull_request?: unknown }[]>(
+      "GET",
+      `/repos/${this.config.contentRepo}/issues`,
+      { query: q },
+    );
+    const issues: SearchIssuesResult["issues"] = [];
+    for (const row of Array.isArray(r.data) ? r.data : []) {
+      if (typeof row?.number !== "number" || !Number.isSafeInteger(row.number) || typeof row?.html_url !== "string" || typeof row?.title !== "string") continue;
+      const labels = Array.isArray(row.labels)
+        ? row.labels.map((l) => (typeof l === "string" ? l : l && typeof l === "object" && typeof (l as { name?: unknown }).name === "string" ? (l as { name: string }).name : ""))
+        : [];
+      issues.push({
+        number: row.number,
+        html_url: row.html_url,
+        title: row.title,
+        labels,
+        ...(typeof row.body === "string" ? { body: row.body } : {}),
+        ...(row.pull_request ? { pull_request: true } : {}),
+      });
+    }
+    return { issues };
   }
 
   /** Open issues/PRs with one of the fixed resync labels, one page; the read-only token never leaves the broker. */

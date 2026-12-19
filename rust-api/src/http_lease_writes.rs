@@ -104,10 +104,9 @@ fn backfill_pull(ctx: &Ctx, person: i64, lease: &str, pr: i64) -> Res {
         Err(CallError::NotPorted(what)) => return Err(Error::NotPorted(what)),
         _ => return Ok(()),
     };
-    let author = match &pull["author_id"] { Value::Null => person, v => v.as_i64().unwrap_or(0) };
-    if author == person {
+    if pull["author_id"].as_i64().filter(|&n| n > 0) == Some(person) {
         ctx.db.run(
-            "INSERT OR IGNORE INTO prs (pr, author, state, failing_since, lease, updated_at) VALUES (?, ?, 'open', NULL, ?, ?)", params![pr, author, lease, ctx.now_iso()],
+            "INSERT OR IGNORE INTO prs (pr, author, state, failing_since, lease, updated_at) VALUES (?, ?, 'open', NULL, ?, ?)", params![pr, person, lease, ctx.now_iso()],
         )?;
     }
     Ok(())
@@ -115,4 +114,45 @@ fn backfill_pull(ctx: &Ctx, person: i64, lease: &str, pr: i64) -> Res {
 
 fn reserve(ctx: &Ctx, a: &Auth, body: &Object, c: &TaskRequest) -> Res<Value> {
     leases::reserve_ids(ctx, a.person, body, &c.request_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        checker::loader,
+        context::{ApiConfig, ApiSecrets, App, Content, DiskLoader, Flags, Host, Outbound},
+        db::{Db, open_db},
+    };
+    use std::sync::Arc;
+
+    struct Clock;
+    impl Host for Clock {
+        fn now(&self) -> i64 { 1_797_300_000_000 }
+        fn random(&self) -> f64 { 0.0 }
+        fn random_bytes(&self, n: usize) -> Vec<u8> { vec![0; n] }
+    }
+    struct PullStub(Value);
+    impl Outbound for PullStub {
+        fn call(&self, dep: &str, function: &str, _: &[Value]) -> Result<Value, CallError> {
+            assert_eq!((dep, function), ("pullReader", "pull"));
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn backfill_pull_fails_closed_when_author_id_is_missing_or_mismatched() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let content = Content { policy: loader::load_policy(root).unwrap().into(), governance: loader::load_governance(root).unwrap().into(), repo: None, repo_root: "".into() };
+        for (author, want_rows) in [(Value::Null, 0), (json!(0), 0), (json!(-1), 0), (json!(999), 0), (json!(42), 1)] {
+            let app = Arc::new(App::new(
+                Box::new(Clock), Box::new(PullStub(json!({ "state": "open", "author_id": author }))), Box::new(DiskLoader),
+                ApiConfig::default(), ApiSecrets::default(), Flags::default(), content.clone(),
+            ));
+            let db = open_db(None).unwrap();
+            let ctx = app.ctx(Db::hold(&db));
+            backfill_pull(&ctx, 42, "LSE-1", 555).unwrap();
+            assert_eq!(ctx.db.count("SELECT COUNT(*) FROM prs WHERE pr = 555", []).unwrap(), want_rows, "author={author}");
+        }
+    }
 }

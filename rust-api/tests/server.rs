@@ -45,7 +45,16 @@ async fn outside(w: Arc<World>) -> Fake {
                 let day = |d: &str| json!({ "contributionDays": [{ "date": d, "contributionCount": 4 }] });
                 ok(json!({ "data": { "u": { "databaseId": 1000 + n, "login": format!("user-{n}"), "createdAt": "2015-01-01T00:00:00Z", "contributionsCollection": { "contributionCalendar": { "weeks": [day("2026-06-01"), day("2026-08-01"), day("2026-10-01")] } } } } }))
             }
-            (p, _) if p.starts_with("/2015-03-31/functions/broker/") => ok(json!({ "token": "ghs", "expires_at": "2099-01-01T00:00:00Z", "permissions": { "issues": "write" } })),
+            (p, _) if p.starts_with("/2015-03-31/functions/broker/") => {
+                let action = r.json()["action"].as_str().unwrap_or("token").to_owned();
+                match action.as_str() {
+                    "capabilities" => ok(json!({ "issues_write": true })),
+                    "search-open-issues" => if w.silent.load(Ordering::SeqCst) { Answer::Hang } else { ok(json!({ "issues": [] })) },
+                    "create-issue" => if w.silent.load(Ordering::SeqCst) { Answer::Hang } else { ok(json!({ "number": 1, "html_url": "https://github.com/shrincsnet/shrincs.review/issues/1" })) },
+                    "comment-issue" => if w.silent.load(Ordering::SeqCst) { Answer::Hang } else { ok(json!({ "html_url": "https://github.com/shrincsnet/shrincs.review/issues/1#issuecomment-1" })) },
+                    _ => ok(json!({ "token": "ghs", "expires_at": "2099-01-01T00:00:00Z", "permissions": { "issues": "write" } })),
+                }
+            }
             (p, _) if p.starts_with("/2015-03-31/functions/reviewer/") => status(202),
             (_, Some("commits/main")) => ok(json!({ "sha": main.map_or(A.to_owned(), |m| m.0), "commit": { "committer": { "date": "2026-12-14T00:00:00Z" } } })),
             (_, Some(p)) if p.starts_with("commits/") => ok(json!({ "sha": &p[8..] })),

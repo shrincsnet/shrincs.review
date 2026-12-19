@@ -9,7 +9,7 @@ use shrincs_api::{
     bugreport::file_bug,
     context::{CallError, Flags, Outbound},
     db::Db,
-    issuefiler::{Broker, BrokerIssueFiler, Invoker},
+    issuefiler::{Broker, BrokerIssueFiler, BrokerReporterMode, Invoker},
 };
 use std::{
     sync::{Arc, Mutex},
@@ -266,6 +266,7 @@ async fn the_broker_projection_forwards_only_a_well_formed_final_marker() {
         repo: "shrincsnet/shrincs.review".into(),
         broker: Arc::new(Broker::new(Arc::new(TokenSource), "broker-reporter", Duration::from_secs(10))),
         timeout: Duration::from_secs(10),
+        mode: BrokerReporterMode::InstallationToken,
     };
     let got = match client.call("searchOpenBugs", &[], None).await {
         Ok(v) => v,

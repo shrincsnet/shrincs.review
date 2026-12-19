@@ -46,12 +46,12 @@ locals {
     "hygiene-read" = { enabled = local.queue_app == "queue", app = "queue", caller = aws_iam_role.fn["hygiene"].arn, mode = "installation-token", permissions = { contents = "read", pull_requests = "read" } }
     reconciler     = { enabled = true, app = "bot", caller = aws_iam_role.fn["reconciler"].arn, mode = "reconciler", permissions = {} }
     sweeper        = { enabled = true, app = "bot", caller = aws_iam_role.fn["sweeper"].arn, mode = "installation-token", permissions = { pull_requests = "write", issues = "write", discussions = "write", checks = "read", contents = "read" } }
-    dispatcher     = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.dispatcher, mode = "installation-token", permissions = { contents = "read" } }
+    dispatcher     = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.dispatcher, mode = "installation-token", permissions = { contents = "read", pull_requests = "read" } }
     collector      = { enabled = var.enable_runner_fleet, app = "bot", caller = var.callers.collector, mode = "installation-token", permissions = { checks = "write" } }
     webhost        = { enabled = var.enable_prelaunch_brokers, app = "bot", caller = var.callers.webhost, mode = "installation-token", permissions = { contents = "read" } }
     deployer       = { enabled = var.enable_prelaunch_brokers || var.enable_deployer_broker, app = "bot", caller = var.callers.deployer, mode = "installation-token", permissions = { contents = "read" } }
-    # API host bug reports (POST /api/v1/reports/bug, MCP report_bug): issues only, never pre-launch-gated.
-    reporter     = { enabled = true, app = "bot", caller = var.callers.reporter, mode = "installation-token", permissions = { issues = "write" } }
+    # API host bug reports (POST /api/v1/reports/bug, MCP report_bug): action-scoped reporter broker, never returns a raw token.
+    reporter     = { enabled = true, app = "bot", caller = var.callers.reporter, mode = "reporter", permissions = {} }
     orchestrator = { enabled = var.enable_orchestrator, app = "orchestrator", caller = var.callers.orchestrator, mode = "installation-token", permissions = { contents = "write", pull_requests = "write", issues = "write", discussions = "write" } }
     # Merge-train host (ADR 5098): read-only in dry-run; contents and pull_requests write only when live.
     train = { enabled = var.enable_merge_train, app = local.train_app, caller = var.callers.train, mode = "installation-token", permissions = local.train_permissions }
@@ -462,7 +462,7 @@ resource "aws_lambda_function" "broker" {
         CONTENT_REPO           = var.content_repo
         TOKEN_CACHE_SECONDS    = tostring(var.token_cache_seconds)
       },
-      each.value.mode == "reconciler" ? {} : { BROKER_SCOPE = jsonencode(each.value.permissions) },
+      contains(["reconciler", "reporter"], each.value.mode) ? {} : { BROKER_SCOPE = jsonencode(each.value.permissions) },
     )
   }
   lifecycle {

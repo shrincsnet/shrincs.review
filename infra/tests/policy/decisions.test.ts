@@ -309,16 +309,16 @@ describe("Lambdas (shared contract)", () => {
     expect(b).not.toMatch(/\n\s+pulls\s+= \{/);
     expect(b).not.toMatch(/\n\s+backup\s+= \{/);
     for (const e of ["BROKER_SCOPE", "BROKER_APP", "KMS_KEY_ID", "GITHUB_APP_ID", "GITHUB_INSTALLATION_ID", "CONTENT_REPO"]) expect(b).toContain(e);
-    expect(b).toMatch(/dispatcher\s+= \{[^\n]*permissions = \{ contents = "read" \}/);
+    expect(b).toMatch(/dispatcher\s+= \{[^\n]*permissions = \{ contents = "read", pull_requests = "read" \}/);
     expect(b).toMatch(/reconciler\s+= \{[^\n]*mode = "reconciler"/);
     expect(b).not.toMatch(/hook-deliveries"/);
     expect(b).toMatch(/webhost\s+= \{ enabled = var\.enable_prelaunch_brokers/);
     expect(b).toMatch(/deployer\s+= \{ enabled = var\.enable_prelaunch_brokers/);
     expect(variableDefault("envs/prod/variables.tf", "enable_prelaunch_brokers")).toBe("true");
   });
-  it("broker-reporter: always on, bot App, fixed scope {issues: write} only, invoked only by the API host role", () => {
+  it("broker-reporter: always on, bot App, action-scoped reporter mode (no raw token), invoked only by the API host role", () => {
     const b = code("modules/github-app-broker/main.tf");
-    expect(b).toMatch(/\n\s+reporter\s+= \{ enabled = true, app = "bot", caller = var\.callers\.reporter, mode = "installation-token", permissions = \{ issues = "write" \} \}/);
+    expect(b).toMatch(/\n\s+reporter\s+= \{ enabled = true, app = "bot", caller = var\.callers\.reporter, mode = "reporter", permissions = \{\} \}/);
     expect(code("envs/prod/main.tf")).toMatch(/\n\s+reporter\s+= module\.web_host\.role_arn\n/);
     expect(code("envs/prod/main.tf")).toMatch(/api_extra_domains = \["lambda\.\$\{var\.region\}\.amazonaws\.com"\]/);
     const w = code("modules/web-host/main.tf");

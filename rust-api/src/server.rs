@@ -653,7 +653,7 @@ fn clients(s: &mut Settings, stop: &Stop, hooks: &Hooks, log: &Log) -> Result<(C
             http: http.clone(), web: i.web, api, client_id: i.client_id, client_secret: i.client_secret, callback_url: format!("{}/auth/github/callback", s.config.site_origin),
             app_token: read.clone(), timeout: GITHUB_TIMEOUT,
         }),
-        issue_filer: broker.filter(|_| s.issue_filer_absence.is_none()).zip(api.clone()).map(|(broker, api)| BrokerIssueFiler { http: http.clone(), api, repo: repo.clone(), broker, timeout: ISSUE_FILER_TIMEOUT }),
+        issue_filer: broker.filter(|_| s.issue_filer_absence.is_none()).zip(api.clone()).map(|(broker, api)| BrokerIssueFiler { http: http.clone(), api, repo: repo.clone(), broker, timeout: ISSUE_FILER_TIMEOUT, mode: o.broker_reporter_mode }),
         // Needs a read credential: anonymous reads are too few to spend here.
         pull_reader: read.clone().zip(api.clone()).map(|(credential, api)| GitHubPullReader { http: http.clone(), api, repo: repo.clone(), credential, timeout: GITHUB_TIMEOUT }),
         reviewer: lambda.filter(|_| s.auto_review.is_some()),

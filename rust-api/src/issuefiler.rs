@@ -183,6 +183,13 @@ impl Broker {
             s.cached = None;
         }
     }
+
+    /// Invoke an action-scoped broker Lambda directly (no token leaves the broker).
+    pub async fn invoke(&self, payload: Value) -> Result<Value, String> {
+        tokio::time::timeout(self.timeout, self.invoker.invoke(&self.function, payload))
+            .await
+            .unwrap_or_else(|_| Err("broker-reporter: timed out".into()))
+    }
 }
 
 /// Credential for public GitHub reads (content sync, pull requests, Recheck tier; ADR 4004 amendment): a fixed token, or the
@@ -205,8 +212,19 @@ impl ReadCredential {
 
 // ---- the client -----------------------------------------------------------------------------------------------------------------
 
-/// Files issues with an installation token of the bot App, whose fixed scope is `issues: write` on the content repository. The API
-/// sends no scope; the broker's own configuration fixes it.
+/// How `BrokerIssueFiler` talks to `broker-reporter`:
+/// - `Reporter` (default): action-scoped Lambda calls (`create-issue`, `comment-issue`, `search-open-issues`,
+///   `capabilities`); no raw GitHub token ever enters `api-host`.
+/// - `InstallationToken`: legacy token-minting mode for transition/compatibility tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrokerReporterMode {
+    #[default]
+    Reporter,
+    InstallationToken,
+}
+
+/// Files issues through `broker-reporter` (action-scoped `reporter` mode by default, or legacy `installation-token`
+/// mode). The API sends no GitHub scope; the broker's own configuration fixes it.
 pub struct BrokerIssueFiler {
     pub http: Http,
     /// https://api.github.com
@@ -214,10 +232,26 @@ pub struct BrokerIssueFiler {
     pub repo: String,
     pub broker: Arc<Broker>,
     pub timeout: Duration,
+    pub mode: BrokerReporterMode,
 }
 
 fn failed(message: impl Into<String>) -> CallError {
     CallError::Other(json!({ "name": "Error", "message": message.into() }))
+}
+
+fn project_issue(i: &Value) -> Option<Option<Value>> {
+    let labels = i.get("labels")?.as_array()?.iter().map(|l| match l {
+        Value::String(s) => Some(s.clone()),
+        Value::Object(o) => match o.get("name") { None => Some(String::new()), Some(n) => n.as_str().map(str::to_owned) },
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?;
+    let mut shown = json!({ "number": i.get("number")?.as_number()?, "url": i.get("html_url")?.as_str()?, "title": i.get("title")?.as_str()?, "labels": labels });
+    // A search can span many pages. Only the final attribution marker is needed for retries.
+    if let Some(marker) = i.get("body").and_then(Value::as_str).and_then(final_marker) {
+        shown["body"] = marker.into();
+    }
+    // A pull request is an issue too.
+    Some((!js::truthy(i.get("pull_request"))).then_some(shown))
 }
 
 impl BrokerIssueFiler {
@@ -249,28 +283,27 @@ impl BrokerIssueFiler {
     }
 
     async fn search_open_issues(&self, label: &str) -> Result<Value, CallError> {
-        let issue = |i: &Value| {
-            let labels = i.get("labels")?.as_array()?.iter().map(|l| match l {
-                Value::String(s) => Some(s.clone()),
-                Value::Object(o) => match o.get("name") { None => Some(String::new()), Some(n) => n.as_str().map(str::to_owned) },
-                _ => None,
-            }).collect::<Option<Vec<_>>>()?;
-            let mut shown = json!({ "number": i.get("number")?.as_number()?, "url": i.get("html_url")?.as_str()?, "title": i.get("title")?.as_str()?, "labels": labels });
-            // A search can span many pages. Only the final attribution marker is needed for retries.
-            if let Some(marker) = i.get("body").and_then(Value::as_str).and_then(final_marker) {
-                shown["body"] = marker.into();
-            }
-            // A pull request is an issue too.
-            Some((!js::truthy(i.get("pull_request"))).then_some(shown))
-        };
         let mut open = Vec::new();
         for page in 1..=MAX_OPEN_ISSUE_PAGES {
-            let base = format!("/repos/{}/issues?state=open&labels={}&per_page={ISSUE_SEARCH_PAGE_SIZE}", self.repo, js::encode_uri_component(label));
-            let path = if page == 1 { base } else { format!("{base}&page={page}") };
-            let rows = self.gh(path, None).await?;
-            let rows = rows.as_array().ok_or_else(|| failed("github: malformed issues"))?;
-            for row in rows {
-                open.extend(issue(row).ok_or_else(|| failed("github: malformed issues"))?);
+            let rows = match self.mode {
+                BrokerReporterMode::Reporter => {
+                    let answer = self.broker.invoke(json!({
+                        "action": "search-open-issues",
+                        "label": label,
+                        "page": page,
+                        "per_page": ISSUE_SEARCH_PAGE_SIZE,
+                    })).await.map_err(failed)?;
+                    answer.get("issues").and_then(Value::as_array).cloned().ok_or_else(|| failed("broker-reporter: malformed issues"))?
+                }
+                BrokerReporterMode::InstallationToken => {
+                    let base = format!("/repos/{}/issues?state=open&labels={}&per_page={ISSUE_SEARCH_PAGE_SIZE}", self.repo, js::encode_uri_component(label));
+                    let path = if page == 1 { base } else { format!("{base}&page={page}") };
+                    let rows = self.gh(path, None).await?;
+                    rows.as_array().cloned().ok_or_else(|| failed("github: malformed issues"))?
+                }
+            };
+            for row in &rows {
+                open.extend(project_issue(row).ok_or_else(|| failed("github: malformed issues"))?);
             }
             if rows.len() < ISSUE_SEARCH_PAGE_SIZE {
                 break;
@@ -281,16 +314,33 @@ impl BrokerIssueFiler {
 
     async fn run(&self, function: &str, args: &[Value]) -> Result<Value, CallError> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
-        match function {
-            "hasIssuesWrite" => Ok(self.broker.get().await.map_err(failed)?.issues_write.into()),
-            "searchOpenBugs" => self.search_open_issues("bug").await,
-            "searchOpenIssues" => self.search_open_issues(args.first().and_then(Value::as_str).unwrap_or("bug")).await,
-            "create" => {
+        match (self.mode, function) {
+            (BrokerReporterMode::Reporter, "hasIssuesWrite") => {
+                let r = self.broker.invoke(json!({ "action": "capabilities" })).await.map_err(failed)?;
+                Ok(r.get("issues_write").and_then(Value::as_bool).unwrap_or(false).into())
+            }
+            (BrokerReporterMode::InstallationToken, "hasIssuesWrite") => Ok(self.broker.get().await.map_err(failed)?.issues_write.into()),
+            (_, "searchOpenBugs") => self.search_open_issues("bug").await,
+            (_, "searchOpenIssues") => self.search_open_issues(args.first().and_then(Value::as_str).unwrap_or("bug")).await,
+            (BrokerReporterMode::Reporter, "create") => {
+                let r = self.broker.invoke(json!({ "action": "create-issue", "title": arg(0), "body": arg(1), "labels": arg(2) })).await.map_err(failed)?;
+                let (Some(number), Some(url)) = (r.get("number").filter(|n| n.is_number()), r.get("html_url").filter(|u| u.is_string())) else {
+                    return Err(failed("broker-reporter: malformed issue"));
+                };
+                Ok(json!({ "number": number, "url": url }))
+            }
+            (BrokerReporterMode::InstallationToken, "create") => {
                 let r = self.gh(format!("/repos/{}/issues", self.repo), Some(json!({ "title": arg(0), "body": arg(1), "labels": arg(2) }))).await?;
                 let (Some(number), Some(url)) = (r.get("number").filter(|n| n.is_number()), r.get("html_url").filter(|u| u.is_string())) else { return Err(failed("github: malformed issue")) };
                 Ok(json!({ "number": number, "url": url }))
             }
-            "comment" => {
+            (BrokerReporterMode::Reporter, "comment") => {
+                let Some(issue_number) = js::integer(args.first()).filter(|n| *n > 0) else { return Err(failed("broker-reporter: invalid issue number")) };
+                let r = self.broker.invoke(json!({ "action": "comment-issue", "issue_number": issue_number, "body": arg(1) })).await.map_err(failed)?;
+                let Some(url) = r.get("html_url").filter(|u| u.is_string()) else { return Err(failed("broker-reporter: malformed comment")) };
+                Ok(json!({ "url": url }))
+            }
+            (BrokerReporterMode::InstallationToken, "comment") => {
                 let r = self.gh(format!("/repos/{}/issues/{}/comments", self.repo, js::string_of(args.first())), Some(json!({ "body": arg(1) }))).await?;
                 let Some(url) = r.get("html_url").filter(|u| u.is_string()) else { return Err(failed("github: malformed comment")) };
                 Ok(json!({ "url": url }))

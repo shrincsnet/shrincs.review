@@ -1,10 +1,40 @@
 //! The MCP endpoint (ADRs 0029, 0041): public reads and bearer-only questions and bug filing.
 use crate::{
     app::{Lane, Route, addr_key, is_schnitzel_bearer, plain, public_read}, auth::authenticate, context::Ctx, http_boundary::{Reply, TaskRequest, attempt, read_body}, js,
-    mcp::server::{McpAuth, handle_mcp}, util::{Error, Res},
+    mcp::server::{McpAuth, handle_mcp}, ratelimit::WorkBudgets, util::{Error, Res},
 };
+use parking_lot::Mutex;
 use serde_json::json;
 use std::{sync::LazyLock, time::Instant};
+
+/// RAII guard that settles an acquired `mcp_work` concurrency slot on normal return, early error, or panic unwind.
+struct McpWorkGuard<'a> {
+    budgets: &'a Mutex<WorkBudgets>,
+    key: String,
+    started: f64,
+    reserve_ms: f64,
+    burst: f64,
+    share: f64,
+    max_entries: usize,
+    idle_ms: f64,
+    now: fn() -> f64,
+}
+
+impl Drop for McpWorkGuard<'_> {
+    fn drop(&mut self) {
+        let ended = (self.now)();
+        self.budgets.lock().settle(
+            &self.key,
+            ended - self.started,
+            self.reserve_ms,
+            self.burst,
+            self.share,
+            ended,
+            self.max_entries,
+            self.idle_ms,
+        );
+    }
+}
 
 /// The handler calls `app::public_read` itself. Stateless server: no stream (GET) and no sessions to delete (DELETE).
 pub const ROUTES: &[Route] = &[
@@ -52,7 +82,7 @@ fn mcp(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     // Calls without a session each have their own allowance of working time, keyed by caller address, so one anonymous
     // caller cannot exhaust the allowance for everyone else. It counts real time, not the clock of `ctx`.
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-    let now = || START.elapsed().as_secs_f64() * 1000.0;
+    let now: fn() -> f64 = || START.elapsed().as_secs_f64() * 1000.0;
     let (burst, share) = (ctx.policy.rate("mcp_anonymous_work_burst_ms", 10_000.0), ctx.policy.rate("mcp_anonymous_work_share", 0.5));
     let reserve_ms = ctx.policy.rate("mcp_anonymous_work_reserve_ms", 50.0).max(0.0);
     let max_in_flight = ctx.policy.rate("mcp_anonymous_work_max_concurrent", 2.0).max(1.0).min(f64::from(u16::MAX)) as u16;
@@ -61,22 +91,55 @@ fn mcp(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let started = now();
     let key = auth.is_none().then(|| addr_key(ctx, c));
 
-    if let Some(key) = &key {
-        let wait = ctx.app.mcp_work.lock().try_acquire(key, burst, share, started, reserve_ms, max_in_flight, max_entries, idle_ms);
+    let _work_guard = if let Some(key) = key {
+        let wait = ctx.app.mcp_work.lock().try_acquire(&key, burst, share, started, reserve_ms, max_in_flight, max_entries, idle_ms);
         if let Err(wait) = wait {
             return Ok(rpc_error(429, -32000, "rate-limited: mcp-anonymous-work (sign in for your own allowance; bearer tokens on read calls bypass the anonymous budget)", Some(wait)));
         }
-    }
+        Some(McpWorkGuard { budgets: &ctx.app.mcp_work, key, started, reserve_ms, burst, share, max_entries, idle_ms, now })
+    } else {
+        None
+    };
     let caller = McpAuth { person: auth.as_ref().filter(|a| a.session.role != "orchestrator").map(|a| a.person), request_id: c.request_id.clone() };
     let reply = handle_mcp(ctx, c, &parsed, &caller);
-    if let Some(key) = &key {
-        let ended = now();
-        ctx.app.mcp_work.lock().settle(key, ended - started, reserve_ms, burst, share, ended, max_entries, idle_ms);
-    }
+    drop(_work_guard);
     Ok(reply?.header("cache-control", "no-store"))
 }
 
 /// 405 per the Streamable HTTP transport.
 fn mcp_method_error(_: &Ctx, _: &TaskRequest) -> Res<Reply> {
     Ok(rpc_error(405, -32000, "method not allowed: POST JSON-RPC messages to this endpoint", None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_work_guard_settles_slot_on_panic_unwind() {
+        let budgets = Mutex::new(WorkBudgets::default());
+        let fixed_now: fn() -> f64 = || 100.0;
+        budgets.lock().try_acquire("addr-1", 10_000.0, 0.5, 50.0, 50.0, 1, 2, 60_000.0).unwrap();
+        // While in flight, a second concurrent acquire is rejected.
+        assert!(budgets.lock().try_acquire("addr-1", 10_000.0, 0.5, 50.0, 50.0, 1, 2, 60_000.0).is_err());
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = McpWorkGuard {
+                budgets: &budgets,
+                key: "addr-1".into(),
+                started: 50.0,
+                reserve_ms: 50.0,
+                burst: 10_000.0,
+                share: 0.5,
+                max_entries: 2,
+                idle_ms: 60_000.0,
+                now: fixed_now,
+            };
+            panic!("simulated handler panic");
+        }));
+        assert!(panicked.is_err());
+
+        // Slot must be released after unwind so the next acquire succeeds and the entry can be evicted.
+        assert!(budgets.lock().try_acquire("addr-1", 10_000.0, 0.5, 100.0, 50.0, 1, 2, 60_000.0).is_ok());
+    }
 }

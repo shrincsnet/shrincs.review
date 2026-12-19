@@ -203,7 +203,10 @@ pub enum Stopped {
 
 /// Routes that answer 401 without a session, before anything else.
 fn needs_session(route: &Route) -> bool {
-    matches!(route.kind, Kind::Mutation(..)) || route.path.starts_with(GRAVEYARD) || route.path == "/api/v1/admin/controls"
+    matches!(route.kind, Kind::Mutation(..))
+        || (route.method == "DELETE" && matches!(route.path, "/api/v1/auth/sessions/:id" | "/auth/sessions/:id"))
+        || route.path.starts_with(GRAVEYARD)
+        || route.path == "/api/v1/admin/controls"
 }
 fn is_mcp(route: &Route) -> bool {
     route.path == MCP_PATH && route.method == "POST"

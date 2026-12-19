@@ -152,13 +152,20 @@ fn v27_migration_and_http_internal_ingestion_snapshot_and_audit_replay() {
     assert_eq!(atts[0]["duration_s"], 14);
     assert_eq!(atts[0]["toolchain_digest"], "sha256:0123456789ab");
     assert_eq!(atts[0]["check_url"], "https://github.com/shrincsnet/shrincs.review/runs/999");
+    assert_eq!(atts[0]["log_excerpt"]["_untrusted"], true);
+    assert_eq!(atts[0]["log_excerpt"]["object_id"], "FND-000004#attestation:harness-untrusted");
+    assert!(atts[0]["log_excerpt"]["content"].as_str().unwrap().contains("PASS: witness reproduced bug"));
 
-    // Audit replay deterministically restores execution_attestations.
+    // Audit replay deterministically restores execution_attestations (each snapshot draw uses a fresh boundary).
     let audit = all_audit(&ctx.db).unwrap();
     let fresh_db = open_db(None).unwrap();
     let fresh_ctx = env.app.ctx(Db::hold(&fresh_db));
     rebuild_from_audit(&fresh_ctx, &audit).unwrap();
-    assert_eq!(all_execution_attestations(&fresh_ctx).unwrap(), *atts);
+    let strip_boundary = |rows: &[Value]| -> String {
+        let re = regex::Regex::new(r#"(UNTRUSTED_|"boundary":")[0-9a-f]{32}"#).unwrap();
+        re.replace_all(&serde_json::to_string(rows).unwrap(), "$1").into_owned()
+    };
+    assert_eq!(strip_boundary(&all_execution_attestations(&fresh_ctx).unwrap()), strip_boundary(atts));
 }
 
 #[test]

@@ -2,6 +2,7 @@
 use crate::{
     audit::{AuditEntry, AuditInput, append_audit},
     autoreview::{designation_row, prover_verified, resettle},
+    checker::{envelope::{envelope, new_boundary}, text::neutralize},
     context::Ctx,
     js,
     util::{Object, Res, invalid},
@@ -274,23 +275,29 @@ pub fn has_live_passing_attestation(ctx: &Ctx, object: &str, job_type: &str, con
     )
 }
 
-/// All execution attestations for `ApiSnapshot`.
+/// All execution attestations for `ApiSnapshot`. Log excerpts are untrusted runner output and wrapped in the untrusted
+/// envelope (REQ-572, protocol Part 8) with one shared boundary per snapshot section.
 pub fn all_execution_attestations(ctx: &Ctx) -> Res<Vec<Value>> {
     let rows = ctx.db.all::<ExecutionAttestationRow>(
         "SELECT * FROM execution_attestations ORDER BY object ASC, at DESC, job_type ASC",
         [],
     )?;
-    Ok(rows.into_iter().map(|r| json!({
-        "object": r.object,
-        "content_hash": r.content_hash,
-        "job_type": r.job_type,
-        "status": r.status,
-        "exit_code": r.exit_code,
-        "duration_s": r.duration_s,
-        "toolchain_digest": r.toolchain_digest,
-        "log_excerpt": r.log_excerpt,
-        "check_url": r.check_url,
-        "at": r.at,
-        "delivery_key": r.delivery_key,
-    })).collect())
+    let boundary = (!rows.is_empty()).then(|| new_boundary(ctx));
+    Ok(rows.into_iter().map(|r| {
+        let label = format!("{}#attestation:{}", r.object, r.job_type);
+        let log_excerpt = envelope(ctx, &neutralize(&r.log_excerpt), &label, None, boundary.as_deref());
+        json!({
+            "object": r.object,
+            "content_hash": r.content_hash,
+            "job_type": r.job_type,
+            "status": r.status,
+            "exit_code": r.exit_code,
+            "duration_s": r.duration_s,
+            "toolchain_digest": r.toolchain_digest,
+            "log_excerpt": log_excerpt,
+            "check_url": r.check_url,
+            "at": r.at,
+            "delivery_key": r.delivery_key,
+        })
+    }).collect())
 }

@@ -8,7 +8,7 @@ use crate::{
     checker::{
         derive::derive_finding, envelope::{envelope, new_boundary},
         governance::{active_implementers, is_implementer_scope, is_pin_id, pin_in_scope, pin_key_of},
-        model::{RecordFile, SEVERITIES}, text::locale_cmp,
+        model::{RecordFile, SEVERITIES}, text::{locale_cmp, neutralize},
     },
     context::Ctx, js, lint::lint_text, people::{is_maintainer, person_row, public_implementer, require_person},
     tasks::{Restore, SynthSpec, TaskRow, derive_ctx, ensure_synthetic, live_state, memoized_reads, next_id, unique_pin_ids},
@@ -1246,6 +1246,20 @@ pub fn paginate_watch_items(items: Vec<WatchItem>, limit: Option<usize>, cursor:
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Project watch items for the JSON feed, wrapping contributor-authored finding and dossier titles in the untrusted
+/// envelope (REQ-572, protocol Part 8) using one shared boundary token per response.
+pub fn watch_json_items(ctx: &Ctx, items: &[WatchItem]) -> Vec<Value> {
+    let mut boundary: Option<String> = None;
+    items.iter().map(|item| {
+        let mut v = json!(item);
+        if matches!(item.kind.as_str(), "finding" | "dossier") {
+            let b = boundary.get_or_insert_with(|| new_boundary(ctx));
+            v["title"] = envelope(ctx, &neutralize(&item.title), &item.id, None, Some(b.as_str()));
+        }
+        v
+    }).collect()
 }
 
 pub fn watch_rss(base: &str, scope: &[String], items: &[WatchItem], limit: Option<usize>) -> String {

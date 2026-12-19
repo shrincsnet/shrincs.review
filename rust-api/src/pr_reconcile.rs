@@ -177,6 +177,7 @@ const ACTOR: &str = "system:pr-reconcile";
 /// The row starts `open` so a following `pr.merged`/`pr.closed` event updates it as a webhook would; if that event
 /// fails, the next pass sees the recorded-open row and retries instead of leaving the orphan submission in place.
 fn backfill_pr(ctx: &Ctx, pr: i64, author_id: Option<i64>, request_id: &str) -> Res {
+    let Some(author) = author_id.filter(|a| *a > 0) else { return Ok(()) };
     let sub = ctx.db.get::<(String, i64)>(
         "SELECT s.lease, l.holder
         FROM submissions s
@@ -185,8 +186,6 @@ fn backfill_pr(ctx: &Ctx, pr: i64, author_id: Option<i64>, request_id: &str) -> 
         ORDER BY s.closing DESC, s.at ASC
         LIMIT 1", [pr],
     )?;
-    let named = author_id.filter(|a| *a > 0);
-    let Some(author) = named.or(sub.as_ref().map(|s| s.1)) else { return Ok(()) };
     let lease = sub.filter(|s| s.1 == author).map(|s| s.0);
     ctx.db.tx(|| {
         ctx.db.run(
@@ -194,9 +193,7 @@ fn backfill_pr(ctx: &Ctx, pr: i64, author_id: Option<i64>, request_id: &str) -> 
             VALUES (?, ?, 'open', NULL, ?, ?)", params![pr, author, lease, ctx.now_iso()],
         )?;
         // GitHub named the author: as on `pr.opened`, links from anyone else are void, with what they fulfilled.
-        if let Some(author) = named {
-            void_foreign_submissions(ctx, pr, author, request_id, ACTOR)?;
-        }
+        void_foreign_submissions(ctx, pr, author, request_id, ACTOR)?;
         Ok(())
     })
 }
@@ -487,5 +484,33 @@ mod tests {
         assert_eq!(second, ReconcileResult::default());
         assert_eq!(asked.load(SeqCst), 1);
         assert!(checked.is_empty());
+    }
+
+    #[test]
+    fn backfill_pr_fails_closed_when_author_id_is_missing_or_non_positive() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let content = Content { policy: loader::load_policy(root).unwrap().into(), governance: loader::load_governance(root).unwrap().into(), repo: None, repo_root: "".into() };
+        let app = Arc::new(App::new(
+            Box::new(Clock), Box::new(Reader { asked: Arc::new(AtomicUsize::new(0)), author: 7001 }), Box::new(DiskLoader),
+            ApiConfig::default(), ApiSecrets::default(), Flags::default(), content,
+        ));
+        let db = open_db(None).unwrap();
+        let ctx = app.ctx(Db::hold(&db));
+        let at = iso(NOW_MS - 10 * MIN);
+        ctx.db.run(
+            "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+             VALUES ('LSE-MISS-1', 'TASK-TEST-1', 1, 7001, 'graph-curation', '{}', ?, ?, ?, ?, 'fulfilled', ?)",
+            params![at, at, iso(NOW_MS + MIN), iso(NOW_MS + 86_400_000), at],
+        ).unwrap();
+        ctx.db.run(
+            "INSERT INTO submissions (lease, pr, pr_url, claim_hash, receipt_time, closing, finding_id, at)
+             VALUES ('LSE-MISS-1', 9999, 'https://github.com/shrincsnet/shrincs.review/pull/9999', 'h', ?, 1, NULL, ?)",
+            params![at, at],
+        ).unwrap();
+
+        backfill_pr(&ctx, 9999, None, "req-none").unwrap();
+        backfill_pr(&ctx, 9999, Some(0), "req-zero").unwrap();
+        backfill_pr(&ctx, 9999, Some(-1), "req-neg").unwrap();
+        assert_eq!(ctx.db.count("SELECT COUNT(*) FROM prs WHERE pr = 9999", []).unwrap(), 0);
     }
 }

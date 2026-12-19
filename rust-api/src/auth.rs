@@ -82,13 +82,24 @@ pub struct SessionOptions {
 
 pub fn create_session(ctx: &Ctx, person: i64, role: &str, channel: &str, opts: SessionOptions) -> Res<IssuedTokens> {
     let now = ctx.now();
+    let access_token = format!("shr_at_{}", ctx.random_token(32));
+    // Only device sessions mint/store a refresh token. Browser sessions discard the unused draw slot so replay traces
+    // keep their recorded csrf_token/session_id headers intact without ever constructing or persisting a refresh token.
+    let refresh_token = if channel == "device" {
+        Some(format!("shr_rt_{}", ctx.random_token(32)))
+    } else {
+        if channel == "browser" {
+            let _ = ctx.random_token(32);
+        }
+        None
+    };
     let t = IssuedTokens {
-        access_token: format!("shr_at_{}", ctx.random_token(32)),
-        refresh_token: (channel != "run").then(|| format!("shr_rt_{}", ctx.random_token(32))),
+        access_token,
+        refresh_token,
         csrf_token: (channel == "browser").then(|| ctx.random_token(24)),
         session_id: format!("ses_{}", ctx.random_token(12)),
         access_expires_at: iso(now + opts.ttl.unwrap_or(ACCESS_TTL)),
-        refresh_expires_at: (channel != "run").then(|| iso(now + REFRESH_TTL)),
+        refresh_expires_at: (channel == "device").then(|| iso(now + REFRESH_TTL)),
     };
     ctx.db.run(
         "INSERT INTO sessions (id, person, role, channel, access_hash, access_expires, refresh_hash, refresh_expires, csrf_hash, run_id, created_at, authenticated_at)
@@ -128,13 +139,12 @@ pub fn authenticate(ctx: &Ctx, authorization: Option<&str>, cookies: Option<&str
     Ok(Some(Auth { person: s.person, session: s, via_cookie }))
 }
 
-/// Maintainer token checks (01 §6.1): role, roster, ≤15 min fresh browser sign-in.
+/// Maintainer token checks (01 §6.1): role, browser channel, roster, ≤15 min fresh browser sign-in.
 pub fn check_maintainer_fresh(ctx: &Ctx, a: &Auth) -> Res {
-    if a.session.role != "maintainer" || !is_maintainer(ctx, a.person) {
+    if a.session.role != "maintainer" || a.session.channel != "browser" || !is_maintainer(ctx, a.person) {
         return fail(Category::NotEligible, "maintainer-role-required");
     }
-    // An unreadable date is NaN in TypeScript: never too old.
-    if js::parse_date(&a.session.authenticated_at).is_some_and(|at| ctx.now() - at > ctx.config.maintainer_fresh_minutes * MIN) {
+    if js::parse_date(&a.session.authenticated_at).is_none_or(|at| ctx.now() - at > ctx.config.maintainer_fresh_minutes * MIN) {
         return fail(Category::Unauthenticated, "maintainer-sign-in-stale");
     }
     Ok(())

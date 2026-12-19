@@ -673,3 +673,39 @@ async fn what_waits_runs_before_what_comes_later() {
     wait(|| pushed.load(Ordering::SeqCst) >= 100 && begun(B) && begun(C) && !t.sync.is_busy()).await;
     assert_eq!(t.sync.current_sha().as_deref(), Some(C), "{:?}", t.f.calls.lock().unwrap());
 }
+
+#[tokio::test]
+async fn tarball_download_and_extraction_enforce_size_entry_and_symlink_caps() {
+    // 1. Download byte cap rejects oversized tarballs (both via Content-Length and streamed chunks).
+    let f = Fake::new(|_| Answer::Http(200, vec![], vec![0u8; 2048])).await;
+    let mut fetcher = GitHubContentFetcher::new(f.http(), f.at(), "o/r", None, Duration::from_secs(10));
+    fetcher.max_tarball_bytes = 1024;
+    let t = Temp::new();
+    let err = fetcher.tarball_to_file(B, &t.join("big.tgz"), &Stop::default()).await.unwrap_err();
+    assert_eq!(err.message, format!("tarball/{B}: tarball too large"));
+
+    // 2. Symlink inside tarball is rejected before extraction.
+    let sym_dir = Temp::new();
+    content_tree(&sym_dir.join("t"), None);
+    symlink("/etc/passwd", sym_dir.join("t/evil-link")).unwrap();
+    let sym_tar = tar_of(&sym_dir.join("t"), &format!("o-r-{}", &B[..7]));
+    let s = setup();
+    s.f.head(B, DATE);
+    s.f.tar(B, sym_tar);
+    let out = s.sync.sync(None).await;
+    assert_eq!(error(&out), "tar: unsupported archive entry type");
+    s.untouched();
+
+    // 3. Entry-count and extracted-byte caps in validate_tar_gz reject archives above configured bounds.
+    let good_path = t.join("good.tgz");
+    fs::write(&good_path, tarball(None, B)).unwrap();
+    assert!(shrincs_api::contentsync::validate_tar_gz(&good_path, 1000, 10 * 1024 * 1024, &Stop::default()).is_ok());
+    assert_eq!(
+        shrincs_api::contentsync::validate_tar_gz(&good_path, 1, 10 * 1024 * 1024, &Stop::default()).unwrap_err().message,
+        "tar: too many archive entries",
+    );
+    assert_eq!(
+        shrincs_api::contentsync::validate_tar_gz(&good_path, 1000, 1, &Stop::default()).unwrap_err().message,
+        "tar: extracted archive too large",
+    );
+}

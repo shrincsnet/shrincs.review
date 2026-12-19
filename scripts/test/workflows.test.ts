@@ -377,7 +377,7 @@ const FORBIDDEN = ["administration", "organization_administration", "workflows",
  * without it ("Default events are not supported by permissions: merge_group"), and the bot needs the event
  * (hygiene posts `shrincs-gate` on `merge_group.checks_requested`; merge-queue re-checks on `destroyed`). ADR 5090.
  */
-const BOT_PERMISSIONS = { metadata: "read", contents: "write", checks: "write", pull_requests: "write", issues: "write", discussions: "write", actions: "read", members: "read", merge_queues: "read" };
+const BOT_PERMISSIONS = { metadata: "read", contents: "read", checks: "write", pull_requests: "write", issues: "write", discussions: "write", actions: "read", merge_queues: "read" };
 /** 03 §2.3 D event list, minus installation/installation_repositories, which GitHub delivers to every App with a webhook. */
 const BOT_EVENTS = ["pull_request", "pull_request_review", "pull_request_review_comment", "issues", "issue_comment", "discussion", "discussion_comment", "check_suite", "check_run", "workflow_run", "merge_group", "push"];
 /**

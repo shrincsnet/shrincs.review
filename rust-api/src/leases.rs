@@ -2647,14 +2647,21 @@ pub fn post_note(ctx: &Ctx, person: i64, id: &str, body: &Object, request_id: &s
         if js::points(content) as f64 > max {
             return bad_input(format!("content longer than {} characters", js::number_text(max)));
         }
-        // `notes_cap_exempt_types` (policy: `progress`) are not counted, so a long lease can keep reporting the progress
-        // the stuck rule asks for (issue 356: 40 notes, one per 150 minutes, last about 100 h; a 48 h lease with its four
-        // extensions runs 144 h).
+        // `notes_cap_exempt_types` (policy: `progress`) do not count toward `notes_per_lease`, so a long 144 h lease can
+        // keep reporting progress, while still enforcing a generous finite ceiling (`notes_exempt_per_lease`, default 200)
+        // to bound audit and snapshot bloat.
         let exempt = ctx.policy.strings(&["leases", "notes_cap_exempt_types"]);
         if !exempt.iter().any(|x| x == kind) {
             let mut a = Args::default();
             let sql = format!("SELECT COUNT(*) AS n FROM notes WHERE lease = {} AND type NOT IN {}", a.put(l.id.clone()), a.list(exempt));
             if ctx.db.count(&sql, a.params())? as f64 >= js::number_of(ctx.policy.at(&["leases", "notes_per_lease"])) {
+                return fail(Category::LimitReached, "notes-per-lease");
+            }
+        } else {
+            let exempt_cap = ctx.policy.number(&["leases", "notes_exempt_per_lease"], 200.0);
+            let mut a = Args::default();
+            let sql = format!("SELECT COUNT(*) AS n FROM notes WHERE lease = {} AND type IN {}", a.put(l.id.clone()), a.list(exempt));
+            if ctx.db.count(&sql, a.params())? as f64 >= exempt_cap {
                 return fail(Category::LimitReached, "notes-per-lease");
             }
         }

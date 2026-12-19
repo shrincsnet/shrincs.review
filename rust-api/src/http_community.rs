@@ -2,7 +2,7 @@
 //! has an empty public view.
 use crate::{
     app::{Lane, Route, cached, plain, public_read}, context::Ctx, http_boundary::{Reply, TaskRequest}, js,
-    implementers::{EntryFilter, all_entries, context_index as context_ids, paginate_watch_items, parse_scope, parse_watch_filter, read_index, snapshot_section, subject_view, watch_items, watch_rss},
+    implementers::{EntryFilter, all_entries, context_index as context_ids, paginate_watch_items, parse_scope, parse_watch_filter, read_index, snapshot_section, subject_view, watch_items, watch_json_items, watch_rss},
     questions::{how_to_ask, question_view_by_id, question_views_page, queue_view}, snapshot::{follow_up_items, follow_up_items_page}, util::{Object, Res},
 };
 use serde_json::{Value, json};
@@ -141,8 +141,9 @@ fn watch(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
         Reply::new(200, "application/rss+xml; charset=utf-8", watch_rss(&ctx.config.site_origin, &scope, &all, filter.limit))
     } else {
         let page = paginate_watch_items(all, filter.limit, filter.cursor.as_deref())?;
+        let items = watch_json_items(ctx, &page.items);
         Reply::json_reply(&generated(ctx, json!({
-            "scope": scope, "items": page.items, "next_cursor": page.next_cursor, "total_matching": page.total_matching,
+            "scope": scope, "items": items, "next_cursor": page.next_cursor, "total_matching": page.total_matching,
         })).into())
     };
     Ok(reply.header("cache-control", "public, max-age=60"))

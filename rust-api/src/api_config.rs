@@ -8,7 +8,7 @@
 //! - **An address that is not on 127.0.0.1 needs `ALLOW_REAL_CLIENTS=1` too** (http_client.rs).
 use crate::{
     autoreview::auto_review_enabled, aws::{KeySource, Keys}, checker::{loader::read_content, minisign::{MinisignKey, parse_keyring}}, contentsync::{Boot, Validate, boot_content_root, release_info},
-    context::{ApiConfig, ApiSecrets}, http_client::{Base, check_proxy}, issuefiler::issue_filer_enabled, js::{self, Ms},
+    context::{ApiConfig, ApiSecrets}, http_client::{Base, check_proxy}, issuefiler::{BrokerReporterMode, issue_filer_enabled}, js::{self, Ms},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::ErrorKind, path::{Path, PathBuf}, sync::Arc, time::Duration};
@@ -112,6 +112,7 @@ pub struct Outside {
     pub read_token: Option<String>,
     pub lambda: Option<LambdaSettings>,
     pub broker: Option<String>,
+    pub broker_reporter_mode: BrokerReporterMode,
     /// HTTPS_PROXY, NO_PROXY and their lower-case forms.
     pub proxy: HashMap<String, String>,
 }
@@ -165,8 +166,13 @@ fn outside(env: &Env) -> Result<Outside, String> {
     if broker.is_some() && (lambda.is_none() || github_api.is_none()) {
         return Err("BROKER_REPORTER_FUNCTION_NAME needs LAMBDA_BASE and GITHUB_API_BASE".into());
     }
+    let broker_reporter_mode = match env.get("BROKER_REPORTER_MODE").map(String::as_str) {
+        None | Some("") | Some("reporter") => BrokerReporterMode::Reporter,
+        Some("installation-token") => BrokerReporterMode::InstallationToken,
+        Some(_) => return Err("invalid environment variable BROKER_REPORTER_MODE".into()),
+    };
     Ok(Outside {
-        github_api, github_downloads: base("GITHUB_DOWNLOAD_BASE", false)?, sign_in, lambda, broker, read_token: env.get("GITHUB_APP_READ_TOKEN").filter(|t| !t.is_empty()).cloned(), proxy,
+        github_api, github_downloads: base("GITHUB_DOWNLOAD_BASE", false)?, sign_in, lambda, broker, broker_reporter_mode, read_token: env.get("GITHUB_APP_READ_TOKEN").filter(|t| !t.is_empty()).cloned(), proxy,
     })
 }
 

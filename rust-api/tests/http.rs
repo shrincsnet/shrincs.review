@@ -344,3 +344,112 @@ fn the_ledger_and_the_audit_log_only_grow() {
         assert!(db.run(sql, []).is_err(), "{sql}");
     }
 }
+
+// ---- Wave 3 security hardening -------------------------------------------------------------------------------------------------------
+
+#[test]
+fn browser_oauth_records_signin_address_omits_refresh_token_and_clears_cookies_on_current_revoke() {
+    let api = Api::new();
+    let browser = api.browser(9_500_001);
+    let Who::Browser { cookie, csrf } = browser.clone() else { unreachable!() };
+    // Browser sign-in must record signin_addresses (REQ-1318) and never store a refresh token hash.
+    assert_eq!(api.count("SELECT COUNT(*) FROM signin_addresses WHERE person = 9500001"), 1);
+    assert_eq!(api.count("SELECT COUNT(*) FROM sessions WHERE person = 9500001 AND channel = 'browser' AND refresh_hash IS NULL AND refresh_expires IS NULL"), 1);
+
+    // Revoking another session must NOT emit cookie-clearing Set-Cookie headers.
+    let other_device = api.device(9_500_001);
+    let other_id = other_device["session_id"].as_str().unwrap();
+    let csrf = csrf.unwrap();
+    let headers = [
+        ("x-forwarded-for", "10.9.0.1"),
+        ("cookie", cookie.as_str()),
+        ("origin", "https://shrincs.review"),
+        ("x-csrf-token", csrf.as_str()),
+        ("idempotency-key", "revoke-other-0001"),
+        ("content-type", "application/json"),
+    ];
+    let other_reply = api.send("DELETE", &format!("/auth/sessions/{other_id}"), &headers, "{}");
+    assert_eq!(other_reply.status, 200);
+    assert!(!other_reply.headers.iter().any(|(k, _)| k == "set-cookie"));
+
+    // Revoking the current cookie session MUST append both clearing Set-Cookie headers.
+    let current_headers = [
+        ("x-forwarded-for", "10.9.0.1"),
+        ("cookie", cookie.as_str()),
+        ("origin", "https://shrincs.review"),
+        ("x-csrf-token", csrf.as_str()),
+        ("idempotency-key", "revoke-curr-0001"),
+        ("content-type", "application/json"),
+    ];
+    let current_reply = api.send("DELETE", "/auth/sessions/current", &current_headers, "{}");
+    assert_eq!(current_reply.status, 200);
+    let set_cookies: Vec<&str> = current_reply.headers.iter().filter(|(k, _)| k == "set-cookie").map(|(_, v)| v.as_str()).collect();
+    assert!(set_cookies.iter().any(|v| v.contains("__Host-shrincs_session=;") && v.contains("Max-Age=0") && v.contains("HttpOnly")), "{set_cookies:?}");
+    assert!(set_cookies.iter().any(|v| v.contains("__Host-shrincs_csrf=;") && v.contains("Max-Age=0")), "{set_cookies:?}");
+}
+
+#[test]
+fn oauth_start_enforces_global_cap_and_callback_and_maintainer_timestamps_fail_closed() {
+    let api = Api::new();
+    // 1. OAuth callback with an unparseable timestamp in `meta` must fail closed.
+    let bad_state = "bad-ts-state-token";
+    Db::hold(&api.env.db)
+        .run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, 'not-a-timestamp')", [format!("oauth-state:{}", shrincs_api::util::sha256(bad_state))])
+        .unwrap();
+    let cb = api.send(
+        "GET",
+        &format!("/auth/github/callback?code=c&state={bad_state}"),
+        &[("x-forwarded-for", "10.9.0.2"), ("cookie", &format!("__Host-shrincs_oauth={bad_state}"))],
+        "",
+    );
+    assert_eq!(cb.status, 401);
+
+    // 2. Maintainer freshness must fail closed on non-browser channel or unparseable authenticated_at.
+    let ctx = api.env.app.ctx(Db::hold(&api.env.db));
+    let mut non_browser = shrincs_api::auth::Auth {
+        person: MAINTAINER,
+        via_cookie: false,
+        session: shrincs_api::auth::SessionRow {
+            id: "ses_test".into(), person: MAINTAINER, role: "maintainer".into(), channel: "device".into(),
+            access_hash: String::new(), access_expires: String::new(), refresh_hash: None, refresh_expires: None,
+            prev_refresh_hash: None, csrf_hash: None, run_id: None, created_at: ctx.now_iso(), authenticated_at: ctx.now_iso(), revoked_at: None,
+        },
+    };
+    assert!(shrincs_api::auth::check_maintainer_fresh(&ctx, &non_browser).is_err());
+    non_browser.session.channel = "browser".into();
+    assert!(shrincs_api::auth::check_maintainer_fresh(&ctx, &non_browser).is_ok());
+    non_browser.session.authenticated_at = "not-a-date".into();
+    assert!(shrincs_api::auth::check_maintainer_fresh(&ctx, &non_browser).is_err());
+    drop(ctx);
+
+    // 3. Global OAuth start rate cap blocks across rotating IPs once exhausted.
+    let global_cap = api.env.app.content.read().policy.rate("oauth_start_global_per_hour", api.env.app.content.read().policy.rate("signin_start_global_per_hour", 300.0)) as usize;
+    for i in 0..global_cap {
+        let r = api.send("GET", "/auth/github/login", &[("x-forwarded-for", &format!("198.51.{}.{}", i / 250, (i % 250) + 1))], "");
+        assert_eq!(r.status, 302, "request {i}");
+    }
+    let capped = api.send("GET", "/auth/github/login", &[("x-forwarded-for", "198.51.200.200")], "");
+    assert_eq!(capped.status, 429);
+}
+
+#[test]
+fn progress_notes_enforce_finite_exempt_ceiling() {
+    let api = Api::new();
+    let holder = api.sign_in(9_500_001);
+    assert_eq!(api.ask(&holder, "PUT", "/api/v1/me/profile", profile()).0, 200);
+    let (status, body) = api.ask(&holder, "POST", "/api/v1/leases/claim", claim("TASK-000002"));
+    assert_eq!(status, 200, "{body}");
+    let lease_id = body["lease"]["id"].as_str().unwrap().to_owned();
+    // Seed 200 existing progress notes directly so we hit the default exempt ceiling without tripping per-minute rate limits.
+    {
+        let db = Db::hold(&api.env.db);
+        for i in 0..200 {
+            db.run(
+                "INSERT INTO notes (lease, task, author, type, content, flags, at) VALUES (?, 'TASK-000002', 9500001, 'progress', ?, '[]', '2026-12-10T00:00:00.000Z')",
+                shrincs_api::db::params![&lease_id, format!("progress {i}")],
+            ).unwrap();
+        }
+    }
+    let (status, body) = api.ask(&holder, "POST", &format!("/api/v1/leases/{lease_id}/notes"), json!({ "type": "progress", "text": "one too many" }));
+    assert_eq!((status, body["error"].as_str(), body["reason"].as_str()), (403, Some("limit-reached"), Some("notes-per-lease")), "{body}");
+}
