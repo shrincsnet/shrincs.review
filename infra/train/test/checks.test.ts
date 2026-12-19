@@ -29,8 +29,14 @@ describe("failingRecordPaths", () => {
     expect([...named.keys()]).toEqual(["findings/FND-000001/finding.md"]);
   });
 
-  it("runs validate without its warnings", () => {
-    expect(recordGroupSteps("/w/ic.json")[0]!.argv).toEqual(["bun", "run", "validate", "--quiet-flags", "--implementer-context=/w/ic.json"]);
+  it("runs validate without its warnings and loads vitest config natively for read-only worktrees", () => {
+    const steps = recordGroupSteps("/w/ic.json");
+    expect(steps[0]!.argv).toEqual(["bun", "run", "validate", "--quiet-flags", "--implementer-context=/w/ic.json"]);
+    expect(steps[1]!.argv).toEqual([
+      "bun", "x", "vitest", "run", "--configLoader", "native",
+      "scripts/test/seed.test.ts", "scripts/test/baseline-r1.test.ts",
+      "scripts/test/baseline-r3.test.ts", "scripts/test/baseline-r4.test.ts",
+    ]);
   });
 });
 
