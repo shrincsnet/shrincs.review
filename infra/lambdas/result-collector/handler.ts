@@ -8,7 +8,10 @@
 // Phase 4 test rows (`job.test`, quarantine only, ADR 5094) are claimed and recorded exactly like real jobs, but never
 // reach the checks port (GitHub) and never write to the public artifacts bucket.
 import * as Effect from "effect/Effect";
-import { checkName, jobByInstance, INSTANCE_ID_RE, type JobRecord, type JobState } from "../dispatcher/jobs.ts";
+import {
+  checkName, checkerTypeForBuild, isCheckerJobType, isProofBuildJobType, jobByInstance, jobId, INSTANCE_ID_RE,
+  type CheckerDispatchMessage, type JobRecord, type JobState,
+} from "../dispatcher/jobs.ts";
 import type { CollectorDeps, ExecutionAttestedPayload, UpdateCheckRunParams } from "./ports.ts";
 import { decompress, parseManifest, readTar, ResultError } from "./result.ts";
 import { sanitizeLog, wrapLog } from "./sanitize.ts";
@@ -50,8 +53,23 @@ const KEY_RE = /^results\/(AROA[A-Z0-9]{12,}):(i-[0-9a-f]{8,17})\/result\.tar\.z
 /** Structured check-run output (REQ-577). Never includes text from the job or its log. */
 export function checkOutput(job: JobRecord, conclusion: Conclusion | "in_progress"): { title: string; summary: string } {
   const lines = [`job_type: ${job.job_type}`, `job: ${job.job_id}`, `commit: ${job.head_sha}`, `attempt: ${job.attempt}`, `market: ${job.market}`];
-  if (conclusion === "in_progress") lines.push("status: in_progress");
-  else {
+  if (conclusion === "in_progress") {
+    lines.push("status: in_progress");
+    if (job.reason === "checker-queued") {
+      const checkerType = checkerTypeForBuild(job.job_type);
+      if (job.result) {
+        lines.push(`result: ${job.result.status}`, `exit_code: ${job.result.exit_code}`, `duration_s: ${job.result.duration_s}`);
+      }
+      lines.push("reason: checker-queued");
+      if (checkerType) lines.push(`checker_type: ${checkerType}`);
+      if (job.checker_job_id) lines.push(`checker_job: ${job.checker_job_id}`);
+      if (job.log_url) lines.push(`log: ${job.log_url}`);
+      return {
+        title: `${checkName(job.job_type)}: in_progress (ChkVM queued)`,
+        summary: `Build succeeded; isolated ChkVM verification (${checkerType ?? "checker"}) has been queued before proof attestation (REQ-572, T-12/T-18).\n\n\`\`\`\n${lines.join("\n")}\n\`\`\``,
+      };
+    }
+  } else {
     lines.push(`conclusion: ${conclusion}`);
     if (job.result) {
       lines.push(`result: ${job.result.status}`, `exit_code: ${job.result.exit_code}`, `duration_s: ${job.result.duration_s}`);
@@ -73,7 +91,7 @@ function iso(d: Date): string {
 type CollectorStage =
   | "lookup-job" | "reuse-check" | "open-check" | "store-check" | "reread-job" | "close-late-check"
   | "claim-job" | "read-result" | "release-claim" | "publish-log" | "settle-job" | "complete-check" | "create-completed-check"
-  | "mark-check-completed" | "emit-attestation" | "mark-attestation-sent";
+  | "mark-check-completed" | "emit-attestation" | "mark-attestation-sent" | "enqueue-checker" | "update-progress-check";
 
 /** Outcome of the single-collection guard. A duplicate carries the row as read before the failed claim. */
 type Claim =
@@ -127,7 +145,7 @@ export class Collector {
     const out = checkOutput(job, "in_progress");
     const checkId = job.check_run_id;
     if (checkId !== undefined) {
-      if (job.attempt === 1) return "check-exists";
+      if (job.attempt === 1 && job.role !== "checker") return "check-exists";
       yield* this.collectorIO("reuse-check", () => this.d.checks.updateCheckRun(checkId, { status: "in_progress", output: out }));
       return `check-reused:${checkId}`;
     }
@@ -191,6 +209,11 @@ export class Collector {
     },
   ): ExecutionAttestedPayload | undefined {
     if (job.test) return undefined;
+    // T-12 / T-18 defense-in-depth:
+    // 1. A BuildVM (`lean-build` / `rocq-build`) can NEVER emit a passing proof attestation.
+    if (isProofBuildJobType(job.job_type) && opts.status === "passed") return undefined;
+    // 2. A checker job type (`lean-check` / `rocq-check`) can ONLY attest if its DynamoDB row has `role === "checker"`.
+    if (isCheckerJobType(job.job_type) && job.role !== "checker") return undefined;
     // SEC-07 (T-12): Never trust VM-authored manifest `object_id` / `content_hash` or fall back to `job.head_sha`.
     // Emit `execution.attested` only when the dispatcher recorded both subject ID and content hash in DynamoDB.
     const object = job.object_id;
@@ -358,6 +381,16 @@ export class Collector {
         .pipe(Effect.andThen(this.reportFailure("read-result")))),
     );
     const now = iso(this.d.now());
+    // T-12 / T-18: Reject any checker job type (`lean-check` / `rocq-check`) whose DynamoDB record was NOT
+    // dispatched as `role: "checker"` (prevents a forged non-checker job from emitting a proof attestation).
+    if (isCheckerJobType(job.job_type) && job.role !== "checker") {
+      yield* this.settle(job, "RUNNING", "failure", {
+        state: "FAILED",
+        finished_at: now,
+        reason: "invalid-checker-role",
+      });
+      return `invalid-checker-role:${job.job_id}`;
+    }
     let log_url: string | undefined;
     let sanitizedLogText = "";
     if (manifest && !job.test) {
@@ -370,9 +403,92 @@ export class Collector {
       })));
       log_url = `${this.d.config.artifactsBaseUrl}/${logKey}`;
     }
+    const result = manifest ? { status: manifest.status, exit_code: manifest.exit_code, duration_s: manifest.duration_s, ...(manifest.tests ? { tests: manifest.tests } : {}) } : job.result;
+    // T-12 / T-18: A passing proof BuildVM (`lean-build` | `rocq-build`) NEVER posts `conclusion: "success"` or
+    // emits a passing proof attestation. It hands off to an isolated ChkVM (`lean-check` | `rocq-check`), or fails closed.
+    const checkerType = checkerTypeForBuild(job.job_type);
+    if (checkerType && manifest?.status === "passed") {
+      if (!this.d.enqueueChecker) {
+        yield* this.settle(job, "RUNNING", "failure", {
+          state: "FAILED",
+          finished_at: now,
+          ...(result ? { result } : {}),
+          reason: "checker-dispatch-unconfigured",
+          ...(log_url ? { log_url } : {}),
+        });
+        return `collected:${job.job_id}`;
+      }
+      const checkerJobId = jobId(job.pr, checkerType, job.head_sha);
+      const progressJob: JobRecord = {
+        ...job,
+        ...(result ? { result } : {}),
+        reason: "checker-queued",
+        checker_job_id: checkerJobId,
+        ...(log_url ? { log_url } : {}),
+      };
+      let checkRunId = job.check_run_id;
+      if (!job.test && checkRunId === undefined) {
+        const created = yield* this.releaseOnFailure(job, "RUNNING", this.collectorIO("open-check", () => this.d.checks.createCheckRun({
+          name: checkName(job.job_type),
+          head_sha: job.head_sha,
+          external_id: job.job_id,
+          status: "in_progress",
+          started_at: job.started_at ?? now,
+          output: checkOutput(progressJob, "in_progress"),
+          ...(log_url ? { details_url: log_url } : {}),
+        })));
+        checkRunId = created.id;
+        yield* this.releaseOnFailure(job, "RUNNING", this.collectorIO("store-check", () =>
+          this.d.jobs.updateItem(job.job_id, { check_run_id: created.id }, { attribute_not_exists: ["check_run_id"] })));
+      }
+      const checkerMsg: CheckerDispatchMessage = {
+        kind: "checker-dispatch",
+        build_job_id: job.job_id,
+        checker_type: checkerType,
+        pr: job.pr,
+        head_sha: job.head_sha,
+        author_id: job.author_id,
+        ...(checkRunId !== undefined ? { check_run_id: checkRunId } : {}),
+        ...(job.input_key ? { input_key: job.input_key } : {}),
+        ...(job.input_sha256 ? { input_sha256: job.input_sha256 } : {}),
+        ...(job.object_id ? { object_id: job.object_id } : {}),
+        ...(job.content_hash ? { content_hash: job.content_hash } : {}),
+      };
+      const enqueued = yield* this.collectorIO("enqueue-checker", () => this.d.enqueueChecker!(checkerMsg)).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (!enqueued) {
+        const failJob: JobRecord = checkRunId !== undefined ? { ...job, check_run_id: checkRunId } : job;
+        yield* this.settle(failJob, "RUNNING", "failure", {
+          state: "FAILED",
+          finished_at: now,
+          ...(result ? { result } : {}),
+          reason: "checker-dispatch-failed",
+          ...(log_url ? { log_url } : {}),
+        });
+        return `checker-dispatch-failed:${job.job_id}`;
+      }
+      yield* this.collectorIO("settle-job", () => this.d.jobs.updateItem(job.job_id, {
+        state: "DONE",
+        finished_at: now,
+        ...(result ? { result } : {}),
+        reason: "checker-queued",
+        checker_dispatched_at: now,
+        checker_job_id: checkerJobId,
+        ...(log_url ? { log_url } : {}),
+      }));
+      if (!job.test && checkRunId !== undefined && job.check_run_id !== undefined) {
+        yield* this.collectorIO("update-progress-check", () => this.d.checks.updateCheckRun(checkRunId, {
+          status: "in_progress",
+          output: checkOutput(progressJob, "in_progress"),
+          ...(log_url ? { details_url: log_url } : {}),
+        }));
+      }
+      return `checker-queued:${job.job_id}`;
+    }
     const conclusion: Conclusion = manifest?.status === "passed" ? "success" : "failure";
     const state: JobState = manifest && manifest.status !== "error" ? "DONE" : "FAILED";
-    const result = manifest ? { status: manifest.status, exit_code: manifest.exit_code, duration_s: manifest.duration_s, ...(manifest.tests ? { tests: manifest.tests } : {}) } : job.result;
     const attestation = manifest
       ? this.buildAttestationPayload(job, {
         status: manifest.status,

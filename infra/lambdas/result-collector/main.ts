@@ -4,10 +4,11 @@ import { DynamoTable } from "../lib/aws/dynamodb.ts";
 import { LambdaInvoker } from "../lib/aws/lambda.ts";
 import { S3ObjectStore } from "../lib/aws/s3.ts";
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
+import { SqsQueue } from "../lib/aws/sqs.ts";
 import { BrokerTokenSource } from "../lib/broker-client.ts";
 import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient } from "../lib/github.ts";
-import type { FetchLike, FunctionInvoker, HeadableObjectStore, ScannableTable, SecretStore, TokenSource } from "../lib/ports.ts";
+import type { FetchLike, FunctionInvoker, HeadableObjectStore, Queue, ScannableTable, SecretStore, TokenSource } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
 import { DynamoJobsTable } from "../dispatcher/jobs-table.ts";
 import { makeHandler, type CollectorEvent } from "./handler.ts";
@@ -49,6 +50,7 @@ export interface CollectorPorts {
   table: ScannableTable;
   store: HeadableObjectStore;
   secrets?: SecretStore;
+  queue?: Queue;
   tokens?: TokenSource;
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
@@ -57,12 +59,17 @@ export interface CollectorPorts {
 }
 
 export function makeCollectorHandler(env: Record<string, string | undefined>, ports: CollectorPorts) {
-  const e = readEnv(REQUIRED_ENV, ["GITHUB_API_BASE", "API_INTERNAL_URL", "TASK_API_BASE", "INTERNAL_HMAC_SECRET_ARN"] as const, { ...env, CONTENT_REPO: env.CONTENT_REPO ?? DEFAULT_REPO });
+  const e = readEnv(
+    REQUIRED_ENV,
+    ["GITHUB_API_BASE", "API_INTERNAL_URL", "TASK_API_BASE", "INTERNAL_HMAC_SECRET_ARN", "JOBS_QUEUE_URL", "JOB_QUEUE_URL"] as const,
+    { ...env, CONTENT_REPO: env.CONTENT_REPO ?? DEFAULT_REPO },
+  );
   const config = configFromEnv({ ...env, CONTENT_REPO: e.CONTENT_REPO });
   const log = ports.logger ?? makeLogger({ fn: "result-collector" });
   const now = ports.now ?? (() => new Date());
   const tokens = ports.tokens ?? new BrokerTokenSource(ports.invoker, e.BROKER_FUNCTION_NAME);
   const jobs = new DynamoJobsTable(ports.table, e.JOBS_TABLE, now);
+  const jobsQueueUrl = e.JOBS_QUEUE_URL ?? e.JOB_QUEUE_URL;
   const apiBase = e.API_INTERNAL_URL ?? e.TASK_API_BASE;
   const apiClient = apiBase && e.INTERNAL_HMAC_SECRET_ARN && ports.secrets
     ? new TaskApiClient({
@@ -98,6 +105,13 @@ export function makeCollectorHandler(env: Record<string, string | undefined>, po
         updateCheckRun: (id, p) => gh.updateCheckRun(id, p),
       },
       ...(apiClient ? { api: { postEvent: (ev, delivery) => apiClient.postEvent(ev as unknown as Record<string, unknown>, delivery) } } : {}),
+      ...(jobsQueueUrl && ports.queue
+        ? {
+          enqueueChecker: async (msg) => {
+            await ports.queue!.send(jobsQueueUrl, JSON.stringify(msg));
+          },
+        }
+        : {}),
       now,
       log: (msg, data) => log.info(msg, data),
     };
@@ -110,6 +124,12 @@ export function makeCollectorHandler(env: Record<string, string | undefined>, po
 let cached: ReturnType<typeof makeCollectorHandler> | undefined;
 
 export async function handler(event: CollectorEvent) {
-  cached ??= makeCollectorHandler(process.env, { invoker: new LambdaInvoker(), table: new DynamoTable(), store: new S3ObjectStore(), secrets: new CachedSecretStore() });
+  cached ??= makeCollectorHandler(process.env, {
+    invoker: new LambdaInvoker(),
+    table: new DynamoTable(),
+    store: new S3ObjectStore(),
+    secrets: new CachedSecretStore(),
+    queue: new SqsQueue(),
+  });
   return cached(event);
 }

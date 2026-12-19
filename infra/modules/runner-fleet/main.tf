@@ -51,6 +51,7 @@ locals {
       ARTIFACTS_BUCKET         = var.artifacts_bucket_name
       ARTIFACTS_BASE_URL       = var.artifacts_origin
       RUNNER_ROLE_ID           = aws_iam_role.runner_io.unique_id
+      JOBS_QUEUE_URL           = aws_sqs_queue.jobs.url
     }
     reaper = { COLLECTOR_FUNCTION_NAME = local.collector_fn }
   }
@@ -543,7 +544,7 @@ resource "aws_iam_role_policy" "dispatcher" {
         Effect    = "Allow"
         Action    = "ec2:TerminateInstances"
         Resource  = "arn:aws:ec2:${var.region}:${local.account_id}:instance/*"
-        Condition = { StringEquals = { "ec2:ResourceTag/shrincs:role" = "job" } }
+        Condition = { StringEquals = { "ec2:ResourceTag/shrincs:role" = ["job", "checker"] } }
       },
       {
         Sid      = "Describe"
@@ -623,6 +624,7 @@ resource "aws_iam_role_policy" "collector" {
       { Sid = "WritePublicLogs", Effect = "Allow", Action = "s3:PutObject", Resource = "arn:aws:s3:::${var.artifacts_bucket_name}/logs/*" },
       { Sid = "SingleCollectionGuard", Effect = "Allow", Action = ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"], Resource = [aws_dynamodb_table.jobs.arn, "${aws_dynamodb_table.jobs.arn}/index/*"] },
       { Sid = "FailureDlq", Effect = "Allow", Action = "sqs:SendMessage", Resource = aws_sqs_queue.collector_dlq.arn },
+      { Sid = "EnqueueCheckerJobs", Effect = "Allow", Action = "sqs:SendMessage", Resource = aws_sqs_queue.jobs.arn },
       { Sid = "BrokerCollectorOnly", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = local.broker_arns.collector },
       { Sid = "InternalHmacKey", Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = var.internal_hmac_secret_arn }
     ]

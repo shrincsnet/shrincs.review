@@ -8,15 +8,17 @@
 // DISPATCH_MODE (CONTRACT §1, ADR 5094): `live` runs PR events and drops `test` messages; `quarantine` drops PR events
 // and runs phase 4 `test` messages (fixture from `test-fixtures/` instead of a GitHub tarball, no person, no GitHub).
 import { createHash } from "node:crypto";
-import { TransformStream } from "node:stream/web";
+import { TransformStream, type ReadableStream } from "node:stream/web";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { hashRecordMarkdown } from "../../../checker/src/auto-review.ts";
 import { validateWitnessManifest } from "../../../checker/src/schema.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import {
-  BOOT_GRACE_MIN, HOLD_MAX_SECONDS, JOB_TYPES, MAX_EVIDENCE_DIRS, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA, evidenceDirs, inferObjectId, instanceKey, jobHoursUsed, jobId,
-  jobTypesFor, latestKey, recordPathForObject, runningCount, sourcesOf, utcDay, type JobRecord, type Market, type Selftest, type TestScenario, type TestSpec, type WitnessJobMeta,
+  BOOT_GRACE_MIN, HOLD_MAX_SECONDS, JOB_TYPES, MAX_EVIDENCE_DIRS, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA,
+  checkerTypeForBuild, evidenceDirs, inferObjectId, instanceKey, isCheckerJobType, jobHoursUsed, jobId, jobTimeoutMinutes,
+  jobTypesFor, latestKey, recordPathForObject, runningCount, sourcesOf, utcDay,
+  type CheckerDispatchMessage, type JobRecord, type Market, type Selftest, type TestScenario, type TestSpec, type WitnessJobMeta,
 } from "./jobs.ts";
 import type { CompareFile, DispatcherDeps, RunInstancesRequest } from "./ports.ts";
 
@@ -39,6 +41,7 @@ export type DispatchMessage =
   | { type: "event"; event: NormalizedEvent }
   | { type: "debounced"; event: NormalizedEvent; deferrals: number }
   | { type: "requeue"; job_id: string; market: "on-demand"; deferrals?: number }
+  | ({ type: "checker-dispatch" } & CheckerDispatchMessage)
   | TestMessage
   | { type: "invalid-test"; reason: string };
 
@@ -59,8 +62,43 @@ export const CANCEL_RETRY_WINDOW_MS = 2 * 3600_000;
 
 const TEST_ID_RE = /^p4-[a-z0-9-]{1,48}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const BUILD_JOB_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const STAGING_INPUT_KEY_RE = /^jobs\/[A-Za-z0-9:._-]+\/input\.tar\.gz$/;
+const OBJECT_ID_RE = /^[A-Z]+-[A-Za-z0-9-]{1,56}$/;
 const TEST_KEYS = new Set(["type", "test_id", "scenario", "job_type", "fixture_sha256", "market", "selftest", "hold_seconds", "deadline_minutes", "eligibility", "deferrals"]);
 const isInt = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+
+/** Strict validation of a `{ kind: "checker-dispatch", ... }` SQS body for isolated ChkVM verification (T-12, T-18). */
+export function parseCheckerDispatchMessage(o: Record<string, unknown>): CheckerDispatchMessage | undefined {
+  if (typeof o.build_job_id !== "string" || !BUILD_JOB_ID_RE.test(o.build_job_id)) return undefined;
+  if (typeof o.checker_type !== "string" || !isCheckerJobType(o.checker_type)) return undefined;
+  if (!isInt(o.pr, 1, 2 ** 31)) return undefined;
+  if (typeof o.head_sha !== "string" || !SHA_RE.test(o.head_sha)) return undefined;
+  if (o.base_sha !== undefined && (typeof o.base_sha !== "string" || !SHA_RE.test(o.base_sha))) return undefined;
+  if (o.author_id !== undefined && !isInt(o.author_id, 0, Number.MAX_SAFE_INTEGER)) return undefined;
+  if (o.check_run_id !== undefined && !isInt(o.check_run_id, 1, Number.MAX_SAFE_INTEGER)) return undefined;
+  if (o.input_key !== undefined && (typeof o.input_key !== "string" || !STAGING_INPUT_KEY_RE.test(o.input_key) || o.input_key.includes(".."))) return undefined;
+  if (o.input_sha256 !== undefined && (typeof o.input_sha256 !== "string" || !SHA256_RE.test(o.input_sha256))) return undefined;
+  if (o.object_id !== undefined && (typeof o.object_id !== "string" || !OBJECT_ID_RE.test(o.object_id))) return undefined;
+  if (o.content_hash !== undefined && (typeof o.content_hash !== "string" || !SHA256_RE.test(o.content_hash))) return undefined;
+  const deferrals = o.deferrals ?? 0;
+  if (!isInt(deferrals, 0, 1000)) return undefined;
+  return {
+    kind: "checker-dispatch",
+    build_job_id: o.build_job_id,
+    checker_type: o.checker_type,
+    pr: o.pr,
+    head_sha: o.head_sha,
+    deferrals,
+    ...(typeof o.base_sha === "string" ? { base_sha: o.base_sha } : {}),
+    ...(typeof o.author_id === "number" ? { author_id: o.author_id } : {}),
+    ...(typeof o.check_run_id === "number" ? { check_run_id: o.check_run_id } : {}),
+    ...(typeof o.input_key === "string" ? { input_key: o.input_key } : {}),
+    ...(typeof o.input_sha256 === "string" ? { input_sha256: o.input_sha256 } : {}),
+    ...(typeof o.object_id === "string" ? { object_id: o.object_id } : {}),
+    ...(typeof o.content_hash === "string" ? { content_hash: o.content_hash } : {}),
+  };
+}
 
 /**
  * Strict validation of a `type: "test"` body (CONTRACT §2): unknown keys, wrong types and out-of-range values are
@@ -122,6 +160,10 @@ export function parseMessage(body: string): DispatchMessage | undefined {
   if (o.type === "debounced" && o.event && typeof o.event === "object") {
     return { type: "debounced", event: o.event as NormalizedEvent, deferrals: typeof o.deferrals === "number" ? o.deferrals : 0 };
   }
+  if (o.kind === "checker-dispatch" || o.type === "checker-dispatch") {
+    const parsed = parseCheckerDispatchMessage(o);
+    return parsed ? { type: "checker-dispatch", ...parsed } : undefined;
+  }
   if (o.type === "event" && o.event && typeof o.event === "object") return { type: "event", event: o.event as NormalizedEvent };
   if (typeof o.kind === "string") return { type: "event", event: o as unknown as NormalizedEvent };
   return undefined;
@@ -181,6 +223,22 @@ export function computeJobRecordHash(recordPath: string, rawMarkdown: string): s
   }
 }
 
+/** Passes bytes through while computing their SHA-256 hex digest (available once the stream finishes). */
+export function hashSha256(): { stream: TransformStream<Uint8Array, Uint8Array>; digest(): string | undefined } {
+  const h = createHash("sha256");
+  let hex: string | undefined;
+  const stream = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, ctl) {
+      h.update(chunk);
+      ctl.enqueue(chunk);
+    },
+    flush() {
+      hex = h.digest("hex");
+    },
+  });
+  return { stream, digest: () => hex };
+}
+
 /** CONTRACT §3 `job.json`. `instance_id` is the bare instance ID; the host agent refuses unknown keys. */
 export function jobFile(job: JobRecord, instanceId: string, evidence: readonly string[]): string {
   return JSON.stringify({
@@ -188,7 +246,7 @@ export function jobFile(job: JobRecord, instanceId: string, evidence: readonly s
     job_id: job.job_id,
     instance_id: instanceId,
     job_type: job.job_type,
-    timeout_minutes: JOB_TYPES[job.job_type]?.timeout_min ?? 90,
+    timeout_minutes: jobTimeoutMinutes(job.job_type),
     evidence_dirs: [...evidence],
     ...(job.object_id ? { object_id: job.object_id } : {}),
     ...(job.content_hash ? { content_hash: job.content_hash } : {}),
@@ -227,12 +285,17 @@ function iso(d: Date): string {
 export class Dispatcher {
   constructor(private readonly d: DispatcherDeps) {}
 
-  handle(msg: DispatchMessage): Promise<Outcome[]> {
-    return Effect.runPromise(this.dispatch(msg));
+  handle(msg: DispatchMessage | CheckerDispatchMessage): Promise<Outcome[]> {
+    const normalized: DispatchMessage = "type" in msg ? msg : { type: "checker-dispatch", ...msg };
+    return Effect.runPromise(this.dispatch(normalized));
   }
 
   private readonly dispatch = Effect.fnUntraced({ self: this }, function* (msg: DispatchMessage) {
     const mode = this.d.config.mode;
+    if (msg.type === "checker-dispatch") {
+      if (mode !== "live") return ["quarantine:ignored"];
+      return [yield* this.dispatchChecker(msg)];
+    }
     if (msg.type === "test" || msg.type === "invalid-test") {
       // Test messages only ever run in quarantine (ADR 5094): in live mode webhook-ingest also holds SendMessage.
       if (mode !== "quarantine") return ["ignored:test-disabled"];
@@ -322,7 +385,7 @@ export class Dispatcher {
     const jobs = yield* dispatchCall(() => this.d.jobs.scanJobs());
     const now = this.d.now();
     if (runningCount(jobs, now) >= this.d.config.maxRunningVms) return "cap-running-vms";
-    const hours = jobHoursUsed(jobs, utcDay(now)) + (JOB_TYPES[jobType]?.timeout_min ?? 90) / 60;
+    const hours = jobHoursUsed(jobs, utcDay(now)) + jobTimeoutMinutes(jobType) / 60;
     if (hours > this.d.config.maxJobHoursPerDay) return "cap-job-hours";
     return undefined;
   });
@@ -387,11 +450,72 @@ export class Dispatcher {
     }
     const now = this.d.now();
     const job: JobRecord = existing && existing.kind === "job" ? existing : {
-      kind: "job", job_id: id, pr: pr.number, head_sha: pr.head_sha, job_type: jobType, author_id: pr.author_id,
+      kind: "job", job_id: id, pr: pr.number, head_sha: pr.head_sha, job_type: jobType, role: "job", author_id: pr.author_id,
       market: "spot", attempt: 1, state: "QUEUED", created_at: iso(now), expires_at: ttl(now), evidence_dirs: evidence,
       ...(objectId ? { object_id: objectId } : {}),
       ...(contentHash ? { content_hash: contentHash } : {}),
       ...(witness ? { witness } : {}),
+    };
+    if (!existing) yield* dispatchCall(() => this.d.jobs.putItem(job, { ifAbsent: true }));
+    return yield* this.launch(job, "spot");
+  });
+
+  /**
+   * Two-VM proof verification handoff (T-12, T-18): launch an isolated ChkVM (`lean-check` | `rocq-check`)
+   * using the `role = "checker"` launch template and `shrincs:role = "checker"` tags without charging the
+   * contributor's daily quota a second time.
+   */
+  private readonly dispatchChecker = Effect.fnUntraced({ self: this }, function* (msg: CheckerDispatchMessage) {
+    const latest = yield* dispatchCall(() => this.d.jobs.getItem(latestKey(msg.pr)));
+    if (latest && latest.kind === "latest" && latest.head_sha !== msg.head_sha) return "superseded";
+    const livePr = yield* dispatchCall(() => this.d.github.getPr(msg.pr));
+    if (!livePr || livePr.state !== "open") return "pr-not-open";
+    if (livePr.base_ref !== undefined && this.d.config.baseRef && livePr.base_ref !== this.d.config.baseRef) return "ignored";
+    if (livePr.head_sha !== undefined && livePr.head_sha !== msg.head_sha) return "superseded";
+
+    const parent = yield* dispatchCall(() => this.d.jobs.getItem(msg.build_job_id));
+    if (parent && parent.kind === "job") {
+      if (parent.pr !== msg.pr || parent.head_sha !== msg.head_sha || checkerTypeForBuild(parent.job_type) !== msg.checker_type) {
+        return "ignored:build-mismatch";
+      }
+    }
+    const buildJob = parent && parent.kind === "job" ? parent : undefined;
+    const id = jobId(msg.pr, msg.checker_type, msg.head_sha);
+    const existing = yield* dispatchCall(() => this.d.jobs.getItem(id));
+    if (existing && existing.kind === "job" && existing.state !== "QUEUED") return `exists:${id}`;
+    const cap = yield* this.capReason(msg.checker_type);
+    if (cap) {
+      const { deferrals = 0, ...body } = msg;
+      return yield* this.defer(body, deferrals, cap);
+    }
+    // No second quota consumption: contributor quota was already charged by the parent BuildVM job.
+    const authorId = buildJob?.author_id ?? msg.author_id ?? 0;
+    const checkRunId = buildJob?.check_run_id ?? msg.check_run_id;
+    const objectId = buildJob?.object_id ?? msg.object_id;
+    const contentHash = buildJob?.content_hash ?? msg.content_hash;
+    const inputKey = buildJob?.input_key ?? msg.input_key;
+    const inputSha256 = buildJob?.input_sha256 ?? msg.input_sha256;
+    const now = this.d.now();
+    const job: JobRecord = existing && existing.kind === "job" ? existing : {
+      kind: "job",
+      job_id: id,
+      pr: msg.pr,
+      head_sha: msg.head_sha,
+      job_type: msg.checker_type,
+      role: "checker",
+      parent_job_id: msg.build_job_id,
+      author_id: authorId,
+      market: "spot",
+      attempt: 1,
+      state: "QUEUED",
+      created_at: iso(now),
+      expires_at: ttl(now),
+      evidence_dirs: [],
+      ...(checkRunId !== undefined ? { check_run_id: checkRunId } : {}),
+      ...(inputKey ? { input_key: inputKey } : {}),
+      ...(inputSha256 ? { input_sha256: inputSha256 } : {}),
+      ...(objectId ? { object_id: objectId } : {}),
+      ...(contentHash ? { content_hash: contentHash } : {}),
     };
     if (!existing) yield* dispatchCall(() => this.d.jobs.putItem(job, { ifAbsent: true }));
     return yield* this.launch(job, "spot");
@@ -482,9 +606,12 @@ export class Dispatcher {
     const now = this.d.now();
     const job: JobRecord = existing && existing.kind === "job" ? existing : {
       kind: "job", job_id: id, pr: parent.pr, head_sha: parent.head_sha, job_type: parent.job_type, author_id: parent.author_id,
+      ...(parent.role ? { role: parent.role } : {}),
       market: "on-demand", attempt: 2, parent_job_id: parent.job_id, state: "QUEUED", created_at: iso(now), expires_at: ttl(now),
       ...(parent.check_run_id !== undefined ? { check_run_id: parent.check_run_id } : {}),
       ...(parent.evidence_dirs ? { evidence_dirs: parent.evidence_dirs } : {}),
+      ...(parent.input_key ? { input_key: parent.input_key } : {}),
+      ...(parent.input_sha256 ? { input_sha256: parent.input_sha256 } : {}),
       ...(parent.object_id ? { object_id: parent.object_id } : {}),
       ...(parent.content_hash ? { content_hash: parent.content_hash } : {}),
       ...(parent.witness ? { witness: parent.witness } : {}),
@@ -497,8 +624,9 @@ export class Dispatcher {
   private runRequest(job: JobRecord, market: Market, template: string): RunInstancesRequest {
     const subnets = this.d.config.subnets;
     const h = createHash("sha256").update(job.job_id).digest();
+    const role = job.role ?? (isCheckerJobType(job.job_type) ? "checker" : "job");
     const tags = [
-      { Key: "shrincs:role", Value: "job" },
+      { Key: "shrincs:role", Value: role },
       { Key: "shrincs:job-id", Value: job.job_id },
       { Key: "shrincs:job-type", Value: job.job_type },
       { Key: "shrincs:pr", Value: String(job.pr) },
@@ -589,7 +717,7 @@ function dispatchCall<A>(call: () => Promise<A>) {
 
 const claimInstance = Effect.fnUntraced(function* (d: DispatcherDeps, job: JobRecord, instanceId: string, market: Market) {
   const now = d.now();
-  const timeout = JOB_TYPES[job.job_type]?.timeout_min ?? 90;
+  const timeout = jobTimeoutMinutes(job.job_type);
   const deadlineMin = job.test?.deadline_minutes ?? timeout + BOOT_GRACE_MIN;
   yield* dispatchCall(() => d.jobs.putItem({ kind: "instance", job_id: instanceKey(instanceId), target: job.job_id, expires_at: job.expires_at }));
   return yield* dispatchCall(() => d.jobs.updateItem(job.job_id, {
@@ -603,27 +731,54 @@ function stagingReason(error: unknown) {
   return name === "InputTooLarge" ? "input-too-large" : name === "FixtureMismatch" ? "fixture-mismatch" : "staging-failed";
 }
 
-/** T-11: stream both sources through the byte cap; quarantine fixtures also require a matching digest. */
+/** T-11: stream sources through the byte cap; quarantine fixtures and checker handoffs also verify SHA-256. */
 const stageJob = Effect.fnUntraced(function* (d: DispatcherDeps, job: JobRecord, instanceId: string) {
   const { stagingBucket: Bucket, tarballMaxBytes } = d.config;
   // Per-VM prefix is the VM's `${aws:userid}` (CONTRACT §0).
   const prefix = `jobs/${d.config.runnerRoleId}:${instanceId}`;
-  const sha = job.test?.fixture_sha256;
-  const input = job.test
-    ? yield* dispatchCall(() => d.s3.getObjectStream({ Bucket, Key: `test-fixtures/${sha}.tar.gz` }))
-    : yield* dispatchCall(() => d.github.downloadTarballArchive(job.head_sha)).pipe(
+  const destInputKey = `${prefix}/input.tar.gz`;
+  const isChecker = job.role === "checker" || isCheckerJobType(job.job_type);
+  const expectedSha = job.test ? job.test.fixture_sha256 : (isChecker ? job.input_sha256 : undefined);
+
+  let input: { Body: ReadableStream<Uint8Array>; ContentLength?: number } | undefined;
+  if (job.test) {
+    input = yield* dispatchCall(() => d.s3.getObjectStream({ Bucket, Key: `test-fixtures/${expectedSha}.tar.gz` }));
+  } else if (isChecker && job.input_key && STAGING_INPUT_KEY_RE.test(job.input_key)) {
+    // Prefer the BuildVM's existing verified staging archive when readable, falling back to GitHub tarball
+    // (still verified against `input_sha256`) when live IAM withholds s3:GetObject on staging/jobs/*.
+    const fromS3 = yield* dispatchCall(() => d.s3.getObjectStream({ Bucket, Key: job.input_key! })).pipe(
+      Effect.catch(() => Effect.succeed(undefined)),
+    );
+    input = fromS3 ?? (yield* dispatchCall(() => d.github.downloadTarballArchive(job.head_sha)).pipe(
+      Effect.map(({ body, contentLength }) => ({ Body: body, ContentLength: contentLength })),
+    ));
+  } else {
+    input = yield* dispatchCall(() => d.github.downloadTarballArchive(job.head_sha)).pipe(
       Effect.map(({ body, contentLength }) => ({ Body: body, ContentLength: contentLength })),
     );
+  }
   if (!input) return yield* Effect.fail(named("FixtureMismatch", "fixture missing"));
   if (input.ContentLength !== undefined && input.ContentLength > tarballMaxBytes) {
     yield* dispatchCall(() => input.Body.cancel());
     return yield* Effect.fail(named("InputTooLarge", job.test ? "fixture too large" : "input too large"));
   }
+  const hasher = !job.test && !expectedSha ? hashSha256() : undefined;
   yield* dispatchCall(() => {
     const limited = input.Body.pipeThrough(limitBytes(tarballMaxBytes));
-    const Body = job.test ? limited.pipeThrough(verifySha256(sha!)) : limited;
-    return d.s3.putObject({ Bucket, Key: `${prefix}/input.tar.gz`, Body, ContentType: "application/gzip" });
+    const Body = expectedSha
+      ? limited.pipeThrough(verifySha256(expectedSha))
+      : hasher
+        ? limited.pipeThrough(hasher.stream)
+        : limited;
+    return d.s3.putObject({ Bucket, Key: destInputKey, Body, ContentType: "application/gzip" });
   });
+  if (!job.test) {
+    const inputSha = expectedSha ?? hasher?.digest();
+    yield* dispatchCall(() => d.jobs.updateItem(job.job_id, {
+      input_key: destInputKey,
+      ...(inputSha ? { input_sha256: inputSha } : {}),
+    }));
+  }
   // The ready marker, strictly after the input (CONTRACT §3).
   yield* dispatchCall(() => {
     const evidence = job.test ? [...TEST_EVIDENCE_DIRS] : (job.evidence_dirs ?? []);

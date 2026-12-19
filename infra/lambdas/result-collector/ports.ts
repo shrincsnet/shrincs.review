@@ -1,6 +1,6 @@
 // Ports for result-collector. GitHub writes go through `broker-collector` (installation token, `checks:write`
 // only); names follow the REST operations. S3/DynamoDB names follow the AWS SDK.
-import type { JobsTablePort } from "../dispatcher/jobs.ts";
+import type { CheckerDispatchMessage, JobsTablePort } from "../dispatcher/jobs.ts";
 
 export interface CheckRunOutput {
   title: string;
@@ -75,6 +75,8 @@ export interface CollectorDeps {
   checks: ChecksPort;
   /** Optional Task API port; when present, emits signed `execution.attested` events after posting the check run. */
   api?: CollectorApiPort;
+  /** Optional SQS enqueue port for two-VM proof verification (BuildVM -> ChkVM handoff, T-12 / T-18). */
+  enqueueChecker?(msg: CheckerDispatchMessage): Promise<void>;
   now(): Date;
   log(msg: string, data?: Record<string, unknown>): void;
 }

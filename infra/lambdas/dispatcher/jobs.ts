@@ -27,6 +27,61 @@ export function sourcesOf(to: JobState): JobState[] {
 
 export type Market = "spot" | "on-demand";
 
+/** VM role matching `shrincs:role` tags and launch-template roles in `infra/modules/runner-fleet`. */
+export type JobRole = "job" | "checker";
+
+export const CHECKER_JOB_TYPES = ["lean-check", "rocq-check"] as const;
+export type CheckerJobType = (typeof CHECKER_JOB_TYPES)[number];
+
+/** Proof build job types and the isolated ChkVM verification job type each must hand off to (T-12, T-18). */
+export const BUILD_TO_CHECKER: Readonly<Record<string, CheckerJobType>> = {
+  "lean-build": "lean-check",
+  "rocq-build": "rocq-check",
+};
+
+export const CHECKER_TO_BUILD: Readonly<Record<CheckerJobType, string>> = {
+  "lean-check": "lean-build",
+  "rocq-check": "rocq-build",
+};
+
+export const CHECKER_TIMEOUT_MIN = 90;
+
+export function isProofBuildJobType(jobType: string): boolean {
+  return Object.hasOwn(BUILD_TO_CHECKER, jobType);
+}
+
+export function isCheckerJobType(jobType: string): jobType is CheckerJobType {
+  return jobType === "lean-check" || jobType === "rocq-check";
+}
+
+export function checkerTypeForBuild(jobType: string): CheckerJobType | undefined {
+  return Object.hasOwn(BUILD_TO_CHECKER, jobType) ? BUILD_TO_CHECKER[jobType] : undefined;
+}
+
+export function jobTimeoutMinutes(jobType: string): number {
+  return JOB_TYPES[jobType]?.timeout_min ?? CHECKER_TIMEOUT_MIN;
+}
+
+/**
+ * SQS message sent by `result-collector` to `dispatcher` once a proof BuildVM (`lean-build` | `rocq-build`)
+ * passes, requesting isolated `ChkVM` verification (`lean-check` | `rocq-check`).
+ */
+export interface CheckerDispatchMessage {
+  kind: "checker-dispatch";
+  build_job_id: string;
+  checker_type: CheckerJobType;
+  pr: number;
+  head_sha: string;
+  base_sha?: string;
+  author_id?: number;
+  check_run_id?: number;
+  input_key?: string;
+  input_sha256?: string;
+  object_id?: string;
+  content_hash?: string;
+  deferrals?: number;
+}
+
 export interface JobTypeSpec {
   /** Touched (non-removed) paths that make a PR need this job. */
   globs: string[];
@@ -82,6 +137,8 @@ export interface JobRecord {
   pr: number;
   head_sha: string;
   job_type: string;
+  /** VM execution role: `"job"` for BuildVM/harness VMs, `"checker"` for isolated ChkVM verification. */
+  role?: JobRole;
   author_id: number;
   market: Market;
   /** 1 for the first run, 2 for the single on-demand re-run after a Spot interruption. */
@@ -125,6 +182,14 @@ export interface JobRecord {
   content_hash?: string;
   /** Optional validated `witness.json` metadata when present in the finding's evidence dir. */
   witness?: WitnessJobMeta;
+  /** Verified staging S3 key (`jobs/<vm>/input.tar.gz`) written when staging this job's input archive. */
+  input_key?: string;
+  /** Verified SHA-256 hex digest of the staged `input.tar.gz` archive. */
+  input_sha256?: string;
+  /** Set by result-collector once a `checker-dispatch` message was enqueued for a passing proof build. */
+  checker_dispatched_at?: string;
+  /** Checker job ID queued after a passing proof build (`lean-check-*` | `rocq-check-*`). */
+  checker_job_id?: string;
   /** Present only on phase 4 test rows (quarantine mode). */
   test?: TestSpec;
   /** DynamoDB TTL (epoch seconds). */
@@ -272,7 +337,7 @@ export function inferObjectId(jobType: string, paths: readonly string[]): string
     }
     return ids.size === 1 ? [...ids][0] : undefined;
   }
-  if (jobType === "lean-build" || jobType === "rocq-build") {
+  if (jobType === "lean-build" || jobType === "rocq-build" || jobType === "lean-check" || jobType === "rocq-check") {
     // Only attest a single explicit proof record (`PRF-*`): never fall back to an unrelated finding in the same PR.
     const ids = new Set<string>();
     for (const p of sorted) {
@@ -301,7 +366,7 @@ export function jobHoursUsed(jobs: JobRecord[], day: string): number {
   let h = 0;
   for (const j of jobs) {
     if (j.day !== day || !j.started_at) continue;
-    if (j.state === "RUNNING") h += (JOB_TYPES[j.job_type]?.timeout_min ?? 90) / 60 + (j.test?.hold_seconds ?? 0) / 3600;
+    if (j.state === "RUNNING") h += jobTimeoutMinutes(j.job_type) / 60 + (j.test?.hold_seconds ?? 0) / 3600;
     else if (j.finished_at) h += (Math.max(0, Date.parse(j.finished_at) - Date.parse(j.started_at)) / 1000 + (j.test?.hold_seconds ?? 0)) / 3600;
   }
   return h;
@@ -319,7 +384,7 @@ export function vmMayBeAlive(j: JobRecord, now: Date): boolean {
   let end: number;
   if (j.finished_at) end = Date.parse(j.finished_at);
   else if (j.deadline_at) end = Date.parse(j.deadline_at);
-  else if (j.started_at) end = Date.parse(j.started_at) + ((JOB_TYPES[j.job_type]?.timeout_min ?? 90) + BOOT_GRACE_MIN) * 60_000;
+  else if (j.started_at) end = Date.parse(j.started_at) + (jobTimeoutMinutes(j.job_type) + BOOT_GRACE_MIN) * 60_000;
   else return true; // had an instance, no time recorded: count it (fail closed on the cap)
   if (Number.isNaN(end)) return true;
   return now.getTime() < end + tail;

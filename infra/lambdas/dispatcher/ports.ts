@@ -59,7 +59,7 @@ export interface RunInstancesRequest {
 export interface Ec2Port {
   /** RunInstances. Rejects with an error whose `name` is the EC2 error code (e.g. InsufficientInstanceCapacity). */
   runInstances(req: RunInstancesRequest): Promise<{ InstanceId: string }>;
-  /** TerminateInstances. IAM only allows it on instances tagged `shrincs:role=job`. */
+  /** TerminateInstances. IAM only allows it on instances tagged `shrincs:role=job|checker`. */
   terminateInstances(ids: string[]): Promise<void>;
 }
 
