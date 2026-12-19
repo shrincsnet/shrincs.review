@@ -547,10 +547,13 @@ resource "aws_cloudwatch_event_target" "root_and_storage_changes" {
   arn  = aws_sns_topic.alerts.arn
 }
 
-# Mutating control-plane changes on compute, edge, WAF, and host access (SEC-24).
+# Mutating control-plane changes on compute exposure, edge, WAF, and interactive host access (SEC-24).
+# High-volume operational calls (ssm:SendCommand, lambda:UpdateFunctionCode/Configuration) remain in immutable
+# CloudTrail S3 logs but are excluded from per-event SNS email so routine ops/deploys cannot exhaust the
+# 200/day SES sandbox quota and silence outage or security alerts.
 resource "aws_cloudwatch_event_rule" "compute_edge_changes" {
   name        = "${var.name_prefix}-compute-edge-changes"
-  description = "Mutating Lambda, CloudFront, WAFv2, EC2 SG/launch-template, and SSM Session/RunCommand calls"
+  description = "High-signal Lambda exposure, CloudFront, WAFv2, EC2 SG/launch-template, and SSM StartSession calls"
   event_pattern = jsonencode({
     "detail-type" = ["AWS API Call via CloudTrail"]
     detail = {
@@ -559,10 +562,6 @@ resource "aws_cloudwatch_event_rule" "compute_edge_changes" {
           eventSource = ["lambda.amazonaws.com"]
           readOnly    = [false]
           eventName = [
-            "UpdateFunctionCode",
-            "UpdateFunctionCode20150331v2",
-            "UpdateFunctionConfiguration",
-            "UpdateFunctionConfiguration20150331v2",
             "AddPermission",
             "AddPermission20150331v2",
             "CreateFunctionUrlConfig",
@@ -613,7 +612,6 @@ resource "aws_cloudwatch_event_rule" "compute_edge_changes" {
           readOnly    = [false]
           eventName = [
             "StartSession",
-            "SendCommand",
           ]
         },
       ]
@@ -628,9 +626,11 @@ resource "aws_cloudwatch_event_target" "compute_edge_changes" {
 
 # Alert-tampering, telemetry-silencing, and DNS-firewall weakening control-plane changes.
 # Split into its own EventBridge rule so every rule pattern stays well below EventBridge's 2048-byte limit.
+# Excludes PutMetricAlarm/PutCompositeAlarm/PutRetentionPolicy (which fire for every alarm/log-group during
+# normal tofu apply runs) while alerting immediately on alarm/log deletion or disabling.
 resource "aws_cloudwatch_event_rule" "alert_tampering_changes" {
   name        = "${var.name_prefix}-alert-tampering-changes"
-  description = "Mutating CloudWatch alarms/logs, Access Analyzer, Budgets, SES receipt rules, and Route 53 DNS Firewall calls"
+  description = "Destructive CloudWatch alarm/log tampering, Access Analyzer, Budgets, SES receipt rules, and Route 53 DNS Firewall calls"
   event_pattern = jsonencode({
     "detail-type" = ["AWS API Call via CloudTrail"]
     detail = {
@@ -641,8 +641,6 @@ resource "aws_cloudwatch_event_rule" "alert_tampering_changes" {
           eventName = [
             "DisableAlarmActions",
             "DeleteAlarms",
-            "PutMetricAlarm",
-            "PutCompositeAlarm",
           ]
         },
         {
@@ -652,7 +650,6 @@ resource "aws_cloudwatch_event_rule" "alert_tampering_changes" {
             "DeleteMetricFilter",
             "DeleteLogGroup",
             "DeleteSubscriptionFilter",
-            "PutRetentionPolicy",
           ]
         },
         {

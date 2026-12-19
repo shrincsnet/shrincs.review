@@ -88,3 +88,38 @@ it("no alarm in infra emails on OK or INSUFFICIENT_DATA", () => {
   expect(alarms.length).toBeGreaterThan(10);
   for (const r of alarms) expect(r.body, `${r.path} ${r.name}`).not.toMatch(/ok_actions|insufficient_data_actions/);
 });
+
+describe("CloudTrail EventBridge alert rules exclude high-volume routine ops calls", () => {
+  const obs = "modules/observability/main.tf";
+  const rule = (name: string) => {
+    const b = resources(code(obs), "aws_cloudwatch_event_rule").find((r) => r.name === name);
+    if (!b) throw new Error(`missing aws_cloudwatch_event_rule.${name} in ${obs}`);
+    return b.body;
+  };
+
+  it("compute_edge_changes excludes routine SSM SendCommand and per-Lambda code/config deploys while keeping exposure & StartSession alerts", () => {
+    const b = rule("compute_edge_changes");
+    for (const noisy of [
+      '"SendCommand"',
+      '"UpdateFunctionCode"',
+      '"UpdateFunctionCode20150331v2"',
+      '"UpdateFunctionConfiguration"',
+      '"UpdateFunctionConfiguration20150331v2"',
+    ]) {
+      expect(b, noisy).not.toContain(noisy);
+    }
+    for (const keep of ['"StartSession"', '"AddPermission"', '"CreateFunctionUrlConfig"', '"UpdateDistribution"', '"UpdateWebACL"']) {
+      expect(b, keep).toContain(keep);
+    }
+  });
+
+  it("alert_tampering_changes excludes deploy-time PutMetricAlarm/PutRetentionPolicy while keeping destructive alarm/log tampering alerts", () => {
+    const b = rule("alert_tampering_changes");
+    for (const noisy of ['"PutMetricAlarm"', '"PutCompositeAlarm"', '"PutRetentionPolicy"']) {
+      expect(b, noisy).not.toContain(noisy);
+    }
+    for (const keep of ['"DisableAlarmActions"', '"DeleteAlarms"', '"DeleteMetricFilter"', '"DeleteLogGroup"', '"DeleteSubscriptionFilter"']) {
+      expect(b, keep).toContain(keep);
+    }
+  });
+});
