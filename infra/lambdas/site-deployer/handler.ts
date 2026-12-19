@@ -1,15 +1,18 @@
 // `site-deployer` (03 §2.3 A, T-25; owner decision: a dedicated Lambda whose role may only write the S3 site
 // prefix and create CloudFront invalidations). One run:
-//   read the `site-current` release → download site-current.json, site.tgz and its Sigstore bundle →
-//   check the digest → verify the attestation (attestation.ts) → require the new commit to be AHEAD of the last
-//   deployed one (GitHub compare API) → unpack safely (untar.ts) → upload changed objects (assets first, HTML
-//   last) → delete stale objects → invalidate changed HTML paths → write `<prefix>_deploy/state.json`.
+//   read the `site-current` release → download site-current.json, spill site.tgz to /tmp and download its Sigstore
+//   bundle → check the digest → verify the attestation (attestation.ts) → require the new commit to be AHEAD of the
+//   last deployed one (GitHub compare API) → unpack safely (untar.ts) → upload changed objects (assets first, HTML
+//   last) → delete stale objects → invalidate changed HTML paths → write `<prefix>_deploy/state.ndjson.gz`.
 // All I/O goes through the ports below; main.ts wires them. Nothing here touches keys outside the site prefix,
 // so the `data/` exports are never written or deleted.
 import { createHash } from "node:crypto";
 import type { gen } from "effect/Effect";
 import { AttestationError, verifyAttestation, type LoadedRoots } from "./attestation.ts";
-import { DEFAULT_LIMITS, RESERVED_TOP, UnpackError, scanTarGz, streamSelectedTarGz, type SiteFile, type UntarLimits } from "./untar.ts";
+import type { DeployState } from "./state.ts";
+import { DEFAULT_LIMITS, RESERVED_TOP, UnpackError, scanTarGzMap, streamSelectedTarGz, type SiteFile, type TarGzInput, type UntarLimits } from "./untar.ts";
+
+export type { DeployState } from "./state.ts";
 
 export const POINTER_ASSET = "site-current.json";
 export const SITE_ASSET = "site.tgz";
@@ -33,12 +36,32 @@ export interface ReleaseAsset {
 /** site-publish uploads with GITHUB_TOKEN, so every asset's uploader is the Actions bot (UNVERIFIED login form). */
 export const PUBLISH_UPLOADER = "github-actions[bot]";
 
+/**
+ * Handle to a downloaded archive (typically spilled to `/tmp` rather than buffered in V8 heap).
+ * Callers MUST invoke `cleanup()` in a `finally`/release block so warm Lambda containers never leak `/tmp`.
+ */
+export interface DownloadedArchive {
+  /** SHA-256 hex digest computed while streaming the archive bytes. */
+  readonly digest: string;
+  /** Compressed byte count written. */
+  readonly bytes: number;
+  /** Source usable across multiple streaming passes (`scanTarGzMap` + assets + HTML). */
+  readonly source: TarGzInput;
+  /** Idempotently remove any backing temporary file. */
+  cleanup(): Promise<void>;
+}
+
 /** GitHub, through `broker-deployer` (contents:read) while the repo is private. */
 export interface GithubPort {
   /** The release with this tag, or undefined when there is none. */
   getRelease(tag: string): Promise<{ assets: ReleaseAsset[] } | undefined>;
   /** Asset bytes; implementations must stop reading past `maxBytes` and throw. */
   downloadAsset(asset: ReleaseAsset, maxBytes: number): Promise<Uint8Array>;
+  /**
+   * Optional streaming download to disk (e.g. `/tmp`), hashing SHA-256 on the fly and enforcing `maxBytes`
+   * before exhausting `/tmp`. Used for `site.tgz` so a 2 GiB archive is never held in V8 RAM.
+   */
+  downloadAssetToFile?(asset: ReleaseAsset, maxBytes: number): Promise<DownloadedArchive>;
   /** `GET /repos/{repo}/compare/{base}...{head}` → `status`. */
   compare(base: string, head: string): Promise<"ahead" | "behind" | "identical" | "diverged">;
   /**
@@ -53,7 +76,12 @@ export interface GithubPort {
 export interface StorePort {
   get(key: string): Promise<{ body: Uint8Array; etag: string } | undefined>;
   /** `ifMatch` undefined means create-only (`If-None-Match: *`). */
-  putState(key: string, body: string, ifMatch: string | undefined): Promise<void>;
+  putState(
+    key: string,
+    body: string | Uint8Array,
+    ifMatch: string | undefined,
+    opts?: { contentType?: string; contentEncoding?: string },
+  ): Promise<void>;
   list(prefix: string): Promise<string[]>;
   put(obj: { key: string; body: Uint8Array; contentType: string; cacheControl: string; sha256: string }): Promise<void>;
   delete(keys: string[]): Promise<void>;
@@ -87,17 +115,6 @@ export interface DeployDeps {
   cdn: CdnPort;
   roots: LoadedRoots;
   log?: (msg: string, fields?: Record<string, unknown>) => void;
-}
-
-export interface DeployState {
-  sha: string;
-  run_id: number;
-  digest: string;
-  deployed_at: string;
-  /** Signing time of the deployed attestation (absent in states written before it was recorded). */
-  signed_at?: string;
-  /** Site-relative path → sha256 hex of what was uploaded. */
-  files: Record<string, string>;
 }
 
 export type DeployResult =
@@ -208,10 +225,39 @@ export function parsePointer(bytes: Uint8Array): Pointer {
   return { sha: j.sha, run_id: j.run_id, digest: m[1]! };
 }
 
-function parseState(bytes: Uint8Array): DeployState {
-  const s = JSON.parse(new TextDecoder().decode(bytes)) as DeployState;
-  if (typeof s.sha !== "string" || !/^[0-9a-f]{40}$/.test(s.sha) || typeof s.files !== "object" || s.files === null) throw new DeployError("state", "state.json is malformed");
-  return s;
+function parseLegacyState(bytes: Uint8Array): DeployState {
+  const s = JSON.parse(new TextDecoder().decode(bytes)) as {
+    sha?: unknown;
+    run_id?: unknown;
+    digest?: unknown;
+    deployed_at?: unknown;
+    signed_at?: unknown;
+    files?: unknown;
+  };
+  if (
+    typeof s !== "object" ||
+    s === null ||
+    typeof s.sha !== "string" ||
+    !/^[0-9a-f]{40}$/.test(s.sha) ||
+    typeof s.files !== "object" ||
+    s.files === null ||
+    Array.isArray(s.files)
+  ) {
+    throw new DeployError("state", "state.json is malformed");
+  }
+  const files = new Map<string, string>();
+  for (const [k, v] of Object.entries(s.files as Record<string, unknown>)) {
+    if (typeof v !== "string") throw new DeployError("state", "state.json is malformed");
+    files.set(k, v);
+  }
+  return {
+    sha: s.sha,
+    run_id: typeof s.run_id === "number" ? s.run_id : 0,
+    digest: typeof s.digest === "string" ? s.digest : "",
+    deployed_at: typeof s.deployed_at === "string" ? s.deployed_at : "",
+    ...(typeof s.signed_at === "string" ? { signed_at: s.signed_at } : {}),
+    files,
+  };
 }
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -226,10 +272,10 @@ function isDeployRejection(error: unknown): error is DeployRejection {
 }
 
 export async function deploy(cfg: DeployConfig, deps: DeployDeps, now: () => Date = () => new Date()): Promise<DeployResult> {
-  // site-snapshot-source imports parsePointer before packages are installed.
-  const Effect = await import("effect/Effect");
+  // site-snapshot-source imports parsePointer before packages are installed and copies only handler/attestation/der/untar.
+  const [Effect, stateCodec] = await Promise.all([import("effect/Effect"), import("./state.ts")]);
   const log = deps.log ?? (() => {});
-  const result = await Effect.runPromise(Effect.result(Effect.gen(() => run(cfg, deps, now, log, Effect))));
+  const result = await Effect.runPromise(Effect.result(Effect.gen(() => run(cfg, deps, now, log, Effect, stateCodec))));
   if (result._tag === "Success") return result.success;
   const error = result.failure;
   if (!isDeployRejection(error)) throw error.cause; // infrastructure failure: let Lambda retry / alarm
@@ -241,6 +287,7 @@ export async function deploy(cfg: DeployConfig, deps: DeployDeps, now: () => Dat
 function* run(
   cfg: DeployConfig, deps: DeployDeps, now: () => Date, log: NonNullable<DeployDeps["log"]>,
   Effect: typeof import("effect/Effect"),
+  stateCodec: typeof import("./state.ts"),
 ): gen.Return<DeployResult, DeployRejection | DeployPortFailure> {
   const port = <A>(call: () => Promise<A>) => Effect.tryPromise({
     try: call,
@@ -254,13 +301,26 @@ function* run(
     },
   });
   const prefix = yield* validate(() => validatePrefix(cfg.sitePrefix));
-  const stateKey = `${prefix}${RESERVED_TOP}/state.json`;
+  const stateKey = `${prefix}${RESERVED_TOP}/${stateCodec.STATE_KEY_NAME}`;
+  const legacyStateKey = `${prefix}${RESERVED_TOP}/${stateCodec.LEGACY_STATE_KEY_NAME}`;
   const limits = cfg.limits ?? DEFAULT_LIMITS;
 
-  // State first (S3, no GitHub call). When the public pointer equals the deployed one there is nothing to do,
-  // and the run spends no GitHub API call: the scheduled runs are most runs, and an anonymous caller gets 60 an hour.
+  // State first (S3, no GitHub call). Primary is streamed gzipped NDJSON (`state.ndjson.gz`); if absent on
+  // first deploy after upgrade, fall back to legacy `state.json` and create `state.ndjson.gz` with If-None-Match: *.
+  // When the public pointer equals the deployed one there is nothing to do, spending no GitHub API call.
   const prev = yield* port(() => deps.store.get(stateKey));
-  const state = prev ? yield* validate(() => parseState(prev.body)) : undefined;
+  let state: DeployState | undefined;
+  let stateIfMatch: string | undefined;
+  if (prev) {
+    state = yield* port(() => stateCodec.decodeDeployStateNdjsonGz(prev.body));
+    stateIfMatch = prev.etag;
+  } else {
+    const legacyPrev = yield* port(() => deps.store.get(legacyStateKey));
+    if (legacyPrev) {
+      state = yield* validate(() => parseLegacyState(legacyPrev.body));
+      stateIfMatch = undefined;
+    }
+  }
   if (state && deps.github.peekPointer) {
     const peeked = yield* port(() => deps.github.peekPointer!().catch(() => undefined));
     let p: Pointer | undefined;
@@ -289,82 +349,104 @@ function* run(
 
   if (state && state.sha === pointer.sha && state.digest === pointer.digest) return { outcome: "up-to-date", sha: pointer.sha };
 
-  // Digest first (cheap), then the attestation that binds digest, commit, run, workflow and ref together.
-  let tgz: Uint8Array | undefined = yield* download(SITE_ASSET, limits.maxCompressedBytes);
-  const digest = sha256(tgz);
-  if (digest !== pointer.digest) return yield* Effect.fail(new DeployError("digest", `${SITE_ASSET} sha256 ${digest} does not match ${POINTER_ASSET} ${pointer.digest}`));
-  const bundle = new TextDecoder().decode(yield* download(BUNDLE_ASSET, MAX_BUNDLE_BYTES));
-  const verified = yield* validate(() => verifyAttestation(
-    bundle,
-    { repo: cfg.repo, workflowPath: cfg.workflowPath, ref: cfg.ref ?? MAIN_REF, digest, sha: pointer.sha, runId: pointer.run_id, subjectName: SITE_ASSET },
-    deps.roots,
-  ));
-  log("attestation verified", { sha: verified.sha, run_id: verified.runId, signed_at: verified.signedAt.toISOString(), timestamps: verified.timestamps });
+  // Stream `site.tgz` to `/tmp` (when supported by the port) while computing SHA-256 on the fly, and always
+  // remove the temp file via `acquireUseRelease` on success, rejection, infrastructure failure, or interruption.
+  const { digest, verified, next, changedPaths, uploaded } = yield* Effect.acquireUseRelease(
+    port(async (): Promise<DownloadedArchive> => {
+      const a = asset(SITE_ASSET);
+      if (deps.github.downloadAssetToFile) {
+        return deps.github.downloadAssetToFile(a, limits.maxCompressedBytes);
+      }
+      const bytes = await deps.github.downloadAsset(a, limits.maxCompressedBytes);
+      return {
+        digest: sha256(bytes),
+        bytes: bytes.byteLength,
+        source: bytes,
+        cleanup: async () => {},
+      };
+    }),
+    (archive) => Effect.gen(function* () {
+      // Digest first (already computed while streaming), then the attestation binding digest, commit, run, workflow, ref.
+      const digest = archive.digest;
+      if (digest !== pointer.digest) return yield* Effect.fail(new DeployError("digest", `${SITE_ASSET} sha256 ${digest} does not match ${POINTER_ASSET} ${pointer.digest}`));
+      const bundle = new TextDecoder().decode(yield* download(BUNDLE_ASSET, MAX_BUNDLE_BYTES));
+      const verified = yield* validate(() => verifyAttestation(
+        bundle,
+        { repo: cfg.repo, workflowPath: cfg.workflowPath, ref: cfg.ref ?? MAIN_REF, digest, sha: pointer.sha, runId: pointer.run_id, subjectName: SITE_ASSET },
+        deps.roots,
+      ));
+      log("attestation verified", { sha: verified.sha, run_id: verified.runId, signed_at: verified.signedAt.toISOString(), timestamps: verified.timestamps });
 
-  // Rollback floor (MIN_SITE_SHA): holds even when state.json is missing.
-  if (cfg.minSha && cfg.minSha !== pointer.sha) {
-    const floor = cfg.minSha;
-    const status = yield* port(() => deps.github.compare(floor, pointer.sha));
-    if (status !== "ahead") return yield* Effect.fail(new DeployError("below-floor", `${pointer.sha} is ${status} relative to MIN_SITE_SHA ${floor}`));
-  }
+      // Rollback floor (MIN_SITE_SHA): holds even when state is missing.
+      if (cfg.minSha && cfg.minSha !== pointer.sha) {
+        const floor = cfg.minSha;
+        const status = yield* port(() => deps.github.compare(floor, pointer.sha));
+        if (status !== "ahead") return yield* Effect.fail(new DeployError("below-floor", `${pointer.sha} is ${status} relative to MIN_SITE_SHA ${floor}`));
+      }
 
-  // Only move forward along main. The same commit with a new digest (a rebuild, e.g. after SITE_ORIGIN changed)
-  // is allowed; so is any commit ahead. Either way the workflow run must be newer than the deployed one, so an
-  // edited pointer can't swap in an older attested build (run IDs only grow; re-runs keep their ID).
-  if (state) {
-    if (state.sha !== pointer.sha) {
-      const status = yield* port(() => deps.github.compare(state.sha, pointer.sha));
-      if (status !== "ahead") return yield* Effect.fail(new DeployError("not-ancestor", `${pointer.sha} is ${status} relative to deployed ${state.sha}`));
-    }
-    if (!(pointer.run_id > state.run_id)) return yield* Effect.fail(new DeployError("stale-run", `run ${pointer.run_id} is not newer than deployed run ${state.run_id}`));
-    if (state.signed_at && verified.signedAt.getTime() < Date.parse(state.signed_at)) return yield* Effect.fail(new DeployError("stale-run", `attestation signed ${verified.signedAt.toISOString()} predates the deployed one (${state.signed_at})`));
-  }
+      // Only move forward along main. The same commit with a new digest (a rebuild, e.g. after SITE_ORIGIN changed)
+      // is allowed; so is any commit ahead. Either way the workflow run must be newer than the deployed one, so an
+      // edited pointer can't swap in an older attested build (run IDs only grow; re-runs keep their ID).
+      if (state) {
+        if (state.sha !== pointer.sha) {
+          const status = yield* port(() => deps.github.compare(state.sha, pointer.sha));
+          if (status !== "ahead") return yield* Effect.fail(new DeployError("not-ancestor", `${pointer.sha} is ${status} relative to deployed ${state.sha}`));
+        }
+        if (!(pointer.run_id > state.run_id)) return yield* Effect.fail(new DeployError("stale-run", `run ${pointer.run_id} is not newer than deployed run ${state.run_id}`));
+        if (state.signed_at && verified.signedAt.getTime() < Date.parse(state.signed_at)) return yield* Effect.fail(new DeployError("stale-run", `attestation signed ${verified.signedAt.toISOString()} predates the deployed one (${state.signed_at})`));
+      }
 
-  // Pass 1: stream gunzip + tar validation & incremental SHA-256 hashing before any S3 write,
-  // enforcing every T-25 path/type/size/count invariant without buffering the full decompressed tar.
-  const next = yield* port(() => scanTarGz(tgz!, limits));
-  const before = (p: string) => (state && Object.hasOwn(state.files, p) ? state.files[p] : undefined);
-  const changedPaths: string[] = [];
-  const changedAssets = new Set<string>();
-  const changedHtml = new Set<string>();
-  for (const path of Object.keys(next)) {
-    if (before(path) === next[path]) continue;
-    changedPaths.push(path);
-    if (isHtml(path)) changedHtml.add(path);
-    else changedAssets.add(path);
-  }
+      // Pass 1: stream gunzip + tar validation & incremental SHA-256 hashing before any S3 write,
+      // enforcing every T-25 path/type/size/count invariant without buffering the full decompressed tar.
+      const next = yield* port(() => scanTarGzMap(archive.source, limits));
+      const changedPaths: string[] = [];
+      const changedAssets = new Set<string>();
+      const changedHtml = new Set<string>();
+      for (const [path, hash] of next) {
+        if (state?.files.get(path) === hash) continue;
+        changedPaths.push(path);
+        if (isHtml(path)) changedHtml.add(path);
+        else changedAssets.add(path);
+      }
 
-  // Pass 2 & 3: assets before HTML so a fresh page never points at an object that isn't there yet;
-  // stream only changed entries with bounded concurrency, then drop the compressed archive bytes.
-  const putFile = (f: SiteFile) =>
-    deps.store.put({ key: prefix + f.path, body: f.body, contentType: contentType(f.path), cacheControl: cacheControl(f.path), sha256: next[f.path]! });
-  const uploadSelected = async (selected: ReadonlySet<string>) => {
-    if (selected.size === 0) return;
-    if (deps.uploadStreamPhase) {
-      await deps.uploadStreamPhase(streamSelectedTarGz(tgz!, selected, limits), putFile);
-      return;
-    }
-    const batch: SiteFile[] = [];
-    for await (const f of streamSelectedTarGz(tgz!, selected, limits)) batch.push(f);
-    await deps.uploadPhase(batch, putFile);
-  };
-  yield* port(() => uploadSelected(changedAssets));
-  yield* port(() => uploadSelected(changedHtml));
-  tgz = undefined;
-  const uploaded = changedAssets.size + changedHtml.size;
+      // Pass 2 & 3: assets before HTML so a fresh page never points at an object that isn't there yet;
+      // stream only changed entries with bounded concurrency, then release the spilled archive file.
+      const putFile = (f: SiteFile) =>
+        deps.store.put({ key: prefix + f.path, body: f.body, contentType: contentType(f.path), cacheControl: cacheControl(f.path), sha256: next.get(f.path)! });
+      const uploadSelected = async (selected: ReadonlySet<string>) => {
+        if (selected.size === 0) return;
+        if (deps.uploadStreamPhase) {
+          await deps.uploadStreamPhase(streamSelectedTarGz(archive.source, selected, limits), putFile);
+          return;
+        }
+        const batch: SiteFile[] = [];
+        for await (const f of streamSelectedTarGz(archive.source, selected, limits)) batch.push(f);
+        await deps.uploadPhase(batch, putFile);
+      };
+      yield* port(() => uploadSelected(changedAssets));
+      yield* port(() => uploadSelected(changedHtml));
+      return { digest, verified, next, changedPaths, uploaded: changedAssets.size + changedHtml.size };
+    }),
+    (archive) => Effect.promise(() => archive.cleanup().catch(() => {})),
+  );
 
   // Stale objects last. Never the deployer's own namespace, never outside the prefix.
-  // When state.json exists, diff its recorded file map in memory instead of listing 100k+ S3 keys every run.
+  // When prior state exists, diff its recorded file map in memory instead of listing 100k+ S3 keys every run.
   // Only fall back to a full paginated S3 list on cold bootstrap when no prior state exists.
   const reserved = `${prefix}${RESERVED_TOP}/`;
-  const stale = state?.files
-    ? Object.keys(state.files)
-        .filter((rel) => !Object.hasOwn(next, rel))
-        .map((rel) => `${prefix}${rel}`)
-        .filter((k) => k.startsWith(prefix) && !k.startsWith(reserved))
-    : (yield* port(() => deps.store.list(prefix))).filter(
-        (k) => k.startsWith(prefix) && !k.startsWith(reserved) && !Object.hasOwn(next, k.slice(prefix.length)),
-      );
+  let stale: string[];
+  if (state) {
+    stale = [];
+    for (const rel of state.files.keys()) {
+      if (next.has(rel)) continue;
+      const k = `${prefix}${rel}`;
+      if (k.startsWith(prefix) && !k.startsWith(reserved)) stale.push(k);
+    }
+  } else {
+    stale = (yield* port(() => deps.store.list(prefix))).filter(
+      (k) => k.startsWith(prefix) && !k.startsWith(reserved) && !next.has(k.slice(prefix.length)),
+    );
+  }
   if (stale.length) yield* port(() => deps.store.delete(stale));
 
   // Snapshot-only refreshes can wait for the 60 s HTML and protocol-mirror TTL. Avoid purging the whole CDN every ten minutes.
@@ -379,7 +461,11 @@ function* run(
   }
 
   const newState: DeployState = { sha: pointer.sha, run_id: pointer.run_id, digest, deployed_at: now().toISOString(), signed_at: verified.signedAt.toISOString(), files: next };
-  yield* port(() => deps.store.putState(stateKey, `${JSON.stringify(newState)}\n`, prev?.etag));
+  const encodedState = yield* port(() => stateCodec.encodeDeployStateNdjsonGz(newState));
+  yield* port(() => deps.store.putState(stateKey, encodedState, stateIfMatch, {
+    contentType: stateCodec.STATE_CONTENT_TYPE,
+    contentEncoding: stateCodec.STATE_CONTENT_ENCODING,
+  }));
   log("deployed", { sha: pointer.sha, uploaded, deleted: stale.length, invalidated: paths.length });
   return { outcome: "deployed", sha: pointer.sha, uploaded, deleted: stale.length, invalidated: paths.length };
 }

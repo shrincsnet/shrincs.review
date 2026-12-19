@@ -142,7 +142,7 @@ class FakeStore implements StorePort {
     const o = this.objects.get(key);
     return o ? { body: o.body, etag: o.etag } : undefined;
   }
-  async putState(key: string, body: string, ifMatch: string | undefined) {
+  async putState(key: string, body: string | Uint8Array, ifMatch: string | undefined) {
     const cur = this.objects.get(key);
     if (ifMatch === undefined ? cur !== undefined : cur?.etag !== ifMatch) throw new Error("PreconditionFailed");
     this.objects.set(key, { body: Buffer.from(body), etag: `e${++this.n}` });

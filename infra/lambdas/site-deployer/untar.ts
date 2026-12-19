@@ -5,8 +5,11 @@
 // Streaming unpack (`scanTarGz`, `streamSelectedTarGz`, `readTarGzEntry`) uses `zlib.createGunzip()` and never
 // buffers the full decompressed tar in memory, lifting Node's 4 GiB `gunzipSync` / `Buffer` ceiling.
 import { createHash } from "node:crypto";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { createGunzip, gunzipSync } from "node:zlib";
+
+/** Compressed `.tar.gz` input: either an in-memory buffer or a factory opening a fresh readable stream per pass. */
+export type TarGzInput = Uint8Array | (() => Readable);
 
 export interface UntarLimits {
   maxCompressedBytes: number;
@@ -18,12 +21,13 @@ export interface UntarLimits {
 
 // Sized for growth: on 2026-12-13 the site reached 69 MB compressed / 505 MiB unpacked; by 2026-12-17 it
 // crossed 597 MB compressed / >4.13 GiB unpacked, breaking both the old 3 GiB cap and Node's 4 GiB gunzipSync
-// limit. Streaming gunzip + tar parsing bounds peak RAM to the compressed archive plus bounded in-flight file
-// buffers rather than the full uncompressed tar; site-deployer.test.ts checks Lambda memory_size stays in step.
+// limit. Spilling `site.tgz` to `/tmp` and streaming gunzip + tar parsing bounds peak RAM to bounded in-flight
+// file buffers plus the manifest Map rather than the compressed or uncompressed archive; maxFileBytes is capped
+// at 512 MiB (well above the 107 MiB peak asset, under V8's string ceiling).
 export const DEFAULT_LIMITS: UntarLimits = {
   maxCompressedBytes: 2 * 1024 * 1024 * 1024,
   maxTotalBytes: 16 * 1024 * 1024 * 1024,
-  maxFileBytes: 1024 * 1024 * 1024,
+  maxFileBytes: 512 * 1024 * 1024,
   maxFiles: 1_000_000,
   maxPathLength: 512,
 };
@@ -354,17 +358,39 @@ export async function* streamRawTar(
   if (fileCount === 0) throw new UnpackError("archive holds no files");
 }
 
-async function* gunzipStream(tgz: Uint8Array, limits: UntarLimits): AsyncGenerator<Uint8Array, void, void> {
-  if (tgz.length > limits.maxCompressedBytes) throw new UnpackError("archive too large");
-  const input = Readable.from(sliceBytes(tgz));
+async function* gunzipStream(source: TarGzInput, limits: UntarLimits): AsyncGenerator<Uint8Array, void, void> {
+  let input: Readable;
+  if (source instanceof Uint8Array) {
+    if (source.length > limits.maxCompressedBytes) throw new UnpackError("archive too large");
+    input = Readable.from(sliceBytes(source));
+  } else {
+    input = source();
+  }
   const gunzip = createGunzip({ chunkSize: 128 * 1024 });
+  let compressedBytes = 0;
+  const cap = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      compressedBytes += chunk.byteLength;
+      if (compressedBytes > limits.maxCompressedBytes) {
+        cb(new UnpackError("archive too large"));
+        return;
+      }
+      cb(null, chunk);
+    },
+  });
   input.on("error", (err) => {
+    if (!cap.destroyed) cap.destroy(err);
     if (!gunzip.destroyed) gunzip.destroy(err);
   });
-  gunzip.on("close", () => {
+  cap.on("error", (err) => {
+    if (!gunzip.destroyed) gunzip.destroy(err);
     if (!input.destroyed) input.destroy();
   });
-  input.pipe(gunzip);
+  gunzip.on("close", () => {
+    if (!cap.destroyed) cap.destroy();
+    if (!input.destroyed) input.destroy();
+  });
+  input.pipe(cap).pipe(gunzip);
   try {
     for await (const chunk of gunzip as AsyncIterable<Buffer>) {
       yield chunk;
@@ -373,19 +399,33 @@ async function* gunzipStream(tgz: Uint8Array, limits: UntarLimits): AsyncGenerat
     if (err instanceof UnpackError) throw err;
     throw new UnpackError(`gunzip failed (${(err as Error).message})`);
   } finally {
-    input.unpipe(gunzip);
+    input.unpipe(cap);
+    cap.unpipe(gunzip);
     if (!gunzip.destroyed) gunzip.destroy();
+    if (!cap.destroyed) cap.destroy();
     if (!input.destroyed) input.destroy();
   }
 }
 
 /**
- * Pass 1 streaming scan: decompresses and validates every entry in `tgz` against `limits` and `safePath`,
- * hashing each regular file incrementally without retaining file bodies in RAM.
+ * Pass 1 streaming scan returning a `Map<string, string>`: decompresses and validates every entry in `source`
+ * against `limits` and `safePath`, hashing each regular file incrementally without retaining file bodies in RAM
+ * or triggering V8 dictionary-object overhead on 1M-key plain objects.
  */
-export async function scanTarGz(tgz: Uint8Array, limits: UntarLimits = DEFAULT_LIMITS): Promise<Record<string, string>> {
+export async function scanTarGzMap(source: TarGzInput, limits: UntarLimits = DEFAULT_LIMITS): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  for await (const entry of streamRawTar(gunzipStream(source, limits), limits, { hashAll: true })) {
+    hashes.set(entry.path, entry.sha256!);
+  }
+  return hashes;
+}
+
+/**
+ * Pass 1 streaming scan returning a plain object record (kept for backward compatibility with callers/tests).
+ */
+export async function scanTarGz(source: TarGzInput, limits: UntarLimits = DEFAULT_LIMITS): Promise<Record<string, string>> {
   const hashes: Record<string, string> = Object.create(null) as Record<string, string>;
-  for await (const entry of streamRawTar(gunzipStream(tgz, limits), limits, { hashAll: true })) {
+  for await (const entry of streamRawTar(gunzipStream(source, limits), limits, { hashAll: true })) {
     hashes[entry.path] = entry.sha256!;
   }
   return hashes;
@@ -396,24 +436,24 @@ export async function scanTarGz(tgz: Uint8Array, limits: UntarLimits = DEFAULT_L
  * all other file bodies without buffering them.
  */
 export async function* streamSelectedTarGz(
-  tgz: Uint8Array,
+  source: TarGzInput,
   selected: ReadonlySet<string>,
   limits: UntarLimits = DEFAULT_LIMITS,
 ): AsyncGenerator<SiteFile, void, void> {
   if (selected.size === 0) return;
-  for await (const entry of streamRawTar(gunzipStream(tgz, limits), limits, { selected })) {
+  for await (const entry of streamRawTar(gunzipStream(source, limits), limits, { selected })) {
     if (entry.body !== undefined) yield { path: entry.path, body: entry.body };
   }
 }
 
-/** Stream a single validated file entry out of `tgz` without buffering unrelated files. */
+/** Stream a single validated file entry out of `source` without buffering unrelated files. */
 export async function readTarGzEntry(
-  tgz: Uint8Array,
+  source: TarGzInput,
   targetPath: string,
   limits: UntarLimits = DEFAULT_LIMITS,
 ): Promise<Uint8Array | undefined> {
   const target = new Set([targetPath]);
-  for await (const file of streamSelectedTarGz(tgz, target, limits)) {
+  for await (const file of streamSelectedTarGz(source, target, limits)) {
     return file.body;
   }
   return undefined;

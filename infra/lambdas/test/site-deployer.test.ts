@@ -2,11 +2,12 @@
 // in-process (own Fulcio-like CA, TSA and transparency-log key). No network, no AWS, no GitHub.
 import { createHash, generateKeyPairSync, sign, X509Certificate, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import * as d from "../site-deployer/der.ts";
 import { AttestationError, FULCIO, GITHUB_ACTIONS_ISSUER, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_V1, SLSA_PROVENANCE_V1, certExtensions, loadTrustedRoots, pae, verifyAttestation, verifyInclusionProof, type InclusionProof, type TrustedRoot } from "../site-deployer/attestation.ts";
 import { BUNDLE_ASSET, POINTER_ASSET, PUT_CONCURRENCY, SITE_ASSET, cacheControl, contentType, deploy, htmlPaths, isHashedAsset, parsePointer, validatePrefix, type DeployConfig, type GithubPort, type ReleaseAsset, type StorePort } from "../site-deployer/handler.ts";
+import { STATE_CONTENT_ENCODING, STATE_CONTENT_TYPE, STATE_KEY_NAME, decodeDeployStateNdjsonGz } from "../site-deployer/state.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -480,7 +481,7 @@ class FakeGithub implements GithubPort {
 }
 
 class FakeStore implements StorePort {
-  objects = new Map<string, { body: Uint8Array; contentType?: string; cacheControl?: string; etag: string }>();
+  objects = new Map<string, { body: Uint8Array; contentType?: string; contentEncoding?: string; cacheControl?: string; etag: string }>();
   puts: string[] = [];
   deletes: string[] = [];
   private n = 0;
@@ -488,10 +489,20 @@ class FakeStore implements StorePort {
     const o = this.objects.get(key);
     return o ? { body: o.body, etag: o.etag } : undefined;
   }
-  async putState(key: string, body: string, ifMatch: string | undefined) {
+  async putState(
+    key: string,
+    body: string | Uint8Array,
+    ifMatch: string | undefined,
+    opts?: { contentType?: string; contentEncoding?: string },
+  ) {
     const cur = this.objects.get(key);
     if (ifMatch === undefined ? cur !== undefined : cur?.etag !== ifMatch) throw new Error("PreconditionFailed");
-    this.objects.set(key, { body: Buffer.from(body), etag: `e${++this.n}` });
+    this.objects.set(key, {
+      body: Buffer.from(body),
+      contentType: opts?.contentType,
+      contentEncoding: opts?.contentEncoding,
+      etag: `e${++this.n}`,
+    });
   }
   async list(prefix: string) {
     return [...this.objects.keys()].filter((k) => k.startsWith(prefix));
@@ -576,7 +587,10 @@ describe("deploy", () => {
     expect(s.store.puts.slice(firstHtml).every((k) => k.endsWith(".html"))).toBe(true);
     expect(s.invalidations[0]!.paths).toEqual(expect.arrayContaining(["/", "/index.html", "/about/", "/about", "/old.html", "/leftover.html"]));
     expect(s.invalidations[0]!.paths.some((p) => p.includes("_astro"))).toBe(false);
-    const state = JSON.parse(Buffer.from(s.store.objects.get("site/_deploy/state.json")!.body).toString());
+    const stateObj = s.store.objects.get(`site/_deploy/${STATE_KEY_NAME}`)!;
+    expect(stateObj.contentType).toBe(STATE_CONTENT_TYPE);
+    expect(stateObj.contentEncoding).toBe(STATE_CONTENT_ENCODING);
+    const state = await decodeDeployStateNdjsonGz(stateObj.body);
     expect(state).toMatchObject({ sha: SHA1, run_id: 4242, deployed_at: T0.toISOString() });
 
     // Same pointer again: nothing to do.
@@ -591,7 +605,7 @@ describe("deploy", () => {
     expect(s.store.puts.sort()).toEqual(["site/_astro/app.Zz98Yy76.css", "site/index.html"]);
     expect(s.store.objects.has("site/old.html")).toBe(false);
     expect(s.store.objects.has("site/_astro/app.Ab12Cd34.css")).toBe(false);
-    expect(s.store.objects.has("site/_deploy/state.json")).toBe(true);
+    expect(s.store.objects.has(`site/_deploy/${STATE_KEY_NAME}`)).toBe(true);
     expect(s.invalidations[1]!.paths.sort()).toEqual(["/", "/index.html", "/old", "/old.html"]);
     // data/ untouched throughout.
     expect(s.store.objects.has("data/api-manifest.json") && s.store.objects.has("data/content/abc")).toBe(true);
@@ -807,7 +821,7 @@ describe("deploy", () => {
     expect(finished).toBe(PUT_CONCURRENCY - 1);
     expect(s.store.deletes).toEqual([]);
     expect(s.invalidations).toEqual([]);
-    expect(s.store.objects.has("site/_deploy/state.json")).toBe(false);
+    expect(s.store.objects.has(`site/_deploy/${STATE_KEY_NAME}`)).toBe(false);
   });
 
   it("joins active writes when a later upload fails after slots have refilled", async () => {
@@ -839,30 +853,30 @@ describe("deploy", () => {
     const s = setup();
     s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
     await deploy(CFG, s.deps, now);
-    const previous = await s.store.get("site/_deploy/state.json");
+    const previous = await s.store.get(`site/_deploy/${STATE_KEY_NAME}`);
     expect(previous).toBeDefined();
     s.github.status[`${SHA1}...${SHA2}`] = "ahead";
     s.github.publish({ sha: SHA2, runId: 4243, files: SITE_V2 });
     const failure = new Error("invalidation failed");
     s.cdn.invalidate = async () => { throw failure; };
     await expect(deploy(CFG, s.deps, now)).rejects.toBe(failure);
-    expect(await s.store.get("site/_deploy/state.json")).toEqual(previous);
+    expect(await s.store.get(`site/_deploy/${STATE_KEY_NAME}`)).toEqual(previous);
   });
 
   it("hashes invalidated paths into CloudFront CallerReference so a retry after partial delete never collides", async () => {
     const s = setup();
     s.store.objects.set("site/stale.html", { body: Buffer.from("old"), etag: "old1" });
     s.github.publish({ sha: SHA1, runId: 4242, files: { "index.html": "<h1>v1</h1>" } });
-    // First attempt fails when persisting state.json, AFTER deleting stale.html and invalidating.
+    // First attempt fails when persisting state.ndjson.gz, AFTER deleting stale.html and invalidating.
     const origPutState = s.store.putState.bind(s.store);
     const failure = new Error("transient S3 503");
     let failOnce = true;
-    s.store.putState = async (k, b, m) => {
+    s.store.putState = async (k, b, m, opts) => {
       if (failOnce) {
         failOnce = false;
         throw failure;
       }
-      return origPutState(k, b, m);
+      return origPutState(k, b, m, opts);
     };
     await expect(deploy(CFG, s.deps, now)).rejects.toBe(failure);
     // Retry with the same sha + runId: stale.html is already gone, so the invalidated paths differ.
@@ -890,7 +904,7 @@ describe("deploy", () => {
     expect(mem.objects.size).toBe(0);
   });
 
-  it("diffs stale keys from state.files without listing S3 on incremental deploys and writes compact state.json", async () => {
+  it("diffs stale keys from state.files without listing S3 on incremental deploys and writes gzipped NDJSON state", async () => {
     const s = setup();
     let listCalls = 0;
     const origList = s.store.list.bind(s.store);
@@ -898,19 +912,19 @@ describe("deploy", () => {
       listCalls++;
       return origList(prefix);
     };
-    // Cold bootstrap (no state.json): lists S3 once to clean pre-existing orphans.
+    // Cold bootstrap (no state): lists S3 once to clean pre-existing orphans.
     s.store.objects.set("site/orphan.html", { body: Buffer.from("orphan"), etag: "o1" });
     s.github.publish({ sha: SHA1, runId: 4242, files: SITE_V1 });
     expect(await deploy(CFG, s.deps, now)).toMatchObject({ outcome: "deployed", sha: SHA1, uploaded: 5, deleted: 1 });
     expect(listCalls).toBe(1);
 
-    // State file is compact single-line JSON (no pretty-print indentation).
-    const rawState = Buffer.from(s.store.objects.get("site/_deploy/state.json")!.body).toString("utf8");
-    expect(rawState.endsWith("\n")).toBe(true);
-    expect(rawState.slice(0, -1)).not.toContain("\n");
-    expect(JSON.parse(rawState)).toMatchObject({ sha: SHA1, run_id: 4242 });
+    // State file is gzipped NDJSON: header on line 1, one [path, sha256] pair per line thereafter.
+    const rawGz = s.store.objects.get(`site/_deploy/${STATE_KEY_NAME}`)!.body;
+    const ndjsonLines = gunzipSync(rawGz).toString("utf8").trimEnd().split("\n");
+    expect(ndjsonLines).toHaveLength(1 + Object.keys(SITE_V1).length);
+    expect(JSON.parse(ndjsonLines[0]!)).toMatchObject({ schema: 2, sha: SHA1, run_id: 4242, file_count: Object.keys(SITE_V1).length });
 
-    // Incremental deploy (state.json present): must NOT call store.list at all, yet still deletes stale keys.
+    // Incremental deploy (state.ndjson.gz present): must NOT call store.list at all, yet still deletes stale keys.
     s.store.list = async () => {
       throw new Error("store.list should not be called when state.files is present");
     };
@@ -1128,7 +1142,7 @@ describe("main handler with lib fakes", () => {
     expect(w.store.objects.get("public-site/site/_astro/app.Ab12Cd34.css")!.cacheControl).toBe("public, max-age=31536000, immutable");
     expect(w.cdn.invalidations[0]).toMatchObject({ distributionId: "E123" });
     expect(w.cdn.invalidations[0]!.paths).toEqual(expect.arrayContaining(["/", "/index.html", "/about/"]));
-    const state = JSON.parse((await w.store.get("public-site", "site/_deploy/state.json"))!.toString());
+    const state = await decodeDeployStateNdjsonGz((await w.store.get("public-site", `site/_deploy/${STATE_KEY_NAME}`))!);
     expect(state).toMatchObject({ sha: SHA1, run_id: 4242 });
 
     expect(await w.run()).toEqual({ outcome: "up-to-date", sha: SHA1 });
@@ -1166,7 +1180,7 @@ describe("main handler with lib fakes", () => {
     const w = world();
     w.publish(SHA1, 4242, SITE_V1);
     await w.run({ kind: "workflow_run", delivery: "d-1" });
-    const pointer = (await w.store.get("public-site", "site/_deploy/state.json")) ? w.pointerBody() : undefined;
+    const pointer = (await w.store.get("public-site", `site/_deploy/${STATE_KEY_NAME}`)) ? w.pointerBody() : undefined;
     w.publicPointer = pointer;
     const n = w.fetch.requests.length;
     expect(await w.run()).toEqual({ outcome: "up-to-date", sha: SHA1 });

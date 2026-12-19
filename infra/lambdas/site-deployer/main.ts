@@ -2,7 +2,12 @@
 // Invoked asynchronously by webhook-ingest after a successful site.yml run on main (payload: a NormalizedEvent,
 // used only for logging), by a schedule, or by hand; every invocation simply deploys `site-current` if it is new.
 // GitHub: an installation token from `broker-deployer` (BROKER_FUNCTION_NAME, contents:read). S3: the site prefix
-// only. CloudFront: invalidations only. Reserved concurrency 1; state.json is also written with If-Match.
+// only. CloudFront: invalidations only. Reserved concurrency 1; state.ndjson.gz is also written with If-Match.
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { open, unlink, type FileHandle } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -14,7 +19,7 @@ import { intEnv, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { GitHubClient, RateLimitedError } from "../lib/github.ts";
 import type { Cdn, FetchLike, FunctionInvoker, Sleep, TokenSource, VersionedObjectStore } from "../lib/ports.ts";
 import { loadTrustedRoots, type LoadedRoots, type TrustedRoot } from "./attestation.ts";
-import { MAX_POINTER_BYTES, POINTER_ASSET, PUT_CONCURRENCY, deploy, validatePrefix, type CdnPort, type DeployConfig, type DeployDeps, type DeployResult, type GithubPort, type StorePort } from "./handler.ts";
+import { MAX_POINTER_BYTES, POINTER_ASSET, PUT_CONCURRENCY, deploy, validatePrefix, type CdnPort, type DeployConfig, type DeployDeps, type DeployResult, type DownloadedArchive, type GithubPort, type StorePort } from "./handler.ts";
 import type { SiteFile } from "./untar.ts";
 // Imported (not read from disk) so `bun build` inlines it into index.mjs.
 import trustedRootsFile from "./trusted-roots.json" with { type: "json" };
@@ -139,6 +144,111 @@ export function readCapped(body: ReadableStream<Uint8Array>, declared: number | 
   return Effect.runPromise(readCappedEffect(body, declared, maxBytes));
 }
 
+export interface SpilledArchive extends DownloadedArchive {
+  /** Absolute path to the temporary archive file in `/tmp` (removed by `cleanup()`). */
+  readonly path: string;
+}
+
+async function writeAll(fh: FileHandle, chunk: Uint8Array): Promise<void> {
+  const buf = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+  let offset = 0;
+  while (offset < buf.byteLength) {
+    const { bytesWritten } = await fh.write(buf, offset, buf.byteLength - offset);
+    if (bytesWritten <= 0) throw new Error("download: short write to temporary archive file");
+    offset += bytesWritten;
+  }
+}
+
+/**
+ * Stream a byte-capped download directly to a temporary file (defaulting to `/tmp`) while computing its
+ * SHA-256 digest on the fly. Enforces `maxBytes` before writing overflowing chunks to disk and unlinks
+ * the temp file on any error or interruption.
+ */
+export const downloadCappedToFileEffect = Effect.fn("siteDeployer.downloadCappedToFile")(
+  function* (
+    body: ReadableStream<Uint8Array>,
+    declared: number | undefined,
+    maxBytes: number,
+    dir: string = tmpdir(),
+  ): Effect.fn.Return<SpilledArchive, unknown> {
+    if (declared !== undefined && declared > maxBytes) {
+      yield* Effect.tryPromise({ try: () => body.cancel().catch(() => {}), catch: (error) => error });
+      return yield* Effect.fail(new Error(`download: ${declared} bytes exceeds the ${maxBytes}-byte cap`));
+    }
+    return yield* Effect.acquireUseRelease(
+      Effect.try({ try: () => body.getReader(), catch: (error) => error }),
+      (reader) => {
+        const filePath = join(dir, `shrincs-site-${randomBytes(12).toString("hex")}.tgz`);
+        return Effect.acquireUseRelease(
+          Effect.tryPromise({ try: () => open(filePath, "wx", 0o600), catch: (error) => error }),
+          (fh) => Effect.gen(function* () {
+            const read = Effect.tryPromise({ try: () => reader.read(), catch: (error) => error });
+            const hash = createHash("sha256");
+            let total = 0;
+            for (;;) {
+              const { done, value } = yield* read;
+              if (done) {
+                let cleaned = false;
+                return {
+                  path: filePath,
+                  digest: hash.digest("hex"),
+                  bytes: total,
+                  source: () => createReadStream(filePath, { highWaterMark: 256 * 1024 }),
+                  async cleanup() {
+                    if (cleaned) return;
+                    cleaned = true;
+                    await unlink(filePath).catch(() => {});
+                  },
+                };
+              }
+              total += value.byteLength;
+              if (total > maxBytes) {
+                // Hold the reader lock until cancellation settles, swallowing cancel failures.
+                yield* Effect.tryPromise({ try: () => reader.cancel().catch(() => {}), catch: (error) => error });
+                return yield* Effect.fail(new Error(`download: more than the ${maxBytes}-byte cap`));
+              }
+              hash.update(value);
+              yield* Effect.tryPromise({
+                try: async () => {
+                  try {
+                    await writeAll(fh, value);
+                  } catch (err) {
+                    await reader.cancel().catch(() => {});
+                    throw err;
+                  }
+                },
+                catch: (error) => error,
+              });
+            }
+          }),
+          (fh, exit) => Effect.promise(async () => {
+            await fh.close().catch(() => {});
+            if (Exit.isFailure(exit)) {
+              await unlink(filePath).catch(() => {});
+            }
+          }),
+        );
+      },
+      (reader, exit) => Effect.sync(() => {
+        if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) {
+          void reader.cancel().catch(() => {});
+        }
+        reader.releaseLock();
+      }),
+    );
+  },
+);
+
+/** Stream a capped download to a temp file in `dir` (default `/tmp`), hashing SHA-256 incrementally. */
+export function downloadCappedToFile(
+  body: ReadableStream<Uint8Array>,
+  declared: number | undefined,
+  maxBytes: number,
+  dir: string = tmpdir(),
+): Promise<SpilledArchive> {
+  return Effect.runPromise(downloadCappedToFileEffect(body, declared, maxBytes, dir));
+}
+
 /**
  * Fetch the release pointer through github.com's public download link as an Effect bounded by `timeoutMs`
  * (milliseconds) via `Effect.timeout` and native fiber interruption. Any network, status, size, or timeout
@@ -199,7 +309,11 @@ export function peekPointerPublic(fetchFn: FetchLike, repo: string, tag: string,
   return Effect.runPromise(peekPointerPublicEffect(fetchFn, repo, tag, timeoutMs));
 }
 
-export function githubPort(gh: GitHubClient, peek?: () => Promise<Uint8Array | undefined>): GithubPort {
+export function githubPort(
+  gh: GitHubClient,
+  peek?: () => Promise<Uint8Array | undefined>,
+  spillDir?: string,
+): GithubPort {
   return {
     ...(peek ? { peekPointer: peek } : {}),
     async getRelease(tag) {
@@ -212,6 +326,11 @@ export function githubPort(gh: GitHubClient, peek?: () => Promise<Uint8Array | u
       const d = await gh.downloadReleaseAsset(asset.id);
       return readCapped(d.body, d.length, maxBytes);
     },
+    async downloadAssetToFile(asset, maxBytes) {
+      if (asset.size > maxBytes) throw new Error(`download: ${asset.name} is ${asset.size} bytes, cap ${maxBytes}`);
+      const d = await gh.downloadReleaseAsset(asset.id);
+      return downloadCappedToFile(d.body, d.length, maxBytes, spillDir);
+    },
     async compare(base, head) {
       const s = (await gh.compareCommits(base, head)).status;
       if (s === "ahead" || s === "behind" || s === "identical" || s === "diverged") return s;
@@ -223,8 +342,12 @@ export function githubPort(gh: GitHubClient, peek?: () => Promise<Uint8Array | u
 export function storePort(store: VersionedObjectStore, bucket: string): StorePort {
   return {
     get: (key) => store.getVersioned(bucket, key),
-    async putState(key, body, ifMatch) {
-      const ok = ifMatch === undefined ? await store.putIfAbsent(bucket, key, body, { contentType: "application/json" }) : await store.putIfMatch(bucket, key, body, ifMatch, { contentType: "application/json", cacheControl: "no-cache" });
+    async putState(key, body, ifMatch, opts) {
+      const payload = typeof body === "string" ? body : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+      const contentType = opts?.contentType ?? "application/json";
+      const ok = ifMatch === undefined
+        ? await store.putIfAbsent(bucket, key, payload, { contentType })
+        : await store.putIfMatch(bucket, key, payload, ifMatch, { contentType, cacheControl: "no-cache" });
       // Another deploy wrote the state in between: fail loudly; the next run starts from the new state.
       if (!ok) throw new Error(`site-deployer: ${key} changed during the deploy (concurrent run?)`);
     },
@@ -345,6 +468,8 @@ export interface SiteDeployerPorts {
   roots?: LoadedRoots;
   logger?: Logger;
   now?: () => Date;
+  /** Override temporary directory used to spill `site.tgz` (defaults to `os.tmpdir()` / `/tmp`). */
+  spillDir?: string;
 }
 
 export function makeSiteDeployer(cfg: SiteDeployerConfig, ports: SiteDeployerPorts) {
@@ -368,7 +493,7 @@ export function makeSiteDeployer(cfg: SiteDeployerConfig, ports: SiteDeployerPor
       // (CloudWatch metric filter: { $.msg = "site-deployer.rejected" }); they are returned, not thrown, because an
       // async retry would fail the same way.
       const deps: DeployDeps = {
-        github: githubPort(gh, peek),
+        github: githubPort(gh, peek, ports.spillDir),
         store,
         uploadPhase,
         uploadStreamPhase,
