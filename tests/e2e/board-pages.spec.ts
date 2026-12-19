@@ -335,7 +335,7 @@ test.describe("leaderboard", () => {
     await expect(rising.locator("[data-rising-window='7d']")).toHaveCount(1);
     const table7d = "section[data-rising] table[data-leaderboard='rising/7d']";
     expect(await headers(page, table7d)).toEqual([
-      "Rank", "Climb", "Person", "Gain", "Joined · span", "Velocity", "Confirmed findings", "Findings / Reviews / Nulls",
+      "Rank", "Climb", "Person", "Gain", "Joined · span", "Velocity", "Confirmed findings", "Findings / Reviews / Nulls / Other",
     ]);
     const grace = page.locator(`${table7d} tr[data-lb-row='9000007']`);
     await expect(grace.locator("[data-lb-climb]")).toHaveText("New");

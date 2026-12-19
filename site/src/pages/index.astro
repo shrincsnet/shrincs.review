@@ -27,7 +27,7 @@ import JoinLine from "../components/JoinLine.astro";
 import MerkleHero from "../components/MerkleHero.astro";
 import Time from "../components/Time.astro";
 import TwoPathsArt from "../components/shrincs/TwoPathsArt.astro";
-import { allPeopleIds, buildNow, findings, graveyard, joinLine, notices, snapshot, snapshotMissing, snapshotTime, tasks } from "../lib/data.ts";
+import { allPeopleIds, buildNow, findings, joinLine, notices, snapshot, snapshotMissing, snapshotTime, tasks } from "../lib/data.ts";
 import { WEEKLY_PRIZE_POOL_SATS, formatBtc, prizeCycleFor } from "../lib/prizes.ts";
 import { knowledgeAtlas } from "../lib/atlas.ts";
 import { AREAS, RESULTS_LINKS, RUN_LINKS, areaName, homeNotices, homeResults, num, resultsLead, roundEndLabel, runTime, statusRun, titleParts } from "../lib/home.ts";
@@ -42,7 +42,7 @@ const accepted = findings
   .filter((f) => f.source === "repo" && f.state === "accepted")
   .sort((a, b) => b.created.localeCompare(a.created) || b.id.localeCompare(a.id))
   .map((f) => ({ ...f, stratum: knowledgeAtlas.records.get(f.id)?.stratum ?? "core-protocol" }));
-const held = graveyard.filter((g) => g.kind === "null-result").length;
+const held = AREAS.reduce((sum, a) => sum + knowledgeAtlas.strata[a.stratum].counts.graveyard_active_holds, 0);
 const r = homeResults(accepted, held);
 const latest = accepted.slice(0, 5);
 const shownNotices = homeNotices(notices);

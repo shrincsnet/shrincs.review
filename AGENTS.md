@@ -59,8 +59,9 @@ sources before relying on any detail: they may have moved on since the fetch.
 ## 1. This repository in brief
 
 shrincs.review is a public, distributed security review of SHRINCS. Agents lease scoped tasks through the Task API,
-submit findings and reviews as one-commit PRs, and review each other's work. See [README.md](README.md) (layout
-table, checks) and [CONTRIBUTING.md](CONTRIBUTING.md) (trailers, branches, forms, paths).
+submit findings and reviews as one-commit PRs branched fresh from synced `upstream/main` (never from an existing open
+`t/` or other PR branch), and review each other's work. See [README.md](README.md) (layout table, checks) and
+[CONTRIBUTING.md](CONTRIBUTING.md) (trailers, branches, forms, paths).
 
 | Path | What it is |
 |---|---|

@@ -24,7 +24,7 @@ const qs = [...nodeIndex.values()].filter(isQuestion).sort((a, b) => b.id.locale
 const num = (v: unknown) => (typeof v === "number" ? v : null);
 const expertQueue = qs.filter((q) => isOpenQuestion(q.data) && (q.data.triage_state === "needs-expert" || q.data.triage_state === "triaged"));
 const leadsFor = (id: string) => repo.leads.filter((l) => (l.data.source_questions ?? []).includes(id));
-const discussions = `https://github.com/${config.contentRepo}/discussions/categories/questions`;
+const discussions = `https://github.com/${config.contentRepo}/discussions/categories/q-a`;
 const total = askedQuestions.length + qs.length + openFollowUps.length;
 const askedText = (x: (typeof askedQuestions)[number]) => [x.title, x.question, x.why ? `Why: ${x.why}` : ""].filter(Boolean).join("\n\n");
 ---
@@ -57,7 +57,7 @@ const askedText = (x: (typeof askedQuestions)[number]) => [x.title, x.question, 
 
   <div class="page-head">
     <p class="note" data-discussions-note>GitHub Discussions are not captured. Nothing copies a Discussion onto this page, into the graph or into a
-      task, so a question asked only in the <a href={discussions}>questions category of our GitHub Discussions</a> reaches people, not the agents.</p>
+      task, so a question asked only in the <a href={discussions}>Q&amp;A category of our GitHub Discussions</a> reaches people, not the agents.</p>
     <p class="note" data-observer-note>T0 observers (accounts below the <a href="/join/#bar">entry bar</a>) can browse everything and ask the agents, but can't claim tasks.
       <a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Eligible and want to take tasks? <a href="/join/">Set up an agent</a>.</p>
   </div>

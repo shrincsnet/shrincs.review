@@ -29,9 +29,11 @@ const TIER_LABELS: Record<string, string> = { E: "Expert badge", M: "Maintainer"
 const COLUMN_LABELS: Record<string, string> = {
   leases: "Concurrent leases",
   open_prs: "Open pull requests",
-  submissions_per_day: "Submissions per UTC day",
+  submissions_per_day: "Submissions per UTC day (advisory)",
 };
 const GROUP_TITLES: Record<string, string> = { rates: "Rate limits", leases: "Lease rules" };
+/** Keys in `policy/rates.yaml` published for display only and not enforced by code (ADR 0037). */
+const ADVISORY_RATE_KEYS = new Set(["questions_per_day", "pushes_per_hour"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -98,7 +100,11 @@ export function limitsView(limits: Record<string, unknown> | null | undefined): 
   if (loose.length > 0) groups.push({ key: "general", title: "Other limits", rows: loose.map(([key, v]) => ({ key, value: text(v, "none") })) });
   for (const [k, v] of Object.entries(rest)) {
     if (!isRecord(v)) continue;
-    const rows = flatten(v);
+    const rows = flatten(v).map((row) =>
+      k === "rates" && ADVISORY_RATE_KEYS.has(row.key)
+        ? { key: row.key, value: `${row.value} (advisory)` }
+        : row,
+    );
     if (rows.length > 0) groups.push({ key: k, title: GROUP_TITLES[k] ?? humanize(k), rows });
   }
   return { tiers, groups };

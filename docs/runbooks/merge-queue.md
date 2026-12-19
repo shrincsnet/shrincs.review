@@ -1,13 +1,17 @@
 # Runbook: keeping the merge queue moving
 
-For maintainers. It covers how to tell whether the queue is stalled, what has stalled it so far, and what to do
-in each case. The rules for what may enter the queue are in ADR 5034; the queue settings are in ADR 5092; the
-maintainer merge path is in [creating-main.md](creating-main.md) section C.
+For maintainers. Record-only PRs merge through the separate **merge train** ([merge-train.md](merge-train.md),
+ADR 5098); GitHub's merge queue handles platform and code PRs (record PRs fall back to GitHub's queue only when
+`HAND_OFF_RECORDS_TO_TRAIN` / `merge_train_handoff` is disabled). This runbook covers how to tell whether GitHub's
+merge queue is stalled, what has stalled it so far, and what to do in each case. The rules for what may enter the
+queue are in ADR 5034; the queue settings are in ADR 5092; the maintainer merge path is in
+[creating-main.md](creating-main.md) section C.
 
 ## 1. How the queue behaves
 
-- The `merge-queue` Lambda adds a record PR once `shrincs-gate` is green on its head. Platform PRs are added by a
-  maintainer.
+- Platform and code PRs are added to GitHub's merge queue by a maintainer. Record-only PRs normally merge through the
+  merge train ([merge-train.md](merge-train.md)); the `merge-queue` Lambda only adds record PRs when merge-train
+  handoff is turned off (`HAND_OFF_RECORDS_TO_TRAIN=false`), once `shrincs-gate` is green on the PR head.
 - GitHub builds one merge group per entry. Each group holds its own PR and every PR ahead of it, and up to 50
   groups build at once. A group merges when `ci-merge-group` and `shrincs-gate` are green on it and on every
   group ahead of it.
@@ -193,7 +197,9 @@ Each is a decision for the owner.
    bot had not re-queued it 35 minutes later, which the old rule would have done after 15. That fits PR 1406
    being deployed; it is one PR, not proof. Without the setting the bot can queue a PR before its own `check`
    has failed.
-2. **Record-only PRs run `validate` and nothing else before the queue** (reviews, coverage records, a finding's
+2. **Record-only PRs run `validate` and nothing else before the queue** (historical pre-merge-train note; record-only
+   PRs now batch through the merge train in [merge-train.md](merge-train.md) rather than GitHub's merge queue, and the
+   note below applies only if record PRs fall back to GitHub's queue) (reviews, coverage records, a finding's
    `finding.md`, graph code nodes: the `record-pr` job in `ci.yml`). The unit tests over the real repository and
    the site build first see them in a merge group, where a failure costs everyone behind. Running
    `bun run test` and `bun run build` in `record-pr` adds about two minutes to each record PR and would have kept

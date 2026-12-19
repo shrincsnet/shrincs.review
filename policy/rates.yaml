@@ -44,8 +44,8 @@ follow_ups: { per_pr: 3, per_person_window: 500, window_days: 7, similarity: 0.8
 # rates-9 (owner direction 2026-12-12): priority 10 -> 60, at or above dispatch.directed_priority_min, so next-task offers
 # its slots before ordinary reviews while launch_open_tiers is on (ADR 0037 amendment, directed questions).
 # rates-10 (owner direction 2026-12-13): priority 60 -> 95 (above batch lead-research 66-90) and auto_task_slots 6 -> 2.
-# rates-11 (owner direction 2026-12-13, ADR 0041): auto_tasks_per_person_per_day 25 -> 100000: no daily cap in
-# practice; an implementer may ask as many questions as they have. From the API release that carries ADR 0041, null
+# rates-11 (owner direction 2026-12-13, ADR 0041: docs/adr/0041-questions-from-anyone-and-the-review-queue.md): auto_tasks_per_person_per_day 25 -> 100000: no daily cap in
+# practice; an implementer may ask as many questions as they have. From the API release that carries ADR 0041 (questions), null
 # also means no cap; a number is used here because the release before it reads null as a cap of zero.
 implementer_focus: { auto_task: true, auto_tasks_per_person_per_day: 100000, auto_task_slots: 3, priority: 95 }
 # Read-only MCP server at POST /api/v1/mcp (ADR 0029). Each call also takes a token from the public-read bucket above.
@@ -69,7 +69,7 @@ mcp_anonymous_work_idle_seconds: 300
 # rates-9 (owner direction 2026-12-12): priority 5 -> 50 (a maintainer's question 60), at dispatch.directed_priority_min,
 # so next-task offers its slots before ordinary reviews while launch_open_tiers is on (ADR 0037 amendment).
 # rates-10 (owner direction 2026-12-13): priority 50 -> 92 (above batch lead-research 66-90) and auto_task_slots 6 -> 2.
-# rates-11 (owner direction 2026-12-13, ADR 0041): anyone signed in may ask, T0 observers included, by this route or
+# rates-11 (owner direction 2026-12-13, ADR 0041: docs/adr/0041-questions-from-anyone-and-the-review-queue.md): anyone signed in may ask, T0 observers included, by this route or
 # the MCP tool ask_question. A question from a tier in review_tiers waits in the review queue (public, no task) until a
 # maintainer approves or rejects it (POST /api/v1/admin/questions/review); T1 and above still open a task at once.
 # queue_per_person_per_day caps what one person sends to the queue per UTC day; queue_max_pending caps how many wait

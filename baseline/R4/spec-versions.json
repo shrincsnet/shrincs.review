@@ -131,7 +131,7 @@
       "commit": "4a01ad55578d83931ffa4b29f6a8931691725a12",
       "date": "2026-12-10",
       "subject": "Review: editorial changes (#128)",
-      "label": "BIP PR 2407 rendered content (PIN-R4-bip, primary spec); baseline R1/R2/R3",
+      "label": "drafting BIP window from which PIN-R4-bip (SHRINCS/bips at 7bfbd44, primary spec) was rendered; baseline R1/R2/R3",
       "used_by": [
         "PIN-R4-bip",
         "PIN-R3-bip",

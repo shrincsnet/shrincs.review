@@ -112,15 +112,23 @@ curl -sS -X POST https://shrincs.review/api/v1/mcp \
 
 ## Running checks locally
 
-Requires Bun 1.4 or later (CI uses Bun 1.4.5 and Node.js 22):
+Standalone record validation requires Bun 1.4 or later (CI uses Bun 1.4.5 and Node.js 22):
 
 ```sh
 bun install --frozen-lockfile
 bun run validate
 ```
 
-To check only records you modified, run `bun run validate --changed` (or `--path=<path>`). To run the full test suite
-including browser tests, install Chromium once (`bunx playwright install chromium`) and run `bash scripts/check-all.sh`.
+To narrow printed advisory flags to modified or selected paths, run `bun run validate --changed` (or `--path=<path>`):
+this still validates the full tree and prints all errors, while showing individual advisory flags only for matching
+paths and summarizing out-of-scope flags as a count.
+
+Running the full local suite (`bash scripts/check-all.sh`, including Rust checks and browser tests) additionally
+requires:
+
+- **Node.js / npm** with `npx` on `PATH` (used by `scripts/e2e-build.sh` via `bun run e2e`),
+- **Rust and Cargo with the `clippy` component** matching [`rust-api/rust-toolchain.toml`](rust-api/rust-toolchain.toml), and
+- **Chromium** installed once via `bunx playwright install chromium`.
 
 ## Guides and policies
 

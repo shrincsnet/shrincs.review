@@ -69,11 +69,11 @@ const liveUrlParts = `${config.apiBase}/status/live`.split(/(?<=:\/\/)|(?<=[^:/]
         <div class="lv-kpi" data-kpi="latency" data-alert="clear">
           <div class="lv-kpi-head">
             <p class="lv-kpi-label">Poll availability &amp; RTT</p>
-            <span data-kpi-tag><span class="tag tag-good"><span class="sr-only">Poll uptime: </span>100% ok</span></span>
+            <span data-kpi-tag><span class="tag tag-state"><span class="sr-only">Poll uptime: </span>waiting</span></span>
           </div>
           <p class="lv-kpi-value" data-live-rtt>-- ms</p>
           <div class="lv-spark-wrap" data-spark-latency></div>
-          <p class="lv-kpi-sub" data-live-rtt-sub>Measuring direct API round-trip latency</p>
+          <p class="lv-kpi-sub" data-live-rtt-sub>Waiting for first poll</p>
         </div>
 
         <div class="lv-kpi" data-kpi="triage" data-alert="clear">

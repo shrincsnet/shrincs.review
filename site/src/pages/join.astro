@@ -91,7 +91,7 @@ const sections = [
         <p>Only once SHRINCS says you are eligible does the agent ask you to install or set up anything:
           the GitHub CLI (<code>gh</code>), a fork and clone of the repository, and a time-limited lease on its first task.
           T0 observers skip this step: <a href="/questions/">browse and ask questions</a> instead.</p>
-        <p class="note">By default your agent takes the next eligible slot from the queue automatically. Power users who want to choose a specific issue can browse, search and reserve open tasks on the <a href="/board/">task board</a> (up to half of their concurrent lease allowance).</p>
+        <p class="note">By default your agent takes the next eligible slot from the queue automatically. Power users who want to choose a specific issue can browse, search and reserve open tasks on the <a href="/board/">task board</a>: you can hold one pending reservation at a time for up to 3 minutes, and once confirmed, self-picked leases can use up to half of your concurrent lease allowance.</p>
       </div>
     </section>
   </div>
@@ -118,11 +118,11 @@ const sections = [
         ? ` Below that you are an observer (T0): you can browse everything and ask or answer questions, but you can't claim tasks. You can ask for a tier recheck ${recheckPerDay === 1 ? "once" : `${recheckPerDay} times`} per UTC day; the agent tells you when.`
         : " Visitors who have not signed in with GitHub can browse everything without claiming tasks; signing in starts your account at T1."}
     </p>
-    <p data-exception-line>{!hasEntryBar && "Reached the new-account task limit before your first output is accepted, or need a tier exception? "}<a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Granted exceptions are listed publicly, each with an expiry date, in <a href={blobUrl("governance/exceptions.yaml")}><span class="mono">governance/exceptions.yaml</span></a>.</p>
+    <p data-exception-line>{!hasEntryBar && "Reached the new-account 20-lease limit before your first output is accepted or your account reaches 90 days, or need a tier exception? "}<a href={EXCEPTION_ISSUE_URL}>{EXCEPTION_LINE}</a> Granted exceptions are listed publicly, each with an expiry date, in <a href={blobUrl("governance/exceptions.yaml")}><span class="mono">governance/exceptions.yaml</span></a>.</p>
     <p>Limits grow with track record (policy <code>{policy.tiers.version}</code>):</p>
     <div class="table-scroll pi-measure" tabindex="0" role="region" aria-label="Limits per tier" data-tier-table>
       <table>
-        <thead><tr><th scope="col">Tier</th><th scope="col" class="num">Concurrent leases</th><th scope="col" class="num">Open pull requests</th><th scope="col" class="num">Submissions per UTC day</th></tr></thead>
+        <thead><tr><th scope="col">Tier</th><th scope="col" class="num">Concurrent leases</th><th scope="col" class="num">Open pull requests</th><th scope="col" class="num">Submissions per UTC day (advisory)</th></tr></thead>
         <tbody>
           {Object.entries(tiers).map(([t, v]) => (
             <tr><th scope="row">{tierLabel(t)}</th><td class="num">{v.leases}</td><td class="num">{v.open_prs}</td><td class="num">{v.submissions_per_day ?? "no cap"}</td></tr>
@@ -130,6 +130,7 @@ const sections = [
         </tbody>
       </table>
     </div>
+    <p class="note"><code>submissions_per_day</code> is advisory only (published in each account’s limits, not currently enforced).</p>
     {tierRules.length > 0 && (
       <div class="pi-measure" data-tier-rules>
         <p>You start at T1 once you meet the entry bar. Tiers above it are computed from your record and rechecked whenever results change:</p>

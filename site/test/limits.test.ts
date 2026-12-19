@@ -29,7 +29,7 @@ describe("limitsView", () => {
     expect(tiers!.columns).toEqual([
       { key: "leases", label: "Concurrent leases" },
       { key: "open_prs", label: "Open pull requests" },
-      { key: "submissions_per_day", label: "Submissions per UTC day" },
+      { key: "submissions_per_day", label: "Submissions per UTC day (advisory)" },
       { key: "accepted_outputs", label: "Accepted outputs" },
     ]);
     expect(tiers!.rows.map((r) => r.tier)).toEqual(["T0", "T2", "E", "M"]);
@@ -83,6 +83,27 @@ describe("limitsView", () => {
     ] }]);
     noJson(view);
     noJson(limitsView(API));
+  });
+
+  it("marks advisory rate-limit keys (questions_per_day, pushes_per_hour) explicitly (#75330)", () => {
+    const { groups } = limitsView({
+      rates: {
+        public_reads_per_minute: 120,
+        questions_per_day: 100,
+        pushes_per_hour: 200,
+        questions: { auto_tasks_per_person_per_day: 25 },
+      },
+    });
+    expect(groups).toEqual([{
+      key: "rates",
+      title: "Rate limits",
+      rows: [
+        { key: "public_reads_per_minute", value: "120" },
+        { key: "questions_per_day", value: "100 (advisory)" },
+        { key: "pushes_per_hour", value: "200 (advisory)" },
+        { key: "questions.auto_tasks_per_person_per_day", value: "25" },
+      ],
+    }]);
   });
 
   it("is empty for an empty or missing object", () => {

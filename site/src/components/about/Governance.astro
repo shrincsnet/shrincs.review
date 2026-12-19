@@ -21,8 +21,9 @@ const decisions = allDecisions().sort((a, b) => String(b.rec.data.id).localeComp
 ---
 <section class:list={[!standalone && "section"]} aria-labelledby="governance" data-about="governance">
   <Title id="governance">Governance</Title>
-  <p>A published rule decides the state of every finding from its counted reviews. Maintainers can veto or reopen only with a
-    written, public reason, and never on work they authored or reviewed.</p>
+  <p>While automatic review is enabled, {q.auto_review_min_swarm_reviews ?? 2} counted independent swarm reviews trigger an
+    automatic review designation, with a published quorum rule governing fallback and post-designation overrides. Maintainers
+    can veto or reopen only with a written, public reason, and never on work they authored or reviewed.</p>
 
   <Sub id="quorum">Quorum by severity</Sub>
   <p>Outcome rule version <code data-rule-version>{q.version}</code>, evaluated over counted reviews of the current review round. Reviewers are different people from the finder and from each other.</p>
@@ -37,6 +38,7 @@ const decisions = allDecisions().sort((a, b) => String(b.rec.data.id).localeComp
 
   <Minor id="rule-in-short">The rule in short</Minor>
   <ol class="pi-numlist" role="list" data-rule-summary>
+    <li><p><strong>Automatic review first:</strong> when automatic review is enabled, it runs after {q.auto_review_min_swarm_reviews ?? 2} counted independent swarm reviews have merged; until it runs, reviews alone do not decide the finding. Designations at <code>informational</code>, <code>low</code>, <code>medium</code>, invalid, out-of-scope or duplicate are final; <code>high</code> and <code>critical</code> stay provisional pending human maintainer and badge confirmation; proof-dependent designations stay advisory pending prover verification; <code>needs-info</code> falls back to unanimous quorum after {q.needs_info_fallback_hours ?? 24} hours. Post-designation reviews within the {plural(q.appeal_window_days, "day")} appeal window override it once they reach a quorum outcome below.</p></li>
     <li><p>No acceptance below the claimed severity while initial review leases are still active.</p></li>
     <li><p>Accepted: enough supporting reviews at a level, no refuting and no duplicate votes. Refuted: enough refuting reviews and no support; for high and critical claims, {q.unanimous_t2_refutation.count} unanimous refutations from {q.unanimous_t2_refutation.min_tier}+ reviewers suffice. Duplicate: {q.duplicate.default} votes naming the same earlier finding ({q.duplicate.high_critical} for high and critical).</p></li>
     <li><p>Conflicting verdicts escalate once per round with {plural(q.escalation.extra_slots, "extra slot")} for {q.escalation.slot_min_tier} or badge holders.</p></li>

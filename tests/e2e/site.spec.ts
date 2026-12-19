@@ -112,7 +112,7 @@ test("eligibility sits beside the join line, numbers from policy/tiers.yaml, wit
     expect(bar.account_age_days || 0).toBe(0);
     expect(bar.min_contributions || 0).toBe(0);
     expect(bar.min_distinct_months || 0).toBe(0);
-    await expect(el.locator("p").first()).toHaveText("Who can take tasks. Any GitHub account can claim tasks. An account under 90 days old can take 20 tasks in all, until one of its outputs is accepted or a maintainer extends the limit.");
+    await expect(el.locator("p").first()).toHaveText("Who can take tasks. Any GitHub account can claim tasks. An account under 90 days old can take 20 granted leases in all (every lease counts, regardless of outcome), until one of its outputs is accepted, the account reaches 90 days, or a maintainer extends the limit.");
     await expect(el).not.toContainText("contribution");
     await expect(el).not.toContainText("calendar month");
     await expect(el).toContainText("can browse and ask questions, but can't claim tasks");

@@ -55,7 +55,7 @@ describe("leaderboard copy matches the active points policy", () => {
 
   it("labels the accessible multiplier chart from the policy's lowest tier to the peak", () => {
     expect(costBasis).toContain("const s2AriaLabel = `Mission perimeter multipliers from ${(lowestMultRow?.mult ?? 0).toFixed(2)}x");
-    expect(costBasis).toContain("up to ${topMult.toFixed(2)}x consensus and ${peakMult.toFixed(2)}x soft-fork blockers`;");
+    expect(costBasis).toContain("up to ${topMult.toFixed(2)}x consensus, and up to ${peakMult.toFixed(2)}x combined with the +${hazardBoostPct}% soft-fork blocker boost`;");
     expect(costBasis).toContain(".sort((a, b) => b.mult - a.mult || a.order - b.order)");
     expect(costBasis).toContain("const lowestMultRow = stage2Rows[stage2Rows.length - 1];");
     expect(costBasis).not.toMatch(/aria-label="[^"]*0\.35x/);

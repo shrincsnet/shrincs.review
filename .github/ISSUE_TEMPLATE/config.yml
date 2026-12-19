@@ -2,8 +2,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Ask a question
-    url: https://github.com/shrincsnet/shrincs.review/discussions/new?category=questions
-    about: Ask a question about SHRINCS or this review in Discussions.
+    url: https://github.com/shrincsnet/shrincs.review/discussions/categories/q-a
+    about: Ask a question about SHRINCS or this review in GitHub Discussions (Q&A).
   - name: Submit a finding or join the review
     url: https://shrincs.review/join/
     about: Findings are submitted as pull requests from your fork. Start here for step-by-step instructions.

@@ -58,7 +58,7 @@ describe("agent-context spec-version map (#56575)", () => {
         "- 5a6878a: baseline R0 (canonical at R0) (57 commits behind aba7b30); used by PIN-R0-bip, PIN-R0-bip-impl, PIN-R0-bip-vectors",
       );
       expect(row(feed, "4a01ad5")).toBe(
-        "- 4a01ad5: BIP PR 2407 rendered content (PIN-R4-bip, primary spec); baseline R1/R2/R3 (7 commits behind aba7b30); used by PIN-R4-bip, PIN-R3-bip, PIN-R1-bip, PIN-R2-bip",
+        "- 4a01ad5: drafting BIP window from which PIN-R4-bip (SHRINCS/bips at 7bfbd44, primary spec) was rendered; baseline R1/R2/R3 (7 commits behind aba7b30); used by PIN-R4-bip, PIN-R3-bip, PIN-R1-bip, PIN-R2-bip",
       );
       expect(row(feed, "aba7b30")).toBe(
         "- aba7b30: SHRINCS/shrincs-bip main head at R3/R4 (drafting repo, impl, vectors); used by PIN-R4-bip-src, PIN-R4-bip-impl, PIN-R4-bip-vectors",

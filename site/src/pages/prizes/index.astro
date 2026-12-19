@@ -109,7 +109,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
       <p class="pz-cycle-sub">Resets every Tuesday at 9:00 AM ET · Settled under <span class="mono">{policy.points.version}</span></p>
     </div>
     <div class="pz-cycle-side">
-      <span class="pz-remaining" data-prize-remaining>{cycle.remainingLabel}</span>
+      <span class="pz-remaining" data-prize-remaining>{cycle.upcoming ? `Starts ${cycle.startEtLabel}` : `Ends ${cycle.endEtLabel}`}</span>
       <svg class="pz-progress-svg" viewBox="0 0 168 8" role="img" aria-label={cycle.upcoming ? "Weekly prize cycle opens Tuesday at 9:00 AM ET" : `${cycle.elapsedPct}% of current weekly prize cycle elapsed`}>
         <rect x="0" y="0" width={progressW} height="8" class="cb-bar-accent" data-prize-progress />
       </svg>
@@ -188,7 +188,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
               <th scope="col">Joined · span</th>
               <th scope="col" class="num">Velocity</th>
               <th scope="col" class="num">Confirmed findings</th>
-              <th scope="col">Findings / Reviews / Nulls</th>
+              <th scope="col">Findings / Reviews / Nulls / Other</th>
             </tr>
           </thead>
           <tbody>
@@ -223,7 +223,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
                     )}
                     <span class="lb-split-nums mono">
                       F {fmtShort(r.split.findingsCp)} · R {fmtShort(r.split.reviewsCp)} · N {fmtShort(r.split.nullsCp)}
-                      {r.split.otherCp !== 0 && ` · D ${fmtShort(r.split.otherCp)}`}
+                      {r.split.otherCp !== 0 && ` · O ${fmtShort(r.split.otherCp)}`}
                     </span>
                   </td>
                 </tr>
@@ -251,7 +251,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
               <th scope="col">Person</th>
               <th scope="col" class="num">Window points</th>
               <th scope="col" class="num">Entries</th>
-              <th scope="col">Findings / Reviews / Nulls</th>
+              <th scope="col">Findings / Reviews / Nulls / Other</th>
             </tr>
           </thead>
           <tbody>
@@ -264,7 +264,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
                 <td class="num">{r.entries}</td>
                 <td class="mono">
                   F {fmtShort(r.split.findingsCp)} · R {fmtShort(r.split.reviewsCp)} · N {fmtShort(r.split.nullsCp)}
-                  {r.split.otherCp !== 0 && ` · D ${fmtShort(r.split.otherCp)}`}
+                  {r.split.otherCp !== 0 && ` · O ${fmtShort(r.split.otherCp)}`}
                 </td>
               </tr>
             ))}

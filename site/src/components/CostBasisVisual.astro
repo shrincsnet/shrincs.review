@@ -43,6 +43,7 @@ const S2_UNIT = 76; // pixels per 1.00x
 const S2_ROW_Y0 = 22;
 const S2_ROW_STEP = 22;
 const hazardMult = typeof pts.upgrade_hazard_bonus?.multiplier === "number" ? pts.upgrade_hazard_bonus.multiplier : 1.2;
+const hazardBoostPct = Math.round((hazardMult - 1) * 100);
 const topMult = missionBoardMultiplier("core-protocol");
 const peakMult = Number((topMult * hazardMult).toFixed(2));
 
@@ -78,7 +79,7 @@ const S2_HEIGHT = S2_BLOCKER_Y + 26;
 const S2_AXIS_END = S2_BLOCKER_Y + 20;
 const s2Ref1x = S2_X0 + S2_UNIT;
 const s2PeakW = Math.round(peakMult * S2_UNIT);
-const s2AriaLabel = `Mission perimeter multipliers from ${(lowestMultRow?.mult ?? 0).toFixed(2)}x ${(lowestMultRow?.label ?? "lowest tier").toLowerCase()} up to ${topMult.toFixed(2)}x consensus and ${peakMult.toFixed(2)}x soft-fork blockers`;
+const s2AriaLabel = `Mission perimeter multipliers from ${(lowestMultRow?.mult ?? 0).toFixed(2)}x ${(lowestMultRow?.label ?? "lowest tier").toLowerCase()} up to ${topMult.toFixed(2)}x consensus, and up to ${peakMult.toFixed(2)}x combined with the +${hazardBoostPct}% soft-fork blocker boost`;
 const multText = (tier: MissionTier) => {
   const value = missionMultipliers[tier];
   return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}x` : "—";
@@ -113,6 +114,7 @@ const topicPts = formatPoints(pts.web_topic_accepted ?? 900);
 const oneTierHaircut = typeof pts.overclaim_one_tier_haircut === "number" ? `${pts.overclaim_one_tier_haircut.toFixed(2)}x` : null;
 const twoTierHaircut = typeof pts.overclaim_haircut === "number" ? `${pts.overclaim_haircut.toFixed(2)}x` : "0.70x";
 const haircut = oneTierHaircut ? `${oneTierHaircut}/${twoTierHaircut}` : twoTierHaircut;
+const calibPts = formatPoints(pts.review_calibration_bonus ?? 75);
 const objRefuteMin = formatPoints(pts.review_matched_object_refute ?? 150);
 const objRefuteMax = formatPoints(pts.review_matched_deliverable_refute ?? 300);
 const objRejectMin = formatPoints(Math.abs(pts.object_rejected_penalty?.graph ?? -150));
@@ -127,7 +129,7 @@ const breadthMax = formatPoints(pts.breadth_bonus?.deep_four_strata ?? 1500);
       <p class="cb-sub"> How verified work is priced on the ledger ({pts.version})</p>
     </div>
     <p class="cb-formula mono" data-cost-basis-formula>
-      Award = Base outcome × Mission perimeter × Blocker boost − Saturation &amp; accuracy haircuts
+      Award = Base outcome × Mission perimeter × Blocker boost (+{hazardBoostPct}%) − Saturation &amp; accuracy haircuts
     </p>
   </div>
 
@@ -152,7 +154,8 @@ const breadthMax = formatPoints(pts.breadth_bonus?.deep_four_strata ?? 1500);
       </svg>
       <ul class="cb-facts">
         <li><span class="cb-k">Deliverables:</span> <span class="mono">Adapter +{adapterPts} · Vectors +{vectorPts} · Synthesis +{topicPts}</span> (cap <span class="mono">{delivCapPts}/d</span>)</li>
-        <li><span class="cb-k">Matching review:</span> <span class="mono">+{formatPoints(reviewMatch.informational)} to +{formatPoints(reviewMatch.critical)}</span> (pool <span class="mono">{poolCap}x</span> · overclaim <span class="mono">{haircut}</span>)</li>
+        <li><span class="cb-k">Matching review:</span> <span class="mono">+{formatPoints(reviewMatch.informational)} to +{formatPoints(reviewMatch.critical)}</span> (pool <span class="mono">{poolCap}x</span> · calibration bonus <span class="mono">+{calibPts}</span> when accurately narrowing an overclaim)</li>
+        <li><span class="cb-k">Finder overclaim haircut:</span> <span class="mono">{haircut}</span> on the finder’s payout when claimed severity exceeds verified severity (1 tier / 2+ tiers)</li>
         <li><span class="cb-k">Submitter-only &amp; trivial:</span> Only the submitter (first author) pays a refutation or rejected-object penalty; co-authors share awards only. Low/Info claims closed as trivial cost the finder 0 and pay each counted trivial review <span class="mono">+{trivialPts}</span> ({trivialCredit} cp); Medium+ still pays the standard penalty.</li>
       </ul>
     </div>
@@ -172,13 +175,14 @@ const breadthMax = formatPoints(pts.breadth_bonus?.deep_four_strata ?? 1500);
           </g>
         ))}
         <g>
-          <text x="2" y={S2_BLOCKER_Y + 10} class="cb-svg-txt cb-svg-accent">Upgrade blocker (med+)</text>
+          <text x="2" y={S2_BLOCKER_Y + 10} class="cb-svg-txt cb-svg-accent">Blocker (+{hazardBoostPct}%, combined)</text>
           <rect x={S2_X0} y={S2_BLOCKER_Y} width={s2PeakW} height="13" class="cb-bar-blocker" />
           <text x="378" y={S2_BLOCKER_Y + 11} class="cb-svg-mono cb-svg-accent cb-end">up to {peakMult.toFixed(2)}x</text>
         </g>
       </svg>
       <ul class="cb-facts">
         <li><span class="cb-k">Priority 1–2 focus:</span> Spec &amp; proofs (<span class="mono">{multText("core-protocol")}</span>), Core consensus (<span class="mono">{multText("core-consensus")}</span>), Core P2P/resource/wallet (<span class="mono">{multText("core-node")}</span>)</li>
+        <li><span class="cb-k">Blocker boost (med+):</span> Standalone <span class="mono">{hazardMult.toFixed(2)}x</span> (+{hazardBoostPct}%) on top of mission weight, up to <span class="mono">{peakMult.toFixed(2)}x</span> combined (<span class="mono">{topMult.toFixed(2)}x × {hazardMult.toFixed(2)}x</span>)</li>
         <li><span class="cb-k">Ecosystem coverage:</span> Core libraries (<span class="mono">{multText("core-libraries")}</span>), external crates (<span class="mono">{multText("auxiliary-apps")}</span>), inventory-only pins (<span class="mono">{multText("inventory-only")}</span>), and deprioritized desktop Qt/GUI (<span class="mono">{multText("deprioritized")}</span>)</li>
       </ul>
     </div>
@@ -201,7 +205,7 @@ const breadthMax = formatPoints(pts.breadth_bonus?.deep_four_strata ?? 1500);
         <text x="378" y="85" class="cb-svg-mono cb-svg-good cb-end">+{formatPoints(refuteBase.informational)}..+{formatPoints(refuteBase.critical)} (+{formatPoints(overturn.critical)} overturn)</text>
         <text x="2" y="106" class="cb-svg-txt">Disprove bad object</text>
         <text x="378" y="106" class="cb-svg-mono cb-svg-good cb-end">+{objRefuteMin}..+{objRefuteMax} (submitter −{objRejectMin}..−{objRejectMax})</text>
-        <text x="2" y="127" class="cb-svg-txt">Wrong / rubber-stamp review</text>
+        <text x="2" y="127" class="cb-svg-txt">Wrong approval (rubber-stamp)</text>
         <text x="378" y="127" class="cb-svg-mono cb-svg-bad cb-end">{formatPoints(reviewMismatch.informational)}..{formatPoints(reviewMismatch.critical)}</text>
         <text x="2" y="148" class="cb-svg-txt">Cross-stratum breadth</text>
         <text x="378" y="148" class="cb-svg-mono cb-svg-accent cb-end">+{breadthMin}..+{breadthMax} / milestone</text>

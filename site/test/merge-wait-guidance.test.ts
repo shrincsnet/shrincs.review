@@ -30,7 +30,7 @@ describe("public merge-wait guidance", () => {
     expect(text).toContain("zero GitHub Actions runs on the head");
     expect(text).toContain("at least 10 minutes old");
     expect(text).toContain("scans every 60 seconds");
-    expect(text).toContain("up to 100 eligible PRs");
+    expect(text).toContain("up to 100 by default, configurable via MAX_BATCH");
     expect(text).toContain("runs the record-group checks once on the combined tree");
     expect(text).toContain("pushes main once per batch with one merge commit per PR");
     expect(text).toContain("closes each PR as merged");
@@ -54,7 +54,7 @@ describe("public merge-wait guidance", () => {
     expect(text).not.toContain("data/api/merge-train/ (");
     expect(text).toContain("mode, hold reason, eligible count, per-PR state and skip or drop reasons, and recent batches");
     expect(text).toContain("https://shrincs.review/status/live/");
-    expect(text).toContain("not record PRs or queue depth");
+    expect(text).toContain("task queue and window depth by kind, not the record merge-train backlog or GitHub merge-queue depth");
     expect(text).toContain("merge-queue position is not public");
     expect(text).toContain("not CONFLICTING; mergeStateStatus need not be CLEAN");
     expect(text).not.toContain("mergeStateStatus CLEAN");
@@ -82,7 +82,7 @@ describe("public merge-wait guidance", () => {
     for (const phrase of [
       "Record-only PRs merge through the merge train, not GitHub's merge queue",
       "scans every 60 seconds",
-      "up to 100 eligible PRs",
+      "up to 100 by default, configurable via `MAX_BATCH`",
       "runs the record-group checks once on the combined tree",
       "pushes `main` once per batch with one merge commit per PR",
       "up to 50 merge groups at once",
@@ -99,7 +99,7 @@ describe("public merge-wait guidance", () => {
       "https://shrincs.review/data/api/merge-train/status.json",
       "https://shrincs.review/data/api/merge-train/prs.json",
       "https://shrincs.review/data/api/merge-train/batches.json",
-      "not record PRs or queue depth",
+      "task queue and window depth by kind, not the record merge-train backlog or GitHub merge-queue depth",
       "`hygiene:author-unverified`",
       "separate author-account verification hold",
       "file a platform issue right away",

@@ -171,7 +171,9 @@ const current = repo.baselineCurrent;
     <section class="section" aria-labelledby="older-h" data-older-baselines>
       <h2 id="older-h">Earlier baselines</h2>
       <p>Earlier baselines stay readable and unchanged. Findings, reviews and coverage notes filed against them keep their
-        baseline and are not invalidated by a re-pin; tasks on an earlier baseline wait for a re-pin (<code>stale-baseline</code>).</p>
+        baseline and are not invalidated by a re-pin; earlier-baseline tasks whose cited pins still match the active
+        baseline’s repository, commit and path blobs remain <code>open</code>, while tasks whose cited pins changed or
+        are missing wait for a re-pin (<code>stale-baseline</code>).</p>
       {otherBaselines.map((b) => (
         <details class="fold fold-box">
           <summary>Baseline {b}: {plural(pinsOf(b).length, "pin")} in <code>baseline/{b}/</code></summary>

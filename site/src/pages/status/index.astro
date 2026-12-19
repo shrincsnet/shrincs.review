@@ -14,6 +14,10 @@ import { humanize, limitsView } from "../../lib/limits.ts";
 const s = snapshot.status;
 const okCount = s.components.filter((c) => c.state === "ok").length;
 const limits = limitsView(s.limits);
+const t2NoReversalCol = limits.tiers?.columns.findIndex((c) => c.key === "no_reversal_days") ?? -1;
+const t2NoReversalVal = t2NoReversalCol >= 0 ? limits.tiers?.rows.find((r) => r.tier === "T2")?.cells[t2NoReversalCol] : null;
+const showReversalCaveat = t2NoReversalVal !== null && t2NoReversalVal !== undefined && t2NoReversalVal !== "30" && t2NoReversalVal !== "not set";
+const hasAdvisoryRates = (rows: { key: string }[]) => rows.some((r) => r.key === "questions_per_day" || r.key === "pushes_per_hour");
 const pins = activeBaselinePins().length;
 const pubkey = s.protocol.minisign_pubkey ?? protocol.minisign.pubkey ?? config.minisignPubkey ?? null;
 // A build without an API snapshot carries the placeholder version "unknown": that is "not reported", not a mismatch.
@@ -134,11 +138,21 @@ const statusUrlParts = `${config.apiBase}/status`.split(/(?<=:\/\/)|(?<=[^:/]\/)
             <tbody>{limits.tiers.rows.map((r) => <tr data-tier={r.tier}><th scope="row">{r.label}</th>{r.cells.map((c) => <td class="num">{c}</td>)}</tr>)}</tbody>
           </table>
         </div>
+        {showReversalCaveat && (
+          <p class="note" data-reversal-window-note>
+            T2’s <code>no_reversal_days</code> ({t2NoReversalVal}) is the configured value in <code>policy/tiers.yaml</code>; the Task API currently enforces a 30-day reversal window (<code>reversal_last_30d</code>).
+          </p>
+        )}
       </>
     )}
     {limits.groups.map((g) => (
       <details class="fold fold-box pi-measure" data-limit-group={g.key}>
         <summary>{g.title}: {plural(g.rows.length, "value")}</summary>
+        {g.key === "rates" && hasAdvisoryRates(g.rows) && (
+          <p class="note" data-advisory-rates-note>
+            <code>questions_per_day</code> and <code>pushes_per_hour</code> are advisory only (not enforced); <code>POST /api/v1/questions</code> is enforced by <code>questions.auto_tasks_per_person_per_day</code>, <code>questions.queue_per_person_per_day</code> and <code>questions.queue_max_pending</code> below.
+          </p>
+        )}
         <div class="table-scroll" tabindex="0" role="region" aria-label={g.title}>
           <table>
             <thead><tr><th scope="col">Policy key</th><th scope="col" class="num">Value</th></tr></thead>

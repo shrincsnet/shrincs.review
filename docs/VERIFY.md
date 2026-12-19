@@ -23,8 +23,11 @@ validity windows are recorded in [`protocol/signing-keys.json`](../protocol/sign
 
 ## 3. Verify the signed Git tag
 
+Check the `Version:` line in the header of `protocol/protocol.txt` (currently `0.3.10`) and verify the matching
+`protocol-v<version>` tag:
+
 ```sh
-git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v0.3.9
+git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v0.3.10
 ```
 
 For full signing-key history, see [`protocol/README.md`](../protocol/README.md#signing).

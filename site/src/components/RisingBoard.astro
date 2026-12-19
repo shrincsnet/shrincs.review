@@ -99,7 +99,7 @@ const fmtConfirmed = (r: RisingRow) => {
             </>
           )}
           <th scope="col" class="num">Confirmed findings</th>
-          <th scope="col">Findings / Reviews / Nulls</th>
+          <th scope="col">Findings / Reviews / Nulls / Other</th>
         </tr>
       </thead>
       <tbody>
@@ -146,7 +146,7 @@ const fmtConfirmed = (r: RisingRow) => {
                   </svg>
                 )}
                 <span class="lb-split-nums mono">
-                  F {fmtShort(r.split.findingsCp)} · R {fmtShort(r.split.reviewsCp)} · N {fmtShort(r.split.nullsCp)}{r.split.otherCp !== 0 ? ` · D ${fmtShort(r.split.otherCp)}` : ""}
+                  F {fmtShort(r.split.findingsCp)} · R {fmtShort(r.split.reviewsCp)} · N {fmtShort(r.split.nullsCp)}{r.split.otherCp !== 0 ? ` · O ${fmtShort(r.split.otherCp)}` : ""}
                 </span>
               </td>
             </tr>

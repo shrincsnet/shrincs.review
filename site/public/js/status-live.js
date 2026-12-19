@@ -682,6 +682,44 @@
     );
   }
 
+  function updatePollUptimeKpi(rttMs) {
+    if (!root) return;
+    const totalPolls = okPolls + failedPolls;
+    const kpiLatency = root.querySelector("[data-kpi='latency']");
+    if (totalPolls === 0) {
+      if (kpiLatency) {
+        kpiLatency.setAttribute("data-alert", "clear");
+        const latTag = kpiLatency.querySelector("[data-kpi-tag]");
+        if (latTag) latTag.replaceChildren(makeTag("waiting", "neutral", "Poll uptime"));
+      }
+      setText("[data-live-rtt]", "-- ms", root);
+      setText("[data-live-rtt-sub]", "Waiting for first poll", root);
+      renderLatencySparkline(root.querySelector("[data-spark-latency]"));
+      return;
+    }
+    const availPct = ((okPolls / totalPolls) * 100).toFixed(totalPolls >= 10 && okPolls < totalPolls ? 1 : 0);
+    const sortedRtts = samples.filter((s) => s.ok).map((s) => s.rttMs).sort((a, b) => a - b);
+    const p95 = sortedRtts.length ? sortedRtts[Math.min(sortedRtts.length - 1, Math.floor(sortedRtts.length * 0.95))] : null;
+    if (kpiLatency) {
+      const alertState = okPolls === 0 ? "blocking" : failedPolls === 0 ? "clear" : "attention";
+      const tagTone = okPolls === 0 ? "bad" : failedPolls === 0 ? "good" : "pending";
+      kpiLatency.setAttribute("data-alert", alertState);
+      const latTag = kpiLatency.querySelector("[data-kpi-tag]");
+      if (latTag) latTag.replaceChildren(makeTag(`${availPct}% ok`, tagTone, "Poll uptime"));
+    }
+    if (typeof rttMs === "number") {
+      setText("[data-live-rtt]", `${Math.round(rttMs)} ms`, root);
+    } else if (okPolls === 0) {
+      setText("[data-live-rtt]", "-- ms", root);
+    }
+    if (p95 !== null) {
+      setText("[data-live-rtt-sub]", `p95 ${Math.round(p95)} ms · ${okPolls} of ${plural(totalPolls, "poll")} ok`, root);
+    } else {
+      setText("[data-live-rtt-sub]", `0 of ${plural(totalPolls, "poll")} ok (retrying)`, root);
+    }
+    renderLatencySparkline(root.querySelector("[data-spark-latency]"));
+  }
+
   function updateDashboard(data, rttMs) {
     if (!root) return;
     const svc = data.service;
@@ -704,19 +742,7 @@
     );
 
     // 2) Poll Uptime & RTT Sparkline KPI
-    const totalPolls = okPolls + failedPolls;
-    const availPct = totalPolls > 0 ? ((okPolls / totalPolls) * 100).toFixed(totalPolls >= 10 && okPolls < totalPolls ? 1 : 0) : "100";
-    const sortedRtts = samples.filter((s) => s.ok).map((s) => s.rttMs).sort((a, b) => a - b);
-    const p95 = sortedRtts.length ? sortedRtts[Math.min(sortedRtts.length - 1, Math.floor(sortedRtts.length * 0.95))] : rttMs;
-    const kpiLatency = root.querySelector("[data-kpi='latency']");
-    if (kpiLatency) {
-      kpiLatency.setAttribute("data-alert", failedPolls === 0 ? "clear" : "attention");
-      const latTag = kpiLatency.querySelector("[data-kpi-tag]");
-      if (latTag) latTag.replaceChildren(makeTag(`${availPct}% ok`, failedPolls === 0 ? "good" : "pending", "Poll uptime"));
-    }
-    setText("[data-live-rtt]", `${Math.round(rttMs)} ms`, root);
-    setText("[data-live-rtt-sub]", `p95 ${Math.round(p95)} ms · ${okPolls} of ${plural(totalPolls, "poll")} ok`, root);
-    renderLatencySparkline(root.querySelector("[data-spark-latency]"));
+    updatePollUptimeKpi(rttMs);
 
     // 3) Stuck / Triage Summary KPI
     const kpiTriage = root.querySelector("[data-kpi='triage']");
@@ -920,7 +946,7 @@
         failedPolls++;
         samples.push({ ok: false, rttMs, at: Date.now() });
         if (samples.length > MAX_SAMPLES) samples.shift();
-        if (root) renderLatencySparkline(root.querySelector("[data-spark-latency]"));
+        updatePollUptimeKpi(null);
         updateInlineStripUnreachable(httpFailure || "timeout");
         updateToolbarStatus("retrying", `poll delayed (${failedPolls} missed)`);
       } else {

@@ -205,6 +205,21 @@ test.describe("live status and stuck-work triage monitor", () => {
     expect(res?.status()).toBe(200);
     await expect(page.locator("main h1")).toHaveText("Live status and triage");
     await expect(page.locator("[data-kpi='work'] [data-live-work-headline]")).toContainText("active lease");
+    await expect(page.locator("[data-kpi='latency'] [data-kpi-tag]")).toContainText("waiting");
+    await expect(page.locator("[data-kpi='latency'] [data-kpi-tag]")).not.toContainText("100% ok");
+    await expect(page.locator("[data-live-rtt-sub]")).toHaveText("Waiting for first poll");
+  });
+
+  test("/status/live/ updates the poll uptime badge when the first poll fails (#89762)", async ({ page, javaScriptEnabled }) => {
+    test.skip(!javaScriptEnabled, "live polling requires JS");
+    await page.route("**/api/v1/status/live", async (route) => {
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) });
+    });
+    const res = await page.goto("/status/live/");
+    expect(res?.status()).toBe(200);
+    await expect(page.locator("[data-kpi='latency'] [data-kpi-tag]")).toContainText("0% ok");
+    await expect(page.locator("[data-kpi='latency']")).toHaveAttribute("data-alert", "blocking");
+    await expect(page.locator("[data-live-rtt-sub]")).toContainText("0 of 1 poll ok");
   });
 
   test("/status/live/ polls live telemetry, renders CSP-safe SVG charts and direct triage links, and filters categories", async ({ page, javaScriptEnabled }) => {

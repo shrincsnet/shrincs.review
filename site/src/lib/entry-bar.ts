@@ -13,7 +13,7 @@ export interface NewAccountRule { under_days?: number; lease_total?: number }
 /** One sentence on the new-account allowance (policy/tiers.yaml `new_account`), or "" when it is not in force. */
 export function newAccountText(r: NewAccountRule | undefined): string {
   if (!r || !inForce(r.under_days) || !inForce(r.lease_total)) return "";
-  return `An account under ${count(r.under_days, "day", "days")} old can take ${count(r.lease_total, "task", "tasks")} in all, until one of its outputs is accepted or a maintainer extends the limit.`;
+  return `An account under ${count(r.under_days, "day", "days")} old can take ${count(r.lease_total, "granted lease", "granted leases")} in all (every lease counts, regardless of outcome), until one of its outputs is accepted, the account reaches ${count(r.under_days, "day", "days")}, or a maintainer extends the limit.`;
 }
 
 export function entryBarText(b: EntryBar): string {

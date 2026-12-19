@@ -5,6 +5,8 @@ and can be revised without reopening the decision.
 Date: 2026-12-13
 Amends: ADR 0039 (who may ask, and the approval step), ADR 0029 (the MCP server gains a second write tool), ADR 0025
 item 8 and ADR 0037 (no daily cap on an implementer's questions), ADR 0030 (one more operator control).
+Note: Two accepted decisions share number 0041; this file covers questions from anyone and the review queue. For the
+active task window, see [`0041-active-task-window.md`](0041-active-task-window.md).
 
 ## Context
 ADR 0039 let people at T1 or above put a question to the swarm with `POST /api/v1/questions`. In practice that meant a

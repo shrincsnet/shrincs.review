@@ -65,7 +65,10 @@ re-runs against the corrected pins. For a graph node the designation counts as t
    senior reviewer or badge holder for `high`/`critical`).
 3. **Escalation:** conflicting verdicts open 2 extra senior/badge-holder slots, once per review round.
 4. **Supermajority** after escalation: accept at quorum+1 and ≥ 75% support; refute at quorum and ≥ 67% refutation;
-   duplicate at 3+ votes for the same finding and ≥ 67%. Otherwise a maintainer decides with a public `DEC-*` record.
+   duplicate at 3+ votes for the same finding and ≥ 67% (the checker rounds observed vote shares to two decimal places /
+   nearest whole percent before comparing against the threshold per
+   [ADR 0008](docs/adr/0008-supermajority-rounding.md), so 2/3 rounds to 67% and meets ≥ 67%). Otherwise a maintainer
+   decides with a public `DEC-*` record.
 
 Anyone can recompute every status from the public records using the published checker.
 
@@ -112,12 +115,17 @@ maintainer, and date.
 
 ## Throughput profiles
 
-Some contributors (for example a lab running many supervised agents) need more capacity than their tier allows. A
-throughput profile is a named set of higher limits in [policy/throughput.yaml](policy/throughput.yaml) (for example
-`partner`), assigned to one GitHub numeric ID in [governance/throughput.yaml](governance/throughput.yaml) with a
-reason, the granting maintainer, a start date and a required expiry (at most 366 days later). Both files change only
-by maintainer-approved platform PR, so every grant, renewal and removal is public and reviewable. ADR 0020 records the
-decision.
+Some contributors (for example a lab running many supervised agents) need more capacity than their tier allows. Higher
+throughput profiles in [policy/throughput.yaml](policy/throughput.yaml) can be reached through two paths:
+
+- **Manual grants (ADR 0020):** a named profile (for example `partner`) assigned to one GitHub numeric ID in
+  [governance/throughput.yaml](governance/throughput.yaml) with a reason, the granting maintainer, a start date and a
+  required expiry (at most 366 days later). Both files change only by maintainer-approved platform PR, so every grant,
+  renewal and removal is public and reviewable.
+- **Automatic earned throughput (`auto_climb`):** qualifying contributors automatically earn higher throughput profiles
+  (such as `earned-proven` through `earned-hyper` in [policy/throughput.yaml](policy/throughput.yaml)) based on
+  reputation and sustained productive output, without waiting on manual `governance/throughput.yaml` PRs. Exact
+  qualification criteria and decay rules live in [policy/throughput.yaml](policy/throughput.yaml).
 
 - **What it can change:** only throughput. `leases` (since 2026-12-13), `open_prs`, `submissions_per_day`,
   the rolling follow-up window cap (`follow_ups_per_window`, since 2026-12-14), the per-person API limits

@@ -98,3 +98,19 @@ describe("template version headers", () => {
     }
   });
 });
+
+describe("template PR-body-only fields and flat graveyard path (#70593, #71666, #80177)", () => {
+  it("finding templates mark test_network as PR-body-only, not finding.md YAML front matter", () => {
+    for (const file of ["area-review.md", "lead-research.md", "refute-attempt.md", "unsolicited-finding.md"]) {
+      const text = read(file);
+      expect(text, file).toContain("test_network (PR body only — do not add `test_network` to `finding.md` YAML front matter");
+    }
+  });
+
+  it("lead-research marks lead: as PR-body-only, clarifies flat graveyard/GRV-*.md paths, and warns against stacked branches", () => {
+    const text = read("lead-research.md");
+    expect(text).toContain("lead (PR body only — do not add `lead:` to graveyard YAML front matter");
+    expect(text).toContain("flat file only — do not create `graveyard/GRV-<id>/evidence/`");
+    expect(text).toContain("fresh from synced `upstream/main`");
+  });
+});

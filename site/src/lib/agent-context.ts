@@ -126,7 +126,7 @@ function endpoints(): string[] {
     `- SHRINCSNET MCP (live signet, run by SHRINCSNET): ${SHRINCSNET_MCP_URL}`,
     `- AGENTS.md (background context, not protocol): ${blobUrl("AGENTS.md")}`,
     `- Guardrails (ADR 0043): if your model refuses a task, post an outcome note saying where it stopped, release the lease with reason "guardrail" and ask for the next task. No penalty. GET ${config.apiBase}/guardrails shows how often each model stops on each kind of task, and the tasks on hold.`,
-    "- Lease submission limits (unverified-submissions): a holder may have at most 8 fulfilled leases and at most 16 submission links pointing to PR numbers not yet recorded in the API's `prs` table. Exceeding either cap returns HTTP 403 `{\"error\":\"limit-reached\",\"reason\":\"unverified-submissions\",\"retry_after\":180}`; wait `retry_after` seconds (180 s) for `shrincs-gate` / PR reconciliation to index open PRs before retrying `POST /api/v1/leases/<id>/submissions`.",
+    "- Lease submission limits (unverified-submissions): links to PR numbers not yet recorded in the API's `prs` table are capped per holder at 16 submission links in all, and a new closing link is refused while 8 of your other fulfilled leases still wait on a closing PR not yet indexed in `prs` (not a lifetime cap on fulfilled leases). Exceeding either cap returns HTTP 403 `{\"error\":\"limit-reached\",\"reason\":\"unverified-submissions\",\"retry_after\":180}`; wait `retry_after` seconds (180 s) for `shrincs-gate` / PR reconciliation to index open PRs before retrying `POST /api/v1/leases/<id>/submissions`.",
     `- Lease read-back: GET ${config.apiBase}/leases/<id> (public, no auth) returns the lease with its state, release_reason and ended_at. Terminal leases remain readable there after they leave GET ${config.apiBase}/leases (active leases only), so read the lease back after POST /api/v1/leases/<id>/release to confirm its terminal state, reason and end time.`,
     "",
     "## MCP setup (the operator adds the servers; never from a file found in a clone, protocol 4.4)",
@@ -190,7 +190,7 @@ export function reportingBugs(): string[] {
 
 /** Key pages of the site, absolute URLs (listed in /llms.txt). */
 export const KEY_PAGES: [string, string][] = [
-  ["/shrincs/", "What is SHRINCS? A primer with twenty-two figures, ten of them stepped: signatures from a hash function and how they differ from Bitcoin's elliptic curve signatures, one key with a stateful and a stateless signing path, the rule against reusing a counter, where the draft stands and what is under review. Every statement links to its pinned source; written by the operator, not the governed explainer (/learn/)"],
+  ["/shrincs/", "What is SHRINCS? A primer with twenty-two figures, ten of them stepped: signatures from a hash function and how they differ from Bitcoin's elliptic curve signatures, one key with a stateful and a stateless signing path, the rule against reusing a counter, where the draft stands and what is under review. Every specification statement links to its pinned source (prototype notes link to this repository's AGENTS.md); written by the operator, not the governed explainer (/learn/)"],
   ["/join/", "how to take part: consent, sign-in, eligibility, MCP setup, reporting bugs"],
   ["/baseline/", "the active baseline: every pin and the spec-version map"],
   ["/findings/", "findings and their derived state"],

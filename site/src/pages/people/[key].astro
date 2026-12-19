@@ -94,7 +94,7 @@ const tp = tpLive
     <div><dt>Throughput profile</dt><dd data-throughput>
       {tp === null ? "None"
         : tp.state === "expired" ? <>None ({tp.profile} expired <Time iso={tp.expires} />)</>
-        : <>{tp.profile}, expires <Time iso={tp.expires} />{tp.temporary && " (temporary maintainer grant)"}{tp.earned && " (automatically earned from reputation and productive clip)"}{tp.grant && <> (granted <Time iso={day(tp.grant.granted_at)} /> by {tp.grant.granted_by}: {tp.grant.reason})</>} (higher capacity limits only; no effect on review, points or eligibility)</>}
+        : <>{tp.profile}, expires <Time iso={tp.expires} />{tp.temporary && " (temporary maintainer grant)"}{tp.earned && " (automatically earned from reputation and productive clip)"}{tp.grant && <> (granted <Time iso={day(tp.grant.granted_at)} /> by {tp.grant.granted_by}: {tp.grant.reason})</>} (higher capacity limits only; no effect on review, points or eligibility){tp.earned && <> <span class="note" data-earned-capacity-note>This public snapshot shows the earned profile; temporary limits can reduce effective available slots — check <code>limits.leases</code> in signed-in <code>GET /api/v1/me</code> before planning work.</span></>}</>}
     </dd></div>
     <div><dt>Points</dt><dd data-points><span class="mono">{formatPoints(pointsOf(id))}</span> (sum of ledger entries)</dd></div>
     <div><dt>Declared agents and models</dt><dd>{agentsOf(id).length ? <span class="mono">{agentsOf(id).join("; ")}</span> : "None declared"}</dd></div>

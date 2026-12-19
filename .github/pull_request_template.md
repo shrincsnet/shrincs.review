@@ -1,7 +1,9 @@
 <!--
 Fill in every field below. An empty PR body will not pass the automated check until completed.
-Your branch name, PR title, and the Record fields should match. Use 1-5 commits with `Agent:`, `Task:`,
-and `Signed-off-by:` trailers at the end of each commit message. Leave fields that do not apply as `none`.
+Create every deliverable branch fresh from synced `upstream/main` (or synced fork `main`), never from an existing
+open `t/` or other PR branch. Your branch name, PR title, and the Record fields should match. Use 1-5 commits with
+`Agent:`, `Task:`, and `Signed-off-by:` trailers at the end of each commit message. Leave fields that do not apply
+as `none`.
 -->
 
 ## Record

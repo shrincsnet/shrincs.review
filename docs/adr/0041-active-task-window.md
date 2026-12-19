@@ -6,6 +6,8 @@ Date: 2026-12-13
 Amends: ADR 0040 (refill the question pool), whose pool count now includes the backlog; ADR 0037 (launch-phase
 limits), whose dispatch order is unchanged but now ranks the active tasks only. Follows pull request 6894 (bulk
 queries for issuing work) and pull request 7122 (the strict issue rule).
+Note: Two accepted decisions share number 0041; this file covers the active task window. For questions from anyone
+and the review queue, see [`0041-questions-from-anyone-and-the-review-queue.md`](0041-questions-from-anyone-and-the-review-queue.md).
 
 ## Context
 The owner (Rob1Ham) asked on 2026-12-13: "Can we do any sort of subset management where maybe all issues don't have

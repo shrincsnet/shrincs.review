@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The full check suite. A checkpoint requires this to pass in a fresh clone (scripts/checkpoint.sh).
+# The full check suite. A checkpoint requires this to pass in a fresh clone (scripts/checkpoint-verify.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 step() { echo; echo "=== $* ==="; }
