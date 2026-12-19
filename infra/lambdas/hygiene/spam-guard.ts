@@ -177,11 +177,10 @@ const HOMOGLYPH_MAP: Readonly<Record<string, string>> = {
 };
 const HOMOGLYPH_RE = /[\u0430\u0410\u0435\u0415\u0456\u0406\u043E\u041E\u0440\u0420\u0441\u0421\u0445\u0425\u0443\u0423\u0455\u0405\u043C\u041C\u0442\u0422\u043D\u041D\u03B1\u03BF\u03B5\u03B9\u03C1\u03C7]/g;
 
+const NON_ASCII_RE = /[\u0080-\uFFFF]/;
+
 function hasNonAscii(s: string): boolean {
-  for (let i = 0; i < s.length; i++) {
-    if (s.charCodeAt(i) > 0x7f) return true;
-  }
-  return false;
+  return NON_ASCII_RE.test(s);
 }
 
 /** Strip zero-width/invisible/bidi characters and apply NFKC normalization in linear time. */
@@ -370,35 +369,86 @@ export function resolvePowerShellFormatStrings(input: string): { text: string; r
   return { text: out, resolvedCount };
 }
 
+const MAX_CHAR_DECODE_RUNS = 64;
+const CHAR_ARRAY_RE = /\[char\[\]\]\s*\(\s*([0-9a-fx,\s]{3,240})\)/gi;
+const CHAR_CONCAT_RUN_RE = /(?:\[char\]\s*(?:0x[0-9a-f]{1,2}|\d{2,3})(?:\s*\+\s*)?){2,64}/gi;
+const CHAR_TOKEN_RE = /\[char\]\s*(0x[0-9a-f]{1,2}|\d{2,3})/gi;
+
 /**
  * Decode simple PowerShell `[char]105+[char]101+[char]120` and `[char[]](105,101,120)` sequences into ASCII
  * in a single linear pass so hidden command names become visible to downstream detectors.
+ * Caps decoded runs at MAX_CHAR_DECODE_RUNS to avoid allocation storms on 500KB+ adversarial payloads;
+ * hitting the cap (`hitCap: true`) is itself an unmistakable char-obfuscation signal.
  */
-function decodeCharSequences(input: string): string {
+function decodeCharSequences(input: string): { text: string; hitCap: boolean } {
+  let s = input;
+  let runs = 0;
+  let hitCap = false;
+
   // 1) [char[]](105, 101, 120) -> iex
-  let s = input.replace(/\[char\[\]\]\s*\(\s*([0-9a-fx,\s]{3,240})\)/gi, (match, list: string) => {
-    const parts = list.split(",");
-    if (parts.length < 2 || parts.length > 64) return match;
-    let decoded = "";
-    for (const p of parts) {
-      const v = Number(p.trim());
-      if (!Number.isInteger(v) || v < 9 || v > 126) return match;
-      decoded += String.fromCharCode(v);
+  CHAR_ARRAY_RE.lastIndex = 0;
+  let arrMatch = CHAR_ARRAY_RE.exec(s);
+  if (arrMatch) {
+    let out = "";
+    let pos = 0;
+    while (arrMatch) {
+      if (runs >= MAX_CHAR_DECODE_RUNS) {
+        hitCap = true;
+        break;
+      }
+      const list = arrMatch[1]!;
+      const parts = list.split(",");
+      let decoded = "";
+      let valid = parts.length >= 2 && parts.length <= 64;
+      if (valid) {
+        for (const p of parts) {
+          const v = Number(p.trim());
+          if (!Number.isInteger(v) || v < 9 || v > 126) {
+            valid = false;
+            break;
+          }
+          decoded += String.fromCharCode(v);
+        }
+      }
+      if (valid) {
+        out += s.slice(pos, arrMatch.index) + ` ${decoded} `;
+        pos = arrMatch.index + arrMatch[0].length;
+        runs++;
+      }
+      arrMatch = CHAR_ARRAY_RE.exec(s);
     }
-    return ` ${decoded} `;
-  });
+    if (pos > 0) s = out + s.slice(pos);
+  }
 
   // 2) [char]105 + [char]101 + [char]120 -> iex
-  s = s.replace(/(?:\[char\]\s*(?:0x[0-9a-f]{1,2}|\d{2,3})(?:\s*\+\s*)?){2,64}/gi, (match) => {
-    let decoded = "";
-    for (const m of match.matchAll(/\[char\]\s*(0x[0-9a-f]{1,2}|\d{2,3})/gi)) {
-      const v = Number(m[1]);
-      if (Number.isInteger(v) && v >= 9 && v <= 126) decoded += String.fromCharCode(v);
+  CHAR_CONCAT_RUN_RE.lastIndex = 0;
+  let runMatch = CHAR_CONCAT_RUN_RE.exec(s);
+  if (runMatch) {
+    let out = "";
+    let pos = 0;
+    while (runMatch) {
+      if (runs >= MAX_CHAR_DECODE_RUNS) {
+        hitCap = true;
+        break;
+      }
+      let decoded = "";
+      CHAR_TOKEN_RE.lastIndex = 0;
+      let tok: RegExpExecArray | null;
+      while ((tok = CHAR_TOKEN_RE.exec(runMatch[0])) !== null) {
+        const v = Number(tok[1]);
+        if (Number.isInteger(v) && v >= 9 && v <= 126) decoded += String.fromCharCode(v);
+      }
+      if (decoded.length >= 2) {
+        out += s.slice(pos, runMatch.index) + ` ${decoded} `;
+        pos = runMatch.index + runMatch[0].length;
+        runs++;
+      }
+      runMatch = CHAR_CONCAT_RUN_RE.exec(s);
     }
-    return decoded.length >= 2 ? ` ${decoded} ` : match;
-  });
+    if (pos > 0) s = out + s.slice(pos);
+  }
 
-  return s;
+  return { text: s, hitCap };
 }
 
 /** Collapse obfuscated runs of 3+ space-separated single ASCII letters (e.g. `i e x` -> `iex`, `m s h t a` -> `mshta`). */
@@ -418,7 +468,8 @@ export interface NormalizedViews {
 
 export function buildNormalizedViews(raw: string): NormalizedViews {
   const normalized = normalizeText(raw);
-  const entityDecoded = normalizeText(decodeHtmlEntities(normalized));
+  const decodedRaw = decodeHtmlEntities(normalized);
+  const entityDecoded = decodedRaw === normalized ? normalized : normalizeText(decodedRaw);
   const folded = foldHomoglyphs(entityDecoded);
 
   // Strip PowerShell backticks and cmd caret escapes between token chars, resolve string concatenation and `-f`.
@@ -427,10 +478,13 @@ export function buildNormalizedViews(raw: string): NormalizedViews {
   if (noBacktick.includes("^")) noBacktick = noBacktick.replace(/([A-Za-z0-9:/.\\-])\^+(?=[A-Za-z0-9:/.\\-])/g, "$1");
   const preDeconcat = noBacktick.includes("+") ? noBacktick.replace(/['"]\s*\+\s*['"]/g, "") : noBacktick;
   const fmt = resolvePowerShellFormatStrings(preDeconcat);
-  const deconcat = fmt.text.includes("+") ? fmt.text.replace(/['"]\s*\+\s*['"]/g, "") : fmt.text;
+  const deconcat = fmt.resolvedCount > 0 && fmt.text.includes("+") ? fmt.text.replace(/['"]\s*\+\s*['"]/g, "") : fmt.text;
   const hasBracket = deconcat.includes("[");
-  const hasCharObfuscation = hasBracket && (PS_CHAR_CONCAT_RE.test(normalized) || (deconcat !== normalized && PS_CHAR_CONCAT_RE.test(deconcat)));
-  const deobfuscated = hasBracket ? decodeCharSequences(deconcat) : deconcat;
+  const charDecoded = hasBracket ? decodeCharSequences(deconcat) : { text: deconcat, hitCap: false };
+  const hasCharObfuscation =
+    charDecoded.hitCap ||
+    (hasBracket && (PS_CHAR_CONCAT_RE.test(normalized) || (deconcat !== normalized && PS_CHAR_CONCAT_RE.test(deconcat))));
+  const deobfuscated = charDecoded.text;
   const despaced = collapseSplitSingleLetters(deobfuscated);
 
   return {
@@ -470,7 +524,7 @@ const PS_CURL_URL_RE = /\b(?:curl|wget)\b[^\n]{0,200}https?:\/\//i;
 const PS_COMSPEC_SLICE_RE = /\$\{?env:comspec\}?\s*\[[\d,\s]{1,40}\]|\$pshome\s*\[[\d,\s]{1,40}\]/i;
 const PS_GCM_REFLECTION_RE = /\b(?:gcm|get-command)\s+['"]?\*?[a-z0-9_-]{0,64}\*[a-z0-9_*-]{0,64}['"]?/i;
 const PS_GCM_CONTEXT_RE = /(?:[&.]\s*\(|\b(?:iex|irm|iwr|inv|rest|web|http|expr|download)\b)/i;
-const PS_CHAR_CONCAT_RE = /(?:\[char\]\s*(?:0x[0-9a-f]{1,2}|\d{2,3})[^a-z0-9[\n]{0,12}){3,}|\[char\[\]\]\s*\(\s*(?:(?:0x[0-9a-f]{1,2}|\d{2,3})\s*,\s*){3,}(?:0x[0-9a-f]{1,2}|\d{2,3})\s*\)/i;
+const PS_CHAR_CONCAT_RE = /(?:\[char\]\s*(?:0x[0-9a-f]{1,2}|\d{2,3})[^a-z0-9[\n]{0,12}){3}|\[char\[\]\]\s*\(\s*(?:(?:0x[0-9a-f]{1,2}|\d{2,3})\s*,\s*){3}(?:0x[0-9a-f]{1,2}|\d{2,3})\s*(?:,|\))/i;
 const PS_ENCODED_CMD_RE = /\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b[^\n]{0,200}\s[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s+['"]?[A-Za-z0-9+/=]{12,}['"]?/i;
 const PS_HIDDEN_EXEC_RE = /\b(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b[^\n]{0,200}\s[-/](?:w|win|windowstyle)\s+hidden\b/i;
 const PS_HIDDEN_PAYLOAD_RE = /(?:\b(?:bypass|irm|iwr|iex|downloadstring|webclient|invoke-restmethod|invoke-webrequest|invoke-expression)\b|https?:\/\/)/i;
