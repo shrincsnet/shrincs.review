@@ -24,7 +24,7 @@ export const DEFAULT_LIMITS: UntarLimits = {
   maxCompressedBytes: 2 * 1024 * 1024 * 1024,
   maxTotalBytes: 16 * 1024 * 1024 * 1024,
   maxFileBytes: 1024 * 1024 * 1024,
-  maxFiles: 250_000,
+  maxFiles: 1_000_000,
   maxPathLength: 512,
 };
 
