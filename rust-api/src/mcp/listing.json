@@ -562,6 +562,10 @@
       "type": "boolean",
       "description": "Only return tasks the caller is currently eligible to claim based on standing, tier, cooldown, and review debt. Tasks requiring a per-call track/tool profile override are still included (flagged needs_profile_override: true); confirm exact claimability via check_task_claim with explicit tracks/tools."
      },
+     "current_profile_only": {
+      "type": "boolean",
+      "description": "Only return tasks the caller is eligible to claim with their current profile without a per-call track/tool profile override (requires caller_eligible and excludes needs_profile_override)."
+     },
      "model": {
       "type": "string",
       "description": "Optional declared agent model name.",

@@ -1352,7 +1352,8 @@ fn search_open_issues(ctx: &Ctx, a: &Object, boundary: &str, caller: &ToolCaller
     let s = |k: &str| owned(a, k);
     search_open_tasks(ctx, &SearchOpenTasksOptions {
         caller: caller_filter(a, caller), q: s("query"), area: s("area"), stratum: None, sublayer: s("sublayer"), topic: s("topic"), target: s("target"), pin: s("pin"), kind: s("kind"),
-        track: s("track"), tool: s("tool"), status: s("status"), available_only: None, eligible_only: a.get("eligible_only").and_then(Value::as_bool), limit: a.get("limit").and_then(Value::as_f64),
+        track: s("track"), tool: s("tool"), status: s("status"), available_only: None, eligible_only: a.get("eligible_only").and_then(Value::as_bool),
+        current_profile_only: a.get("current_profile_only").and_then(Value::as_bool), limit: a.get("limit").and_then(Value::as_f64),
         cursor: s("cursor"), boundary: Some(boundary.to_owned()),
     })
 }

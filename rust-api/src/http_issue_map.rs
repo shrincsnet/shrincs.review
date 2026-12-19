@@ -72,7 +72,9 @@ fn tasks_search(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     private(&search_open_tasks(ctx, &SearchOpenTasksOptions {
         caller, q: text(c, "q"), area: text(c, "area"), stratum: text(c, "stratum"), sublayer: text(c, "sublayer"), topic: text(c, "topic"), target: text(c, "target"), pin: text(c, "pin"),
         kind: text(c, "kind"), track: text(c, "track"), tool: text(c, "tool"), status, available_only: c.query("available_only").map(|v| v != "false" && v != "0"),
-        eligible_only: c.query("eligible_only").map(|v| v == "true" || v == "1"), limit, cursor: text(c, "cursor"), boundary: None,
+        eligible_only: c.query("eligible_only").map(|v| v == "true" || v == "1"),
+        current_profile_only: c.query("current_profile_only").map(|v| v == "true" || v == "1"),
+        limit, cursor: text(c, "cursor"), boundary: None,
     })?)
 }
 

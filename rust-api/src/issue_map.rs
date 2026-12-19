@@ -729,7 +729,13 @@ fn fast_ineligible(ctx: &Ctx, item: &IndexedOpenTask, k: &KnownCaller, caller: &
             return Some("independence:flagged-cluster");
         }
     }
-    k.preload.holds(&item.row.id).then_some("independence:already-holds-slot")
+    if k.preload.holds(&item.row.id)
+        || (listed(ctx, "review_kinds", &item.row.kind)
+            && k.preload.holds_review_subject(item.subject(), item.row.subject_round))
+    {
+        return Some("independence:already-holds-slot");
+    }
+    None
 }
 
 /// "track" or "tools"; for an anonymous caller the tools are looked at first.
@@ -911,6 +917,7 @@ fn review_counts(ctx: &Ctx, live: &LiveOverlay) -> Res<Value> {
 struct Counts {
     available: i64,
     eligible_available: i64,
+    current_profile_available: i64,
     in_backlog_available: i64,
     reserved: i64,
     leased: i64,
@@ -925,6 +932,7 @@ impl Counts {
                 self.available += 1;
                 self.in_backlog_available += i64::from(ev.in_backlog);
                 self.eligible_available += i64::from(ev.caller_eligible);
+                self.current_profile_available += i64::from(ev.caller_eligible && !ev.needs_profile_override);
             }
             "reserved" => self.reserved += 1,
             "leased" => self.leased += 1,
@@ -933,11 +941,15 @@ impl Counts {
             _ => {}
         }
     }
-    fn to_json(&self) -> Value {
-        json!({
+    fn to_json(&self, authenticated: bool) -> Value {
+        let mut out = json!({
             "available": self.available, "eligible_available": self.eligible_available, "in_backlog_available": self.in_backlog_available,
             "reserved": self.reserved, "leased": self.leased, "queue_window": self.queue_window,
-        })
+        });
+        if authenticated {
+            out["current_profile_available"] = self.current_profile_available.into();
+        }
+        out
     }
 }
 
@@ -1090,13 +1102,14 @@ pub fn build_open_tasks_map(ctx: &Ctx, caller: &CallerFilterInput, boundary: Opt
         }
     })?;
 
+    let authenticated = caller.known.is_some();
     let none = Bucket::default();
     let sublayer_json = |d: &SublayerDef| {
         let b = sublayers.get(d.id).unwrap_or(&none);
         let mut topics: Vec<&(&TopicRef, i64, i64)> = b.topics.values().collect();
         topics.sort_by(|x, y| y.1.cmp(&x.1).then(y.2.cmp(&x.2)).then_with(|| locale_cmp(&x.0.slug, &y.0.slug)));
         json!({
-            "id": d.id, "order": d.order, "title": d.short_title, "full_title": d.title, "summary": d.summary, "counts": b.counts.to_json(), "kinds": kinds_json(&b.kinds),
+            "id": d.id, "order": d.order, "title": d.short_title, "full_title": d.title, "summary": d.summary, "counts": b.counts.to_json(authenticated), "kinds": kinds_json(&b.kinds),
             "top_topics": topics.into_iter().take(8).map(|(t, available, open)| json!({
                 "id": t.id, "slug": t.slug, "title": envelope(ctx, &neutralize(&t.title), &t.id, None, Some(boundary)), "available": available, "total_open": open,
             })).collect::<Vec<_>>(),
@@ -1105,7 +1118,7 @@ pub fn build_open_tasks_map(ctx: &Ctx, caller: &CallerFilterInput, boundary: Opt
     let area_json = |id: &Stratum| {
         let d = CANONICAL_AREAS.iter().find(|a| a.id == *id).unwrap();
         let b = areas.get(id).unwrap_or(&none);
-        let mut counts = b.counts.to_json();
+        let mut counts = b.counts.to_json(authenticated);
         counts["in_review"] = b.counts.in_review.into();
         json!({
             "id": d.id, "order": d.order, "title": d.title, "short_title": d.title, "summary": d.summary, "counts": counts, "kinds": kinds_json(&b.kinds),
@@ -1114,13 +1127,17 @@ pub fn build_open_tasks_map(ctx: &Ctx, caller: &CallerFilterInput, boundary: Opt
     };
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| locale_cmp(a.0, b.0)));
+    let mut totals_json = json!({
+        "available": totals.available, "eligible_available": totals.eligible_available, "in_backlog_available": totals.in_backlog_available,
+        "active_window_available": (totals.available - totals.in_backlog_available).max(0), "reserved": totals.reserved, "leased": totals.leased,
+        "queue_window": totals.queue_window, "in_review": totals.in_review,
+    });
+    if authenticated {
+        totals_json["current_profile_available"] = totals.current_profile_available.into();
+    }
     let mut out = json!({
         "generated_at": live.now_iso, "boundary": boundary, "default_dispatch": "POST /api/v1/leases/next",
-        "totals": {
-            "available": totals.available, "eligible_available": totals.eligible_available, "in_backlog_available": totals.in_backlog_available,
-            "active_window_available": (totals.available - totals.in_backlog_available).max(0), "reserved": totals.reserved, "leased": totals.leased,
-            "queue_window": totals.queue_window, "in_review": totals.in_review,
-        },
+        "totals": totals_json,
         "facets": {
             "kinds": kinds.into_iter().map(|(kind, (available, leased, reserved))| json!({ "kind": kind, "available": available, "leased": leased, "reserved": reserved })).collect::<Vec<_>>(),
             "tools": facet("tool", &tools), "skill_tracks": facet("skill_track", &tracks),
@@ -1157,6 +1174,7 @@ pub struct SearchOpenTasksOptions {
     pub status: Option<String>,
     pub available_only: Option<bool>,
     pub eligible_only: Option<bool>,
+    pub current_profile_only: Option<bool>,
     pub limit: Option<f64>,
     pub cursor: Option<String>,
     /// None draws one.
@@ -1296,6 +1314,7 @@ pub fn search_open_tasks(ctx: &Ctx, opts: &SearchOpenTasksOptions) -> Res<Value>
     evaluate(ctx, candidates.iter().map(|i| &index.tasks[*i]).filter(|i| wanted(i)), &live, &caller, |item, ev| {
         if matches!(ev.availability, "done" | "paused") || (matches!(status, "available" | "reserved" | "leased" | "queue-window") && ev.availability != status)
             || (opts.eligible_only == Some(true) && !ev.caller_eligible)
+            || (opts.current_profile_only == Some(true) && (!ev.caller_eligible || ev.needs_profile_override))
         {
             return;
         }

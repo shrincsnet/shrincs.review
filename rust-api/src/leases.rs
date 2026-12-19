@@ -5,7 +5,7 @@ use crate::{checker::derive::is_finding_id, mirror_feedback::mirror_view_for_fin
 use crate::{
     audit::{AuditInput, append_audit}, autoreview::designations_fingerprint,
     checker::{
-        derive::current_round, envelope::{envelope, new_boundary}, follow_ups::{DerivedLead, FOLLOW_UP_SUBJECT_PREFIX, follow_up_leads, follow_up_policy},
+        derive::current_round, envelope::{envelope, new_boundary}, follow_ups::{DerivedLead, FOLLOW_UP_SUBJECT_PREFIX, follow_up_leads, follow_up_policy, normalise_text},
         knowledge_web::{BuildAtlasOptions, KnowledgeAtlas, LeaseKnowledgeInput, build_knowledge_atlas, build_lease_knowledge_context},
         model::{AUTONOMY, MAX_SUBAGENTS, Member, RecordFile, RepoContent}, research_methods::research_method, text::{locale_cmp, tokens},
     },
@@ -340,7 +340,10 @@ pub struct StuckState {
 /// stuck yet.
 pub fn stuck_state(ctx: &Ctx, l: &LeaseRow, now: Ms) -> Res<Option<StuckState>> {
     let Some(rule) = ctx.policy.at(&["leases", "stuck"]).filter(|r| js::truthy(Some(r)) && l.state == "active") else { return Ok(None) };
-    if ctx.db.exists("SELECT 1 AS x FROM submissions WHERE lease = ? LIMIT 1", [&l.id])? {
+    if ctx.db.exists(
+        "SELECT 1 AS x FROM submissions s LEFT JOIN prs p ON p.pr = s.pr WHERE s.lease = ? AND COALESCE(p.state, 'open') IN ('open', 'merged') LIMIT 1",
+        [&l.id],
+    )? {
         return Ok(None);
     }
     let minutes = |k: &str| (js::number_of(rule.get(k)) * MIN as f64) as i64;
@@ -355,8 +358,18 @@ pub fn stuck_state(ctx: &Ctx, l: &LeaseRow, now: Ms) -> Res<Option<StuckState>> 
         None => {
             // A question accepted under a question-sourcing lease is progress too (ADR 0040): it stands in for a note.
             // Outage-recovery grace (`applyWorkerOutageGrace`, issue #28884) also advances the no-progress baseline.
+            // Consecutive progress notes with identical normalized text do not advance the no-progress clock (#61385).
             let grace = lease_outage_grace_at(ctx, &l.id)?.filter(|g| !g.is_empty());
-            let last = std::iter::once(l.issued_at.clone()).chain(grace).chain(notes.iter().map(|n| n.2.clone())).chain(sourcing_progress(ctx, &l.id)?).max();
+            let mut prev_norm: Option<String> = None;
+            let mut progress_note_times = Vec::with_capacity(notes.len());
+            for (kind, content, at) in &notes {
+                let norm = normalise_text(content);
+                if !(kind == "progress" && prev_norm.as_deref() == Some(norm.as_str())) {
+                    progress_note_times.push(at.clone());
+                }
+                prev_norm = Some(norm);
+            }
+            let last = std::iter::once(l.issued_at.clone()).chain(grace).chain(progress_note_times).chain(sourcing_progress(ctx, &l.id)?).max();
             last.and_then(|at| js::parse_date(&at)).map(|at| at + minutes("no_progress_minutes"))
         }
     };
@@ -409,10 +422,21 @@ pub fn capability_of(p: &PersonRow, request: Option<&Value>) -> Capability {
     Capability { tracks: list("tracks"), tools: list("tools") }
 }
 
+/// Base subject of a review task, stripping `#second-look` and `#escalation` suffixes.
+fn base_review_subject(subject: &str) -> &str {
+    subject.strip_suffix("#second-look").or_else(|| subject.strip_suffix("#escalation")).unwrap_or(subject)
+}
+
 /// The person's leases and links, read once for a pass over many tasks.
 pub struct EligibilityPreload {
     holder_active_or_fulfilled: HashSet<String>,
     holder_any: HashSet<String>,
+    /// Base subjects of review tasks on which this person holds an active lease (any round).
+    holder_active_review_subjects: HashSet<String>,
+    /// `(base_subject, round)` of review tasks this person has ever leased (any state).
+    holder_review_subject_rounds: HashSet<(String, i64)>,
+    /// Base subjects of review tasks this person has ever leased (any state, any round).
+    holder_review_subjects: HashSet<String>,
     badge_held: bool,
     clusters: Vec<Vec<i64>>,
     /// Other members of the flagged clusters that include this person.
@@ -533,6 +557,18 @@ impl EligibilityPreload {
     pub fn holds(&self, task: &str) -> bool {
         self.holder_active_or_fulfilled.contains(task)
     }
+    /// Whether the person already holds or previously leased a sibling review task for the same base finding subject (#97709).
+    pub fn holds_review_subject(&self, subject: &str, subject_round: Option<i64>) -> bool {
+        let base = base_review_subject(subject);
+        if base.is_empty() {
+            return false;
+        }
+        if subject != base {
+            return self.holder_review_subjects.contains(base);
+        }
+        self.holder_active_review_subjects.contains(base)
+            || self.holder_review_subject_rounds.contains(&(base.to_owned(), subject_round.unwrap_or(1)))
+    }
     /// The flagged clusters the person is in.
     pub fn clusters_of(&self, person: i64) -> Vec<Vec<i64>> {
         self.clusters.iter().filter(|m| m.contains(&person)).cloned().collect()
@@ -540,16 +576,45 @@ impl EligibilityPreload {
 }
 
 pub fn preload_eligibility(ctx: &Ctx, person: i64) -> Res<EligibilityPreload> {
-    let rows = ctx.db.all::<(String, String)>("SELECT task, state FROM leases WHERE holder = ?", [person])?;
+    let review_kinds = ctx.policy.strings(&["leases", "review_kinds"]);
+    let rows = ctx.db.all::<(String, String, String, Option<String>, Option<i64>)>(
+        "SELECT l.task, l.state, l.kind, t.subject, t.subject_round
+         FROM leases l LEFT JOIN tasks t ON t.id = l.task
+         WHERE l.holder = ?",
+        [person],
+    )?;
     let clusters = clusters(ctx)?;
     let cluster_peers: HashSet<i64> = clusters.iter()
         .filter(|m| m.contains(&person))
         .flat_map(|m| m.iter().copied())
         .filter(|id| *id != person)
         .collect();
+    let mut holder_active_or_fulfilled = HashSet::new();
+    let mut holder_any = HashSet::new();
+    let mut holder_active_review_subjects = HashSet::new();
+    let mut holder_review_subject_rounds = HashSet::new();
+    let mut holder_review_subjects = HashSet::new();
+    for (task, state, kind, subject, subject_round) in rows {
+        if state == "active" || state == "fulfilled" {
+            holder_active_or_fulfilled.insert(task.clone());
+        }
+        if review_kinds.iter().any(|k| k == &kind)
+            && let Some(sub) = subject.as_deref().filter(|s| !s.is_empty())
+        {
+            let base = base_review_subject(sub);
+            if !base.is_empty() {
+                if state == "active" {
+                    holder_active_review_subjects.insert(base.to_owned());
+                }
+                holder_review_subject_rounds.insert((base.to_owned(), subject_round.unwrap_or(1)));
+                holder_review_subjects.insert(base.to_owned());
+            }
+        }
+        holder_any.insert(task);
+    }
     Ok(EligibilityPreload {
-        holder_active_or_fulfilled: rows.iter().filter(|r| r.1 == "active" || r.1 == "fulfilled").map(|r| r.0.clone()).collect(),
-        holder_any: rows.into_iter().map(|r| r.0).collect(), badge_held: is_badge(ctx, person), clusters, cluster_peers, reviewed: OnceCell::new(),
+        holder_active_or_fulfilled, holder_any, holder_active_review_subjects, holder_review_subject_rounds, holder_review_subjects,
+        badge_held: is_badge(ctx, person), clusters, cluster_peers, reviewed: OnceCell::new(),
         peer_held: OnceCell::new(), peer_reviewed: OnceCell::new(),
     })
 }
@@ -681,6 +746,11 @@ pub fn ineligible_with_agent(
             return no("independence:reviewed-before");
         }
     }
+    // Block holding or leasing sibling review tasks for the same base finding subject (primary, #escalation, #second-look),
+    // even while the first lease is still active/unfulfilled and not yet in review_history or ctx.repo (#97709).
+    if pre.holds_review_subject(subject, t.subject_round) {
+        return no("independence:already-holds-slot");
+    }
     // Per-author cap (policy quorum.independence.reviewed_author_per_30d; 0 = off, owner decision, ADR 0032).
     let cap30 = ctx.policy.number(&["quorum", "independence", "reviewed_author_per_30d"], 0.0);
     if cap30 > 0.0 {
@@ -692,7 +762,7 @@ pub fn ineligible_with_agent(
             }
         }
     }
-    let peer_subject = subject.strip_suffix("#second-look").or_else(|| subject.strip_suffix("#escalation")).unwrap_or(subject);
+    let peer_subject = base_review_subject(subject);
     if in_cluster() || pre.peer_holds(ctx, &t.id)? || pre.peer_reviewed(ctx, peer_subject)? {
         return no("independence:flagged-cluster");
     }
@@ -1355,6 +1425,28 @@ pub fn has_active_lease_room(ctx: &Ctx, holder: i64) -> Res<bool> {
     let Some(p) = person_row(ctx, holder)? else { return Ok(false) };
     let active = ctx.db.count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'active'", [holder])?;
     Ok((active as f64) < limits(ctx, &p, None)?.leases)
+}
+
+/// Whether `l`'s holder may reopen `l`: checks total active lease allowance and, for self-picked leases
+/// (`picked != 0`), also verifies `(active_picked + pending_reservations) < limits.max_picked_leases`.
+fn has_reopen_lease_room(ctx: &Ctx, l: &LeaseRow, now_iso: &str) -> Res<bool> {
+    let Some(p) = person_row(ctx, l.holder)? else { return Ok(false) };
+    let lim = limits(ctx, &p, None)?;
+    let active = ctx.db.count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'active'", [l.holder])?;
+    if (active as f64) >= lim.leases {
+        return Ok(false);
+    }
+    if l.picked != 0 {
+        let active_picked = ctx.db.count("SELECT COUNT(*) AS n FROM leases WHERE holder = ? AND state = 'active' AND picked = 1", [l.holder])?;
+        let pending_reservations = ctx.db.count(
+            "SELECT COUNT(*) AS n FROM lease_reservations WHERE holder = ? AND state = 'pending' AND expires_at > ?",
+            params![l.holder, now_iso],
+        )?;
+        if ((active_picked + pending_reservations) as f64) >= lim.max_picked_leases {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ---- issuance -------------------------------------------------------------------------------------------------------------
@@ -2490,9 +2582,11 @@ pub fn heartbeat(ctx: &Ctx, person: i64, id: &str, body: &Object, request_id: &s
             }
         }
         let state = live_state(ctx, &t.id, &t.base_state, t.slots, None, None)?;
-        let signal = if state == "paused" || state == "retired" || is_paused(ctx, &t.kind, &t.id)? { "stop" }
+        let task_signal = if state == "paused" || state == "retired" || is_paused(ctx, &t.kind, &t.id)? { "stop" }
             else if state == "stale-baseline" { "baseline-updated-finish-or-release" } else { "continue" };
         let respond = |lease: &LeaseRow| {
+            // Protocol 5.5: any non-active lease (expired, released, fulfilled) has ended and must signal "stop" (#97295).
+            let signal = if lease.state != "active" { "stop" } else { task_signal };
             let mut out = json!({ "boundary": boundary, "state": lease.state, "signal": signal, "lease": lease_public(ctx, lease, None)?, "notes": notes, "cursor": next });
             if let Some(w) = other_answer_warning(ctx, &t, lease)? {
                 out["task_warning"] = w.to_json();
@@ -3080,8 +3174,9 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
             return Err(unverified().into());
         }
         let hash = claim_hash(text("claim").unwrap_or(""), &string_array(body.get("targets")).unwrap_or_default(), text("evidence").unwrap_or(""), pr);
-        let prev = ctx.db.get::<(String, String)>("SELECT claim_hash, receipt_time FROM submissions WHERE lease = ? AND pr = ?", params![l.id, pr])?;
+        let prev = ctx.db.get::<(String, String, bool)>("SELECT claim_hash, receipt_time, closing FROM submissions WHERE lease = ? AND pr = ?", params![l.id, pr])?;
         let changed = prev.as_ref().is_some_and(|p| p.0 != hash);
+        let prev_closing = prev.as_ref().is_some_and(|p| p.2);
         let now_iso = iso(now);
         let receipt = prev.as_ref().filter(|_| !changed).map_or_else(|| now_iso.clone(), |p| p.1.clone());
         // Quick submissions are flagged, never blocked (ADR 0032), so reviewers look harder.
@@ -3104,6 +3199,7 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
                 request_id: request_id.into(), reason: changed.then(|| "receipt-reset".into()), data,
             })?;
         }
+        let mut reopened = false;
         if ends {
             ctx.db.run("UPDATE leases SET state = 'fulfilled', ended_at = COALESCE(ended_at, ?) WHERE id = ?", [&now_iso, &l.id])?;
             append_audit(ctx, AuditInput {
@@ -3114,8 +3210,43 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
                 let authors = numbers(Some(&parse_json(Some(&t.subject_authors))));
                 record_review_history(ctx, Some(l.holder), &authors, t.subject.as_ref().unwrap_or(&t.id), &now_iso, "lease", None)?;
             }
+        } else if prev_closing && !closing && fresh.state == "fulfilled" && matches!(fresh.kind.as_str(), "area-review" | "lead-research") && fresh.hard_deadline > now_iso {
+            // Issue #59046: correcting a multi-PR finding submission from closing=1 to closing=0 reopens the lease
+            // if no other open/merged closing submission remains, the hard deadline has not passed, the holder has
+            // total (and, when self-picked, picked) lease room, and no active exclusive/slot lease conflicts.
+            let has_other_closing = ctx.db.exists(
+                "SELECT 1 AS x FROM submissions s LEFT JOIN prs p ON p.pr = s.pr
+                 WHERE s.lease = ?1 AND s.pr != ?2 AND s.closing = 1 AND COALESCE(p.state, 'open') IN ('open', 'merged')
+                 LIMIT 1",
+                params![l.id, pr],
+            )?;
+            let has_exclusive_conflict = fresh.exclusive != 0
+                && ctx.db.exists("SELECT 1 AS x FROM leases WHERE task = ? AND state = 'active' AND exclusive = 1 LIMIT 1", [&fresh.task])?;
+            if !has_other_closing && !has_exclusive_conflict && has_reopen_lease_room(ctx, &fresh, &now_iso)? {
+                let silence = iso(add_ms(now, lease_minutes(ctx, "expire_after_silence_minutes"))?);
+                let expires = if silence < fresh.hard_deadline { silence } else { fresh.hard_deadline.clone() };
+                // Refresh expires_at to min(now + expire_after_silence_minutes, hard_deadline) while keeping
+                // last_heartbeat_at unchanged so an immediate heartbeat is not rate-limited; catch UNIQUE
+                // constraint violations (e.g. leases_one_active_exclusive / leases_one_active_per_slot) so
+                // conflicting reopens leave the lease fulfilled without rolling back the transaction.
+                let updated = match ctx.db.try_run(
+                    "UPDATE leases SET state = 'active', release_reason = NULL, ended_at = NULL, expires_at = ?1 WHERE id = ?2 AND state = 'fulfilled'",
+                    params![expires, l.id],
+                ) {
+                    Ok(n) => n > 0,
+                    Err(e) if is_unique_violation(&e) => false,
+                    Err(e) => return Err(e.into()),
+                };
+                if updated {
+                    append_audit(ctx, AuditInput {
+                        at: now_iso.clone(), actor: actor.into(), op: "lease.reopen", object: l.id.clone(), prior_state: Some("fulfilled".into()), new_state: Some("active".into()),
+                        reason: Some("submission-non-closing".into()), request_id: request_id.into(), data: json!({ "pr": pr, "finding_id": finding, "expires_at": expires }),
+                    })?;
+                    reopened = true;
+                }
+            }
         }
-        let state = if ends { "fulfilled" } else { &fresh.state };
+        let state = if ends { "fulfilled" } else if reopened { "active" } else { &fresh.state };
         let (release_required, guidance) = release_guidance(state);
         let mut out = json!({ "lease": l.id, "pr": pr, "state": state, "receipt_time": receipt, "claim_hash": hash, "closing": closing, "release_required": release_required, "release_guidance": guidance });
         if quick {

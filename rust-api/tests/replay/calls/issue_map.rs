@@ -37,6 +37,7 @@ pub const CALLS: &[Call] = &[
         issue_map::search_open_tasks(ctx, &SearchOpenTasksOptions {
             caller, q: text("q"), area: text("area"), stratum: text("stratum"), sublayer: text("sublayer"), topic: text("topic"), target: text("target"), pin: text("pin"), kind: text("kind"),
             track: text("track"), tool: text("tool"), status: text("status"), available_only: on("available_only"), eligible_only: on("eligible_only"),
+            current_profile_only: on("current_profile_only"),
             limit: o.get("limit").and_then(Value::as_f64), cursor: text("cursor"), boundary: text("boundary"),
         })
     }),
