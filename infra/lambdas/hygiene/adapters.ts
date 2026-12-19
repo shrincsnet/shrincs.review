@@ -1309,34 +1309,69 @@ export function makeTaskApiPort(
     yield* port(() => writeApi.postEvent(ev, delivery));
   });
 
+  const oldestPrsCache = new Map<string, number[]>();
+
   const personEffect = Effect.fn("hygiene.taskApi.person")(function* (
     id: number,
-  ): Effect.fn.Return<{ tier: Tier; open_prs: number; open_prs_limit?: number }, unknown> {
+    prNumber?: number,
+  ): Effect.fn.Return<{ tier: Tier; open_prs: number; open_prs_limit?: number; open_pr_rank?: number }, unknown> {
     const p = (yield* readPeopleEffect()).get(id);
     if (!p) return yield* Effect.fail(new PersonNotFoundError(id));
+    const tp = p.throughput;
+    const now = yield* Clock.currentTimeMillis;
+    const tpActive = tp && (!tp.expires || Date.parse(tp.expires) > now);
+    const open_prs_limit = tpActive ? tp.limits.open_prs : undefined;
+    const tierLimit = trusted.policy?.tiers?.tiers?.[p.tier]?.open_prs ?? 0;
+    const effectiveLimit = Math.max(tierLimit, open_prs_limit ?? 0);
+    // Cover at least `effectiveLimit + 100` oldest open issues/PRs (min 3 pages = 300, max 10 pages = 1000).
+    const maxPages = Math.max(3, Math.min(10, Math.ceil((effectiveLimit + 100) / 100)));
+    const listOldest = () => {
+      const cacheKey = `${p.login}:${maxPages}`;
+      const hit = oldestPrsCache.get(cacheKey);
+      if (hit) return Effect.succeed(hit);
+      return port(() => gh.listOpenPrNumbers(p.login, undefined, maxPages)).pipe(
+        Effect.tap((nums) => Effect.sync(() => { oldestPrsCache.set(cacheKey, nums); })),
+      );
+    };
     // The open-PR cap applies only at admission. Queue reconciliation must not depend on Search.
     // After a closed PR (the re-run for the author's waiting PRs) the count is read from the issues listing:
     // the search index may still count the PR that closed a moment ago, and the waiting PR would fail again.
     // The open-PR cap is admission-only. An unknown GitHub count is a retryable author-unverified hold, never a
     // fail-open zero that would admit a PR over the cap. For a valid login the issues listing is the fallback.
-    const countFromListing = () =>
-      port(() => gh.listOpenPrNumbers(p.login)).pipe(Effect.map((nums) => nums.length));
-    const open_prs = event.merge_group || event.workflow_run?.event === "merge_group"
-      ? 0
-      : event.kind === "pull_request.closed" && LOGIN.test(p.login)
-        ? yield* countFromListing()
-        : yield* port(() => gh.searchIssuesCount(`repo:${gh.repo} is:pr is:open author:${p.login}`)).pipe(
-            Effect.catch(() =>
-              LOGIN.test(p.login)
-                ? countFromListing()
-                : Effect.fail(new Error("open-pr count unavailable")),
-            ),
-          );
-    const tp = p.throughput;
-    const now = yield* Clock.currentTimeMillis;
-    const tpActive = tp && (!tp.expires || Date.parse(tp.expires) > now);
-    const open_prs_limit = tpActive ? tp.limits.open_prs : undefined;
-    return typeof open_prs_limit === "number" ? { tier: p.tier, open_prs, open_prs_limit } : { tier: p.tier, open_prs };
+    let open_prs: number;
+    let listedNums: number[] | undefined;
+    if (event.merge_group || event.workflow_run?.event === "merge_group") {
+      open_prs = 0;
+    } else if (event.kind === "pull_request.closed" && LOGIN.test(p.login)) {
+      listedNums = yield* listOldest();
+      open_prs = listedNums.length;
+    } else {
+      const searched = yield* Effect.result(port(() => gh.searchIssuesCount(`repo:${gh.repo} is:pr is:open author:${p.login}`)));
+      if (Result.isSuccess(searched)) {
+        open_prs = searched.success;
+      } else if (LOGIN.test(p.login)) {
+        listedNums = yield* listOldest();
+        open_prs = listedNums.length;
+      } else {
+        return yield* Effect.fail(new Error("open-pr count unavailable"));
+      }
+    }
+    let open_pr_rank: number | undefined;
+    if (prNumber !== undefined && open_prs > effectiveLimit && effectiveLimit > 0 && LOGIN.test(p.login)) {
+      const nums = listedNums ?? (yield* Effect.result(listOldest()).pipe(
+        Effect.map((r) => (Result.isSuccess(r) ? r.success : undefined)),
+      ));
+      if (nums) {
+        const idx = nums.indexOf(prNumber);
+        if (idx >= 0) open_pr_rank = idx + 1;
+      }
+    }
+    return {
+      tier: p.tier,
+      open_prs,
+      ...(typeof open_prs_limit === "number" ? { open_prs_limit } : {}),
+      ...(open_pr_rank !== undefined ? { open_pr_rank } : {}),
+    };
   });
 
   const approversEffect = Effect.fn("hygiene.taskApi.approvers")(function* (
@@ -1372,7 +1407,7 @@ export function makeTaskApiPort(
       return verifyLeasePatiently(() => api.heldIds(holder), sleep, LEASE_RETRY_WAITS_MS, lookupDeadlineAt);
     },
     postEvent: (ev) => Effect.runPromise(postEventEffect(ev)),
-    person: (id) => runHttpClient(personEffect(id)),
+    person: (id, prNumber) => runHttpClient(personEffect(id, prNumber)),
     approvers: (pr, ids, subject) => runHttpClient(approversEffect(pr, ids, subject)),
   };
 }

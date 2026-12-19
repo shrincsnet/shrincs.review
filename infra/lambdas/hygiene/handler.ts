@@ -97,7 +97,8 @@ export interface TaskApiPort {
   postEvent(ev: Record<string, unknown>): Promise<void>;
   /** Contributor tier and open PR count, from the API's people/prs tables. Throws when unreachable. */
   /** `open_prs_limit`: the per-person limit when a throughput profile raises it (ADR 0020); else the tier default. */
-  person(id: number): Promise<{ tier: Tier; open_prs: number; open_prs_limit?: number }>;
+  /** `open_pr_rank`: optional 1-based FIFO rank of `prNumber` among the author's open PRs (oldest first). */
+  person(id: number, prNumber?: number): Promise<{ tier: Tier; open_prs: number; open_prs_limit?: number; open_pr_rank?: number }>;
   /** Tier and involvement of each approver with this PR's subject (REQ-813). */
   approvers(pr: number, ids: number[], subject?: { author: number; commits: CommitInput[] }): Promise<{ user_id: number; tier: Tier; involved: boolean }[]>;
 }
@@ -304,7 +305,7 @@ export const evaluatePrEffect = Effect.fnUntraced(function* (deps: HygieneDeps, 
   const pr = yield* port(() => gh.getPr(number));
   const [commits, files, rawApprovals, person] = yield* Effect.all([
     port(() => gh.listCommits(number)), port(() => gh.listFiles(number)), port(() => gh.listApprovals(number)),
-    Effect.result(port(() => deps.api.person(pr.author_id))),
+    Effect.result(port(() => deps.api.person(pr.author_id, number))),
   ], { concurrency: "unbounded" });
   const maintainer = yield* port(() => gh.isMaintainer(pr.author_id));
   // An absent account has not passed T1 sign-in. An outage must instead mark the author unverified.

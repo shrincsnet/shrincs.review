@@ -651,6 +651,49 @@ describe("PeopleCache.getEffect & port adapters", () => {
     await expect(taskPort.person(2)).rejects.toThrow("open-pr count unavailable");
     await expect(taskPort.person(999)).rejects.toBeInstanceOf(PersonNotFoundError);
   });
+
+  it("makeTaskApiPort.person computes cached 1-based FIFO open_pr_rank only when over limit", async () => {
+    const trusted = {
+      governance: { maintainers: [] },
+      policy: { tiers: { tiers: { T1: { open_prs: 2 } } } },
+    } as unknown as TrustedConfig;
+    const ev = { delivery: "d-2", kind: "pull_request.edited", repo: "shrincsnet/shrincs.review", sender: { id: null, login: null } } as NormalizedEvent;
+    const api = {
+      publicGet: async () => ({
+        people: [{ id: 1, login: "alice", tier: "T1" as const }],
+      }),
+    } as unknown as TaskApiClient;
+    let searchCount = 2;
+    let listCalls = 0;
+    let listShouldFail = false;
+    const gh = {
+      repo: "shrincsnet/shrincs.review",
+      searchIssuesCount: async () => searchCount,
+      listOpenPrNumbers: async () => {
+        listCalls += 1;
+        if (listShouldFail) throw new Error("listing failed");
+        return [101, 102, 103, 104];
+      },
+    } as unknown as GitHubClient;
+
+    // At or below limit: skips listOpenPrNumbers completely.
+    const underPort = makeTaskApiPort(api, gh, new PeopleCache(), trusted, ev, async () => {});
+    await expect(underPort.person(1, 101)).resolves.toEqual({ tier: "T1", open_prs: 2 });
+    expect(listCalls).toBe(0);
+
+    // Over limit: computes 1-based FIFO rank and caches listing across calls in the same invocation.
+    searchCount = 4;
+    const overPort = makeTaskApiPort(api, gh, new PeopleCache(), trusted, ev, async () => {});
+    await expect(overPort.person(1, 101)).resolves.toEqual({ tier: "T1", open_prs: 4, open_pr_rank: 1 });
+    await expect(overPort.person(1, 103)).resolves.toEqual({ tier: "T1", open_prs: 4, open_pr_rank: 3 });
+    await expect(overPort.person(1, 999)).resolves.toEqual({ tier: "T1", open_prs: 4 }); // outside oldest listing -> fail closed
+    expect(listCalls).toBe(1);
+
+    // Listing error while over limit: fails closed (omits open_pr_rank instead of throwing).
+    listShouldFail = true;
+    const failPort = makeTaskApiPort(api, gh, new PeopleCache(), trusted, ev, async () => {});
+    await expect(failPort.person(1, 101)).resolves.toEqual({ tier: "T1", open_prs: 4 });
+  });
 });
 
 describe("DesignationsCache.getEffect & TreeValidation designationsKey", () => {

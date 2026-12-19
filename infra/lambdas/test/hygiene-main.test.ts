@@ -1313,13 +1313,18 @@ None.
   it("after a merged PR, runs the gate again for the author's PR that waits on the open-PR limit, counting from the issues listing", async () => {
     const closedEvent = { ...prEvent("pull_request.closed"), pr: { ...prEvent().pr!, number: 3, state: "closed", merged: true } };
     const limit = loadPolicy(ROOT).tiers.tiers.T1!.open_prs;
-    // Still over the limit: the waiting PR fails again, keeps its label and stays open.
-    const over = setup(true, { openPrs: [5, ...Array.from({ length: limit }, (_, i) => 20 + i)] });
+    // Still over the limit AND ranked beyond the oldest `limit` PRs: waits on limit-open-prs.
+    const over = setup(true, { openPrs: [...Array.from({ length: limit }, (_, i) => 20 + i), 5] });
     expect(await over.h(closedEvent)).toEqual({ evaluated: [5], closed: [], intake: [] });
     expect(over.gh.checks).toEqual([expect.objectContaining({ head_sha: HEAD, conclusion: "failure", external_id: "pr:5" })]);
-    expect((over.gh.checks[0] as { output: { summary: string } }).output.summary).toContain(`note: limit-open-prs: the author has ${limit + 1} open pull requests and the limit is ${limit}.`);
+    expect((over.gh.checks[0] as { output: { summary: string } }).output.summary).toContain(`note: limit-open-prs: the author has ${limit + 1} open pull requests (this PR is #${limit + 1} oldest) and the limit is ${limit}.`);
     expect(over.gh.labels).toContainEqual({ add: ["hygiene:open-pr-limit"] });
     expect(over.gh.closed).toEqual([]);
+    // Still over the limit, but PR #5 is within the oldest `limit` PRs (rank 1): FIFO anti-deadlock admits it to drain.
+    const fifoDrain = setup(true, { openPrs: [5, ...Array.from({ length: limit }, (_, i) => 20 + i)] });
+    expect(await fifoDrain.h(closedEvent)).toEqual({ evaluated: [5], closed: [], intake: [] });
+    expect(fifoDrain.gh.checks).toEqual([expect.objectContaining({ head_sha: HEAD, conclusion: "success", external_id: "pr:5" })]);
+    expect(fifoDrain.gh.closed).toEqual([]);
     // Back under the limit: it passes. No close, no intake, and the search index is not asked.
     const under = setup(true, { openPrs: [5, 20] });
     expect(await under.h(closedEvent)).toEqual({ evaluated: [5], closed: [], intake: [] });

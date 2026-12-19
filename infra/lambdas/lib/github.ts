@@ -947,8 +947,9 @@ export class GitHubClient {
    * listing (core rate limit; at most 300 of the author's open issues and PRs are looked at), which reflects a
    * PR closed a moment ago; the search index can lag behind it.
    */
-  async listOpenPrNumbers(creator: string, label?: string): Promise<number[]> {
-    const items = await this.paginate<{ number: number; pull_request?: unknown }>(this.r("/issues"), { state: "open", creator, labels: label, sort: "created", direction: "asc" }, undefined, 3);
+  async listOpenPrNumbers(creator: string, label?: string, maxPages = 3): Promise<number[]> {
+    const pages = Math.max(1, Math.min(10, Math.floor(maxPages)));
+    const items = await this.paginate<{ number: number; pull_request?: unknown }>(this.r("/issues"), { state: "open", creator, labels: label, sort: "created", direction: "asc" }, undefined, pages);
     return items.filter((i) => i.pull_request !== undefined && i.pull_request !== null).map((i) => i.number);
   }
 

@@ -178,6 +178,30 @@ describe("shrincs-gate", () => {
     // T0 stays closed whatever the limit
     expect(evaluateGate(base({ author: { tier: "T0", open_prs: 0, maintainer: false, open_prs_limit: 20 } }), policy).close).toBe("tier-t0");
   });
+  it("FIFO anti-deadlock: oldest `limit` PRs remain admissible when open_prs exceeds limit", () => {
+    const limit = policy.tiers.tiers.T1!.open_prs;
+    // Rank 1..limit pass and remove the open-pr-limit label so the train can drain back under the cap.
+    const oldest = evaluateGate(base({ author: { tier: "T1", open_prs: 950, open_pr_rank: 1, maintainer: false } }), policy);
+    expect(oldest.conclusion).toBe("success");
+    expect(oldest.reasons).toEqual(["ok"]);
+    expect(oldest.labels.remove).toContain(OPEN_PR_LIMIT_LABEL);
+    const atCap = evaluateGate(base({ author: { tier: "T1", open_prs: 950, open_pr_rank: limit, maintainer: false } }), policy);
+    expect(atCap.conclusion).toBe("success");
+    expect(atCap.labels.remove).toContain(OPEN_PR_LIMIT_LABEL);
+    // Beyond limit still waits with rank noted.
+    const beyond = evaluateGate(base({ author: { tier: "T1", open_prs: 950, open_pr_rank: limit + 1, maintainer: false } }), policy);
+    expect(beyond.conclusion).toBe("failure");
+    expect(beyond.reasons).toEqual(["limit-open-prs"]);
+    expect(beyond.close).toBeNull();
+    expect(beyond.labels.add).toContain(OPEN_PR_LIMIT_LABEL);
+    expect(beyond.notes[0]).toContain(`#${limit + 1} oldest`);
+    // Invalid / missing rank fails closed.
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 950, open_pr_rank: 0, maintainer: false } }), policy).reasons).toContain("limit-open-prs");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 950, maintainer: false } }), policy).reasons).toContain("limit-open-prs");
+    // T0 and unleased PRs still close regardless of FIFO rank.
+    expect(evaluateGate(base({ author: { tier: "T0", open_prs: 950, open_pr_rank: 1, maintainer: false } }), policy).close).toBe("tier-t0");
+    expect(evaluateGate(base({ author: { tier: "T1", open_prs: 950, open_pr_rank: 1, maintainer: false }, lease: { status: "none" } }), policy).close).toBe("no-lease");
+  });
   it("fails blank bodies with no-form but keeps the PR open for the author to fill in the form (REQ-721, issue 1181)", () => {
     const d = evaluateGate(base({ pr: { ...base().pr, body: "  " } }), policy);
     expect(d.conclusion).toBe("failure");

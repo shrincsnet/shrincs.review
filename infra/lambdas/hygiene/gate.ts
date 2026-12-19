@@ -62,7 +62,15 @@ export interface GateInput {
   /** For an `a/<FND>` amendment: what the finding already has on the base branch (absent: not checked). */
   amendmentBase?: { reviews: number; decisions: number; withdrawn: boolean };
   form?: PrForm;
-  author: { tier: Tier; open_prs: number; maintainer: boolean; open_prs_limit?: number; unverified?: boolean };
+  author: {
+    tier: Tier;
+    open_prs: number;
+    /** 1-based FIFO rank of this PR among the author's open PRs (oldest first), when known. */
+    open_pr_rank?: number;
+    maintainer: boolean;
+    open_prs_limit?: number;
+    unverified?: boolean;
+  };
   lease: LeaseVerification;
   /**
    * IDs reserved to the PR author (`GET /internal/ids/held`), used to enforce sequential-ID reservations on
@@ -719,10 +727,18 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
   // Enforcing the cap on merge groups would block the very merges that bring the author back under the limit.
   // Owner decision 2026-12-12: over the cap the gate fails, but the PR is never closed for it. It stays open with
   // a label and passes when it is evaluated again with the author back under the cap.
-  if (input.event === "pull_request" && isRecordPr && !input.author.maintainer && input.author.tier !== "T0" && input.author.open_prs > limit) {
+  // FIFO anti-deadlock: if an author exceeds `limit` (e.g. a burst or a merge-train pause), their oldest `limit`
+  // open PRs (`1 <= open_pr_rank <= limit`) remain admissible so the merge train can drain them back under the cap;
+  // only PRs ranked beyond `limit` (or without a known rank in `[1, limit]`) wait on `limit-open-prs`.
+  const withinFifoCap = input.author.open_pr_rank !== undefined
+    && Number.isInteger(input.author.open_pr_rank)
+    && input.author.open_pr_rank >= 1
+    && input.author.open_pr_rank <= limit;
+  if (input.event === "pull_request" && isRecordPr && !input.author.maintainer && input.author.tier !== "T0" && input.author.open_prs > limit && !withinFifoCap) {
     reasons.add("limit-open-prs");
     add.add(OPEN_PR_LIMIT_LABEL);
-    notes.push(`limit-open-prs: the author has ${input.author.open_prs} open pull requests and the limit is ${limit}. This pull request stays open. It is checked again when one of the author's pull requests is merged or closed, and on any push or edit.`);
+    const rankNote = input.author.open_pr_rank !== undefined ? ` (this PR is #${input.author.open_pr_rank} oldest)` : "";
+    notes.push(`limit-open-prs: the author has ${input.author.open_prs} open pull requests${rankNote} and the limit is ${limit}. This pull request stays open. It is checked again when one of the author's pull requests is merged or closed, and on any push or edit.`);
   } else if (input.event === "pull_request") remove.add(OPEN_PR_LIMIT_LABEL);
 
   // Lease (REQ-564: an unreachable API marks the PR, never closes it). Graph curation is leased work like every
