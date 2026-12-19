@@ -383,15 +383,114 @@ fn id_reservation_daily_caps_cover_exp_and_other_lease_free_prefixes() {
     }
 
     for i in 0..5 {
+        let task = reserve_ids(&ctx, person, &object(json!({ "prefix": "TASK", "count": 5 })), &format!("task-{i}")).unwrap();
+        assert_eq!(task["ids"].as_array().unwrap().len(), 5);
+    }
+    match reserve_ids(&ctx, person, &object(json!({ "prefix": "TASK" })), "task-26") {
+        Err(Error::Api(e)) => {
+            assert_eq!(e.category, Category::LimitReached);
+            assert_eq!(e.reason.as_deref(), Some("task-ids-per-day"));
+        }
+        other => panic!("expected limit-reached task-ids-per-day, got {other:?}"),
+    }
+
+    // Lease-free LEAD/GRV caps follow the contributor's resolved submissions_per_day (200 at T2).
+    for i in 0..40 {
         let lead = reserve_ids(&ctx, person, &object(json!({ "prefix": "LEAD", "count": 5 })), &format!("lead-{i}")).unwrap();
         assert_eq!(lead["ids"].as_array().unwrap().len(), 5);
     }
-    match reserve_ids(&ctx, person, &object(json!({ "prefix": "LEAD" })), "lead-26") {
+    match reserve_ids(&ctx, person, &object(json!({ "prefix": "LEAD" })), "lead-201") {
         Err(Error::Api(e)) => {
             assert_eq!(e.category, Category::LimitReached);
             assert_eq!(e.reason.as_deref(), Some("lead-ids-per-day"));
         }
         other => panic!("expected limit-reached lead-ids-per-day, got {other:?}"),
+    }
+}
+
+#[test]
+fn id_reservation_lease_bound_grv_never_strands_active_lease() {
+    let env = Env::new();
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let person = 7_404_002;
+    person_with_profile(&ctx, person, "grv-lease-bound");
+    let now = js::iso(ctx.now());
+    let hard = js::iso(ctx.now() + 86_400_000);
+    let exp = js::iso(ctx.now() + 3_600_000);
+    for (id, task) in [("LSE-740401", "TASK-000001"), ("LSE-740402", "TASK-000002")] {
+        ctx.db
+            .run(
+                "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+                 VALUES (?, ?, 1, ?, 'lead-research', '{}', ?, ?, ?, ?, 'active', ?)",
+                params![id, task, person, &now, &now, &exp, &hard, &now],
+            )
+            .unwrap();
+    }
+
+    // Lease-bound reservations do not consume lease-free daily quota and are bounded per lease (10).
+    let first_five = reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV", "count": 5, "lease": "LSE-740401" })), "grv-l1-a").unwrap();
+    assert_eq!(first_five["ids"].as_array().unwrap().len(), 5);
+    let next_five = reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV", "count": 5, "lease": "LSE-740401" })), "grv-l1-b").unwrap();
+    assert_eq!(next_five["ids"].as_array().unwrap().len(), 5);
+    match reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV", "lease": "LSE-740401" })), "grv-l1-11") {
+        Err(Error::Api(e)) => {
+            assert_eq!(e.category, Category::LimitReached);
+            assert_eq!(e.reason.as_deref(), Some("grv-ids-per-lease"));
+        }
+        other => panic!("expected limit-reached grv-ids-per-lease, got {other:?}"),
+    }
+
+    // Exhaust the full 200/day lease-free GRV quota (proving the 10 lease-bound rows above were not counted against it).
+    for i in 0..40 {
+        reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV", "count": 5 })), &format!("grv-free-{i}")).unwrap();
+    }
+    match reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV" })), "grv-free-201") {
+        Err(Error::Api(e)) => {
+            assert_eq!(e.category, Category::LimitReached);
+            assert_eq!(e.reason.as_deref(), Some("grv-ids-per-day"));
+        }
+        other => panic!("expected limit-reached grv-ids-per-day, got {other:?}"),
+    }
+
+    // Even after hitting the daily lease-free cap, another active lease can still reserve its GRV ID (#102277).
+    let unstranded = reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV", "lease": "LSE-740402" })), "grv-l2-1").unwrap();
+    assert_eq!(unstranded["ids"].as_array().unwrap().len(), 1);
+    assert_eq!(unstranded["lease"], "LSE-740402");
+}
+
+#[test]
+fn id_reservation_lease_free_grv_scales_with_throughput_profile() {
+    let env = Env::new();
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let person = 7_404_003;
+    person_with_profile(&ctx, person, "grv-throughput");
+    let now = js::iso(ctx.now());
+    let expires = js::iso(ctx.now() + 86_400_000);
+    // Grant earned-trusted (submissions_per_day = 800) via throughput control (#102338).
+    ctx.db
+        .run(
+            "INSERT INTO controls (scope, value, reason, by, at) VALUES (?, ?, 'test', 'maintainer', ?)",
+            params![format!("throughput:{person}"), json!({ "profile": "earned-trusted", "expires": expires }).to_string(), &now],
+        )
+        .unwrap();
+
+    // Seed 799 lease-free GRV reservations today: the 800th succeeds and the 801st fails with grv-ids-per-day.
+    for i in 1..=799 {
+        ctx.db
+            .run(
+                "INSERT INTO lease_ids (id, lease, prefix, person, at) VALUES (?, NULL, 'GRV', ?, ?)",
+                params![format!("GRV-{:06}", 900_000 + i), person, &now],
+            )
+            .unwrap();
+    }
+    let last_ok = reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV" })), "grv-800").unwrap();
+    assert_eq!(last_ok["ids"].as_array().unwrap().len(), 1);
+    match reserve_ids(&ctx, person, &object(json!({ "prefix": "GRV" })), "grv-801") {
+        Err(Error::Api(e)) => {
+            assert_eq!(e.category, Category::LimitReached);
+            assert_eq!(e.reason.as_deref(), Some("grv-ids-per-day"));
+        }
+        other => panic!("expected limit-reached grv-ids-per-day, got {other:?}"),
     }
 }
 

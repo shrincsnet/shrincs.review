@@ -3305,8 +3305,12 @@ pub const RESERVABLE: [&str; 9] = ["FND", "TASK", "LEAD", "PRF", "TVS", "ADP", "
 /// `GENERATED_TASK_ID_FLOOR`), a reservation is never given back, and reserving needs no lease: without a limit a
 /// few accounts could use the range up for everyone.
 pub const TASK_ID_RESERVATIONS_PER_DAY: i64 = 25;
-/// LEAD, PRF, TVS, ADP, QST and GRV IDs one person may reserve per prefix in a UTC day.
+/// Floor for lease-free LEAD, PRF, TVS, ADP, QST and GRV IDs one person may reserve per prefix in a UTC day;
+/// scales with the person's resolved `submissions_per_day` throughput limit (issues #102277, #102338).
 pub const ID_RESERVATIONS_PER_DAY: i64 = 25;
+/// LEAD, PRF, TVS, ADP, QST and GRV IDs one active lease may reserve per prefix without hitting a daily cap,
+/// so an already-held lease is never stranded waiting for a deliverable ID (issue #102277).
+pub const LEASE_ID_RESERVATIONS_PER_LEASE: i64 = 10;
 /// EXP IDs one person may reserve in a UTC day: explainer IDs come from a finite three-digit range.
 pub const EXP_ID_RESERVATIONS_PER_DAY: i64 = 5;
 
@@ -3387,20 +3391,38 @@ pub fn reserve_ids(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> R
             lease = Some(l.id);
         }
         if !is_schnitzel(ctx, person)? {
-            let cap = match prefix {
-                "TASK" => TASK_ID_RESERVATIONS_PER_DAY,
-                "LEAD" | "PRF" | "TVS" | "ADP" | "QST" | "GRV" => ID_RESERVATIONS_PER_DAY,
-                "EXP" => EXP_ID_RESERVATIONS_PER_DAY,
-                _ => 0,
-            };
-            if cap > 0 {
-                let today = ctx.db.count(
-                    "SELECT COUNT(*) AS n FROM lease_ids WHERE person = ? AND prefix = ? AND at >= ?",
-                    params![person, prefix, js::utc_day(ctx.now())],
-                )?;
-                if today + count > cap {
-                    return fail(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()));
+            match prefix {
+                "TASK" | "EXP" => {
+                    let cap = if prefix == "TASK" { TASK_ID_RESERVATIONS_PER_DAY } else { EXP_ID_RESERVATIONS_PER_DAY };
+                    let today = ctx.db.count(
+                        "SELECT COUNT(*) AS n FROM lease_ids WHERE person = ? AND prefix = ? AND at >= ?",
+                        params![person, prefix, js::utc_day(ctx.now())],
+                    )?;
+                    if today + count > cap {
+                        return fail(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()));
+                    }
                 }
+                "LEAD" | "PRF" | "TVS" | "ADP" | "QST" | "GRV" => {
+                    if let Some(ref lease_id) = lease {
+                        let on_lease = ctx.db.count(
+                            "SELECT COUNT(*) AS n FROM lease_ids WHERE lease = ? AND prefix = ?",
+                            params![lease_id, prefix],
+                        )?;
+                        if on_lease + count > LEASE_ID_RESERVATIONS_PER_LEASE {
+                            return fail(Category::LimitReached, format!("{}-ids-per-lease", prefix.to_ascii_lowercase()));
+                        }
+                    } else if let Some(sub) = throughput(ctx, &p, false, None)?.limits.get("submissions_per_day") {
+                        let cap = (sub.floor() as i64).max(ID_RESERVATIONS_PER_DAY);
+                        let today = ctx.db.count(
+                            "SELECT COUNT(*) AS n FROM lease_ids WHERE person = ? AND prefix = ? AND lease IS NULL AND at >= ?",
+                            params![person, prefix, js::utc_day(ctx.now())],
+                        )?;
+                        if today + count > cap {
+                            return fail(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let ids = (0..count).map(|_| next_id(ctx, prefix)).collect::<Res<Vec<_>>>()?;
