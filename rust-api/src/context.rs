@@ -58,10 +58,14 @@ impl Default for ApiConfig {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ApiSecrets {
-    /// Shared HMAC key for /internal/* (03 §2.3 A).
+    /// Core-tier shared HMAC key for /internal/* (03 §2.3 A).
     pub internal_hmac_key: String,
+    /// Optional LLM-tier HMAC key for auto-reviewer and orchestrator.
+    pub internal_hmac_key_llm: Option<String>,
+    /// Optional Mirror-tier HMAC key for mirror-feedback-translator and mirror-sync.
+    pub internal_hmac_key_mirror: Option<String>,
     /// Key for keyed hashes of source addresses (REQ-1318).
     pub address_hash_key: String,
     /// Key signing requests queued for the bot (accept-answer, REQ-1005).

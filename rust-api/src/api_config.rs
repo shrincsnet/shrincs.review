@@ -30,6 +30,9 @@ fn seconds(env: &Env, name: &str) -> Result<Option<f64>, String> {
 fn required(env: &Env, name: &str) -> Result<String, String> {
     env.get(name).filter(|v| !v.is_empty()).cloned().ok_or(format!("missing required environment variable {name}"))
 }
+fn optional(env: &Env, name: &str) -> Option<String> {
+    env.get(name).filter(|v| !v.is_empty()).cloned()
+}
 
 /// The signing keys of protocol/signing-keys.json; none when the file does not exist. `parse_keyring` drops malformed entries, so a
 /// shorter list is an invalid file.
@@ -235,7 +238,13 @@ pub fn load_api_config(env: &Env, log: &dyn Fn(&str)) -> Result<Settings, String
     let issue_filer_absence = if issue_filer_enabled(issue_filer, outside.broker.as_deref()).is_some() { None } else if issue_filer == Some("0") { Some("disabled") } else { Some("unconfigured") };
     let sqlite_wal_autocheckpoint = number(env, "SQLITE_WAL_AUTOCHECKPOINT", |n| n.fract() == 0.0 && (0.0..=f64::from(i32::MAX)).contains(&n))?.map(|n| n as u32);
     Ok(Settings {
-        secrets: ApiSecrets { internal_hmac_key: required(env, "INTERNAL_HMAC_KEY")?, address_hash_key: required(env, "ADDRESS_HASH_KEY")?, bot_request_key: required(env, "BOT_REQUEST_KEY")? },
+        secrets: ApiSecrets {
+            internal_hmac_key: required(env, "INTERNAL_HMAC_KEY")?,
+            internal_hmac_key_llm: optional(env, "INTERNAL_HMAC_KEY_LLM"),
+            internal_hmac_key_mirror: optional(env, "INTERNAL_HMAC_KEY_MIRROR"),
+            address_hash_key: required(env, "ADDRESS_HASH_KEY")?,
+            bot_request_key: required(env, "BOT_REQUEST_KEY")?,
+        },
         config, db_path, port, repo_root: boot.root.clone(), boot, content_sync, auto_review, issue_filer_absence, outside,
         // TypeScript listens on 0.0.0.0. This is an experiment: another address has to be asked for.
         hostname: env.get("HOST").cloned().unwrap_or_else(|| "127.0.0.1".into()),

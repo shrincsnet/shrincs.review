@@ -89,6 +89,12 @@ variable "enable_prelaunch_brokers" {
   default     = true
 }
 
+variable "enable_tiered_internal_hmac" {
+  description = "Switch auto-reviewer/orchestrator to internal-hmac-llm and mirror-bridge to internal-hmac-mirror after populating both secret containers and rolling out api-host with tiered HMAC verification (zero-downtime cutover)."
+  type        = bool
+  default     = false
+}
+
 # ---------------------------------------------------------------- feature switches (a first deploy omits these)
 
 variable "enable_runner_fleet" {

@@ -244,10 +244,27 @@ resource "aws_secretsmanager_secret" "webhook" {
   tags                    = { "shrincs:role" = "webhook-ingest" }
 }
 
-# The ONE internal HMAC key (checker/src/internal-hmac.ts) shared by the API host and the internal callers.
+# Core-tier internal HMAC key (checker/src/internal-hmac.ts) used by webhook-ingest, hygiene, reconciler,
+# sweeper, dispatcher, and result-collector.
 resource "aws_secretsmanager_secret" "internal_hmac" {
   name                    = "${var.name_prefix}/internal-hmac"
   description             = "Shared internal HMAC key for /internal/* (checker/src/internal-hmac.ts). Value set from the admin box."
+  recovery_window_in_days = 7
+  tags                    = { "shrincs:role" = "internal-hmac" }
+}
+
+# LLM-tier internal HMAC key (auto-reviewer, orchestrator): strictly scoped to LLM routes/events in rust-api.
+resource "aws_secretsmanager_secret" "internal_hmac_llm" {
+  name                    = "${var.name_prefix}/internal-hmac-llm"
+  description             = "LLM-tier internal HMAC key for auto-reviewer and orchestrator."
+  recovery_window_in_days = 7
+  tags                    = { "shrincs:role" = "internal-hmac" }
+}
+
+# Mirror-tier internal HMAC key (mirror-feedback-translator, mirror-sync): strictly scoped to mirror routes/events in rust-api.
+resource "aws_secretsmanager_secret" "internal_hmac_mirror" {
+  name                    = "${var.name_prefix}/internal-hmac-mirror"
+  description             = "Mirror-tier internal HMAC key for mirror-feedback-translator and mirror-sync."
   recovery_window_in_days = 7
   tags                    = { "shrincs:role" = "internal-hmac" }
 }

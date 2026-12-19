@@ -2,10 +2,10 @@
 //! The routes are complete. What they call (`handle_event`, `verify_lease` and so on) belongs to part 8, settling a lease to part 6.
 use crate::{
     app::{Lane, Route, plain}, auth::{SessionOptions, create_session}, autoreview::effective_designations,
-    checker::internal_hmac::{HEADER_DELIVERY, HEADER_SIGNATURE, HEADER_SIGNATURE_V2, HEADER_TIMESTAMP, HmacHeaders, RequestBinding, verify_internal}, context::{ApiSecrets, Ctx},
+    checker::internal_hmac::{HEADER_DELIVERY, HEADER_SIGNATURE, HEADER_SIGNATURE_V2, HEADER_TIMESTAMP, HmacHeaders, InternalTier, RequestBinding, verify_internal, verify_internal_tiered}, context::{ApiSecrets, Ctx},
     http_boundary::{INTERNAL_BODY_LIMIT, PUBLIC_BODY_LIMIT, Reply, TaskRequest, attempt, parse_json_object, read_body},
     internal::{approver_involvement, reassignable_leases}, js::Ms, leases::{settle_lease, sweep_if_stale},
-    ops::{consume_quota, handle_event, held_ids, record_delivery, verify_hmac, verify_lease}, people::{PersonRow, public_person}, research::read_research_brief,
+    ops::{consume_quota, handle_event, held_ids, record_delivery, verify_hmac_tiered, verify_lease}, people::{PersonRow, public_person}, research::read_research_brief,
     util::{ApiError, Category, DAY, MIN, Object, Res, fail, invalid, iso},
 };
 use parking_lot::Mutex;
@@ -26,14 +26,73 @@ pub const ROUTES: &[Route] = &[
     plain("POST", "/internal/orchestrator/credential", Lane::Write, credential),
 ];
 
+/// Whether `tier` is allowed to invoke `(method, path)` at all (before inspecting any `/internal/events` event type).
+pub fn tier_allows_route(tier: InternalTier, method: &str, path: &str) -> bool {
+    match tier {
+        InternalTier::Core => true,
+        InternalTier::Llm => matches!(
+            (method, path),
+            ("GET", "/internal/orchestrator/research")
+                | ("POST", "/internal/orchestrator/credential")
+                | ("GET", "/internal/leases/reassignable")
+                | ("GET", "/internal/people")
+                | ("POST", "/internal/events")
+        ),
+        InternalTier::Mirror => matches!(
+            (method, path),
+            ("GET", "/internal/people")
+                | ("GET", "/api/v1/leases")
+                | ("POST", "/internal/events")
+        ),
+    }
+}
+
+/// Whether `tier` is allowed to post `event_type` to `POST /internal/events`.
+pub fn tier_allows_event(tier: InternalTier, event_type: Option<&str>) -> bool {
+    match tier {
+        InternalTier::Core => true,
+        InternalTier::Llm => matches!(event_type, Some("auto-review.result" | "orchestrator.run")),
+        InternalTier::Mirror => matches!(event_type, Some("mirror.feedback")),
+    }
+}
+
+fn check_tier_route(tier: InternalTier, method: &str, path: &str) -> Res {
+    if tier_allows_route(tier, method, path) { Ok(()) } else { fail(Category::NotEligible, "internal-tier-forbidden") }
+}
+
+fn check_tier_event(tier: InternalTier, body: &Object) -> Res {
+    if tier_allows_event(tier, body.get("type").and_then(Value::as_str)) { Ok(()) } else { fail(Category::NotEligible, "internal-tier-forbidden") }
+}
+
 /// The signature headers of a request.
 pub fn hmac_headers(c: &TaskRequest) -> HmacHeaders {
     HmacHeaders { timestamp: c.header(HEADER_TIMESTAMP), delivery: c.header(HEADER_DELIVERY), signature: c.header(HEADER_SIGNATURE), signature_v2: c.header(HEADER_SIGNATURE_V2) }
 }
 
-/// The delivery ID of a request signed for this method, path and query. Claims nothing.
+fn verify_tiered(secrets: &ApiSecrets, now: Ms, c: &TaskRequest, body: &str) -> Result<(String, InternalTier), &'static str> {
+    let h = hmac_headers(c);
+    let bound = RequestBinding { method: &c.raw.method, path_with_query: &c.raw_path_with_query() };
+    verify_internal_tiered(
+        &secrets.internal_hmac_key,
+        secrets.internal_hmac_key_llm.as_deref(),
+        secrets.internal_hmac_key_mirror.as_deref(),
+        &h,
+        body,
+        now,
+        Some(bound),
+    ).map(|(delivery, tier)| (delivery.to_owned(), tier))
+}
+
+/// The delivery ID and matched tier of a request signed for this method, path and query, enforcing the tier route allowlist.
+pub fn verify_request_tier(ctx: &Ctx, c: &TaskRequest, body: &str) -> Res<(String, InternalTier)> {
+    let (delivery, tier) = verify_hmac_tiered(ctx, &hmac_headers(c), body, false, Some(RequestBinding { method: &c.raw.method, path_with_query: &c.raw_path_with_query() }))?;
+    check_tier_route(tier, &c.raw.method, &c.path)?;
+    Ok((delivery, tier))
+}
+
+/// The delivery ID of a request signed for this method, path and query. Claims nothing. Enforces the tier route allowlist.
 pub fn verify_request(ctx: &Ctx, c: &TaskRequest, body: &str) -> Res<String> {
-    verify_hmac(ctx, &hmac_headers(c), body, false, Some(RequestBinding { method: &c.raw.method, path_with_query: &c.raw_path_with_query() }))
+    verify_request_tier(ctx, c, body).map(|(delivery, _)| delivery)
 }
 
 /// The body limit of the signed commands.
@@ -59,18 +118,31 @@ pub fn check_headers(secrets: &ApiSecrets, now: Ms, c: &TaskRequest, path: &str)
     }
 }
 
-/// What `signed_body` refuses, before the request waits for anything.
+/// What `signed_body` and signed GETs refuse, before the request waits for any database connection or write lock:
+/// HMAC authentication across configured tiers + strict per-tier route and `/internal/events` event-type allowlists.
 pub fn check_signature(secrets: &ApiSecrets, now: Ms, c: &TaskRequest, path: &str) -> Res {
-    let Some(limit) = signed_limit(path) else { return Ok(()) };
-    let bound = RequestBinding { method: &c.raw.method, path_with_query: &c.raw_path_with_query() };
-    match verify_internal(&secrets.internal_hmac_key, &hmac_headers(c), &read_body(c, limit)?, now, Some(bound)) { Ok(_) => Ok(()), Err(reason) => fail(Category::Unauthenticated, reason) }
+    if let Some(limit) = signed_limit(path) {
+        let raw = read_body(c, limit)?;
+        let (_, tier) = verify_tiered(secrets, now, c, &raw).map_err(|reason| ApiError::new(Category::Unauthenticated, reason))?;
+        check_tier_route(tier, &c.raw.method, path)?;
+        if path == "/internal/events" && tier != InternalTier::Core {
+            let body = parse_json_object(&raw)?;
+            check_tier_event(tier, &body)?;
+        }
+        return Ok(());
+    }
+    if path.starts_with("/internal/") {
+        let (_, tier) = verify_tiered(secrets, now, c, "").map_err(|reason| ApiError::new(Category::Unauthenticated, reason))?;
+        check_tier_route(tier, &c.raw.method, path)?;
+    }
+    Ok(())
 }
 
-/// `signedBody(limit)`: size, then signature, then JSON. Returns the delivery ID and the body.
-fn signed_body(ctx: &Ctx, c: &TaskRequest, limit: usize) -> Res<(String, Object)> {
+/// `signedBody(limit)`: size, then signature + tier route check, then JSON. Returns the delivery ID, tier, and body.
+fn signed_body(ctx: &Ctx, c: &TaskRequest, limit: usize) -> Res<(String, InternalTier, Object)> {
     let raw = read_body(c, limit)?;
-    let delivery = attempt(verify_request(ctx, c, &raw))?;
-    Ok((delivery, parse_json_object(&raw)?))
+    let (delivery, tier) = attempt(verify_request_tier(ctx, c, &raw))?;
+    Ok((delivery, tier, parse_json_object(&raw)?))
 }
 
 /// How long one answer of GET /internal/people and GET /internal/designations serves every caller. Both list everything,
@@ -93,7 +165,8 @@ fn shared(ctx: &Ctx, list: &'static str, build: impl FnOnce() -> Res<Value>) -> 
 }
 
 fn events(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
-    let (delivery, body) = signed_body(ctx, c, INTERNAL_BODY_LIMIT)?;
+    let (delivery, tier, body) = signed_body(ctx, c, INTERNAL_BODY_LIMIT)?;
+    check_tier_event(tier, &body)?;
     let handle = || {
         attempt(record_delivery(ctx, &delivery))?;
         // A duplicate must never release another request's claim.
@@ -110,7 +183,7 @@ fn events(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
 }
 
 fn consume(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
-    let (delivery, body) = signed_body(ctx, c, PUBLIC_BODY_LIMIT)?;
+    let (delivery, _, body) = signed_body(ctx, c, PUBLIC_BODY_LIMIT)?;
     attempt(record_delivery(ctx, &delivery))?;
     if !body.get("job_id").is_some_and(Value::is_string) || !body.get("person").is_some_and(Value::is_number) {
         return invalid("job_id, person");
@@ -119,7 +192,7 @@ fn consume(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
 }
 
 fn involvement(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
-    let (_, body) = signed_body(ctx, c, PUBLIC_BODY_LIMIT)?;
+    let (_, _, body) = signed_body(ctx, c, PUBLIC_BODY_LIMIT)?;
     Ok(Reply::json_reply(&attempt(approver_involvement(ctx, &body))?))
 }
 
@@ -163,7 +236,7 @@ fn reassignable(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
 
 /// A credential for one orchestrator run: once per run ID, at most 60 a day.
 fn credential(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
-    let (delivery, body) = signed_body(ctx, c, PUBLIC_BODY_LIMIT)?;
+    let (delivery, _, body) = signed_body(ctx, c, PUBLIC_BODY_LIMIT)?;
     attempt(record_delivery(ctx, &delivery))?;
     let valid = |r: &&str| (1..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let Some(run) = body.get("run_id").and_then(Value::as_str).filter(valid) else { return invalid("run_id") };

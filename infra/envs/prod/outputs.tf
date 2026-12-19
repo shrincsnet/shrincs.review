@@ -36,6 +36,8 @@ output "secret_containers" {
     module.web_host.host_secret_arns,
     {
       internal-hmac         = module.github_app_broker.internal_hmac_secret_arn
+      internal-hmac-llm     = module.github_app_broker.internal_hmac_llm_secret_arn
+      internal-hmac-mirror  = module.github_app_broker.internal_hmac_mirror_secret_arn
       github-webhook-secret = module.github_app_broker.webhook_secret_arn
     },
     try(module.orchestrator[0].provider_key_secret_arns, {}),

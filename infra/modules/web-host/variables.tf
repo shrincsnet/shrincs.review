@@ -118,8 +118,26 @@ variable "job_quota_per_day" {
 }
 
 variable "internal_hmac_secret_arn" {
-  description = "Shared internal HMAC secret container (github-app-broker module)."
+  description = "Shared core-tier internal HMAC secret container (github-app-broker module)."
   type        = string
+}
+
+variable "internal_hmac_llm_secret_arn" {
+  description = "Optional LLM-tier internal HMAC secret container (github-app-broker module)."
+  type        = string
+  default     = null
+}
+
+variable "internal_hmac_mirror_secret_arn" {
+  description = "Optional Mirror-tier internal HMAC secret container (github-app-broker module)."
+  type        = string
+  default     = null
+}
+
+variable "enable_tiered_internal_hmac" {
+  description = "Include INTERNAL_HMAC_KEY_LLM and INTERNAL_HMAC_KEY_MIRROR in rendered api.env SECRET_ARNS (IAM GetSecretValue is granted immediately when ARNs are provided for zero-downtime cutover)."
+  type        = bool
+  default     = false
 }
 
 variable "content_repo" {

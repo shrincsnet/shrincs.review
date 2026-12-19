@@ -466,7 +466,8 @@ describe("Wave 1 infra, edge, observability, mirror-bridge, and release installe
       const normalized = rule.body
         .slice(m.index)
         .replace(/\$\{data\.aws_region\.current\.region\}/g, "us-east-1")
-        .replace(/\$\{data\.aws_caller_identity\.current\.account_id\}/g, "123456789012");
+        .replace(/\$\{data\.aws_caller_identity\.current\.account_id\}/g, "123456789012")
+        .replace(/\bvar\.backups_bucket_name\b/g, '"shrincs-review-backups-123456789012"');
       const jsonObj = jsonencodeLiteral(normalized);
       const renderedLen = JSON.stringify(jsonObj).length;
       expect(renderedLen, `${rule.name} event_pattern length`).toBeLessThanOrEqual(2048);

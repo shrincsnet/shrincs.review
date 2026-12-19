@@ -51,19 +51,35 @@ locals {
   # AWS_S3_US_EAST_1_REGIONAL_ENDPOINT=regional it uses the regional name served by the gateway endpoint.
   no_proxy = join(",", ["169.254.169.254", "169.254.169.123", "localhost", "127.0.0.1", ".s3.${var.region}.amazonaws.com", "s3.${var.region}.amazonaws.com", "s3.amazonaws.com", ".s3.amazonaws.com", "dynamodb.${var.region}.amazonaws.com"])
 
-  # The API host's own secrets (empty containers). The fourth key, INTERNAL_HMAC_KEY, is the shared
-  # internal-hmac secret from modules/github-app-broker.
+  # The API host's own secrets (empty containers). The core INTERNAL_HMAC_KEY (plus optional LLM/Mirror tier
+  # HMAC keys) come from modules/github-app-broker.
   host_secrets = {
     github-client-secret = "Client secret of the shrincs-review-login GitHub App (identity only)."
     address-hash-key     = "Keyed-hash key for sign-in source addresses (01 REQ-1318)."
     bot-request-key      = "Key for bot-originated requests to the Task API."
   }
-  secret_arns = {
-    GITHUB_CLIENT_SECRET = aws_secretsmanager_secret.host["github-client-secret"].arn
-    INTERNAL_HMAC_KEY    = var.internal_hmac_secret_arn
-    ADDRESS_HASH_KEY     = aws_secretsmanager_secret.host["address-hash-key"].arn
-    BOT_REQUEST_KEY      = aws_secretsmanager_secret.host["bot-request-key"].arn
-  }
+  extra_hmac_secret_arns = [
+    for a in [var.internal_hmac_llm_secret_arn, var.internal_hmac_mirror_secret_arn] : a
+    if a != null && a != ""
+  ]
+  secret_arns = merge(
+    {
+      GITHUB_CLIENT_SECRET = aws_secretsmanager_secret.host["github-client-secret"].arn
+      INTERNAL_HMAC_KEY    = var.internal_hmac_secret_arn
+      ADDRESS_HASH_KEY     = aws_secretsmanager_secret.host["address-hash-key"].arn
+      BOT_REQUEST_KEY      = aws_secretsmanager_secret.host["bot-request-key"].arn
+    },
+    var.enable_tiered_internal_hmac && var.internal_hmac_llm_secret_arn != null && var.internal_hmac_llm_secret_arn != "" ? {
+      INTERNAL_HMAC_KEY_LLM = var.internal_hmac_llm_secret_arn
+    } : {},
+    var.enable_tiered_internal_hmac && var.internal_hmac_mirror_secret_arn != null && var.internal_hmac_mirror_secret_arn != "" ? {
+      INTERNAL_HMAC_KEY_MIRROR = var.internal_hmac_mirror_secret_arn
+    } : {},
+  )
+  secret_arn_order = [
+    for k in ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "INTERNAL_HMAC_KEY_LLM", "INTERNAL_HMAC_KEY_MIRROR", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] : k
+    if contains(keys(local.secret_arns), k)
+  ]
 
   # Exactly the /etc/shrincs/api.env contract of infra/host/README.md: non-secret KEY=VALUE lines only.
   # The secret names themselves never appear as keys (install.sh refuses them); SECRET_ARNS carries ARNs.
@@ -78,7 +94,7 @@ locals {
     NO_PROXY          = local.no_proxy
     BACKUP_BUCKET     = aws_s3_bucket.backups.bucket
     SITE_BUCKET       = aws_s3_bucket.site.bucket
-    SECRET_ARNS       = join(",", [for k in ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] : "${k}=${local.secret_arns[k]}"])
+    SECRET_ARNS       = join(",", [for k in local.secret_arn_order : "${k}=${local.secret_arns[k]}"])
     DB_PATH           = "/var/lib/shrincs/api.sqlite"
     GITHUB_CLIENT_ID  = var.github_login_client_id
     JOB_QUOTA_PER_DAY = tostring(var.job_quota_per_day)
@@ -1427,7 +1443,7 @@ data "aws_iam_policy_document" "api" {
   statement {
     sid       = "OwnSecrets"
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = concat([for s in aws_secretsmanager_secret.host : s.arn], [var.internal_hmac_secret_arn])
+    resources = concat([for s in aws_secretsmanager_secret.host : s.arn], [var.internal_hmac_secret_arn], local.extra_hmac_secret_arns)
   }
   dynamic "statement" {
     for_each = var.enable_prelaunch_brokers ? [1] : []
@@ -1671,7 +1687,7 @@ resource "aws_lambda_function" "deployer" {
   reserved_concurrent_executions = 1
 
   ephemeral_storage {
-    size = 2048
+    size = 4096
   }
 
   environment {

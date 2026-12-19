@@ -125,42 +125,45 @@ module "egress_proxy" {
 }
 
 module "web_host" {
-  source                        = "../../modules/web-host"
-  name_prefix                   = var.name_prefix
-  region                        = var.region
-  bucket_names                  = { site = local.buckets.site, artifacts = local.buckets.artifacts, backups = local.buckets.backups }
-  vpc_id                        = module.network.main_vpc_id
-  subnet_id                     = module.network.api_subnet_id
-  vpc_resolver_cidr             = module.network.main_vpc_resolver_cidr
-  proxy_url                     = module.egress_proxy.proxy_url
-  proxy_cidr                    = "${module.egress_proxy.private_ip}/32"
-  vpc_origin_service_sg_id      = var.vpc_origin_service_sg_id
-  ami_id                        = local.ubuntu_ami
-  api_port                      = var.api_port
-  api_release_version           = var.api_release_version
-  api_release_sha256            = var.api_release_sha256
-  api_apt_packages              = var.api_apt_packages
-  boot_dependencies             = [module.egress_proxy.instance_id, module.network.main_s3_endpoint_id, module.network.api_route_table_association_id]
-  github_login_client_id        = var.github_login_client_id
-  internal_hmac_secret_arn      = module.github_app_broker.internal_hmac_secret_arn
-  content_repo                  = var.content_repo
-  platform_repo                 = var.platform_repo
-  zone_id                       = data.aws_route53_zone.this.zone_id
-  site_hostnames                = var.site_hostnames
-  site_aliases                  = local.site_aliases
-  redirect_hostnames            = local.redirect_hostnames
-  artifacts_hostname            = var.artifacts_hostname
-  enable_prelaunch_brokers      = var.enable_prelaunch_brokers
-  broker_webhost_function_name  = local.brokers["webhost"]
-  broker_reporter_function_name = local.brokers["reporter"]
-  enable_deployer_broker        = var.enable_deployer_broker
-  broker_deployer_function_name = var.enable_prelaunch_brokers || var.enable_deployer_broker ? local.brokers["deployer"] : "none" # none: anonymous reads of the public repo
-  lambda_dist_dir               = var.lambda_dist_dir
-  attestation_signer_workflow   = "${var.platform_repo}/${var.site_attestation_workflow}"
-  site_workflow_path            = var.site_attestation_workflow
-  min_site_sha                  = var.min_site_sha
-  enable_waf                    = var.enable_waf
-  enable_artifacts_waf          = var.enable_artifacts_waf
+  source                          = "../../modules/web-host"
+  name_prefix                     = var.name_prefix
+  region                          = var.region
+  bucket_names                    = { site = local.buckets.site, artifacts = local.buckets.artifacts, backups = local.buckets.backups }
+  vpc_id                          = module.network.main_vpc_id
+  subnet_id                       = module.network.api_subnet_id
+  vpc_resolver_cidr               = module.network.main_vpc_resolver_cidr
+  proxy_url                       = module.egress_proxy.proxy_url
+  proxy_cidr                      = "${module.egress_proxy.private_ip}/32"
+  vpc_origin_service_sg_id        = var.vpc_origin_service_sg_id
+  ami_id                          = local.ubuntu_ami
+  api_port                        = var.api_port
+  api_release_version             = var.api_release_version
+  api_release_sha256              = var.api_release_sha256
+  api_apt_packages                = var.api_apt_packages
+  boot_dependencies               = [module.egress_proxy.instance_id, module.network.main_s3_endpoint_id, module.network.api_route_table_association_id]
+  github_login_client_id          = var.github_login_client_id
+  internal_hmac_secret_arn        = module.github_app_broker.internal_hmac_secret_arn
+  internal_hmac_llm_secret_arn    = module.github_app_broker.internal_hmac_llm_secret_arn
+  internal_hmac_mirror_secret_arn = module.github_app_broker.internal_hmac_mirror_secret_arn
+  enable_tiered_internal_hmac     = var.enable_tiered_internal_hmac
+  content_repo                    = var.content_repo
+  platform_repo                   = var.platform_repo
+  zone_id                         = data.aws_route53_zone.this.zone_id
+  site_hostnames                  = var.site_hostnames
+  site_aliases                    = local.site_aliases
+  redirect_hostnames              = local.redirect_hostnames
+  artifacts_hostname              = var.artifacts_hostname
+  enable_prelaunch_brokers        = var.enable_prelaunch_brokers
+  broker_webhost_function_name    = local.brokers["webhost"]
+  broker_reporter_function_name   = local.brokers["reporter"]
+  enable_deployer_broker          = var.enable_deployer_broker
+  broker_deployer_function_name   = var.enable_prelaunch_brokers || var.enable_deployer_broker ? local.brokers["deployer"] : "none" # none: anonymous reads of the public repo
+  lambda_dist_dir                 = var.lambda_dist_dir
+  attestation_signer_workflow     = "${var.platform_repo}/${var.site_attestation_workflow}"
+  site_workflow_path              = var.site_attestation_workflow
+  min_site_sha                    = var.min_site_sha
+  enable_waf                      = var.enable_waf
+  enable_artifacts_waf            = var.enable_artifacts_waf
 }
 
 module "github_app_broker" {
@@ -254,7 +257,7 @@ module "orchestrator" {
   providers_enabled        = var.orchestrator_providers
   session_secret_arn       = var.orchestrator_session_secret_arn
   research_council_enabled = var.research_council_enabled
-  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
+  internal_hmac_secret_arn = var.enable_tiered_internal_hmac ? module.github_app_broker.internal_hmac_llm_secret_arn : module.github_app_broker.internal_hmac_secret_arn
   monthly_cap_usd          = var.llm_monthly_cap_usd
 }
 
@@ -293,7 +296,7 @@ module "auto_reviewer" {
   name_prefix              = var.name_prefix
   region                   = var.region
   task_api_base            = local.task_api
-  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
+  internal_hmac_secret_arn = var.enable_tiered_internal_hmac ? module.github_app_broker.internal_hmac_llm_secret_arn : module.github_app_broker.internal_hmac_secret_arn
   lambda_dist_dir          = var.lambda_dist_dir
   api_host_role_name       = module.web_host.role_name
   api_log_group_name       = module.web_host.log_group_name
@@ -345,6 +348,7 @@ module "observability" {
   artifacts_distribution_id = module.web_host.artifacts_distribution_id
   site_distribution_id      = module.web_host.distribution_id
   llm_monthly_cap_usd       = var.llm_monthly_cap_usd
+  backups_bucket_name       = local.buckets.backups
 }
 
 module "github" {
@@ -378,7 +382,7 @@ module "mirror_bridge" {
   lambda_dist_dir          = var.lambda_dist_dir
   task_api_base            = local.task_api
   site_origin              = local.task_api
-  internal_hmac_secret_arn = module.github_app_broker.internal_hmac_secret_arn
+  internal_hmac_secret_arn = var.enable_tiered_internal_hmac ? module.github_app_broker.internal_hmac_mirror_secret_arn : module.github_app_broker.internal_hmac_secret_arn
   allowed_mirror_repos     = var.mirror_allowed_repos
   mirror_key_map           = var.mirror_key_map
 }

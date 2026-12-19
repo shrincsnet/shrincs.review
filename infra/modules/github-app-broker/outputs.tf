@@ -27,6 +27,14 @@ output "internal_hmac_secret_arn" {
   value = aws_secretsmanager_secret.internal_hmac.arn
 }
 
+output "internal_hmac_llm_secret_arn" {
+  value = aws_secretsmanager_secret.internal_hmac_llm.arn
+}
+
+output "internal_hmac_mirror_secret_arn" {
+  value = aws_secretsmanager_secret.internal_hmac_mirror.arn
+}
+
 output "function_names" {
   value = { for k, f in aws_lambda_function.fn : k => f.function_name }
 }

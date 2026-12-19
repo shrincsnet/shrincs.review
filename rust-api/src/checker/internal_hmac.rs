@@ -21,6 +21,14 @@ pub struct HmacHeaders {
     pub signature_v2: Option<String>,
 }
 
+/// Trust tier of an authenticated `/internal/*` caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InternalTier {
+    Core,
+    Llm,
+    Mirror,
+}
+
 /// What the v2 signature binds besides the body.
 #[derive(Clone, Copy)]
 pub struct RequestBinding<'a> {
@@ -50,6 +58,34 @@ pub fn verify_internal<'a>(secret: &str, h: &'a HmacHeaders, body: &str, now: Ms
         return Err("outside-replay-window");
     }
     Ok(delivery)
+}
+
+/// Verify headers and body against the configured tiered HMAC keys (`Core`, optional `Llm`, optional `Mirror`).
+/// Returns the delivery ID and the matched tier, or the refusal reason.
+pub fn verify_internal_tiered<'a>(
+    core: &str,
+    llm: Option<&str>,
+    mirror: Option<&str>,
+    h: &'a HmacHeaders,
+    body: &str,
+    now: Ms,
+    req: Option<RequestBinding>,
+) -> Result<(&'a str, InternalTier), &'static str> {
+    let tiers = [
+        (InternalTier::Core, Some(core)),
+        (InternalTier::Llm, llm.filter(|k| !k.is_empty())),
+        (InternalTier::Mirror, mirror.filter(|k| !k.is_empty())),
+    ];
+    let mut last_err = "bad-signature";
+    for (tier, key) in tiers {
+        let Some(key) = key else { continue };
+        match verify_internal(key, h, body, now, req) {
+            Ok(delivery) => return Ok((delivery, tier)),
+            Err("bad-signature") => last_err = "bad-signature",
+            Err(reason) => return Err(reason),
+        }
+    }
+    Err(last_err)
 }
 
 #[cfg(test)]
@@ -85,5 +121,38 @@ mod tests {
         for delivery in ["a.b", "a_b", "a:b", ""] {
             assert!(verify_internal("k", &HmacHeaders { delivery: Some(delivery.into()), ..h.clone() }, r#"{"a":"é"}"#, 1_796_904_000_000, Some(req)).is_err(), "{delivery}");
         }
+    }
+
+    #[test]
+    fn tiered_verification() {
+        let at = 1_765_000_000_000;
+        let req = Some(RequestBinding { method: "POST", path_with_query: "/internal/events" });
+        let sign_with = |key: &str, ts: &str, delivery: &str, body: &str| {
+            let payload = format!("{ts}.{delivery}.{body}");
+            HmacHeaders {
+                timestamp: Some(ts.into()),
+                delivery: Some(delivery.into()),
+                signature: Some(format!("sha256={}", hmac_hex(key, &payload))),
+                signature_v2: Some(format!("sha256={}", hmac_hex(key, format!("POST\n/internal/events\n{payload}")))),
+            }
+        };
+        let body = r#"{"type":"orchestrator.run"}"#;
+        let h_core = sign_with("core-k", "1765000000", "d-core", body);
+        let h_llm = sign_with("llm-k", "1765000000", "d-llm", body);
+        let h_mirror = sign_with("mirror-k", "1765000000", "d-mirror", body);
+        let h_other = sign_with("unknown-k", "1765000000", "d-other", body);
+
+        assert_eq!(verify_internal_tiered("core-k", Some("llm-k"), Some("mirror-k"), &h_core, body, at, req), Ok(("d-core", InternalTier::Core)));
+        assert_eq!(verify_internal_tiered("core-k", Some("llm-k"), Some("mirror-k"), &h_llm, body, at, req), Ok(("d-llm", InternalTier::Llm)));
+        assert_eq!(verify_internal_tiered("core-k", Some("llm-k"), Some("mirror-k"), &h_mirror, body, at, req), Ok(("d-mirror", InternalTier::Mirror)));
+        assert_eq!(verify_internal_tiered("core-k", Some("llm-k"), Some("mirror-k"), &h_other, body, at, req), Err("bad-signature"));
+
+        // Empty optional keys are treated as unconfigured.
+        assert_eq!(verify_internal_tiered("core-k", Some(""), None, &h_llm, body, at, req), Err("bad-signature"));
+        assert_eq!(verify_internal_tiered("core-k", None, Some(""), &h_mirror, body, at, req), Err("bad-signature"));
+
+        // Valid Llm/Mirror signature outside the replay window reports outside-replay-window, not bad-signature.
+        assert_eq!(verify_internal_tiered("core-k", Some("llm-k"), Some("mirror-k"), &h_llm, body, at + 300_001, req), Err("outside-replay-window"));
+        assert_eq!(verify_internal_tiered("core-k", Some("llm-k"), Some("mirror-k"), &h_mirror, body, at + 300_001, req), Err("outside-replay-window"));
     }
 }

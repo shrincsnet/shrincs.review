@@ -33,7 +33,7 @@ fn record(r: &LiveRecordFact) -> Value {
 pub fn compare(first: &Value, c: &Value) -> Found {
     let mut policy = Policy(first["policy"].clone());
     let content = Content { policy: Arc::new(policy.clone()), governance: Default::default(), repo: None, repo_root: "/none".into() };
-    let app = Arc::new(App::new(Box::new(H), Box::new(H), Box::new(DiskLoader), ApiConfig::default(), ApiSecrets { internal_hmac_key: "k".into(), address_hash_key: "k".into(), bot_request_key: "k".into() }, Flags::default(), content));
+    let app = Arc::new(App::new(Box::new(H), Box::new(H), Box::new(DiskLoader), ApiConfig::default(), ApiSecrets { internal_hmac_key: "k".into(), address_hash_key: "k".into(), bot_request_key: "k".into(), ..ApiSecrets::default() }, Flags::default(), content));
     let shared = open_db(None).unwrap();
     let ctx = app.ctx(Db::hold(&shared));
     let n = c["n"].as_u64().unwrap() as usize;

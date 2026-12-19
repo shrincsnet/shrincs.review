@@ -66,7 +66,7 @@ pub fn app(env: &Env, whole_repo: bool) -> Result<Arc<App>, String> {
     let flags = Flags { auto_review_gate: auto_review_enabled(&|k| env.get(k).cloned()).is_some(), started_at: js::iso(crate::aws::system_now()), ..Flags::default() };
     // Nothing that an operator does needs a secret.
     let unused = || "a-command-has-no-secrets".to_owned();
-    let secrets = ApiSecrets { internal_hmac_key: unused(), address_hash_key: unused(), bot_request_key: unused() };
+    let secrets = ApiSecrets { internal_hmac_key: unused(), address_hash_key: unused(), bot_request_key: unused(), ..ApiSecrets::default() };
     Ok(Arc::new(App::new(Box::new(System { fixed_now: None }), Box::new(Nobody), Box::new(DiskLoader), config, secrets, flags, content)))
 }
 

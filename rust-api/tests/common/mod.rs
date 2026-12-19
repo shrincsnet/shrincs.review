@@ -251,7 +251,7 @@ impl Env {
         let content = Content { policy: loader::load_policy(checkout()).unwrap().into(), governance: loader::load_governance(root).unwrap().into(), repo: Some(repo.clone()), repo_root: root.to_str().unwrap().into() };
         let clock = Arc::new(AtomicI64::new(now));
         let app = Arc::new(App::new(Box::new(Clock(clock.clone())), outbound, Box::new(DiskLoader), ApiConfig { admin_http_controls: true, ..Default::default() },
-            ApiSecrets { internal_hmac_key: "hmac".into(), address_hash_key: "addr".into(), bot_request_key: "bot".into() }, Flags::default(), content));
+            ApiSecrets { internal_hmac_key: "hmac".into(), address_hash_key: "addr".into(), bot_request_key: "bot".into(), ..ApiSecrets::default() }, Flags::default(), content));
         let db = open_db(None).unwrap();
         import_repo(&app.ctx(Db::hold(&db)), "startup", "system:import", Some(repo), true).unwrap();
         Env { app, db, clock }

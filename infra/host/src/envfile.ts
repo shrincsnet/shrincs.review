@@ -38,8 +38,11 @@ export function parseSecretArns(v: string | undefined): [string, string][] {
   return out;
 }
 
-/** Required API secrets (rust-api/src/api_config.rs). GITHUB_APP_READ_TOKEN is optional. */
+/** Required API secrets (rust-api/src/api_config.rs). */
 export const REQUIRED_SECRETS = ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"] as const;
+
+/** Optional API secrets accepted in SECRET_ARNS alongside REQUIRED_SECRETS. */
+export const OPTIONAL_SECRETS = ["GITHUB_APP_READ_TOKEN", "INTERNAL_HMAC_KEY_LLM", "INTERNAL_HMAC_KEY_MIRROR"] as const;
 
 export function renderSecretsEnv(values: [string, string][]): string {
   const lines = ["# Generated at service start by hostctl fetch-secrets. tmpfs only; never copy to disk."];

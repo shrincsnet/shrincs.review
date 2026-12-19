@@ -51,6 +51,7 @@ impl AttEnv {
             internal_hmac_key: "test-internal-hmac-key".into(),
             address_hash_key: "test-addr-key".into(),
             bot_request_key: "test-bot-key".into(),
+            ..ApiSecrets::default()
         };
         let app = Arc::new(App::new(Box::new(Clock(clock)), Box::new(Nobody), Box::new(DiskLoader), config, secrets, Flags::default(), content));
         let db = open_db(None).unwrap();

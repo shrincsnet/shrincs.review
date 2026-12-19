@@ -121,3 +121,9 @@ variable "api_log_group_name" {
   description = "API host log group (modules/web-host log_group_name); API worker and shutdown ALERT filters read it."
   type        = string
 }
+
+variable "backups_bucket_name" {
+  description = "Optional S3 backups bucket name; when set, alerts on CloudTrail S3 data events (DeleteObject, DeleteObjects, PutObjectRetention, PutObjectLegalHold) targeting the bucket."
+  type        = string
+  default     = null
+}

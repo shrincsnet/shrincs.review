@@ -705,6 +705,35 @@ resource "aws_cloudwatch_event_target" "alert_tampering_changes" {
   arn  = aws_sns_topic.alerts.arn
 }
 
+# CloudTrail S3 data-event alerting for tampering with the backups bucket (object deletion or Object Lock edits).
+resource "aws_cloudwatch_event_rule" "backups_object_tampering" {
+  count       = var.backups_bucket_name == null || var.backups_bucket_name == "" ? 0 : 1
+  name        = "${var.name_prefix}-backups-object-tampering"
+  description = "CloudTrail S3 data events deleting objects or modifying Object Lock retention/legal hold on the backups bucket"
+  event_pattern = jsonencode({
+    source        = ["aws.s3"]
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      eventSource = ["s3.amazonaws.com"]
+      eventName = [
+        "DeleteObject",
+        "DeleteObjects",
+        "PutObjectRetention",
+        "PutObjectLegalHold",
+      ]
+      requestParameters = {
+        bucketName = [var.backups_bucket_name]
+      }
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "backups_object_tampering" {
+  count = var.backups_bucket_name == null || var.backups_bucket_name == "" ? 0 : 1
+  rule  = aws_cloudwatch_event_rule.backups_object_tampering[0].name
+  arn   = aws_sns_topic.alerts.arn
+}
+
 # ---------------------------------------------------------------- LLM (Bedrock share) budget
 # Alerts only (ADR 5080): no Budgets action. The orchestrator enforces the same cap in code (ADR 5040).
 

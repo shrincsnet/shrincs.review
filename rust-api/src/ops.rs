@@ -3,7 +3,7 @@
 use crate::attestations::record_execution_attestation;
 use crate::mirror_feedback::{record_mirror_feedback, record_mirror_published};
 use crate::{
-    audit::{AuditInput, append_audit}, autoreview::apply_result, checker::{internal_hmac::{HmacHeaders, RequestBinding, verify_internal}, replenish::replenish_policy}, context::Ctx,
+    audit::{AuditInput, append_audit}, autoreview::apply_result, checker::{internal_hmac::{HmacHeaders, InternalTier, RequestBinding, verify_internal_tiered}, replenish::replenish_policy}, context::Ctx,
     controls::{delete_control, get_control, set_control}, db::{bind, number},
     implementers::{offer_for, operator_audit, operator_audit_entries, pending_roster, reservations, reserve, verify_fixed}, internal::release_on_close, js, ledger_reads::{read_ledger_entries, read_ledger_watermark},
     leases::{in_grace, lease_public, lease_row, link_submission, void_foreign_submissions}, onboarding::standing,
@@ -566,14 +566,28 @@ pub fn record_delivery(ctx: &Ctx, delivery: &str) -> Res {
     Ok(())
 }
 
-/// Verify the internal HMAC headers (ADR 0007/4002). Returns the delivery ID; `dedupe` also claims it. Every caller binds the
-/// request: pass `req` with the method and the raw path and query.
-pub fn verify_hmac(ctx: &Ctx, h: &HmacHeaders, body: &str, dedupe: bool, req: Option<RequestBinding>) -> Res<String> {
-    let delivery = verify_internal(&ctx.secrets.internal_hmac_key, h, body, ctx.now(), req).map_err(|reason| ApiError::new(Category::Unauthenticated, reason))?;
+/// Verify the internal HMAC headers against the configured tiered keys (ADR 0007/4002).
+/// Returns `(delivery_id, matched_tier)`; `dedupe` also claims the delivery ID.
+pub fn verify_hmac_tiered(ctx: &Ctx, h: &HmacHeaders, body: &str, dedupe: bool, req: Option<RequestBinding>) -> Res<(String, InternalTier)> {
+    let (delivery, tier) = verify_internal_tiered(
+        &ctx.secrets.internal_hmac_key,
+        ctx.secrets.internal_hmac_key_llm.as_deref(),
+        ctx.secrets.internal_hmac_key_mirror.as_deref(),
+        h,
+        body,
+        ctx.now(),
+        req,
+    ).map_err(|reason| ApiError::new(Category::Unauthenticated, reason))?;
     if dedupe {
         record_delivery(ctx, delivery)?;
     }
-    Ok(delivery.to_owned())
+    Ok((delivery.to_owned(), tier))
+}
+
+/// Verify the internal HMAC headers (ADR 0007/4002). Returns the delivery ID; `dedupe` also claims it. Every caller binds the
+/// request: pass `req` with the method and the raw path and query.
+pub fn verify_hmac(ctx: &Ctx, h: &HmacHeaders, body: &str, dedupe: bool, req: Option<RequestBinding>) -> Res<String> {
+    verify_hmac_tiered(ctx, h, body, dedupe, req).map(|(delivery, _)| delivery)
 }
 
 /// One webhook or Lambda event: POST /internal/events. Deliveries can arrive twice (the route claims the delivery ID) and out of
