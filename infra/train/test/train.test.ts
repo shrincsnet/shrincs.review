@@ -1445,6 +1445,68 @@ describe("Train.cycle (ADR 5098)", () => {
     expect(existsSync(join(mirrorDir, "objects", "info", "commit-graph"))).toBe(true);
   });
 
+  it("runs mirror GC under sustained busy load and prunes unreachable and already-packed loose objects", async () => {
+    setup([1, 2, 3]);
+    const mirrorDir = join(work, "mirror.git");
+    const logs: Record<string, unknown>[] = [];
+    const capture = Logger.make(({ message, fiber }) => {
+      const msg = Array.isArray(message) ? message.join(" ") : String(message);
+      logs.push({ msg, ...fiber.getRef(References.CurrentLogAnnotations) });
+    });
+    let open = [pull(1)];
+    const layer = makeTrainLayer(
+      cfg("live", {
+        gcIntervalMs: 6 * 3600_000,
+        gcPruneExpire: "now",
+        prunePackedIntervalMs: 10 * 60_000,
+      }),
+      fakeGitHubLayer(() => open),
+    ).pipe(Layer.merge(TestClock.layer()), Layer.merge(Logger.layer([capture])));
+
+    let orphanSha = "";
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-16T12:00:00Z"));
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+
+        // First busy cycle at t=0: does not delay push with full GC.
+        yield* t.cycle();
+        expect(logs.filter((l) => l.msg === "train.gc")).toHaveLength(0);
+
+        // Create an unreachable loose blob (like an aborted merge-tree object) and a duplicate loose copy of a packed object.
+        orphanSha = execFileSync("git", ["-C", mirrorDir, "hash-object", "-w", "--stdin"], {
+          input: "orphan-merge-tree-object\n",
+          encoding: "utf8",
+        }).trim();
+        expect(existsSync(join(mirrorDir, "objects", orphanSha.slice(0, 2), orphanSha.slice(2)))).toBe(true);
+
+        // Busy cycle inside gcIntervalMs: does not run full GC yet.
+        open = [pull(2)];
+        yield* TestClock.adjust(Duration.hours(1));
+        yield* t.cycle();
+        expect(logs.filter((l) => l.msg === "train.gc")).toHaveLength(0);
+        expect(existsSync(join(mirrorDir, "objects", orphanSha.slice(0, 2), orphanSha.slice(2)))).toBe(true);
+
+        // Sustained busy cycle past gcIntervalMs: full GC runs even without an idle window and prunes the orphan.
+        open = [pull(3)];
+        yield* TestClock.adjust(Duration.hours(6));
+        yield* t.cycle();
+        const gcLogs = logs.filter((l) => l.msg === "train.gc");
+        expect(gcLogs).toHaveLength(1);
+        expect(gcLogs[0]?.idle).toBe(false);
+      }).pipe(Effect.provide(layer)),
+    );
+
+    expect(existsSync(join(mirrorDir, "objects", orphanSha.slice(0, 2), orphanSha.slice(2)))).toBe(false);
+    const counts = execFileSync("git", ["-C", mirrorDir, "count-objects", "-v"], { encoding: "utf8" });
+    expect(counts).toMatch(/prune-packable:\s+0/);
+    const packFiles = readdirSync(join(mirrorDir, "objects", "pack"));
+    expect(packFiles).toContain("multi-pack-index");
+    expect(packFiles.some((f) => f.endsWith(".bitmap"))).toBe(true);
+    expect(existsSync(join(mirrorDir, "objects", "info", "commit-graph"))).toBe(true);
+  });
+
   it("memoizes (pr, head_sha) verdicts within a cycle across rebuilds without caching unavailable results", async () => {
     const calls: { number: number; head_sha: string }[][] = [];
     let attempt = 0;

@@ -53,9 +53,9 @@ variable "instance_type" {
 }
 
 variable "root_volume_gib" {
-  description = "Encrypted gp3 root: OS, the bare mirror of the repository, batch worktrees and node_modules."
+  description = "Encrypted gp3 root: OS, the bare mirror of the repository, batch worktrees and node_modules (raised from 64 GiB after 2026-12-18 ENOSPC)."
   type        = number
-  default     = 64
+  default     = 200
 }
 
 variable "artifacts_bucket_name" {

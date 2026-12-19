@@ -62,9 +62,13 @@ export interface TrainConfig {
   readonly allowMissingActionsAfterMs?: number;
   /** Minimum interval (ms) between stale `refs/pull/*` prune passes (default 10 minutes). */
   readonly refPruneIntervalMs?: number;
-  /** Minimum interval (ms) between idle-window `git repack`/`commit-graph` maintenance runs (default 6 hours). */
+  /** Minimum interval (ms) between lightweight `git prune-packed` passes (default 10 minutes). */
+  readonly prunePackedIntervalMs?: number;
+  /** Minimum interval (ms) between mirror `git repack`/`prune`/`commit-graph` maintenance runs (default 6 hours). */
   readonly gcIntervalMs?: number;
-  /** Per-command timeout (ms) for idle `git repack`/`commit-graph` maintenance (default 2 minutes). */
+  /** Expiry passed to `git prune --expire=<v>` during mirror GC (default `1.hour.ago`). */
+  readonly gcPruneExpire?: string;
+  /** Per-command timeout (ms) for mirror maintenance commands (default 2 minutes). */
   readonly gcTimeoutMs?: number;
 }
 
@@ -243,7 +247,9 @@ const WAITING: ReadonlySet<string> = new Set([
 ]);
 
 export const DEFAULT_REF_PRUNE_INTERVAL_MS = 10 * 60_000;
+export const DEFAULT_PRUNE_PACKED_INTERVAL_MS = 10 * 60_000;
 export const DEFAULT_GC_INTERVAL_MS = 6 * 3600_000;
+export const DEFAULT_GC_PRUNE_EXPIRE = "1.hour.ago";
 export const DEFAULT_GC_TIMEOUT_MS = 120_000;
 export const MAX_HEADS_CACHE = 20_000;
 export const MAX_CONFIRMED_GATES = 20_000;
@@ -295,7 +301,9 @@ interface TrainInternalState {
   lastFullScan: number;
   lastWaitingRefresh: number;
   lastScanAt: number;
+  firstCycleAt: number | undefined;
   lastRefPruneAt: number | undefined;
+  lastPrunePackedAt: number | undefined;
   lastGcAt: number | undefined;
   readonly parked: Map<number, ParkedEntry>;
   /** PRs the checks refused, with the head and gate they had: offered again after every PR not tried yet. */
@@ -372,7 +380,9 @@ export const layer = Layer.effect(
       lastFullScan: 0,
       lastWaitingRefresh: 0,
       lastScanAt: 0,
+      firstCycleAt: undefined,
       lastRefPruneAt: undefined,
+      lastPrunePackedAt: undefined,
       lastGcAt: undefined,
       parked: loadParkedMap(cfg.parkFile),
       refused: new Map(),
@@ -1014,21 +1024,57 @@ export const layer = Layer.effect(
     });
 
     /**
-     * Bounded idle-window mirror maintenance: consolidate packs with multi-pack-index + bitmaps and refresh the
-     * reachable commit-graph so `merge-tree`, `rev-list`, and `isAncestor` stay fast as the mirror grows.
+     * Lightweight loose-object cleanup: removes loose objects already present in packfiles (`prune-packable`).
+     * `git merge-tree --write-tree` creates large loose trees on every batch; pruning already-packed duplicates on
+     * busy cycles prevents multi-tens-of-GiB loose object bloat even when the train never sees an idle window.
      */
-    const runMirrorGc = Effect.fn("Train.runMirrorGc")(function* (force = false) {
+    const prunePackedObjects = Effect.fn("Train.prunePackedObjects")(function* (force = false) {
       if (!existsSync(join(cfg.mirrorDir, "HEAD"))) return false;
       const st = yield* Ref.get(stRef);
       const nowMs = yield* Clock.currentTimeMillis;
+      const intervalMs = cfg.prunePackedIntervalMs ?? DEFAULT_PRUNE_PACKED_INTERVAL_MS;
+      if (!force && st.lastPrunePackedAt !== undefined && nowMs - st.lastPrunePackedAt < intervalMs) return false;
+      st.lastPrunePackedAt = nowMs;
+      const timeoutMs = cfg.gcTimeoutMs ?? DEFAULT_GC_TIMEOUT_MS;
+      return yield* git.run(["prune-packed", "-q"], { timeoutMs }).pipe(
+        Effect.as(true),
+        Effect.catchTag("TrainGit.CommandError", (e) =>
+          Effect.logWarning("train.gc-failed").pipe(
+            Effect.annotateLogs({ step: "prune-packed", error: e.message.slice(0, 200) }),
+            Effect.as(false),
+          ),
+        ),
+      );
+    });
+
+    /**
+     * Bounded mirror maintenance: geometrically consolidate packs with multi-pack-index + bitmaps, remove
+     * already-packed and expired unreachable loose objects (from aborted/rebuilt `merge-tree` runs), and refresh
+     * the reachable commit-graph. Runs on idle windows and at least once per `gcIntervalMs` under sustained load so
+     * busy periods cannot starve GC into ENOSPC.
+     */
+    const runMirrorGc = Effect.fn("Train.runMirrorGc")(function* (opts: { readonly force?: boolean; readonly idle?: boolean } = {}) {
+      if (!existsSync(join(cfg.mirrorDir, "HEAD"))) return false;
+      const st = yield* Ref.get(stRef);
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (st.firstCycleAt === undefined) st.firstCycleAt = nowMs;
       const intervalMs = cfg.gcIntervalMs ?? DEFAULT_GC_INTERVAL_MS;
-      if (!force && st.lastGcAt !== undefined && nowMs - st.lastGcAt < intervalMs) return false;
+      const idle = opts.idle ?? true;
+      if (!opts.force) {
+        if (idle) {
+          if (st.lastGcAt !== undefined && nowMs - st.lastGcAt < intervalMs) return false;
+        } else {
+          const anchor = st.lastGcAt ?? st.firstCycleAt;
+          if (nowMs - anchor < intervalMs) return false;
+        }
+      }
       st.lastGcAt = nowMs;
       const timeoutMs = cfg.gcTimeoutMs ?? DEFAULT_GC_TIMEOUT_MS;
+      const pruneExpire = cfg.gcPruneExpire ?? DEFAULT_GC_PRUNE_EXPIRE;
 
       const gcStart = yield* Clock.currentTimeMillis;
       const repacked = yield* git
-        .run(["repack", "-q", "-d", "-l", "--write-midx", "--write-bitmap-index"], { timeoutMs })
+        .run(["repack", "-q", "-d", "-l", "--geometric=2", "--write-midx", "--write-bitmap-index"], { timeoutMs })
         .pipe(
           Effect.as(true),
           Effect.catchTag("TrainGit.CommandError", (e) =>
@@ -1039,6 +1085,25 @@ export const layer = Layer.effect(
           ),
         );
       if (!repacked) return false;
+
+      yield* git.run(["prune-packed", "-q"], { timeoutMs }).pipe(
+        Effect.catchTag("TrainGit.CommandError", (e) =>
+          Effect.logWarning("train.gc-failed").pipe(
+            Effect.annotateLogs({ step: "prune-packed", error: e.message.slice(0, 200) }),
+            Effect.asVoid,
+          ),
+        ),
+      );
+      st.lastPrunePackedAt = yield* Clock.currentTimeMillis;
+
+      yield* git.run(["prune", `--expire=${pruneExpire}`], { timeoutMs }).pipe(
+        Effect.catchTag("TrainGit.CommandError", (e) =>
+          Effect.logWarning("train.gc-failed").pipe(
+            Effect.annotateLogs({ step: "prune", error: e.message.slice(0, 200) }),
+            Effect.asVoid,
+          ),
+        ),
+      );
 
       const graphed = yield* git
         .run(["commit-graph", "write", "--reachable"], { timeoutMs })
@@ -1053,7 +1118,7 @@ export const layer = Layer.effect(
         );
       if (graphed) {
         yield* Effect.logInfo("train.gc").pipe(
-          Effect.annotateLogs({ ms: (yield* Clock.currentTimeMillis) - gcStart }),
+          Effect.annotateLogs({ idle, ms: (yield* Clock.currentTimeMillis) - gcStart }),
         );
       }
       return graphed;
@@ -1069,7 +1134,8 @@ export const layer = Layer.effect(
 
       const finish = Effect.fnUntraced(function* (idle = false) {
         yield* pruneStalePullRefs();
-        if (idle) yield* runMirrorGc();
+        const gcRan = yield* runMirrorGc({ idle });
+        if (!gcRan) yield* prunePackedObjects();
         const nowEnd = yield* Clock.currentTimeMillis;
         const statsEnd = yield* gh.stats();
         ms.total = nowEnd - t0;
