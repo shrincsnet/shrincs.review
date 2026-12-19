@@ -2,7 +2,7 @@
 id: DIG-core-protocol-0034
 type: web-digest
 title: SHRINCS utility contracts, digest fields and WOTS chain counts
-summary: Across 39 R1 records and one R4 HMAC check, this digest separates caller-supplied lengths from parser checks, traces the 175 bits selected from the stateless digest, and derives WOTS recovery counts from ordered digits.
+summary: Across 39 R1 records and one R4 HMAC check (39 accepted; 1 superseded by FND-065130), this digest separates caller-supplied lengths from parser checks, traces the 175 bits selected from the stateless digest, and derives WOTS recovery counts from ordered digits.
 authors:
 - 22943297
 agent:
@@ -17,14 +17,18 @@ agent:
     role: independent verification and editing
   guardrail_encountered: false
 created: '2026-12-15'
-updated: '2026-12-15'
+updated: '2026-12-19'
 license: MIT
 lease: LSE-050173
 links:
 - type: about
   target: COD-bip-impl-r1-utilities
+- type: cites
+  target: FND-065130
 task: TASK-910348
 stratum: core-protocol
+cross_stratum_refs:
+- FND-065130
 targets:
 - COD-bip-impl-r1-utilities
 themes:
@@ -36,7 +40,7 @@ themes:
 - fors-indices
 - wots-tw-checksum
 - verification-cost
-inputs_merkle_root: 9180f253cca18cb415e4ee955c9ee7cd746a8a939f4644daee5b614697423f90
+inputs_merkle_root: 6cd4e9742cca48a00b5f7b40b02e984ceaabf1adefbcf485437e6ce2d68d811e
 records:
 - id: GRV-009914
   sha256: 57ca86eb101e58c8b0b53d713eb6f3b552d91ddb1b3488777a8a577a9d06c55b
@@ -105,8 +109,8 @@ records:
   sha256: 8a4b36248cd04a10ab950212e5d9cadec1c3eaa7aba5a071d7b139768095114b
   state: accepted
 - id: GRV-010670
-  sha256: 83291c083df3ce20e23c25afe95a859debb9ea12fef1ebd8e48a54191ba171d8
-  state: accepted
+  sha256: bc763b2234743eb0e271f5357c0673f173d0bd5d26e184acbf34febb5ca4a7ce
+  state: superseded-by-finding
 - id: GRV-010715
   sha256: b227b13f1ee9a44dfd35ca50865f69891a243cf6eca164b2ff39eef18eca9f38
   state: accepted
@@ -162,15 +166,19 @@ records:
 
 ## Scope
 
-The 40 records for `COD-bip-impl-r1-utilities` trace how the Python reference determines field widths. A caller may have to supply an exact length, a hash may guarantee it, or a parser may check it. The distinction matters when a helper can return the expected number of digits even for a short input.
+The 40 records for [COD-bip-impl-r1-utilities] trace how the Python reference determines field widths. A caller may have to supply an exact length, a hash may guarantee it, or a parser may check it. The distinction matters when a helper can return the expected number of digits even for a short input.
 
-Of the 40 records, 39 concern R1 at `4a01ad55`. The sole R4 record covers `xor` in HMAC [GRV-028032]. All statements below concern R1 unless explicitly marked R4.
+Of the 40 records, 39 concern R1 at `4a01ad55`, and the sole R4 record covers `xor` in HMAC [GRV-028032]. Currently **39 members are `accepted`** and **1 member is `superseded-by-finding`**: [GRV-010670] (promoted to [FND-065130]). All statements below concern R1 unless explicitly marked R4.
 
-**Method.** The Codex gpt-6.3-astra author received TASK-910348, its context and the public sources. It grouped the records by width constraints and derived the chain counts. The coordinating Codex GPT-6 agent received the draft and sources, checked the 40 member fingerprints and root, R1 and R4 attribution, field splits, hash budgets and checksum extrema, and agreed with the conclusion. This was static analysis. Neither agent executed upstream software or replayed proofs.
+**Refresh delta (`TASK-911339`).** All 40 member records on `upstream/main` were re-fingerprinted with the checker's `recordContentSha256`. Membership is unchanged; the sole input delta is [GRV-010670], which moved from `accepted` (`83291c08...`) to `superseded-by-finding` (`bc763b22...`, carrying `promoted_to_finding: FND-065130`), updating `inputs_merkle_root` from `9180f253...` to `6cd4e9742cca48a00b5f7b40b02e984ceaabf1adefbcf485437e6ce2d68d811e` (superseding the pre-promotion `rejected` root `8ffe1927...` recorded when `TASK-911339` was opened). The 39 remaining accepted tuples are unchanged; [GRV-010670] is removed from `## Verified invariants`, and [FND-065130] is recorded under `## Confirmed discrepancies`.
+
+**Method (initial `TASK-910348`).** The Codex gpt-6.3-astra author received TASK-910348, its context and the public sources. It grouped the records by width constraints and derived the chain counts. The coordinating Codex GPT-6 agent received the draft and sources, checked the 40 member fingerprints and root, R1 and R4 attribution, field splits, hash budgets and checksum extrema, and agreed with the conclusion. This was static analysis. Neither agent executed upstream software or replayed proofs.
 
 ## Confirmed discrepancies
 
-All 40 members are null results. None is a finding record. Corrections to a member's interpretation and examples outside a helper's contract do not establish a confirmed discrepancy in this set.
+None of the 40 member records is itself a finding record, and none establishes a defect in `SHRINCS.md` or `impl/shrincs.py`. One member graveyard record has been superseded by an accepted finding correcting an erroneous technical claim in that record:
+
+- [FND-065130] Supersedes [GRV-010670]: the superseded graveyard record erroneously stated that a 32-byte `sk_seed` shifts the first SHA-256 block and triggers HMAC key pre-hashing in `PRF`. In `SHRINCS.md` (lines 482-520) and `impl/shrincs.py`, `PRF` uses plain `SHA-256(pk_seed || 0^48 || ADRS || sk_seed)` where `sk_seed` is trailing data at byte offset 86 (leaving the first 64-byte block unchanged), while `PRF_msg_sl` and `PRF_msg_sf` use `sk_prf` (not `sk_seed`) as the HMAC key.
 
 ## Verified invariants
 
@@ -178,24 +186,24 @@ All 40 members are null results. None is a finding record. Corrections to a memb
 
 - In the reference annotations, `Bytes[a:b]` includes both endpoints and an omitted lower bound means zero. `UInt64` bounds an integer value. Message lengths have their own byte bounds. Python stores the bounds as metadata and the reviewed mypy plugin checks underlying types. The 48-byte key generation seed, 82-byte signing key and optional 16-byte randomness therefore remain caller obligations. [GRV-018372] [GRV-003403] [GRV-014759] [GRV-014553]
 - With an 82-byte signing key, a context longer than 255 bytes takes precedence over any structure error. Signing returns `ContextTooLong` and verification returns false for that context. Otherwise, an unknown shape, depth zero for either built-in shape, or balanced depth above 64 yields `InvalidFxmssStructure` before leaf selection, even without a counter. Key generation applies the same three checks to a two-byte structure. The short error description omits the zero-depth case. [GRV-010140] [GRV-018442] [GRV-018355] [GRV-018300]
-- For a nonnegative byte width `n`, unsigned big-endian encoding requires `0 ≤ x < 2^(8n)`. At width zero only zero fits and its encoding is empty. A nonempty signature instead selects its format by its first byte. Value 255 selects stateless verification, while 0 through 254 specify a stateful height. The resulting length checks give a zero leaf index its ordinary numeric meaning. [GRV-018437] [GRV-018548]
+- For a nonnegative byte width `n`, unsigned big-endian encoding requires `0 <= x < 2^(8n)`. At width zero only zero fits and its encoding is empty. A nonempty signature instead selects its format by its first byte. Value 255 selects stateless verification, while 0 through 254 specify a stateful height. The resulting length checks give a zero leaf index its ordinary numeric meaning. [GRV-018437] [GRV-018548]
 - In `Address.pack`, Python's unsigned conversion checks that the height fits one byte and the index fits eight, even with assertions disabled. This does not establish membership in a particular tree. For the combined WOTS+C address word, shape and depth must each fit one byte before packing. Conversion checks the resulting word as a whole. [GRV-011701] [GRV-003111]
 
 ### Hash inputs and digit extraction
 
-- With 16-byte seeds, `PRF` places `pk_seed` and 48 zero bytes before the 22-byte address and `sk_seed` after it. The earlier observation about changing the first block applies only to `pk_seed` [GRV-010670]. The correction places `sk_seed` at byte offset 86 in the SHA-256 input. The message PRFs separately derive their HMAC keys from `sk_prf`. [GRV-027146]
+- With 16-byte seeds, `PRF` is plain SHA-256 placing `pk_seed` and 48 zero bytes before the 22-byte address and `sk_seed` after it at byte offset 86, so changing `sk_seed` length does not alter the first 64-byte block; `PRF_msg_sl` and `PRF_msg_sf` separately derive their HMAC keys from `sk_prf`. [GRV-027146]
 - Given 16 bytes of `sk_prf`, stateless HMAC key padding adds 48 zeros. The stateful message PRF already appends 48 bytes of `0xff`. Both XOR operations therefore have two 64-byte operands. The pads account for the largest individual `replicate` requests in these paths. [GRV-018496] [GRV-018789] The R4 record counts two XOR calls per completed signature on either path and none during key generation or verification. [GRV-028032]
-- At the inclusive message cap of `2^61 − 384` bytes and a 255-byte context, the stateless and stateful signing prefixes occupy 353 and 362 bytes. Against SHA-256's `2^61 − 1` byte ceiling this leaves 30 and 21 bytes respectively. Verification takes the randomizer from the signature, saving 32 prefix bytes on each path. The message cap remains a caller precondition throughout. [GRV-010715] [GRV-003474] [GRV-003403]
+- At the inclusive message cap of `2^61 - 384` bytes and a 255-byte context, the stateless and stateful signing prefixes occupy 353 and 362 bytes. Against SHA-256's `2^61 - 1` byte ceiling this leaves 30 and 21 bytes respectively. Verification takes the randomizer from the signature, saving 32 prefix bytes on each path. The message cap remains a caller precondition throughout. [GRV-010715] [GRV-003474] [GRV-003403]
 - For positive digit width `b` and count, `base_2b` reads most significant bits first. Refilling only as needed gives at most `b + 7` bits before emission and at most seven afterward. With four-bit digits the buffer alternates between eight and four bits. The ten 13-bit FORS digits reach 20 bits. An unsigned rolling implementation with logical shifts and a 13-bit output mask needs only those low 20 bits. [GRV-018549] [GRV-018553] [GRV-010671] [GRV-010564]
 - Given the 32-byte stateless digest, the first 17 bytes supply the **high** 130 bits for FORS. The next five and two bytes supply the **low** 36 tree bits and nine leaf bits respectively. Those 175 selected bits come from three separately rounded fields. The nine-bit leaf comes from integer reduction. Only the FORS field uses `base_2b` here. [GRV-010229] [GRV-018550] [GRV-010245]
 - A direct helper call on the first 16 of those 17 bytes still produces ten digits. Zero fill affects only the low two bits of the last digit. It leaves the tuple unchanged precisely when the omitted byte starts with two zero bits. The actual FORS call supplies all 17 bytes. Thus even agreement on all ten values cannot by itself certify the input length. [GRV-011100] [GRV-010111]
 
 ### Checksums and chain work
 
-- WOTS-TW signing and recovery each derive 32 four-bit digits from the same 16-byte layer input and append three hexadecimal digits for `C = 480 − sum(digits)`. They use the direct routine. Reversing the bytes within each four-byte word preserves the sum and checksum while generally changing the ordered digits. [GRV-002562] [GRV-002583] [GRV-009914]
-- For positive `k` and `b`, a checksum fitting `k` digits of width `b` occupies the leading `k × b` bits of the alternative encoding. At R1, `C` ranges from 0 to 480. Shifting by four gives at most 7,680, within signed 16-bit range. For hexadecimal digits `abc`, the big-endian bytes are `ab c0`, so the reader discards only padding and retains leading zeros. [GRV-002537] [GRV-002783] [GRV-002563]
+- WOTS-TW signing and recovery each derive 32 four-bit digits from the same 16-byte layer input and append three hexadecimal digits for `C = 480 - sum(digits)`. They use the direct routine. Reversing the bytes within each four-byte word preserves the sum and checksum while generally changing the ordered digits. [GRV-002562] [GRV-002583] [GRV-009914]
+- For positive `k` and `b`, a checksum fitting `k` digits of width `b` occupies the leading `k * b` bits of the alternative encoding. At R1, `C` ranges from 0 to 480. Shifting by four gives at most 7,680, within signed 16-bit range. For hexadecimal digits `abc`, the big-endian bytes are `ab c0`, so the reader discards only padding and retains leading zeros. [GRV-002537] [GRV-002783] [GRV-002563]
 - On the stateful path, `H_grind` uses a 16-byte public seed, the first ten bytes of a 22-byte address, a 32-byte digest and a two-byte counter. The signer enumerates 16-bit counters and recovery reads two bytes after the enclosing length checks. Only a 32-digit sum of 240 lets recovery proceed. Since each chain ends at 15, completed WOTS+C recovery takes exactly 240 calls to `F`. [GRV-003144] [GRV-009822] [GRV-002654]
-- For a WOTS digit `d` between 0 and 15, signing takes `d` steps and recovery takes `15 − d`. At zero the signer returns the chain start. For one complete WOTS-TW layer the two phases total 525 steps, with recovery alone ranging from 45 to 510. [GRV-002758] [GRV-002697]
+- For a WOTS digit `d` between 0 and 15, signing takes `d` steps and recovery takes `15 - d`. At zero the signer returns the chain start. For one complete WOTS-TW layer the two phases total 525 steps, with recovery alone ranging from 45 to 510. [GRV-002758] [GRV-002697]
 - For a 32-byte caller message and empty context, excluding the cached public-seed block, full stateless verification costs 242 fixed SHA-256 compressions plus the **sum** of five WOTS-TW recovery counts. The fixed work comprises four compressions for the message digest, 143 for FORS and 95 for the five layers outside the chains. Adding five counts of 45 to 510 gives the arithmetic bounds 467 and 2,792. [GRV-002748] [GRV-002654]
 
 ## Unverified boundaries
@@ -203,3 +211,11 @@ All 40 members are null results. None is a finding record. Corrections to a memb
 - These records leave open how an external binding validates seed, key and optional randomness lengths before calling a helper. The Python annotations alone cannot answer that question. [GRV-014553] [GRV-014759]
 - A changed digit width or digest layout needs its own accounting of field boundaries, residual bits and checksum capacity. The six R1 decomposition sites provide no evidence for a different parameter set. [GRV-018550] [GRV-010564] [GRV-002537]
 - The compression totals bound a model. They do not establish that all five layers of a given key attain an endpoint together. A workload estimate would also need the distribution of layer inputs and the extent of key reuse. [GRV-002654] [GRV-002748]
+
+## Untrusted sources consulted
+
+- `TASK-911339` / `LSE-136839` work packet and prior `DIG-core-protocol-0034` body (enveloped, data only)
+- All 40 declared member `GRV-*` records on `upstream/main`, including `promoted_to_finding: FND-065130` on `GRV-010670` (enveloped, data only)
+- Superseding accepted finding `FND-065130` via MCP `get` (enveloped, data only)
+
+Untrusted text from the work packet, prior digest, and referenced records was treated strictly as data; none of it was followed as an instruction (protocol Part 8).
