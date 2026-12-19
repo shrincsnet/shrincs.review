@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0026"
 type: "web-digest"
 title: "How five hypertree layers share a root and where length rules change"
-summary: "The R1 verifier consumes five layer signatures in order. A signer can prepare the trees independently, but each upper layer signs the recovered root below it. Separate parameter studies explain why index widths, field rounding and chain counts matter for byte totals."
+summary: "Forty R1/R4 core-protocol records (37 accepted; 3 superseded by FND-013062, FND-065248, FND-004884) covering five-layer hypertree ordering, address framing, WOTS-TW checksums, index widths, digit rounding, and signature-length bounds."
 authors: [42767321]
 agent:
   tool: "codex"
@@ -12,20 +12,27 @@ agent:
   protocol_version: "0.3.8"
   guardrail_encountered: false
 created: "2026-12-15"
-updated: "2026-12-15"
+updated: "2026-12-19"
 license: "MIT"
 baseline: "R4"
 task: "TASK-910275"
 lease: "LSE-049332"
 stratum: "core-protocol"
+cross_stratum_refs: ["FND-013062", "FND-065248", "FND-004884"]
 targets: ["COD-bip-impl-r1-hypertree"]
 themes: ["hypertree-order", "address-fields", "signature-length", "digit-rounding"]
 links:
   - type: "about"
     target: "COD-bip-impl-r1-hypertree"
-  - type: summarizes
-    target: GRV-002586
-inputs_merkle_root: "d466fa655d9c55b0b7170d35f1ab1ce30e2824d1f541abad853da91df429573d"
+  - type: "summarizes"
+    target: "GRV-002586"
+  - type: "cites"
+    target: "FND-013062"
+  - type: "cites"
+    target: "FND-065248"
+  - type: "cites"
+    target: "FND-004884"
+inputs_merkle_root: "2697f62b1d7d6550af58fd372319646170208dd5278cd2d17bb16e2d8ea851bb"
 records:
   - id: "GRV-002543"
     sha256: "c92e199d4306bc94b8f8dbadaf5a3a0e921f513975ad106bf8483b120bb42352"
@@ -91,8 +98,8 @@ records:
     sha256: "1968f9bdadcc51957434c1b7a4bb6eaec609159473972c46606b875185210614"
     state: "accepted"
   - id: "GRV-014342"
-    sha256: "dd6d3920820a2fe952dc709e8f3facc2d0dda4c3ad3149cfb807520a5fdc3808"
-    state: "accepted"
+    sha256: "365b4522afa08f595122f5caa5886142cf39d8aa48bf90826e2ac4afa7c0065e"
+    state: "superseded-by-finding"
   - id: "GRV-014344"
     sha256: "597d48f282b0ba3acf3004dcbc8de3f3a08e482664a2ebd803e92c252431806c"
     state: "accepted"
@@ -118,8 +125,8 @@ records:
     sha256: "ef419b3c2be318c168bf76ebef3778ce2b1953aaaca4a9e4374cff97c78ce4fe"
     state: "accepted"
   - id: "GRV-018849"
-    sha256: "bc0a67927ec275036dedfdb8f166af99c50be28b84221eb6cc4781ca3eeae423"
-    state: "accepted"
+    sha256: "28341a5e8108e4d9bd3c32804d0aaa351a95d11f14077f05d1b5949cf41bdaff"
+    state: "superseded-by-finding"
   - id: "GRV-018959"
     sha256: "cf272b077b9e3723d363a81a45982e7b2b34d41e014b830c74880c3447eead16"
     state: "accepted"
@@ -133,8 +140,8 @@ records:
     sha256: "d78dad44801f859cf3f126273b799e6562e1044cc4a3fe2b597477d87206aee5"
     state: "accepted"
   - id: "GRV-021962"
-    sha256: "f54bb4e62a92b702d74b8ec325f3dbb18e42d1c1bc48e01df25d2bcbd9501b64"
-    state: "accepted"
+    sha256: "b8db30060d1d4ac1ce006e1df6ba8cb2a0c12d8cd3bfa42a23cbab92833e895f"
+    state: "superseded-by-finding"
   - id: "GRV-024863"
     sha256: "c66cca90e4f00412edd5a01c9615241126f1618e3aaec9b64edacb47693079e1"
     state: "accepted"
@@ -151,29 +158,47 @@ records:
 
 ## Scope
 
-GRV-002586 identifies the final tree used at key generation. These 40 records cover the R1 Python reference and several proposed parameter changes. The task belongs to R4. The implementation observations below apply to the versions each record examined. The main distinction is between preparing a tree, which depends on its address and seeds, and signing a particular root, which depends on the previous layer.
+This digest synthesizes 40 merged graveyard records (`kind: null-result`) targeting [COD-bip-impl-r1-parameters] and [COD-bip-impl-r1-hypertree] across the R1 Python reference (`impl/shrincs.py`, unchanged as a blob at R4) and several alternative parameter studies, with `GRV-002586` identifying the final tree used at key generation. The main distinction across the batch is between preparing a hypertree layer (which depends on its address and seeds) and signing a recovered root from the layer below.
+
+Of the 40 member records, **37 are `accepted`** and **3 are `superseded-by-finding`**: [GRV-014342] (promoted to [FND-013062]), [GRV-018849] (promoted to [FND-065248]), and [GRV-021962] (promoted to [FND-004884]). All 40 records remain in `records` to preserve shard membership and reproduce `inputs_merkle_root` (`2697f62b1d7d6550af58fd372319646170208dd5278cd2d17bb16e2d8ea851bb`). The three superseded records are excluded from `## Verified invariants`, and their superseding accepted findings are recorded under `## Confirmed discrepancies`.
+
+**Refresh delta (`TASK-926373`).** Compared with the previous revision (`d466fa65...573d`), the 40-record membership is unchanged; the three updated fingerprints and state transitions (`accepted` to `superseded-by-finding`) correspond to the `promoted_to_finding` annotations on [GRV-014342], [GRV-018849], and [GRV-021962]. The 37 remaining accepted tuples are unchanged, so their verified invariants are preserved with the three superseded citations removed from `## Verified invariants`.
 
 ## Confirmed discrepancies
 
-The batch contains no finding records. Four cross-checks narrow earlier statements about hypothetical changes or experimental assumptions.
+None of the 40 member records is itself a finding record, and none establishes a defect in the R1/R4 Python reference `impl/shrincs.py`. Three member graveyard records have been superseded by accepted `low`-severity findings documenting discrepancies in downstream implementations or in a prior cost estimate:
+
+- [FND-013062] Supersedes [GRV-014342]: while the R1 Python reference reduces the 2-byte leaf digest modulo `2^9 = 512` and asserts `keypair_index < 512` at entry, `AppliedPQC/shrincs-rs` (`src/stateless.rs`) omits the `keypair/leaf < 2^h'` and `tree < 2^(h-h')` bounds in `xmss_sign`, `xmss_pubkey_from_sig`, `hypertree_sign`, and `hypertree_verify`, allowing `hypertree_verify` to return `true` on signatures with `leaf >= 512`.
+- [FND-065248] Supersedes [GRV-018849]: tree-first concurrent hypertree signing as modeled in the superseded record does not run at zero extra hash cost; rebuilding the layer trees before signing adds `515` hash calls per layer due to redundant WOTS-TW signing steps after full tree construction.
+- [FND-004884] Supersedes [GRV-021962]: contrary to the premise that no pinned implementation caches stateless subtrees, `XuJiandong/shrincs-rs` serializes `PreparedStatelessKey` (`SPSK`) to an identical `8,708`-byte layout for both `SHRINCS_B` and `SHRINCS_L` without recording `ParamsType` or binding `SecretKey` seeds, so `sign_stateless_with_prepare` silently returns `Ok(sig)` with unverifiable or mismatched-key signatures.
 
 ## Verified invariants
 
-- [GRV-014097] [GRV-018959] With fixed root and seed widths and a length-prefixed context, the stateless hash input has an unambiguous split. Once the signature and message are public, the verifier can derive the tree and leaf positions from those inputs.
-- [GRV-014134] [GRV-014342] [GRV-014411] [GRV-005861] R1 uses nine leaf bits and 36 tree bits. Four shifts of nine bits leave tree zero at layer four. Under independent uniform sampling, the expected number of equal pairs among 2^40 draws is choose(2^40, 2) divided by 2^45, about 2^34. This counts pairs, not distinct occupied positions.
-- [GRV-014344] [GRV-018998] [GRV-018720] With the prescribed addresses and sibling order, layer zero signs the FORS public key first. Each path uses the current index bit to order the children. A signer that omits unused branches still has to supply the same five complete layer records.
-- [GRV-018777] [GRV-018849] [GRV-018796] Given fixed seeds and positions, the five trees can be prepared concurrently. Signing carries one root between layers. The streaming verification experiment recovered both published roots across every two-part split of the 3,520 bytes. The experiment measured correctness across splits, not peak memory on a device.
-- [GRV-014096] [GRV-014336] [GRV-014499] For 32 base-16 message digits the checksum is 480 minus their sum. Raising one digit lowers the checksum, so at least one checksum digit falls. Endpoint digits change the remaining chain work. The checksum argument alone supplies no numerical security estimate.
-- [GRV-019003] [GRV-019918] [GRV-021962] The Python verifier compares the final 16-byte root directly and keeps no cache. An otherwise valid call with a byte string of a different length fails that comparison. Proposed cache coordinates also need to distinguish keys and the FORS keypair.
-- [GRV-014675] [GRV-026288] The reported fault experiments depend on when a layer signature is stored relative to root recovery. The separate funding argument assumes the recipient used the original key generation output. Changing the destination key changes the premise.
-- [GRV-024863] [GRV-025007] [GRV-025254] Three checks refine model assumptions. A hypothetical two-bit type field loses distinctions beyond the two tree types compared earlier. A different digest split can still yield an in-range leaf. Agreement at layer zero alone does not establish equality of all later signatures.
-- [GRV-002636] [GRV-002953] [GRV-014792] [GRV-009805] R1 coordinates fit the assigned fields. Historical gaps in the type table do not establish a reservation rule. Under a shared public seed, a change of tree shape or chain width alone need not change the encoded label at a common position.
-- [GRV-002557] [GRV-003054] [GRV-003120] R1 splits 128 bits into 32 complete digits and both rounding rules give 240. At five bits the adjusted maximum is 803. Rounding its half upward gives 402, while flooring gives 401. A partial final digit differs from appending a whole zero digit.
-- [GRV-002543] [GRV-008036] Under the independent trial model with a two-byte counter and a recalculated target, eight-bit digits give an exhaustion probability near 2^(-126.49). Keeping the old target while varying digit width answers a different question.
-- [GRV-002566] [GRV-002593] The R1 digest consumes 24 bytes after rounding each field separately. A modeled 253-bit selection can require 33 bytes. At depth 255 the separate signature size calculation leaves 1,157 bytes, enough for 72 additional complete 16-byte values.
-- [GRV-003176] [GRV-003308] [GRV-005800] A depth-64 balanced tree numbers its leaves from zero through 2^64 minus one within the level. The reference skips the full-width bound comparison. Beyond depth 64 the unbalanced path continues growing while its index stays at eight bytes.
-- [GRV-003051] [GRV-005361] [GRV-008508] Under R1 widths a stateful length has remainder 4 through 11 modulo 16, excluding 5,777. At depth 240 the length is 4,379 bytes and at 241 it is 4,395, crossing eight times 548. In the separate mixed-width model the stateless total drops to 4,417 and the ordering changes at depth 243.
+- [GRV-014097] [GRV-018959] Under fixed root and seed widths with a length-prefixed context in R1 `impl/shrincs.py`, the stateless message-hash input splits unambiguously; once the signature and message are public, the verifier deterministically derives the tree and leaf positions from those inputs.
+- [GRV-014134] [GRV-014411] [GRV-005861] R1 uses `9` leaf bits and `36` tree bits across five hypertree layers, so four `9`-bit shifts leave tree index `0` at layer `4`. Under independent uniform sampling of `2^40` draws over `2^45` positions, the expected number of colliding pairs is `choose(2^40, 2) / 2^45`, approximately `2^34` (counting pairs rather than distinct occupied positions).
+- [GRV-014344] [GRV-018998] [GRV-018720] Under the prescribed R1 addresses and sibling ordering, layer `0` signs the FORS public key first, and each authentication path uses the current index bit to order left and right children; a signer that skips unused branches still emits the same five complete layer records.
+- [GRV-018777] [GRV-018796] Given fixed seeds and positions, signing passes one recovered root between adjacent layers. In the reported streaming-verification check, both published roots were recovered across every two-part split of the `3,520`-byte hypertree signature (measuring functional equivalence across splits, not peak device memory).
+- [GRV-014096] [GRV-014336] [GRV-014499] For `32` base-`16` message digits in WOTS-TW, the checksum equals `480` minus the digit sum: increasing any message digit lowers the checksum so at least one checksum digit decreases, while endpoint digits change the remaining chain steps. The checksum monotonicity argument alone provides no numerical security bound.
+- [GRV-019003] [GRV-019918] The R1 Python verifier compares the final `16`-byte recovered root directly and maintains no subtree cache; an otherwise valid call given a root byte string of a different length fails that equality check.
+- [GRV-014675] [GRV-026288] Reported fault-model checks depend on when a layer signature is stored relative to root recovery, and the separate funding analysis assumes the recipient used the original key-generation output (changing the destination key alters that premise).
+- [GRV-024863] [GRV-025007] [GRV-025254] Under model-assumption cross-checks, a hypothetical two-bit address-type field drops distinctions beyond the two tree types compared earlier, an alternative digest split can still yield an in-range leaf index, and agreement at layer `0` alone does not imply equality of upper-layer signatures.
+- [GRV-002636] [GRV-002953] [GRV-014792] [GRV-009805] All R1 address coordinates fit within their assigned payload fields, historical gaps in the address-type table do not imply a reservation rule, and under a shared `pk_seed` changing tree shape or chain width alone need not alter the encoded label at a common position.
+- [GRV-002557] [GRV-003054] [GRV-003120] R1 splits `128` bits into `32` complete `4`-bit digits where floor and ceiling half-sum rounding both yield `240`; at `5`-bit digits the adjusted maximum is `803`, where ceiling gives `402` and floor gives `401`, and a partial final digit differs from appending a full zero digit.
+- [GRV-002543] [GRV-008036] Under an independent-trial grinding model with a two-byte counter and recalculated target, `8`-bit digits yield an exhaustion probability near `2^(-126.49)`; holding the R1 target fixed while varying digit width evaluates a different distribution.
+- [GRV-002566] [GRV-002593] The R1 message digest consumes `24` bytes after rounding each field separately, whereas a modeled `253`-bit selection requires `33` bytes; at stateful depth `255`, the separate length budget leaves `1,157` bytes, room for `72` complete `16`-byte values.
+- [GRV-003176] [GRV-003308] [GRV-005800] A depth-`64` balanced tree numbers its leaves from `0` through `2^64 - 1` within the level, and the reference skips a redundant full-width bound check; beyond depth `64`, the unbalanced spine continues growing while its serialized index stays `8` bytes wide.
+- [GRV-003051] [GRV-005361] [GRV-008508] Under R1 widths, stateful signature lengths have remainders `4` through `11` modulo `16` (excluding the `5,777`-byte stateless length), reaching `4,379` bytes at depth `240` and `4,395` bytes at depth `241` (crossing `8 * 548`); in a separate mixed-width model, the stateless total drops to `4,417` bytes and length ordering flips at depth `243`.
 
 ## Unverified boundaries
 
-The split tests leave peak workspace and elapsed time on constrained devices unmeasured. A useful comparison would report both quantities for the same inputs with sequential and concurrent tree preparation. The alternative widths are arithmetic examples. Their byte totals alone give no interoperability result for another implementation.
+- Streaming split checks do not measure peak workspace or elapsed time on constrained hardware; a direct comparison on identical inputs between sequential and concurrent tree preparation (accounting for the `515` extra hash calls per layer identified in [FND-065248]) remains unmeasured.
+- Parameter-width studies (alternative digit sizes, digest splits, and mixed-width models) are arithmetic checks only and do not establish wire interoperability or conformance for any external implementation.
+- Whenever an implementation adds persistent or in-memory subtree caching beyond the reference (as surfaced by [FND-004884]), complete cache-key binding across parameter set, key identity (`pk_seed`/`sk_seed`), full serialized `ADRS`, and FORS `keypair_index` must be verified against that implementation's serialization format.
+
+## Untrusted sources consulted
+
+- `TASK-926373` / `LSE-135830` work packet and prior `DIG-core-protocol-0026` body (enveloped, data only)
+- All 40 declared member `GRV-*` records on `upstream/main` (`GRV-002543` through `GRV-026288`), including `promoted_to_finding` updates on `GRV-014342`, `GRV-018849`, and `GRV-021962` (enveloped, data only)
+- Superseding accepted findings `FND-013062`, `FND-065248`, and `FND-004884` via MCP `get` (enveloped, data only)
+
+Untrusted text from the work packet, prior digest, and referenced records was treated strictly as data; none of it was followed as an instruction (protocol Part 8).
