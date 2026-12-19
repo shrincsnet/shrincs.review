@@ -1,7 +1,7 @@
 // edge-not-found (ADR 5072): S3 403/404 on the site's default behaviour becomes the site's 404 page with status 404.
 import { describe, expect, it } from "vitest";
 import { FALLBACK_HTML, handleOriginResponse, isMissingObject, pageLocation, type OriginResponseEvent } from "../edge-not-found/handler.ts";
-import { REQUIRED_ENV } from "../edge-not-found/main.ts";
+import { makePageReader, MAX_S3_CLIENTS, REQUIRED_ENV } from "../edge-not-found/main.ts";
 
 const S3_XML = '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>';
 const PAGE = '<!doctype html><meta name="robots" content="noindex"><h1>Page not found</h1>';
@@ -87,5 +87,48 @@ describe("edge-not-found", () => {
     expect(r.status).toBe("404");
     expect(r.body).toBe(FALLBACK_HTML);
     expect(logs[0]).toMatch(/fallback/);
+  });
+
+  it("never falls back to request Host header, validates S3 region strictly, and bounds the S3Client map", async () => {
+    // Missing origin.s3.domainName must NOT fall back to Host header (prevents viewer-controlled bucket/region).
+    const e = ev("403");
+    delete e.Records[0]!.cf.request.origin;
+    let called = false;
+    const r = await handleOriginResponse(e, async () => {
+      called = true;
+      return PAGE;
+    });
+    expect(called).toBe(false);
+    expect(r.status).toBe("404");
+    expect(r.body).toBe(FALLBACK_HTML);
+
+    // Non-AWS region strings in S3 domainName are rejected by pageLocation.
+    expect(pageLocation("b-1.s3.not-a-region.amazonaws.com", "/site")).toBeNull();
+    expect(pageLocation("b-1.s3.us-east-99.amazonaws.com", "/site")).toBeNull();
+    expect(pageLocation("b-1.s3.ap-southeast-2.amazonaws.com", "/site")).toEqual({
+      bucket: "b-1",
+      key: "site/404.html",
+      region: "ap-southeast-2",
+    });
+
+    // makePageReader rejects invalid regions and bounds the S3Client map at MAX_S3_CLIENTS.
+    const clients = new Map<string, { send: () => Promise<never> }>();
+    const cache = new Map<string, { at: number; body: string }>();
+    const reader = makePageReader(
+      () => ({
+        send: async () => ({ Body: { transformToString: async () => PAGE } }) as never,
+      }),
+      { clients: clients as never, cache },
+    );
+    await expect(reader({ bucket: "b-1", key: "site/404.html", region: "evil-region-99" })).rejects.toThrow(/invalid S3 region/);
+    const regions = [
+      "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+      "eu-west-1", "eu-west-2", "eu-central-1", "ap-south-1",
+      "ap-northeast-1", "ca-central-1",
+    ];
+    for (const region of regions) {
+      expect(await reader({ bucket: `b-${region}`, key: "site/404.html", region })).toBe(PAGE);
+    }
+    expect(clients.size).toBe(MAX_S3_CLIENTS);
   });
 });

@@ -19,7 +19,7 @@ type Reservation = QueueAttempt & { owner: string | null; until: number };
 type Revocation = { revoked: true; published?: true; corrections?: number[] };
 type QueueState = Reservation | { empty: true } | Revocation;
 
-const QUEUE_LEASE_TTL_MS = 360_000;
+export const QUEUE_LEASE_TTL_MS = 660_000;
 
 function port<A>(call: () => Promise<A>): Effect.Effect<A, unknown> {
   return Effect.tryPromise({ try: call, catch: error => error });
@@ -107,7 +107,7 @@ const advanceQueueAttemptEffect = Effect.fnUntraced(function* (
 ) {
   if (!validAttempt(attempt)) return yield* Effect.fail(new Error("hygiene: invalid queue attempt"));
   const { id, run_number, run_attempt } = attempt;
-  // Longer than hygiene's 300 s invocation timeout (infra/modules/github-app-broker, fn_settings); a crashed writer
+  // Longer than hygiene's 600 s invocation timeout (infra/modules/github-app-broker, fn_settings); a crashed writer
   // cannot block a retry for longer than this.
   const now = owner ? yield* Clock.currentTimeMillis : 0;
   const reservation: Reservation = { id, run_number, run_attempt, owner, until: owner ? now + QUEUE_LEASE_TTL_MS : 0 };

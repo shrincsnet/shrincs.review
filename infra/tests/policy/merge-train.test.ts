@@ -115,7 +115,7 @@ describe("merge-train host: private, no ingress, no secret", () => {
 
   it("writes its public status only under data/api/merge-train/ of the site bucket", () => {
     const doc = iamDoc(MT, "train");
-    expect(doc).toMatch(/sid\s+= "StatusDocuments"\s+actions\s+= \["s3:PutObject"\]\s+resources = \["arn:aws:s3:::\$\{var\.site_bucket_name\}\/data\/api\/merge-train\/\*"\]/);
+    expect(doc).toMatch(/sid\s+= "StatusDocuments"\s+actions\s+= \["s3:PutObject"\]\s+resources = \["arn:aws:s3:::\$\{var\.site_bucket_name\}\/data\/api\/merge-train\/\*\.json"\]/);
     expect([...doc.matchAll(/"s3:[A-Za-z]+"/g)].map((m) => m[0]).sort()).toEqual(['"s3:GetObject"', '"s3:PutObject"']);
   });
 

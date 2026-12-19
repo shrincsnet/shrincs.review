@@ -36,6 +36,33 @@ resource "github_issue_label" "this" {
   color       = lookup({ kind = "1d76db", state = "5319e7", sev = "b60205", hygiene = "fbca04", triage = "c5def5", gate = "0e8a16" }, split(":", each.key)[0], "ededed")
 }
 
+# ---------------------------------------------------------------- Ruleset M0 (main immutable history): admin only
+# Split out of M-main so merge-train Integration bypass actors can never delete or force-push main.
+resource "github_repository_ruleset" "main_immutable_history" {
+  name        = "M0-main-immutable-history"
+  repository  = local.repo_name
+  target      = "branch"
+  enforcement = "active"
+
+  bypass_actors {
+    actor_id    = 5 # built-in repository role IDs: 2 = maintain, 4 = write, 5 = admin
+    actor_type  = "RepositoryRole"
+    bypass_mode = "always"
+  }
+
+  conditions {
+    ref_name {
+      include = ["~DEFAULT_BRANCH"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
 # ---------------------------------------------------------------- Ruleset M (main): repo admins bypass (always)
 # Owner decision 2026-12-10 (ADR 0010, 5092 "Update"): the sole maintainer can't satisfy Code Owners review on their
 # own PRs, so the repository Admin role bypasses M always. `bypass_mode = "pull_request"` did not offer the merge
@@ -74,9 +101,6 @@ resource "github_repository_ruleset" "main" {
   }
 
   rules {
-    deletion         = true
-    non_fast_forward = true
-
     pull_request {
       allowed_merge_methods             = ["squash"] # REQ-541/751: one squash commit keeps the trailers
       required_approving_review_count   = 0          # approvals are counted by shrincs-gate; CODEOWNERS paths still need maintainers

@@ -4,7 +4,7 @@ import * as Result from "effect/Result";
 import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
-  markRevocationPublished, pendingQueueCorrections, queueRevocationStatus, recordQueueAttempt, reserveQueueAttempt,
+  markRevocationPublished, pendingQueueCorrections, QUEUE_LEASE_TTL_MS, queueRevocationStatus, recordQueueAttempt, reserveQueueAttempt,
   reserveQueueAttemptEffect, revokeQueueEntry, setQueueCorrection, withQueueAttempt, type QueueAttempt,
 } from "../hygiene/queue-attempt.ts";
 import { mergeCiWorkflow } from "../hygiene/merge-group-ci.ts";
@@ -311,10 +311,10 @@ describe("queue attempt high-water mark", () => {
     await Effect.runPromise(Effect.gen(function* () {
       yield* TestClock.setTime(1_000);
       const old = yield* reserveQueueAttemptEffect(cp, sha, first);
-      yield* TestClock.setTime(360_999);
+      yield* TestClock.setTime(1_000 + QUEUE_LEASE_TTL_MS - 1);
       const early = yield* Effect.flip(reserveQueueAttemptEffect(cp, sha, first));
       expect(early).toMatchObject({ message: expect.stringContaining("already being verified") });
-      yield* TestClock.setTime(361_000);
+      yield* TestClock.setTime(1_000 + QUEUE_LEASE_TTL_MS);
       expect(yield* Effect.promise(() => old!.current())).toBe(false);
       const results = yield* Effect.all([reserveQueueAttemptEffect(cp, sha, first), reserveQueueAttemptEffect(cp, sha, first)].map(Effect.result), { concurrency: 2 });
       expect(results.filter(Result.isFailure)).toHaveLength(1);

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vitest";
 import { loadPolicy } from "../../../checker/src/policy.ts";
+import { fetchSecrets } from "../../host/src/hostctl.ts";
 import { evaluate, type GqlPull } from "../../train/src/candidates.ts";
 import { TrainGit } from "../../train/src/git.ts";
 import { AUTHOR_CHECK_PR_NUMBER_MIN, evaluateGate, type GateInput } from "../hygiene/gate.ts";
@@ -215,5 +216,22 @@ describe("security hardening (infra, lambdas & train)", () => {
     });
     const fakeFetch = async () => new Response(bigStream, { status: 200 });
     await expect(runHttpClient(httpAttempt(fakeFetch as any, "https://example.test", {}, 5000, { maxBytes: 1024 }))).rejects.toThrow(/exceeded 1024 bytes/);
+  });
+
+  it("hostctl.fetchSecrets normalizes paths with resolve() before checking /run/ or /dev/shm/", async () => {
+    const env = {
+      SECRET_ARNS: [
+        "GITHUB_CLIENT_SECRET=arn:aws:secretsmanager:us-east-1:123456789012:secret:a",
+        "INTERNAL_HMAC_KEY=arn:aws:secretsmanager:us-east-1:123456789012:secret:b",
+        "ADDRESS_HASH_KEY=arn:aws:secretsmanager:us-east-1:123456789012:secret:c",
+        "BOT_REQUEST_KEY=arn:aws:secretsmanager:us-east-1:123456789012:secret:d",
+      ].join(","),
+      AWS_REGION: "us-east-1",
+    };
+    const neverFetch = async () => {
+      throw new Error("must not fetch before validating path");
+    };
+    await expect(fetchSecrets(env, neverFetch as never, "/run/../tmp/secrets.env")).rejects.toThrow(/tmpfs/);
+    await expect(fetchSecrets(env, neverFetch as never, "/dev/shm/../../etc/secrets.env")).rejects.toThrow(/tmpfs/);
   });
 });

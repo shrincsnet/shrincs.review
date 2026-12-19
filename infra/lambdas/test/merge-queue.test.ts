@@ -929,6 +929,38 @@ describe("merge-queue", () => {
     expect(r2.skipped).toEqual({ 1: "check-pending", 2: "check-pending" });
   });
 
+  it("requireCiMergeGroup requires app.slug === 'github-actions' on the newest ci-merge-group run", async () => {
+    const missingApp = pr(10, {
+      checks: [...pr(10).checks, { id: 1001, name: "ci-merge-group", head_sha: sha(10), status: "completed", conclusion: "success", app: null }],
+    });
+    const wrongApp = pr(11, {
+      checks: [...pr(11).checks, { id: 1101, name: "ci-merge-group", head_sha: sha(11), status: "completed", conclusion: "success", app: { slug: "spoofed-app" } }],
+    });
+    const staleSuccessNewerPending = pr(12, {
+      checks: [
+        ...pr(12).checks,
+        { id: 1201, name: "ci-merge-group", head_sha: sha(12), status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+        { id: 1202, name: "ci-merge-group", head_sha: sha(12), status: "in_progress", conclusion: null, app: { slug: "github-actions" } },
+      ],
+    });
+    const stalePendingNewerSuccess = pr(13, {
+      checks: [
+        ...pr(13).checks,
+        { id: 1301, name: "ci-merge-group", head_sha: sha(13), status: "in_progress", conclusion: null, app: { slug: "github-actions" } },
+        { id: 1302, name: "ci-merge-group", head_sha: sha(13), status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+      ],
+    });
+    const { mq, listing } = setup([missingApp, wrongApp, staleSuccessNewerPending, stalePendingNewerSuccess], { requireCiMergeGroup: true, pageSize: 10 });
+    listing.gate = false;
+    const r = await mq.run({ source: "aws.events", time: "2026-12-12T12:10:00Z" });
+    expect(r.enqueued).toEqual([13]);
+    expect(r.skipped).toEqual({
+      10: "check-pending",
+      11: "check-pending",
+      12: "check-pending",
+    });
+  });
+
   it("maxQueueRemovals = 5 protects innocent batch bystanders across up to 4 evictions before locking out on the 5th", async () => {
     const now = Date.parse("2026-12-12T18:00:00Z");
     const passed = Date.parse("2026-12-12T12:00:00Z");

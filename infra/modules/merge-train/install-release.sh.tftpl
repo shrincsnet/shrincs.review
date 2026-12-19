@@ -8,9 +8,7 @@ set -euo pipefail
 
 VERSION="$1"
 SHA256="$2"
-case "$VERSION" in
-  "" | *[!A-Za-z0-9._-]*) echo "invalid release version" >&2; exit 2 ;;
-esac
+if [[ ! "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then echo "invalid release version" >&2; exit 2; fi
 case "$SHA256" in
   *[!0-9a-f]*) echo "invalid sha256" >&2; exit 2 ;;
 esac
@@ -39,5 +37,5 @@ printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$AK" "$SK" "$ST"
     -o "$TMP/release.tar.gz" "https://$BUCKET.s3.$REGION.amazonaws.com/$KEY"
 echo "$SHA256  $TMP/release.tar.gz" | sha256sum -c --quiet -
 
-tar -xzf "$TMP/release.tar.gz" -C "$TMP" --no-same-owner
+tar -xzf "$TMP/release.tar.gz" -C "$TMP" --no-same-owner --no-same-permissions
 "$TMP/merge-train-$VERSION/host/install.sh"

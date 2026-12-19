@@ -380,9 +380,12 @@ function verifyTlogBodyBinding(bodyBytes: Buffer, env: SigstoreBundle["dsseEnvel
   } catch {
     return fail("tlog", "body is not JSON");
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) fail("tlog", "body is not an object");
   if (body.kind !== "dsse") fail("tlog", `unsupported entry kind ${String(body.kind)}`);
   const expectedHash = sha("sha256", b64(env.payload));
-  const sigBytes = b64(env.signatures[0]!.sig);
+  const sigEntry = env.signatures[0];
+  if (!sigEntry || typeof sigEntry !== "object" || typeof sigEntry.sig !== "string") return fail("bundle", "missing DSSE signature");
+  const sigBytes = b64(sigEntry.sig);
 
   if (body.spec?.dsseV002) {
     const v2 = body.spec.dsseV002;
@@ -391,8 +394,8 @@ function verifyTlogBodyBinding(bodyBytes: Buffer, env: SigstoreBundle["dsseEnvel
       fail("tlog", "entry does not cover this payload");
     }
     const leafBuf = Buffer.from(leafDer);
-    const bound = (v2.signatures ?? []).some((s) => {
-      if (!s.content || !s.verifier?.x509Certificate?.rawBytes) return false;
+    const bound = (Array.isArray(v2.signatures) ? v2.signatures : []).some((s) => {
+      if (!s || typeof s !== "object" || !s.content || !s.verifier?.x509Certificate?.rawBytes) return false;
       try {
         return b64(s.content).equals(sigBytes) && b64(s.verifier.x509Certificate.rawBytes).equals(leafBuf);
       } catch {
@@ -407,8 +410,8 @@ function verifyTlogBodyBinding(bodyBytes: Buffer, env: SigstoreBundle["dsseEnvel
     fail("tlog", "entry does not cover this payload");
   }
   const leafPem = new X509Certificate(leafDer).toString().trim();
-  const bound = (body.spec?.signatures ?? []).some((s) => {
-    if (!s.signature || !s.verifier) return false;
+  const bound = (Array.isArray(body.spec?.signatures) ? body.spec.signatures : []).some((s) => {
+    if (!s || typeof s !== "object" || !s.signature || !s.verifier) return false;
     try {
       return b64(s.signature).equals(sigBytes) && b64(s.verifier).toString("utf8").trim() === leafPem;
     } catch {
@@ -428,7 +431,9 @@ export interface VerifiedTlogEntry {
 
 /** Verify a Rekor entry (SET and/or RFC 6962 Merkle inclusion proof + checkpoint) and bind its `dsse` body to this envelope. */
 export function verifyTlogEntry(entry: TlogEntry, env: SigstoreBundle["dsseEnvelope"], leafDer: Uint8Array, tlogs: NonNullable<TrustedRoot["tlogs"]>): VerifiedTlogEntry {
+  if (!entry || typeof entry !== "object") fail("tlog", "malformed entry");
   if (!entry.inclusionPromise && !entry.inclusionProof) fail("tlog", "no inclusion promise or inclusion proof");
+  if (!entry.logId || typeof entry.logId !== "object" || typeof entry.logId.keyId !== "string") fail("tlog", "missing logId");
   const keyId = b64(entry.logId.keyId);
   const log = tlogs.find((l) => b64(l.logId.keyId).equals(keyId));
   if (!log) fail("tlog", "log not in trusted roots");
@@ -439,6 +444,7 @@ export function verifyTlogEntry(entry: TlogEntry, env: SigstoreBundle["dsseEnvel
 
   let verifiedProof = false;
   if (entry.inclusionProof) {
+    if (typeof entry.inclusionProof !== "object") fail("tlog", "malformed inclusionProof");
     // The two indexes are not compared. On the sharded Rekor v1 log `entry.logIndex` counts across every shard and
     // `inclusionProof.logIndex` counts inside the shard's own tree, so they differ on every real GitHub attestation.
     // The proof binds the body to the tree-local index; the signed entry timestamp below binds it to the global one.
@@ -449,6 +455,9 @@ export function verifyTlogEntry(entry: TlogEntry, env: SigstoreBundle["dsseEnvel
   let at: Date | undefined;
   let verifiedPromise = false;
   if (entry.inclusionPromise) {
+    if (typeof entry.inclusionPromise !== "object" || typeof entry.inclusionPromise.signedEntryTimestamp !== "string") {
+      fail("tlog", "malformed inclusionPromise");
+    }
     const integrated = Number(entry.integratedTime);
     const index = Number(entry.logIndex);
     if (!Number.isSafeInteger(integrated) || !Number.isSafeInteger(index)) fail("tlog", "bad entry numbers");
@@ -484,20 +493,28 @@ export function verifyAttestation(bundleJson: string, expected: ExpectedAttestat
   }
   const vm = bundle?.verificationMaterial;
   const env = bundle?.dsseEnvelope;
-  if (!vm || !env || typeof env.payload !== "string" || !Array.isArray(env.signatures)) fail("bundle", "missing verification material or DSSE envelope");
+  if (!vm || typeof vm !== "object" || !env || typeof env !== "object" || typeof env.payload !== "string" || !Array.isArray(env.signatures)) fail("bundle", "missing verification material or DSSE envelope");
   if (env.signatures.length !== 1) fail("bundle", "expected exactly one DSSE signature");
+  const sigObj = env.signatures[0];
+  if (!sigObj || typeof sigObj !== "object" || typeof sigObj.sig !== "string") return fail("bundle", "missing DSSE signature");
   const leafRaw = vm.certificate?.rawBytes ?? vm.x509CertificateChain?.certificates?.[0]?.rawBytes;
-  if (!leafRaw) fail("bundle", "no signing certificate");
-  const leafDer = b64(leafRaw!);
+  if (typeof leafRaw !== "string" || !leafRaw) return fail("bundle", "no signing certificate");
+  const leafDer = b64(leafRaw);
   const leaf = cert(leafDer, "signing");
-  const sig = b64(env.signatures[0]!.sig);
+  const sig = b64(sigObj.sig);
   if (leaf.ca) fail("certificate", "signing certificate is a CA");
   if (!(leaf.keyUsage ?? []).includes(OID_CODE_SIGNING)) fail("certificate", "signing certificate lacks the codeSigning usage");
 
   // 2. Verified timestamps.
   const times: { kind: "rfc3161" | "tlog"; at: Date }[] = [];
   const errors: string[] = [];
-  for (const ts of vm.timestampVerificationData?.rfc3161Timestamps ?? []) {
+  const rawTimestamps = vm.timestampVerificationData?.rfc3161Timestamps;
+  if (rawTimestamps !== undefined && !Array.isArray(rawTimestamps)) fail("bundle", "invalid rfc3161Timestamps");
+  for (const ts of rawTimestamps ?? []) {
+    if (!ts || typeof ts !== "object" || typeof ts.signedTimestamp !== "string") {
+      errors.push("timestamp: malformed rfc3161 entry");
+      continue;
+    }
     try {
       times.push({ kind: "rfc3161", at: verifyRfc3161(b64(ts.signedTimestamp), sig, roots.tsas) });
     } catch (e) {
@@ -505,7 +522,13 @@ export function verifyAttestation(bundleJson: string, expected: ExpectedAttestat
     }
   }
   const proofValidFors: (ValidFor | undefined)[] = [];
-  for (const entry of vm.tlogEntries ?? []) {
+  const rawTlogEntries = vm.tlogEntries;
+  if (rawTlogEntries !== undefined && !Array.isArray(rawTlogEntries)) fail("bundle", "invalid tlogEntries");
+  for (const entry of rawTlogEntries ?? []) {
+    if (!entry || typeof entry !== "object") {
+      errors.push("tlog: malformed entry");
+      continue;
+    }
     try {
       const verified = verifyTlogEntry(entry, env, leafDer, roots.tlogs);
       if (verified.at) times.push({ kind: "tlog", at: verified.at });
@@ -571,10 +594,11 @@ export function verifyAttestation(bundleJson: string, expected: ExpectedAttestat
   } catch {
     return fail("statement", "payload is not JSON");
   }
+  if (!st || typeof st !== "object" || Array.isArray(st)) fail("statement", "payload is not an object");
   if (st._type !== IN_TOTO_STATEMENT_V1) fail("statement", `_type ${String(st._type)}`);
   if (st.predicateType !== SLSA_PROVENANCE_V1) fail("statement", `predicateType ${String(st.predicateType)}`);
   const subjects = Array.isArray(st.subject) ? st.subject : [];
-  if (!subjects.some((s) => s.name === expected.subjectName && s.digest?.sha256?.toLowerCase() === expected.digest)) fail("digest", `no subject ${expected.subjectName} with sha256 ${expected.digest}`);
+  if (!subjects.some((s) => s && typeof s === "object" && s.name === expected.subjectName && typeof s.digest?.sha256 === "string" && s.digest.sha256.toLowerCase() === expected.digest)) fail("digest", `no subject ${expected.subjectName} with sha256 ${expected.digest}`);
   const wf = st.predicate?.buildDefinition?.externalParameters?.workflow;
   if (!wf || wf.ref !== expected.ref || wf.path !== expected.workflowPath || wf.repository?.toLowerCase() !== repoUrl) fail("statement", "provenance workflow parameters do not match");
   const commit = st.predicate?.buildDefinition?.resolvedDependencies?.[0]?.digest?.gitCommit;

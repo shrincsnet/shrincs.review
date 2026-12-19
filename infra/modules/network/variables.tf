@@ -68,6 +68,18 @@ variable "runner_bucket_names" {
   type        = list(string)
 }
 
+variable "runner_staging_bucket_name" {
+  description = "Optional staging bucket name for scoping runner S3 VPC endpoint GetObject strictly to toolchains/* and jobs/*."
+  type        = string
+  default     = null
+}
+
+variable "runner_results_bucket_name" {
+  description = "Optional results bucket name for scoping runner S3 VPC endpoint PutObject strictly to results/*."
+  type        = string
+  default     = null
+}
+
 variable "main_vpc_bucket_names" {
   description = "Project buckets reachable through the main-VPC S3 gateway endpoint (API host and orchestrator subnets)."
   type        = list(string)

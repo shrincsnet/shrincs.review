@@ -41,6 +41,8 @@ export function isMissingObject(method: string, status: string): boolean {
   return (method === "GET" || method === "HEAD") && (status === "403" || status === "404");
 }
 
+export const AWS_REGION_RE = /^[a-z]{2}(?:-[a-z]+)+-\d$/;
+
 /**
  * Parse the S3 origin domain (`<bucket>.s3.<region>.amazonaws.com`, `<bucket>.s3-<region>.amazonaws.com` or the
  * legacy `<bucket>.s3.amazonaws.com` = us-east-1) and the origin path (`/site`) into the 404 page location.
@@ -49,8 +51,10 @@ export function pageLocation(domainName: string | undefined, originPath: string 
   if (!domainName) return null;
   const m = /^([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])\.s3(?:[.-]([a-z0-9-]+))?\.amazonaws\.com$/.exec(domainName.toLowerCase());
   if (!m) return null;
+  const region = m[2] ?? "us-east-1";
+  if (!AWS_REGION_RE.test(region)) return null;
   const prefix = (originPath ?? "").replace(/^\/+|\/+$/g, "");
-  return { bucket: m[1] as string, key: prefix ? `${prefix}/${NOT_FOUND_PAGE}` : NOT_FOUND_PAGE, region: m[2] ?? "us-east-1" };
+  return { bucket: m[1] as string, key: prefix ? `${prefix}/${NOT_FOUND_PAGE}` : NOT_FOUND_PAGE, region };
 }
 
 export type PageReader = (loc: PageLocation) => Promise<string>;
@@ -62,7 +66,7 @@ export async function handleOriginResponse(event: OriginResponseEvent, read: Pag
   const { request, response } = cf;
   if (!isMissingObject(request.method, response.status)) return response;
 
-  const loc = pageLocation(request.origin?.s3?.domainName ?? request.headers?.host?.[0]?.value, request.origin?.s3?.path);
+  const loc = pageLocation(request.origin?.s3?.domainName, request.origin?.s3?.path);
   let body = FALLBACK_HTML;
   if (loc) {
     try {

@@ -327,6 +327,16 @@ resource "aws_s3_bucket_policy" "backups" {
         Condition = {
           NumericLessThan = { "s3:object-lock-remaining-retention-days" = tostring(var.snapshot_lock_days) }
         }
+      },
+      {
+        Sid       = "SnapshotsMaxRetention"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:PutObjectRetention"]
+        Resource  = "${aws_s3_bucket.backups.arn}/backups/web-snapshots/*"
+        Condition = {
+          NumericGreaterThan = { "s3:object-lock-remaining-retention-days" = tostring(var.snapshot_lock_days + 5) }
+        }
       }
     ]
   })
@@ -597,6 +607,42 @@ resource "aws_cloudfront_response_headers_policy" "artifacts" {
   }
 }
 
+# Dedicated sandboxed response headers for /data/api/* and /data/api-manifest.json so S3-backed
+# JSON exports cannot execute scripts or render as same-origin HTML.
+resource "aws_cloudfront_response_headers_policy" "data_json" {
+  name = "${var.name_prefix}-data-json-headers"
+  security_headers_config {
+    content_security_policy {
+      content_security_policy = "default-src 'none'; sandbox; frame-ancestors 'none'"
+      override                = true
+    }
+    content_type_options {
+      override = true
+    }
+    frame_options {
+      frame_option = "DENY"
+      override     = true
+    }
+    referrer_policy {
+      referrer_policy = "no-referrer"
+      override        = true
+    }
+    strict_transport_security {
+      access_control_max_age_sec = var.hsts_max_age_seconds
+      include_subdomains         = var.hsts_include_subdomains
+      preload                    = false
+      override                   = true
+    }
+  }
+  custom_headers_config {
+    items {
+      header   = "Permissions-Policy"
+      value    = local.permissions_policy
+      override = true
+    }
+  }
+}
+
 # Viewer request: www -> apex redirect (only when the redirect hosts are active, i.e. launch) and
 # directory-style URIs -> index.html for the S3 origin (Astro `build.format = "directory"`).
 resource "aws_cloudfront_function" "viewer_request" {
@@ -719,6 +765,10 @@ resource "aws_wafv2_web_acl" "site" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
               type     = "LOWERCASE"
             }
           }
@@ -751,6 +801,10 @@ resource "aws_wafv2_web_acl" "site" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
               type     = "LOWERCASE"
             }
           }
@@ -783,6 +837,10 @@ resource "aws_wafv2_web_acl" "site" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
               type     = "LOWERCASE"
             }
           }
@@ -815,6 +873,10 @@ resource "aws_wafv2_web_acl" "site" {
             }
             text_transformation {
               priority = 0
+              type     = "URL_DECODE"
+            }
+            text_transformation {
+              priority = 1
               type     = "LOWERCASE"
             }
           }
@@ -986,7 +1048,7 @@ resource "aws_cloudfront_distribution" "site" {
     allowed_methods            = ["GET", "HEAD"]
     cached_methods             = ["GET", "HEAD"]
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.data_json.id
     compress                   = true
   }
 
@@ -998,7 +1060,7 @@ resource "aws_cloudfront_distribution" "site" {
     allowed_methods            = ["GET", "HEAD"]
     cached_methods             = ["GET", "HEAD"]
     cache_policy_id            = aws_cloudfront_cache_policy.findings.id
-    response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.data_json.id
     compress                   = true
   }
 
@@ -1133,8 +1195,19 @@ resource "aws_s3_bucket_policy" "site" {
         Effect    = "Allow"
         Principal = { Service = "cloudfront.amazonaws.com" }
         Action    = "s3:GetObject"
-        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/api/*", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
+        Resource  = ["${aws_s3_bucket.site.arn}/site/*", "${aws_s3_bucket.site.arn}/data/api/*.json", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
         Condition = { StringEquals = { "AWS:SourceArn" = aws_cloudfront_distribution.site.arn } }
+      },
+      {
+        Sid       = "DenyNonJsonApiDataPut"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        NotResource = [
+          "${aws_s3_bucket.site.arn}/site/*",
+          "${aws_s3_bucket.site.arn}/data/api/*.json",
+          "${aws_s3_bucket.site.arn}/data/api-manifest.json",
+        ]
       }
     ]
   })
@@ -1349,7 +1422,7 @@ data "aws_iam_policy_document" "api" {
   statement {
     sid       = "ApiDataExport"
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.site.arn}/data/api/*", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
+    resources = ["${aws_s3_bucket.site.arn}/data/api/*.json", "${aws_s3_bucket.site.arn}/data/api-manifest.json"]
   }
   statement {
     sid       = "OwnSecrets"

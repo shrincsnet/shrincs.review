@@ -95,7 +95,7 @@ elif [ "$REL_DIR" != "$DEST" ]; then
   rm -rf "$DEST.tmp"
   cp -a "$REL_DIR" "$DEST.tmp"
   chown -R root:root "$DEST.tmp"
-  chmod -R go-w "$DEST.tmp"
+  chmod -R u-s,g-s,go-w "$DEST.tmp"
   rm -rf "$DEST"
   mv "$DEST.tmp" "$DEST"
 fi
@@ -210,7 +210,10 @@ if [ "${SHRINCS_SKIP_SYSTEMCTL:-0}" != 1 ]; then
 fi
 
 # For `shrincs-release back`. Not before this release runs: a failed one leaves the way back as it was. `back` sets it itself.
-if [ "${SHRINCS_NO_BACK:-0}" != 1 ] && [ -n "$PREV" ] && [ "$PREV" != "releases/$VERSION" ] && [ -d "$PREFIX/$PREV" ]; then ln -sfn "$PREV" "$PREFIX/previous"; fi
+if [ "${SHRINCS_NO_BACK:-0}" != 1 ] && [ -n "$PREV" ] && [ "$PREV" != "releases/$VERSION" ] && [ -d "$PREFIX/$PREV" ]; then
+  ln -sfn "$PREV" "$PREFIX/previous.tmp"
+  mv -Tf "$PREFIX/previous.tmp" "$PREFIX/previous"
+fi
 
 # ---- keep the current release, the one before it and the three newest others --------------------------------------------
 mapfile -t OLD < <(ls -1t "$PREFIX/releases" | grep -Fvx "$VERSION" | grep -Fvx "$(basename "$(readlink "$PREFIX/previous" 2>/dev/null || echo none)")" | grep -v '\.tmp$' | tail -n +4 || true)

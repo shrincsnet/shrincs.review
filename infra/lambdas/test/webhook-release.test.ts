@@ -6,7 +6,7 @@ import { S3Dedup } from "../webhook-ingest/dedup.ts";
 import { makeWebhookHandler } from "../webhook-ingest/main.ts";
 
 const webhookSecret = "test-only";
-const body = JSON.stringify({ action: "opened", sender: { login: "private-sender" } });
+const body = JSON.stringify({ action: "opened", repository: { full_name: "test/content" }, sender: { login: "private-sender" } });
 const request = {
   body,
   headers: {

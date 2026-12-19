@@ -12,9 +12,10 @@ terraform {
 data "aws_caller_identity" "current" {}
 
 locals {
-  account_id         = data.aws_caller_identity.current.account_id
-  runner_bucket_arns = flatten([for b in var.runner_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
-  main_bucket_arns   = flatten([for b in var.main_vpc_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
+  account_id        = data.aws_caller_identity.current.account_id
+  main_bucket_arns  = flatten([for b in var.main_vpc_bucket_names : ["arn:aws:s3:::${b}", "arn:aws:s3:::${b}/*"]])
+  runner_read_arns  = flatten([for b in(var.runner_staging_bucket_name != null ? [var.runner_staging_bucket_name] : var.runner_bucket_names) : ["arn:aws:s3:::${b}/toolchains/*", "arn:aws:s3:::${b}/jobs/*"]])
+  runner_write_arns = [for b in(var.runner_results_bucket_name != null ? [var.runner_results_bucket_name] : var.runner_bucket_names) : "arn:aws:s3:::${b}/results/*"]
   # 03 §2.3 B: DNS Firewall allows only the exact bucket FQDNs.
   runner_allowed_fqdns = [for b in var.runner_bucket_names : "${b}.s3.${var.region}.amazonaws.com."]
   private_route_tables = { api = aws_route_table.api.id, orchestrator = aws_route_table.orchestrator.id, train = aws_route_table.train.id }
@@ -151,6 +152,7 @@ resource "aws_vpc_endpoint" "main_s3" {
       Principal = "*"
       Action    = ["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention", "s3:DeleteObject", "s3:ListBucket", "s3:GetBucketLocation"]
       Resource  = local.main_bucket_arns
+      Condition = { StringEquals = { "aws:PrincipalAccount" = local.account_id } }
     }]
   })
   tags = { Name = "${var.name_prefix}-s3", "shrincs:role" = "network" }
@@ -169,6 +171,7 @@ resource "aws_vpc_endpoint" "main_dynamodb" {
       Principal = "*"
       Action    = "dynamodb:*"
       Resource  = ["arn:aws:dynamodb:${var.region}:${local.account_id}:table/${var.name_prefix}-*"]
+      Condition = { StringEquals = { "aws:PrincipalAccount" = local.account_id } }
     }]
   })
   tags = { Name = "${var.name_prefix}-dynamodb", "shrincs:role" = "network" }
@@ -216,13 +219,24 @@ resource "aws_vpc_endpoint" "runner_s3" {
   route_table_ids   = [aws_route_table.runners.id]
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Sid       = "ProjectRunnerBucketsOnly"
-      Effect    = "Allow"
-      Principal = "*"
-      Action    = ["s3:GetObject", "s3:PutObject"]
-      Resource  = local.runner_bucket_arns
-    }]
+    Statement = [
+      {
+        Sid       = "RunnerReadStagingOnly"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "s3:GetObject"
+        Resource  = local.runner_read_arns
+        Condition = { StringEquals = { "aws:PrincipalAccount" = local.account_id } }
+      },
+      {
+        Sid       = "RunnerWriteResultsOnly"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = local.runner_write_arns
+        Condition = { StringEquals = { "aws:PrincipalAccount" = local.account_id } }
+      },
+    ]
   })
   tags = { Name = "shrincs-runners-s3", "shrincs:role" = "runner-network" }
 }

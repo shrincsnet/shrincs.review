@@ -288,6 +288,27 @@ describe("webhook-ingest main", () => {
     ]);
   });
 
+  it("rejects events with missing repository (ev.repo === null) on all repo-scoped routes while allowing installation* on api", async () => {
+    const w = world();
+    const { repository: _drop, ...prWithoutRepo } = pr("opened");
+    await w.h(event("pull_request", prWithoutRepo, "d-no-repo-pr"));
+    expect(w.invoker.calls).toEqual([]);
+    expect(w.queue.json(env.JOB_QUEUE_URL)).toEqual([]);
+    expect(w.queue.json(env.ORCHESTRATOR_QUEUE_URL)).toEqual([]);
+    expect(w.queue.json(env.TRAIN_QUEUE_URL)).toEqual([]);
+    const routes = ["hygiene", "api", "jobs", "orchestrator", "train"];
+    expect(w.logs).toStrictEqual([
+      ...routes.map((route) => ({ level: "warn", msg: "webhook.missing-repo", fields: { route } })),
+      { level: "info", msg: "webhook", fields: { outcome: "accepted", routes } },
+    ]);
+
+    // installation / installation_repositories legitimately lack repository and are permitted on the `api` route.
+    w.logs.length = 0;
+    const inst = await w.h(event("installation", { action: "created", sender: { id: 1, login: "owner" } }, "d-inst-1"));
+    expect(inst.statusCode).toBe(202);
+    expect(w.logs.some((l) => l.msg === "webhook.missing-repo")).toBe(false);
+  });
+
   it("sends merge-train wake-ups to TRAIN_QUEUE_URL; with the queue disabled there is no train route at all (ADR 5098)", async () => {
     const w = world();
     await w.h(event("pull_request", pr("synchronize"), "d-train-1"));

@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
@@ -43,7 +43,8 @@ export async function fetchSecrets(env: Env, f: Fetch, out: string, sleep: Sleep
   const names = pairs.map(([n]) => n);
   const missing = REQUIRED_SECRETS.filter((r) => !names.includes(r));
   if (missing.length) throw new Error(`SECRET_ARNS lacks ${missing.join(", ")}`);
-  if (!out.startsWith("/run/") && !out.startsWith("/dev/shm/") && env.SHRINCS_ALLOW_DISK_SECRETS !== "1") {
+  const resolvedOut = resolve(out);
+  if (!resolvedOut.startsWith("/run/") && !resolvedOut.startsWith("/dev/shm/") && env.SHRINCS_ALLOW_DISK_SECRETS !== "1") {
     throw new Error(`refusing to write secrets outside tmpfs (/run, /dev/shm): ${out}`);
   }
   // On first boot the egress proxy (or IMDS credentials) may not be ready yet: retry with backoff.
@@ -77,10 +78,10 @@ export async function fetchSecrets(env: Env, f: Fetch, out: string, sleep: Sleep
     return batch.success;
   }));
   const text = renderSecretsEnv(values);
-  mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
-  const tmp = `${out}.tmp`;
+  mkdirSync(dirname(resolvedOut), { recursive: true, mode: 0o700 });
+  const tmp = `${resolvedOut}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });
-  renameSync(tmp, out);
+  renameSync(tmp, resolvedOut);
   return names;
 }
 

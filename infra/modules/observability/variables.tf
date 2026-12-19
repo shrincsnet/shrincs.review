@@ -22,6 +22,18 @@ variable "webhook_function_name" {
   type = string
 }
 
+variable "mirror_webhook_function_name" {
+  description = "Optional mirror-webhook Lambda function name; when set, gets a 2-of-3 throttle alarm and bad-signature metric alarm."
+  type        = string
+  default     = null
+}
+
+variable "mirror_webhook_log_group_name" {
+  description = "Optional mirror-webhook CloudWatch log group name; defaults to /aws/lambda/<mirror_webhook_function_name>."
+  type        = string
+  default     = null
+}
+
 variable "orchestrator_function_name" {
   description = "null when the orchestrator is not deployed."
   type        = string

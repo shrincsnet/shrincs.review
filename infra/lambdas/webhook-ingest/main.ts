@@ -137,7 +137,13 @@ export function makeWebhookHandler(cfg: WebhookConfig, ports: WebhookPorts) {
         maxBodyBytes,
         putIfAbsent: (key, b) => ports.store.putIfAbsent(cfg.AUDIT_BUCKET, key, b, { contentType: "application/json" }),
         send: async (route, ev) => {
-          if (ev.repo !== null && !repos.has(ev.repo)) {
+          const isInstallationEvent = /^(?:installation|installation_repositories)(?:\.|$)/.test(ev.kind);
+          if (ev.repo === null) {
+            if (!(route === "api" && isInstallationEvent)) {
+              log.warn("webhook.missing-repo", { route });
+              return;
+            }
+          } else if (!repos.has(ev.repo)) {
             log.warn("webhook.foreign-repo", { route });
             return;
           }

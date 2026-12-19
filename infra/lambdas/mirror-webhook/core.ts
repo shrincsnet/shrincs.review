@@ -113,12 +113,19 @@ export async function handleMirrorWebhook(
   }
 
   const eventName = (header(req.headers, "x-github-event") ?? "").toLowerCase();
-  const deliveryId = header(req.headers, "x-github-delivery") ?? createHash("sha256").update(req.rawBody).digest("hex");
+  const bodyHash = createHash("sha256").update(req.rawBody, "utf8").digest("hex");
+  // Derive delivery ID from the HMAC-verified body hash rather than unsigned X-GitHub-Delivery
+  // so replaying a captured payload with a fresh header cannot bypass downstream idempotency.
+  const deliveryId = bodyHash;
   if (eventName === "ping") return { statusCode: 200, body: JSON.stringify({ ok: true, pong: true }) };
 
   let payload: Record<string, unknown>;
   try {
-    payload = JSON.parse(req.rawBody) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(req.rawBody);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { statusCode: 400, body: JSON.stringify({ error: "invalid-json" }) };
+    }
+    payload = parsed as Record<string, unknown>;
   } catch {
     return { statusCode: 400, body: JSON.stringify({ error: "invalid-json" }) };
   }
@@ -149,7 +156,6 @@ export async function handleMirrorWebhook(
     return { statusCode: 202, body: JSON.stringify({ ignored: "unsupported-event" }) };
   }
 
-  const bodyHash = createHash("sha256").update(req.rawBody).digest("hex");
   if (deps.seenDelivery && (await deps.seenDelivery(bodyHash))) {
     return { statusCode: 200, body: JSON.stringify({ ok: true, duplicate: true }) };
   }

@@ -277,7 +277,7 @@ resource "aws_lambda_function" "broker_mirror_translator" {
       BROKER_APP             = "mirror"
       BROKER_MODE            = "installation-token"
       BROKER_SCOPE           = jsonencode({ issues = "write", pull_requests = "write" })
-      KMS_KEY_ID             = aws_kms_external_key.mirror_app.arn
+      KMS_KEY_ID             = aws_kms_alias.mirror_app.name
       GITHUB_APP_ID          = var.mirror_app_id
       GITHUB_INSTALLATION_ID = var.mirror_installation_id
       CONTENT_REPO           = var.allowed_mirror_repos[0]
@@ -312,7 +312,7 @@ resource "aws_lambda_function" "broker_mirror_sync" {
       BROKER_APP             = "mirror"
       BROKER_MODE            = "installation-token"
       BROKER_SCOPE           = jsonencode({ contents = "write", issues = "write", pull_requests = "write" })
-      KMS_KEY_ID             = aws_kms_external_key.mirror_app.arn
+      KMS_KEY_ID             = aws_kms_alias.mirror_app.name
       GITHUB_APP_ID          = var.mirror_app_id
       GITHUB_INSTALLATION_ID = var.mirror_installation_id
       CONTENT_REPO           = var.allowed_mirror_repos[0]
@@ -350,6 +350,12 @@ resource "aws_iam_role_policy" "mirror_webhook_access" {
         Resource = aws_sqs_queue.feedback.arn
       },
       {
+        Sid      = "WebhookDedup"
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = aws_dynamodb_table.mirror_state.arn
+      },
+      {
         Sid      = "Logs"
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -374,6 +380,7 @@ resource "aws_lambda_function" "mirror_webhook" {
     variables = {
       WEBHOOK_SECRET_ARN = aws_secretsmanager_secret.mirror_webhook.arn
       FEEDBACK_QUEUE_URL = aws_sqs_queue.feedback.url
+      DEDUP_TABLE_NAME   = aws_dynamodb_table.mirror_state.name
       ALLOWED_REPOS      = local.allowed_repos_csv
       BOT_LOGINS         = "shrincs-mirror-bot[bot],shrincs-review-bot[bot]"
     }

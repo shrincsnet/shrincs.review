@@ -15,9 +15,11 @@ acl http_${name} dstdomain -n ${join(" ", src.http_domains)}
 acl SSL_ports port 443
 acl HTTP_ports port 80
 acl CONNECT method CONNECT
+acl proto_http proto HTTP
 acl read_methods method GET HEAD
-acl private_dst dst 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16
+acl private_dst dst 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 0.0.0.0/8 100.64.0.0/10 ::1/128 fc00::/7 fe80::/10 fd00:ec2::254/128 ::ffff:0:0/96
 
+http_access deny manager
 http_access deny private_dst
 http_access deny CONNECT !SSL_ports
 %{ for name, src in sources ~}
@@ -25,7 +27,7 @@ http_access deny CONNECT !SSL_ports
 http_access allow CONNECT src_${name} tls_${name}
 %{ endif ~}
 %{ if length(src.http_domains) > 0 ~}
-http_access allow !CONNECT read_methods HTTP_ports src_${name} http_${name}
+http_access allow !CONNECT proto_http read_methods HTTP_ports src_${name} http_${name}
 %{ endif ~}
 %{ endfor ~}
 http_access deny all

@@ -623,15 +623,12 @@ export class MergeQueue {
     if (c.waitForChecks && pendingChecks(runs, sha, c.gateCheckName, c.ignoredChecks).length) return skip("check-pending");
     if (c.requireCiMergeGroup) {
       const ciName = c.ciMergeGroupCheck ?? "ci-merge-group";
-      const hasCi = runs.some(
-        (r) =>
-          r.head_sha === sha &&
-          r.name === ciName &&
-          r.status === "completed" &&
-          (r.conclusion === "success" || r.conclusion === "skipped") &&
-          (!r.app || r.app.slug === "github-actions"),
-      );
-      if (!hasCi) return skip("check-pending");
+      const latestCi = runs
+        .filter((r) => r.head_sha === sha && r.name === ciName && r.app?.slug === "github-actions")
+        .sort((a, b) => b.id - a.id)[0];
+      if (!latestCi || latestCi.status !== "completed" || (latestCi.conclusion !== "success" && latestCi.conclusion !== "skipped")) {
+        return skip("check-pending");
+      }
     }
     let history: { queued: boolean; removed: QueueRemoval[] } | null = null;
     let detail: Awaited<ReturnType<typeof gh.getPull>>;

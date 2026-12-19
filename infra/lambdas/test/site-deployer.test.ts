@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import * as d from "../site-deployer/der.ts";
-import { FULCIO, GITHUB_ACTIONS_ISSUER, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_V1, SLSA_PROVENANCE_V1, certExtensions, loadTrustedRoots, pae, verifyAttestation, verifyInclusionProof, type InclusionProof, type TrustedRoot } from "../site-deployer/attestation.ts";
+import { AttestationError, FULCIO, GITHUB_ACTIONS_ISSUER, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_V1, SLSA_PROVENANCE_V1, certExtensions, loadTrustedRoots, pae, verifyAttestation, verifyInclusionProof, type InclusionProof, type TrustedRoot } from "../site-deployer/attestation.ts";
 import { BUNDLE_ASSET, POINTER_ASSET, PUT_CONCURRENCY, SITE_ASSET, cacheControl, contentType, deploy, htmlPaths, isHashedAsset, parsePointer, validatePrefix, type DeployConfig, type GithubPort, type ReleaseAsset, type StorePort } from "../site-deployer/handler.ts";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -227,6 +227,51 @@ describe("attestation verification", () => {
   it("rejects garbage", () => {
     expect(() => verifyAttestation("{", expected(DIGEST), ROOTS)).toThrow(/^bundle/);
     expect(() => verifyAttestation("{}", expected(DIGEST), ROOTS)).toThrow(/^bundle/);
+  });
+
+  it("throws AttestationError (never TypeError) on null elements inside signatures, tlogEntries, rfc3161Timestamps, or subjects", () => {
+    const base = JSON.parse(makeBundle({ digest: DIGEST }));
+
+    // null element inside dsseEnvelope.signatures
+    const nullSig = structuredClone(base);
+    nullSig.dsseEnvelope.signatures = [null];
+    expect(() => verifyAttestation(JSON.stringify(nullSig), expected(DIGEST), ROOTS)).toThrow(AttestationError);
+
+    // null element inside tlogEntries and null logId
+    const nullTlog = structuredClone(base);
+    nullTlog.verificationMaterial.timestampVerificationData.rfc3161Timestamps = [];
+    nullTlog.verificationMaterial.tlogEntries = [null, { inclusionPromise: { signedEntryTimestamp: "" }, logId: null }];
+    expect(() => verifyAttestation(JSON.stringify(nullTlog), expected(DIGEST), ROOTS)).toThrow(AttestationError);
+
+    // null element inside rfc3161Timestamps
+    const nullTs = structuredClone(base);
+    nullTs.verificationMaterial.timestampVerificationData.rfc3161Timestamps = [null];
+    expect(() => verifyAttestation(JSON.stringify(nullTs), expected(DIGEST), ROOTS)).toThrow(AttestationError);
+
+    // null element inside st.subject
+    const key = ec();
+    const leafDer = leafCert(identity(), key.publicKey, FULCIO_CA);
+    const badStmt = {
+      _type: IN_TOTO_STATEMENT_V1,
+      subject: [null, { name: SITE_ASSET, digest: null }],
+      predicateType: SLSA_PROVENANCE_V1,
+      predicate: {
+        buildDefinition: {
+          externalParameters: { workflow: { ref: "refs/heads/main", repository: `https://github.com/${REPO}`, path: WORKFLOW } },
+        },
+      },
+    };
+    const payload = Buffer.from(JSON.stringify(badStmt));
+    const sig = new Uint8Array(sign("sha256", pae(IN_TOTO_PAYLOAD_TYPE, payload), key.privateKey));
+    const badSubjBundle = JSON.stringify({
+      verificationMaterial: {
+        certificate: { rawBytes: b64(leafDer) },
+        timestampVerificationData: { rfc3161Timestamps: [{ signedTimestamp: b64(rfc3161(sig, T0)) }] },
+        tlogEntries: [],
+      },
+      dsseEnvelope: { payload: b64(payload), payloadType: IN_TOTO_PAYLOAD_TYPE, signatures: [{ sig: b64(sig) }] },
+    });
+    expect(() => verifyAttestation(badSubjBundle, expected(DIGEST), ROOTS)).toThrow(AttestationError);
   });
 
   describe("Rekor v2 Ed25519 Merkle inclusion proof and signed checkpoint", () => {

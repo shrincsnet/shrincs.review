@@ -96,12 +96,14 @@ check "lambda_zips_present" {
 }
 
 module "network" {
-  source                = "../../modules/network"
-  name_prefix           = var.name_prefix
-  region                = var.region
-  runner_bucket_names   = [local.buckets.staging, local.buckets.results]
-  main_vpc_bucket_names = [local.buckets.site, local.buckets.artifacts, local.buckets.backups, local.buckets.staging]
-  api_subnet_az         = var.api_subnet_az
+  source                     = "../../modules/network"
+  name_prefix                = var.name_prefix
+  region                     = var.region
+  runner_bucket_names        = [local.buckets.staging, local.buckets.results]
+  runner_staging_bucket_name = local.buckets.staging
+  runner_results_bucket_name = local.buckets.results
+  main_vpc_bucket_names      = [local.buckets.site, local.buckets.artifacts, local.buckets.backups, local.buckets.staging]
+  api_subnet_az              = var.api_subnet_az
 }
 
 module "egress_proxy" {
@@ -202,7 +204,6 @@ module "github_app_broker" {
     orchestrator = one(module.orchestrator[*].role_arn)
     webhost      = module.web_host.role_arn
     reporter     = module.web_host.role_arn
-    pulls        = module.web_host.role_arn
     deployer     = module.web_host.deployer_role_arn
     train        = one(module.merge_train[*].role_arn)
   }
@@ -328,11 +329,13 @@ module "observability" {
     module.orchestrator[*].function_name,
     flatten(module.mirror_bridge[*].all_function_names),
   )
-  webhook_function_name       = module.github_app_broker.function_names["webhook-ingest"]
-  site_deployer_function_name = module.web_host.deployer_function_name
-  api_log_group_name          = module.web_host.log_group_name
-  orchestrator_function_name  = one(module.orchestrator[*].function_name)
-  runner_alarms_enabled       = var.enable_runner_fleet
+  webhook_function_name         = module.github_app_broker.function_names["webhook-ingest"]
+  mirror_webhook_function_name  = one(module.mirror_bridge[*].webhook_function_name)
+  mirror_webhook_log_group_name = one(module.mirror_bridge[*].webhook_log_group_name)
+  site_deployer_function_name   = module.web_host.deployer_function_name
+  api_log_group_name            = module.web_host.log_group_name
+  orchestrator_function_name    = one(module.orchestrator[*].function_name)
+  runner_alarms_enabled         = var.enable_runner_fleet
   sqs_queue_names = concat(
     flatten(module.runner_fleet[*].queue_names),
     flatten(module.mirror_bridge[*].queue_names),

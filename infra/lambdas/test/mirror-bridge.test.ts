@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,8 +18,11 @@ import {
   extractFindingIdsFromBody,
   extractTrustedFindingIds,
   handleMirrorWebhook,
+  MAX_MIRROR_WEBHOOK_BYTES,
   type MirrorFeedbackQueueMessage,
 } from "../mirror-webhook/core.ts";
+import { makeMirrorWebhookHandler } from "../mirror-webhook/main.ts";
+import { MemoryQueue, StaticSecrets } from "../lib/fakes.ts";
 
 describe("mirror bridge: multi-repo KMS broker, webhook ingest, and feedback translator", () => {
   it("multi-repo broker mints tokens ONLY for allowlisted shrincsnet/* repos and blocks everything else", async () => {
@@ -148,8 +151,10 @@ describe("mirror bridge: multi-repo KMS broker, webhook ingest, and feedback tra
       second_look_task: "TASK-914002",
       results: [{ finding_id: "FND-024664", second_look_task: "TASK-914002" }],
     });
+    const expectedDelivery = createHash("sha256").update(payload, "utf8").digest("hex");
+    expect(queued[0]!.delivery_id).toBe(expectedDelivery);
     expect(postedHeaders["x-shrincs-signature-v2-256"]).toBeTruthy();
-    expect(postedHeaders["x-shrincs-delivery"]).toBe("mirror-deliv-1-FND-024664");
+    expect(postedHeaders["x-shrincs-delivery"]).toBe(`mirror-${expectedDelivery}-FND-024664`);
     expect(comments).toHaveLength(1);
     expect(comments[0]!.body).toContain("TASK-914002");
   });
@@ -345,21 +350,24 @@ describe("mirror bridge: multi-repo KMS broker, webhook ingest, and feedback tra
     expect(posted).toHaveLength(3);
     expect(posted.map((p) => p.body.finding_id)).toEqual(["FND-024664", "FND-024665", "FND-024666"]);
 
-    // Every finding gets a unique, deterministic, DELIVERY_ID_RE-valid delivery header and github_event_id.
+    // Every finding gets a unique, deterministic, DELIVERY_ID_RE-valid delivery header and github_event_id
+    // derived from the HMAC-verified body hash (never the unsigned X-GitHub-Delivery header).
+    const multiDelivery = createHash("sha256").update(multiPrPayload, "utf8").digest("hex");
+    expect(queued[0]!.delivery_id).toBe(multiDelivery);
     const deliveries = posted.map((p) => p.delivery);
     const eventIds = posted.map((p) => String(p.body.github_event_id));
     expect(new Set(deliveries).size).toBe(3);
     expect(new Set(eventIds).size).toBe(3);
     for (const d of deliveries) expect(DELIVERY_ID_RE.test(d)).toBe(true);
     expect(deliveries).toEqual([
-      buildFeedbackDeliveryId("multi-deliv-99", "FND-024664"),
-      buildFeedbackDeliveryId("multi-deliv-99", "FND-024665"),
-      buildFeedbackDeliveryId("multi-deliv-99", "FND-024666"),
+      buildFeedbackDeliveryId(multiDelivery, "FND-024664"),
+      buildFeedbackDeliveryId(multiDelivery, "FND-024665"),
+      buildFeedbackDeliveryId(multiDelivery, "FND-024666"),
     ]);
     expect(eventIds).toEqual([
-      buildFeedbackGithubEventId("multi-deliv-99", "pull_request", "labeled", "FND-024664"),
-      buildFeedbackGithubEventId("multi-deliv-99", "pull_request", "labeled", "FND-024665"),
-      buildFeedbackGithubEventId("multi-deliv-99", "pull_request", "labeled", "FND-024666"),
+      buildFeedbackGithubEventId(multiDelivery, "pull_request", "labeled", "FND-024664"),
+      buildFeedbackGithubEventId(multiDelivery, "pull_request", "labeled", "FND-024665"),
+      buildFeedbackGithubEventId(multiDelivery, "pull_request", "labeled", "FND-024666"),
     ]);
 
     // Single combined ack comment covering all 3 findings.
@@ -491,5 +499,112 @@ describe("mirror bridge: multi-repo KMS broker, webhook ingest, and feedback tra
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  it("mirror-webhook main enforces pre-secret size cap, non-object JSON rejection, DynamoDB dedup, and bad-signature logging", async () => {
+    const secret = "mirror-main-secret";
+    const secrets = new StaticSecrets({ "arn:mirror-secret": secret });
+    const queue = new MemoryQueue();
+    const seen = new Set<string>();
+    const putCalls: Array<{ table: string; pk: string; sk: string; expires_at: number; notExists?: string[] }> = [];
+    const logs: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
+    const handler = makeMirrorWebhookHandler(
+      {
+        WEBHOOK_SECRET_ARN: "arn:mirror-secret",
+        FEEDBACK_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/123/feedback",
+        ALLOWED_REPOS: "shrincsnet/review-libshrincs",
+        AWS_REGION: "us-east-1",
+        DEDUP_TABLE_NAME: "shrincs-review-mirror-state",
+      },
+      {
+        secrets,
+        queue,
+        table: {
+          put: async (tableName, item, cond) => {
+            const pk = String(item.pk);
+            putCalls.push({
+              table: tableName,
+              pk,
+              sk: String(item.sk),
+              expires_at: Number(item.expires_at),
+              notExists: cond?.notExists,
+            });
+            if (seen.has(pk)) return false;
+            seen.add(pk);
+            return true;
+          },
+        },
+        now: () => new Date("2026-12-19T00:00:00Z"),
+        logger: {
+          debug() {},
+          info: (msg, fields) => void logs.push({ msg, fields }),
+          warn() {},
+          error() {},
+          child() {
+            return this;
+          },
+        },
+      },
+    );
+
+    // 1. Oversized raw and base64 bodies are rejected with 413 BEFORE fetching Secrets Manager.
+    const bigRaw = "x".repeat(MAX_MIRROR_WEBHOOK_BYTES + 10);
+    expect((await handler({ headers: {}, body: bigRaw, isBase64Encoded: false })).statusCode).toBe(413);
+    const bigB64 = Buffer.alloc(MAX_MIRROR_WEBHOOK_BYTES + 64, 0x41).toString("base64");
+    expect((await handler({ headers: {}, body: bigB64, isBase64Encoded: true })).statusCode).toBe(413);
+    expect(secrets.calls).toBe(0);
+
+    // 2. Non-object JSON payloads (null, array, primitive) return 400 invalid-json instead of throwing TypeError.
+    const sign = (b: string) => `sha256=${createHmac("sha256", secret).update(b, "utf8").digest("hex")}`;
+    for (const badJson of ["null", "[]", '"hello"', "42", "true"]) {
+      const r = await handler({
+        headers: { "x-hub-signature-256": sign(badJson), "x-github-event": "issues" },
+        body: badJson,
+        isBase64Encoded: false,
+      });
+      expect(r.statusCode, badJson).toBe(400);
+    }
+
+    // 3. Bad signature logs bad-signature outcome marker for the CloudWatch alarm.
+    const payload = JSON.stringify({
+      action: "labeled",
+      repository: { full_name: "shrincsnet/review-libshrincs" },
+      sender: { id: 4242, login: "upstream-maint", type: "User" },
+      issue: { number: 5, user: { login: "shrincs-mirror-bot[bot]" }, body: "<!-- shrincs-finding-id: FND-000005 -->", labels: [] },
+    });
+    const badSig = await handler({
+      headers: { "x-hub-signature-256": "sha256=deadbeef", "x-github-event": "issues" },
+      body: payload,
+      isBase64Encoded: false,
+    });
+    expect(badSig.statusCode).toBe(401);
+    expect(logs.at(-1)).toEqual({ msg: "mirror-webhook.handled", fields: { statusCode: 401, outcome: "bad-signature" } });
+
+    // 4. First valid delivery inserts dedup#<sha256> with attribute_not_exists(pk) and TTL; replay with forged X-GitHub-Delivery is deduplicated!
+    const first = await handler({
+      headers: { "x-hub-signature-256": sign(payload), "x-github-event": "issues", "x-github-delivery": "guid-1" },
+      body: payload,
+      isBase64Encoded: false,
+    });
+    expect(first.statusCode).toBe(200);
+    expect(JSON.parse(first.body).duplicate).toBeUndefined();
+    expect(queue.json("https://sqs.us-east-1.amazonaws.com/123/feedback")).toHaveLength(1);
+    const expectedHash = createHash("sha256").update(payload, "utf8").digest("hex");
+    expect(putCalls[0]).toEqual({
+      table: "shrincs-review-mirror-state",
+      pk: `dedup#${expectedHash}`,
+      sk: "v1",
+      expires_at: Math.floor(Date.parse("2026-12-19T00:00:00Z") / 1000) + 7 * 24 * 60 * 60,
+      notExists: ["pk"],
+    });
+
+    const replay = await handler({
+      headers: { "x-hub-signature-256": sign(payload), "x-github-event": "issues", "x-github-delivery": "forged-guid-2" },
+      body: payload,
+      isBase64Encoded: false,
+    });
+    expect(replay.statusCode).toBe(200);
+    expect(JSON.parse(replay.body)).toEqual({ ok: true, duplicate: true });
+    expect(queue.json("https://sqs.us-east-1.amazonaws.com/123/feedback")).toHaveLength(1);
   });
 });

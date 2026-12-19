@@ -39,6 +39,8 @@ resource "aws_sns_topic" "alerts" {
 
 data "aws_caller_identity" "current" {}
 
+data "aws_region" "current" {}
+
 resource "aws_sns_topic_subscription" "email" {
   topic_arn = aws_sns_topic.alerts.arn
   protocol  = "email"
@@ -114,7 +116,7 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "lambda_throttles" {
-  for_each            = toset([for fn in var.lambda_function_names : fn if fn != var.webhook_function_name])
+  for_each            = toset([for fn in var.lambda_function_names : fn if fn != var.webhook_function_name && fn != var.mirror_webhook_function_name])
   alarm_name          = "${each.value}-throttles"
   namespace           = "AWS/Lambda"
   metric_name         = "Throttles"
@@ -162,6 +164,49 @@ resource "aws_cloudwatch_metric_alarm" "webhook_bad_signature" {
   alarm_name          = "${var.name_prefix}-webhook-bad-signature"
   namespace           = "Shrincs/Webhook"
   metric_name         = "WebhookBadSignature"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 10
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+# Mirror webhook throttling drops GitHub deliveries (2-of-3 five-minute periods, matching webhook_throttles).
+resource "aws_cloudwatch_metric_alarm" "mirror_webhook_throttles" {
+  count               = var.mirror_webhook_function_name == null ? 0 : 1
+  alarm_name          = "${var.mirror_webhook_function_name}-throttles"
+  namespace           = "AWS/Lambda"
+  metric_name         = "Throttles"
+  dimensions          = { FunctionName = var.mirror_webhook_function_name }
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 3
+  datapoints_to_alarm = 2
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+
+resource "aws_cloudwatch_log_metric_filter" "mirror_webhook_bad_signature" {
+  count          = var.mirror_webhook_function_name == null ? 0 : 1
+  name           = "${var.name_prefix}-mirror-webhook-bad-signature"
+  log_group_name = var.mirror_webhook_log_group_name != null ? var.mirror_webhook_log_group_name : "/aws/lambda/${var.mirror_webhook_function_name}"
+  pattern        = "\"bad-signature\"" # outcome string logged by mirror-webhook
+  metric_transformation {
+    name      = "MirrorWebhookBadSignature"
+    namespace = "Shrincs/Webhook"
+    value     = "1"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "mirror_webhook_bad_signature" {
+  count               = var.mirror_webhook_function_name == null ? 0 : 1
+  alarm_name          = "${var.name_prefix}-mirror-webhook-bad-signature"
+  namespace           = "Shrincs/Webhook"
+  metric_name         = "MirrorWebhookBadSignature"
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1
@@ -429,7 +474,11 @@ resource "aws_cloudwatch_event_rule" "protocol_signing_access" {
       requestParameters = {
         "$or" = [
           { name = [{ prefix = "/shrincs/protocol-signing/" }] },
+          { name = ["/shrincs/protocol-signing"] },
+          { name = [{ prefix = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/shrincs/protocol-signing" }] },
           { names = [{ prefix = "/shrincs/protocol-signing/" }] },
+          { names = ["/shrincs/protocol-signing"] },
+          { names = [{ prefix = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/shrincs/protocol-signing" }] },
           { path = [{ prefix = "/shrincs/protocol-signing" }] },
           { path = ["/", "/shrincs", "/shrincs/"] },
         ]
@@ -463,9 +512,14 @@ resource "aws_cloudwatch_event_rule" "root_and_storage_changes" {
             "PutBucketPublicAccessBlock",
             "DeleteBucketPublicAccessBlock",
             "PutAccountPublicAccessBlock",
+            "DeleteAccountPublicAccessBlock",
             "PutBucketLifecycle",
             "DeleteBucketLifecycle",
             "PutObjectLockConfiguration",
+            "PutBucketVersioning",
+            "PutBucketAcl",
+            "PutBucketOwnershipControls",
+            "DeleteBucket",
           ]
         },
         {
@@ -476,7 +530,7 @@ resource "aws_cloudwatch_event_rule" "root_and_storage_changes" {
         {
           eventSource = ["sns.amazonaws.com"]
           readOnly    = [false]
-          eventName   = ["SetTopicAttributes", "Subscribe", "Unsubscribe", "DeleteTopic"]
+          eventName   = ["SetTopicAttributes", "SetSubscriptionAttributes", "Subscribe", "Unsubscribe", "DeleteTopic"]
         },
         {
           eventSource = ["secretsmanager.amazonaws.com"]
@@ -522,6 +576,9 @@ resource "aws_cloudwatch_event_rule" "compute_edge_changes" {
             "UpdateDistribution",
             "UpdateDistribution2020_05_31",
             "UpdateDistributionWithStagingConfig",
+            "UpdateFunction",
+            "PublishFunction",
+            "UpdateResponseHeadersPolicy",
           ]
         },
         {
@@ -538,8 +595,17 @@ resource "aws_cloudwatch_event_rule" "compute_edge_changes" {
           readOnly    = [false]
           eventName = [
             "AuthorizeSecurityGroupIngress",
+            "AuthorizeSecurityGroupEgress",
             "CreateLaunchTemplateVersion",
             "ModifyLaunchTemplate",
+            "ModifyInstanceAttribute",
+            "ModifyInstanceMetadataOptions",
+            "AssociateIamInstanceProfile",
+            "ReplaceIamInstanceProfileAssociation",
+            "ModifyVpcEndpoint",
+            "CreateRoute",
+            "AttachInternetGateway",
+            "CreateVpcPeeringConnection",
           ]
         },
         {
@@ -557,6 +623,85 @@ resource "aws_cloudwatch_event_rule" "compute_edge_changes" {
 
 resource "aws_cloudwatch_event_target" "compute_edge_changes" {
   rule = aws_cloudwatch_event_rule.compute_edge_changes.name
+  arn  = aws_sns_topic.alerts.arn
+}
+
+# Alert-tampering, telemetry-silencing, and DNS-firewall weakening control-plane changes.
+# Split into its own EventBridge rule so every rule pattern stays well below EventBridge's 2048-byte limit.
+resource "aws_cloudwatch_event_rule" "alert_tampering_changes" {
+  name        = "${var.name_prefix}-alert-tampering-changes"
+  description = "Mutating CloudWatch alarms/logs, Access Analyzer, Budgets, SES receipt rules, and Route 53 DNS Firewall calls"
+  event_pattern = jsonencode({
+    "detail-type" = ["AWS API Call via CloudTrail"]
+    detail = {
+      "$or" = [
+        {
+          eventSource = ["monitoring.amazonaws.com"]
+          readOnly    = [false]
+          eventName = [
+            "DisableAlarmActions",
+            "DeleteAlarms",
+            "PutMetricAlarm",
+            "PutCompositeAlarm",
+          ]
+        },
+        {
+          eventSource = ["logs.amazonaws.com"]
+          readOnly    = [false]
+          eventName = [
+            "DeleteMetricFilter",
+            "DeleteLogGroup",
+            "DeleteSubscriptionFilter",
+            "PutRetentionPolicy",
+          ]
+        },
+        {
+          eventSource = ["access-analyzer.amazonaws.com"]
+          readOnly    = [false]
+          eventName = [
+            "DeleteAnalyzer",
+            "CreateArchiveRule",
+            "UpdateArchiveRule",
+          ]
+        },
+        {
+          eventSource = ["budgets.amazonaws.com"]
+          readOnly    = [false]
+          eventName = [
+            "DeleteBudget",
+            "DeleteBudgetAction",
+            "UpdateBudgetAction",
+          ]
+        },
+        {
+          eventSource = ["ses.amazonaws.com", "sesv2.amazonaws.com"]
+          readOnly    = [false]
+          eventName = [
+            "DeleteReceiptRule",
+            "DeleteReceiptRuleSet",
+            "UpdateReceiptRule",
+            "SetActiveReceiptRuleSet",
+          ]
+        },
+        {
+          eventSource = ["route53resolver.amazonaws.com"]
+          readOnly    = [false]
+          eventName = [
+            "DisassociateFirewallRuleGroup",
+            "DeleteFirewallRule",
+            "UpdateFirewallRule",
+            "UpdateFirewallConfig",
+            "UpdateFirewallDomains",
+            "DeleteFirewallRuleGroup",
+          ]
+        },
+      ]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "alert_tampering_changes" {
+  rule = aws_cloudwatch_event_rule.alert_tampering_changes.name
   arn  = aws_sns_topic.alerts.arn
 }
 

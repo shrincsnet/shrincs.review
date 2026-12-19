@@ -266,7 +266,7 @@ data "aws_iam_policy_document" "train" {
   statement {
     sid       = "StatusDocuments"
     actions   = ["s3:PutObject"]
-    resources = ["arn:aws:s3:::${var.site_bucket_name}/data/api/merge-train/*"]
+    resources = ["arn:aws:s3:::${var.site_bucket_name}/data/api/merge-train/*.json"]
   }
   statement {
     sid       = "State"

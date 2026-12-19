@@ -78,14 +78,18 @@ back() {
   fi
   say "going from release $from to $to"
   if run_install "$to"; then
-    [ "${SHRINCS_FROM_FAILED:-0}" = 1 ] || ln -sfn "releases/$from" "$PREFIX/previous"
+    if [ "${SHRINCS_FROM_FAILED:-0}" != 1 ]; then
+      ln -sfn "releases/$from" "$PREFIX/previous.tmp"
+      mv -Tf "$PREFIX/previous.tmp" "$PREFIX/previous"
+    fi
     say "release $to is healthy"
     return 0
   fi
   [ "${SHRINCS_FROM_FAILED:-0}" != 1 ] || die "RELEASE $to IS NOT HEALTHY EITHER. systemd keeps trying; see journalctl -u $UNIT" 3
   say "release $to did not become healthy; going back to $from"
   if run_install "$from"; then
-    ln -sfn "releases/$to" "$PREFIX/previous"
+    ln -sfn "releases/$to" "$PREFIX/previous.tmp"
+    mv -Tf "$PREFIX/previous.tmp" "$PREFIX/previous"
     die "release $from runs again"
   fi
   die "RELEASE $from IS NOT HEALTHY EITHER. systemd keeps trying; see journalctl -u $UNIT" 3

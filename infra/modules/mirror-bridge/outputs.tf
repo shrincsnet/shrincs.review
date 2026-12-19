@@ -29,6 +29,10 @@ output "webhook_function_name" {
   value = aws_lambda_function.mirror_webhook.function_name
 }
 
+output "webhook_log_group_name" {
+  value = aws_cloudwatch_log_group.mirror_webhook.name
+}
+
 output "translator_function_name" {
   value = aws_lambda_function.mirror_translator.function_name
 }
