@@ -38,6 +38,7 @@ pub mod http_issue_map;
 pub mod http_lease_writes;
 pub mod http_leases;
 pub mod http_mcp;
+pub mod http_patrons;
 pub mod http_public;
 pub mod http_session_writes;
 pub mod implementers;
