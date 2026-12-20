@@ -411,28 +411,31 @@ export const buildBatch = Effect.fn("TrainBatch.buildBatch")(function* (
   ]);
   let tipTree = baseTreeRes.stdout.trim();
 
-  // Memoize `isAncestor(parent, base)` across unique parents (most PRs branch off a handful of recent `main` commits).
-  const parentInBase = new Map<string, boolean>();
-  const uniqueSingleParents = [...new Set(
-    verifiedOids
-      .map((oid) => commitMeta.get(oid)?.parents)
-      .filter((p): p is ReadonlyArray<string> => p !== undefined && p.length === 1)
-      .map((p) => p[0]!),
-  )];
+  // Memoize `isAncestor(oid, base)` across both unique single parents and their heads so we exclude any head already
+  // reachable from `base` (e.g. whose added file was later deleted on `main`) and let `mergeSingle` drop it as `empty`.
+  const singleParentHeads = verifiedOids.filter((oid) => {
+    const p = commitMeta.get(oid)?.parents;
+    return p !== undefined && p.length === 1;
+  });
+  const ancestorOfBase = new Map<string, boolean>();
+  const ancestorTargets = [...new Set([
+    ...singleParentHeads.map((oid) => commitMeta.get(oid)!.parents[0]!),
+    ...singleParentHeads,
+  ])];
   yield* Effect.forEach(
-    uniqueSingleParents,
-    (parent) =>
-      TrainGit.isAncestor(parent, base).pipe(
-        Effect.tap((ok) => Effect.sync(() => { parentInBase.set(parent, ok); })),
+    ancestorTargets,
+    (oid) =>
+      TrainGit.isAncestor(oid, base).pipe(
+        Effect.tap((ok) => Effect.sync(() => { ancestorOfBase.set(oid, ok); })),
       ),
     { concurrency: 16, discard: true },
   );
 
-  // Pre-check history in parallel for 1-commit PRs whose parent is already in `base` (skips per-PR `rev-list tip..head`).
+  // Pre-check history in parallel for 1-commit PRs whose parent is already in `base` and whose head is NOT in `base`.
   const singleChecks = new Map<string, SingleCommitCheck>();
-  const singleCommitHeads = verifiedOids.filter((oid) => {
-    const p = commitMeta.get(oid)?.parents;
-    return p !== undefined && p.length === 1 && parentInBase.get(p[0]!) === true;
+  const singleCommitHeads = singleParentHeads.filter((oid) => {
+    const parent = commitMeta.get(oid)!.parents[0]!;
+    return ancestorOfBase.get(parent) === true && ancestorOfBase.get(oid) === false;
   });
   yield* Effect.forEach(
     singleCommitHeads,

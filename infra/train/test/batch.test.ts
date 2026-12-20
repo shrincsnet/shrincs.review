@@ -269,3 +269,61 @@ describe("historyOffence when commit dates on main are out of order (2026-12-15:
     expect(existsSync(marker)).toBe(false);
   });
 });
+
+describe("fast-import ancestor-head parity with mergeSingle (#60539)", () => {
+  const ancDir = mkdtempSync(join(tmpdir(), "train-anc-"));
+  afterAll(() => rmSync(ancDir, { recursive: true, force: true }));
+  const ancSh = (...args: string[]) => execFileSync("git", ["-C", ancDir, ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@e",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@e",
+      GIT_CONFIG_NOSYSTEM: "1",
+      HOME: ancDir,
+    },
+  }).trim();
+  const ancWrite = (path: string, text: string) => {
+    mkdirSync(join(ancDir, path, ".."), { recursive: true });
+    writeFileSync(join(ancDir, path), text);
+  };
+
+  ancSh("init", "-q", "-b", "main");
+  ancWrite("README.md", "x\n");
+  ancSh("add", "-A");
+  ancSh("commit", "-qm", "init");
+  const rootCommit = ancSh("rev-parse", "HEAD");
+
+  // Commit an already-merged PR head that added an evidence file, then delete that file on main.
+  ancWrite("findings/FND-000001/evidence/deleted.txt", "was here\n");
+  ancSh("add", "-A");
+  ancSh("commit", "-qm", `PR 10\n\n${TRAILERS}`);
+  const mergedThenDeletedHead = ancSh("rev-parse", "HEAD");
+  ancSh("update-ref", "refs/pull/10/head", mergedThenDeletedHead);
+
+  ancSh("rm", "-q", "findings/FND-000001/evidence/deleted.txt");
+  ancSh("commit", "-qm", "delete evidence file on main");
+  const ancBase = ancSh("rev-parse", "main");
+
+  ancSh("checkout", "-q", "--detach", rootCommit);
+  ancWrite("reviews/REV-000012.md", "clean\n");
+  ancSh("add", "-A");
+  ancSh("commit", "-qm", `PR 12\n\n${TRAILERS}`);
+  const cleanHead = ancSh("rev-parse", "HEAD");
+  ancSh("update-ref", "refs/pull/12/head", cleanHead);
+
+  it("drops an already-merged ancestor head as empty instead of resurrecting its deleted file", async () => {
+    const batch = await Effect.runPromise(
+      buildBatch(ancBase, [c(10, mergedThenDeletedHead), c(12, cleanHead)], who).pipe(
+        Effect.provide(TrainGit.layer(ancDir)),
+      ),
+    );
+    expect(batch.entries.map((e) => e.number)).toEqual([12]);
+    expect(batch.dropped).toEqual([{ number: 10, reason: "empty" }]);
+    const lsTree = ancSh("ls-tree", "-r", "--name-only", batch.tip).split("\n");
+    expect(lsTree).not.toContain("findings/FND-000001/evidence/deleted.txt");
+    expect(lsTree).toContain("reviews/REV-000012.md");
+  });
+});
