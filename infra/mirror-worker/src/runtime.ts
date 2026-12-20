@@ -285,6 +285,8 @@ export interface GitHubRestAdapterOptions {
   syncBaseBranch?: MirrorGitHubAdapter["syncCleanBaseBranch"];
   /** GitHub logins authorized as the mirror bot (default: `["shrincs-mirror-bot[bot]"]`). */
   botLogins?: readonly string[];
+  /** Safety cap on Link-paginated REST listings (fail closed if exceeded). Default 200. */
+  maxPages?: number;
 }
 
 function isAuthorizedBotLogin(login: string | null | undefined, botLogins: ReadonlySet<string>): boolean {
@@ -292,16 +294,40 @@ function isAuthorizedBotLogin(login: string | null | undefined, botLogins: Reado
   return botLogins.has(login.trim().toLowerCase());
 }
 
+function nextLinkUrl(linkHeader: string | null, expectedOrigin: string): string | undefined {
+  if (!linkHeader) return undefined;
+  for (const part of linkHeader.split(",")) {
+    const m = /<([^>]+)>;\s*rel="next"/i.exec(part.trim());
+    if (!m) continue;
+    const target = new URL(m[1]!, expectedOrigin);
+    if (target.origin !== expectedOrigin) {
+      throw new Error(`GitHub Link rel="next" origin mismatch (${target.origin} !== ${expectedOrigin})`);
+    }
+    return target.toString();
+  }
+  return undefined;
+}
+
 export function createGitHubMirrorAdapter(opts: GitHubRestAdapterOptions): MirrorGitHubAdapter {
   const fetchFn = opts.fetchFn ?? fetch;
   const apiBase = (opts.apiBase ?? "https://api.github.com").replace(/\/$/, "");
+  const apiOrigin = new URL(apiBase).origin;
+  const maxPages = opts.maxPages ?? 200;
   const botLogins = new Set(
     (opts.botLogins && opts.botLogins.length > 0 ? opts.botLogins : DEFAULT_MIRROR_BOT_LOGINS).map((b) => b.trim().toLowerCase()),
   );
 
-  async function ghApi<T>(mirrorRepo: string, method: string, path: string, body?: unknown): Promise<T> {
+  async function ghApiWithHeaders<T>(
+    mirrorRepo: string,
+    method: string,
+    pathOrUrl: string,
+    body?: unknown,
+  ): Promise<{ data: T; link: string | null }> {
     const tok = await opts.getToken(mirrorRepo);
-    const res = await fetchFn(`${apiBase}${path}`, {
+    const fullUrl = pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")
+      ? pathOrUrl
+      : `${apiBase}${pathOrUrl}`;
+    const res = await fetchFn(fullUrl, {
       method,
       headers: {
         Authorization: `Bearer ${tok}`,
@@ -314,10 +340,34 @@ export function createGitHubMirrorAdapter(opts: GitHubRestAdapterOptions): Mirro
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      throw new Error(`GitHub ${method} ${path} failed (${res.status}): ${errText.slice(0, 300)}`);
+      throw new Error(`GitHub ${method} ${pathOrUrl} failed (${res.status}): ${errText.slice(0, 300)}`);
     }
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    if (res.status === 204) return { data: undefined as T, link: res.headers.get("link") };
+    return { data: (await res.json()) as T, link: res.headers.get("link") };
+  }
+
+  async function ghApi<T>(mirrorRepo: string, method: string, path: string, body?: unknown): Promise<T> {
+    return (await ghApiWithHeaders<T>(mirrorRepo, method, path, body)).data;
+  }
+
+  async function ghApiPaginate<T>(
+    mirrorRepo: string,
+    initialPath: string,
+    pageLimit = maxPages,
+    stopWhen?: (batch: T[]) => boolean,
+  ): Promise<T[]> {
+    const out: T[] = [];
+    let nextUrl: string | undefined = `${apiBase}${initialPath}`;
+    for (let page = 0; nextUrl && page < pageLimit; page++) {
+      const res = await ghApiWithHeaders<T[]>(mirrorRepo, "GET", nextUrl);
+      out.push(...res.data);
+      if (stopWhen?.(res.data)) return out;
+      nextUrl = nextLinkUrl(res.link, apiOrigin);
+    }
+    if (nextUrl) {
+      throw new Error(`GitHub GET ${initialPath} truncated after ${pageLimit} pages (${out.length} items)`);
+    }
+    return out;
   }
 
   interface RestIssueItem {
@@ -341,30 +391,13 @@ export function createGitHubMirrorAdapter(opts: GitHubRestAdapterOptions): Mirro
   }
 
   async function listAllIssues(mirrorRepo: string, state: "open" | "all"): Promise<RestIssueItem[]> {
-    const out: RestIssueItem[] = [];
-    for (let page = 1; page <= 50; page++) {
-      const batch = await ghApi<RestIssueItem[]>(
-        mirrorRepo,
-        "GET",
-        `/repos/${mirrorRepo}/issues?state=${state}&per_page=100&page=${page}`,
-      );
-      out.push(...batch);
-      if (batch.length < 100) break;
-    }
-    return out;
+    return ghApiPaginate<RestIssueItem>(mirrorRepo, `/repos/${mirrorRepo}/issues?state=${state}&per_page=100`);
   }
 
   async function listAllPulls(mirrorRepo: string, state: "open" | "all"): Promise<Map<number, RestPullItem>> {
+    const pulls = await ghApiPaginate<RestPullItem>(mirrorRepo, `/repos/${mirrorRepo}/pulls?state=${state}&per_page=100`);
     const byNumber = new Map<number, RestPullItem>();
-    for (let page = 1; page <= 50; page++) {
-      const batch = await ghApi<RestPullItem[]>(
-        mirrorRepo,
-        "GET",
-        `/repos/${mirrorRepo}/pulls?state=${state}&per_page=100&page=${page}`,
-      );
-      for (const pr of batch) byNumber.set(pr.number, pr);
-      if (batch.length < 100) break;
-    }
+    for (const pr of pulls) byNumber.set(pr.number, pr);
     return byNumber;
   }
 
@@ -387,9 +420,8 @@ export function createGitHubMirrorAdapter(opts: GitHubRestAdapterOptions): Mirro
     },
 
     async ensureLabels(mirrorRepo, labels) {
-      const existing = await ghApi<Array<{ name: string; color?: string; description?: string | null }>>(
+      const existing = await ghApiPaginate<{ name: string; color?: string; description?: string | null }>(
         mirrorRepo,
-        "GET",
         `/repos/${mirrorRepo}/labels?per_page=100`,
       );
       const byLower = new Map(existing.map((l) => [l.name.toLowerCase(), l]));
@@ -415,16 +447,20 @@ export function createGitHubMirrorAdapter(opts: GitHubRestAdapterOptions): Mirro
     },
 
     async ensureWelcomeIssue(mirrorRepo, title, body) {
-      const issues = await ghApi<
-        Array<{ number: number; title: string; body?: string; user?: { login?: string } | null; pull_request?: unknown }>
-      >(
+      let found: { number: number; title: string; body?: string; user?: { login?: string } | null } | undefined;
+      await ghApiPaginate<{ number: number; title: string; body?: string; user?: { login?: string } | null; pull_request?: unknown }>(
         mirrorRepo,
-        "GET",
-        `/repos/${mirrorRepo}/issues?state=open&per_page=30&sort=created&direction=asc`,
-      );
-      // SEC-13: Only match Welcome Issues authored by the authorized mirror bot (never user-opened issues or PRs).
-      const found = issues.find(
-        (i) => !i.pull_request && i.title === title && isAuthorizedBotLogin(i.user?.login, botLogins),
+        `/repos/${mirrorRepo}/issues?state=open&per_page=100&sort=created&direction=asc`,
+        maxPages,
+        (batch) => {
+          // SEC-13: Only match Welcome Issues authored by the authorized mirror bot (never user-opened issues or PRs).
+          const hit = batch.find((i) => !i.pull_request && i.title === title && isAuthorizedBotLogin(i.user?.login, botLogins));
+          if (hit) {
+            found = hit;
+            return true;
+          }
+          return false;
+        },
       );
       if (found) {
         if ((found.body ?? "").trim() !== body.trim()) {

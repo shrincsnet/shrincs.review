@@ -389,7 +389,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "audit" {
 
 resource "aws_sqs_queue" "discussions" {
   name                       = "${var.name_prefix}-discussions"
-  visibility_timeout_seconds = 360 # 6x the hygiene timeout
+  visibility_timeout_seconds = 3600 # 6x the hygiene timeout (600 s)
   sqs_managed_sse_enabled    = true
 }
 

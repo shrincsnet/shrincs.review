@@ -23,7 +23,57 @@ import type { GraphNodeInput, IntakeItem, OrchestratorPrStats, QueueStats, Reass
 export const PAUSE_SCOPES = new Set(["global", "orchestrator", "kind:orchestrator"]);
 const REVIEW_KINDS = new Set(["finding-review", "object-review", "statement-check"]);
 const MAX_GRAPH_NODES = 30;
+const MAX_INTAKE_PAGES = 10;
 const MAX_ORCH_SEARCH_PAGES = 10; // GitHub Search API caps at 1000 results (10 * 100)
+
+const INTAKE_PULLS_QUERY = `
+query OrchestratorIntakePulls($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: [OPEN], labels: ["state:intake"], first: 100, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
+      nodes {
+        number
+        title
+        body
+        headRefName
+        author {
+          ... on User { databaseId }
+          ... on Bot { databaseId }
+        }
+        labels(first: 20) {
+          nodes { name }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+}`;
+
+interface IntakePullNode {
+  number: number;
+  title: string;
+  body: string | null;
+  headRefName: string;
+  author: { databaseId?: number | null } | null;
+  labels?: { nodes?: ({ name: string } | null)[] | null } | null;
+}
+
+interface IntakePullsResponse {
+  repository?: {
+    pullRequests?: {
+      nodes?: (IntakePullNode | null)[] | null;
+      pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } | null;
+    } | null;
+  } | null;
+}
+
+function splitOwnerRepo(repo: string): { owner: string; name: string } {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new Error(`orchestrator: malformed repo ${JSON.stringify(repo)}`);
+  return { owner, name };
+}
 const ORCHESTRATOR_PR_PAGE_SIZE = 100;
 const ORCHESTRATOR_PR_INITIAL_PAGES = 3;
 const ORCHESTRATOR_PR_MAX_PAGES = 30;
@@ -64,6 +114,7 @@ const defaultAllReassignableLeases = TaskApiClient.prototype.allReassignableLeas
 const defaultOrchestratorCredential = TaskApiClient.prototype.orchestratorCredential;
 const defaultPostEvent = TaskApiClient.prototype.postEvent;
 const defaultGhPaginate = GitHubClient.prototype.paginate;
+const defaultGhGraphql = GitHubClient.prototype.graphql;
 const defaultGhRequest = GitHubClient.prototype.request;
 const defaultGhAddLabels = GitHubClient.prototype.addLabels;
 const defaultGhRemoveLabel = GitHubClient.prototype.removeLabel;
@@ -89,6 +140,7 @@ export interface TaskApiAdapterOptions {
   base: string;
   fetch: FetchLike;
   timeoutMs?: number;
+  warn?: (msg: string, fields: Record<string, unknown>) => void;
 }
 
 /**
@@ -156,25 +208,46 @@ export class TaskApiAdapter implements TaskApiPort {
     self: TaskApiAdapter,
   ): Effect.fn.Return<IntakeItem[], unknown> {
     const gh = self.o.github();
-    const pulls = yield* dispatchNativeEffect(
-      typeof gh.paginateEffect === "function",
-      gh.paginate,
-      defaultGhPaginate,
-      () => gh.paginateEffect<GhPull>(`/repos/${gh.repo}/pulls`, { state: "open", sort: "created", direction: "desc" }, undefined, 2),
-      () => gh.paginate<GhPull>(`/repos/${gh.repo}/pulls`, { state: "open", sort: "created", direction: "desc" }, undefined, 2),
-    );
+    const { owner, name } = splitOwnerRepo(gh.repo);
     const byObject = new Map<string, IntakeItem>();
-    for (const p of pulls) {
-      const labels = (p.labels ?? []).map((l) => l.name);
-      const b = parseBranch(p.head.ref);
-      if (!labels.includes("state:intake") || b?.kind !== "finding" || !isFindingId(b.finding) || !isPosInt(p.number)) continue;
-      // Deduplicate by object_id keeping the canonical (earliest / lowest-numbered) PR.
-      const existing = byObject.get(b.finding);
-      if (existing && existing.target.number <= p.number) continue;
-      byObject.set(b.finding, {
-        object_id: b.finding, kind: "finding", target: { type: "pr", number: p.number }, labels,
-        text: envelope(`${p.title}\n${p.body ?? ""}`, b.finding, isPosInt(p.user?.id) ? p.user.id : null),
-      });
+    let after: string | null = null;
+    let truncated = false;
+    for (let page = 0; page < MAX_INTAKE_PAGES; page++) {
+      const vars: { owner: string; name: string; after: string | null } = { owner, name, after };
+      const data: IntakePullsResponse = yield* dispatchNativeEffect(
+        typeof gh.graphqlEffect === "function",
+        gh.graphql,
+        defaultGhGraphql,
+        () => gh.graphqlEffect<IntakePullsResponse>(INTAKE_PULLS_QUERY, vars),
+        () => gh.graphql<IntakePullsResponse>(INTAKE_PULLS_QUERY, vars),
+      );
+      const conn = data?.repository?.pullRequests;
+      if (!conn) return yield* Effect.fail(new Error("orchestrator: intake query missing repository.pullRequests"));
+      for (const p of conn.nodes ?? []) {
+        if (!p) continue;
+        const labels = (p.labels?.nodes ?? []).filter((l): l is { name: string } => Boolean(l?.name)).map((l) => l.name);
+        const b = parseBranch(p.headRefName);
+        if (!labels.includes("state:intake") || b?.kind !== "finding" || !isFindingId(b.finding) || !isPosInt(p.number)) continue;
+        // Deduplicate by object_id keeping the canonical (earliest / lowest-numbered) PR.
+        const existing = byObject.get(b.finding);
+        if (existing && existing.target.number <= p.number) continue;
+        byObject.set(b.finding, {
+          object_id: b.finding,
+          kind: "finding",
+          target: { type: "pr", number: p.number },
+          labels,
+          text: envelope(`${p.title}\n${p.body ?? ""}`, b.finding, isPosInt(p.author?.databaseId) ? p.author.databaseId : null),
+        });
+      }
+      if (!conn.pageInfo?.hasNextPage) break;
+      if (!conn.pageInfo.endCursor || page + 1 >= MAX_INTAKE_PAGES) {
+        truncated = true;
+        break;
+      }
+      after = conn.pageInfo.endCursor;
+    }
+    if (truncated) {
+      self.o.warn?.("orchestrator.intake-truncated", { fetched: byObject.size, max_pages: MAX_INTAKE_PAGES });
     }
     // Skip canonical PRs that already carry a triage:* label.
     return [...byObject.values()].filter((item) => !item.labels.some((l) => l.startsWith("triage:")));

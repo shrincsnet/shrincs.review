@@ -65,7 +65,7 @@ function makeClients(fetch: ReturnType<typeof fakeFetch>) {
 }
 
 describe("TaskApiAdapter (*Effect + TestClock)", () => {
-  it("dispatches directly to TaskApiClient.*Effect and GitHubClient.paginateEffect without Promise round-trips", async () => {
+  it("dispatches directly to TaskApiClient.*Effect and GitHubClient.graphqlEffect without Promise round-trips", async () => {
     const f = fakeFetch(
       (r) => (r.url.pathname === "/api/v1/status" ? jsonResponse({ pauses: [{ scope: "orchestrator" }] }) : undefined),
       (r) => (r.url.pathname === "/internal/leases/reassignable" ? jsonResponse({
@@ -78,9 +78,18 @@ describe("TaskApiAdapter (*Effect + TestClock)", () => {
       (r) => (r.url.pathname === "/api/v1/queue" ? jsonResponse({
         kinds: [{ kind: "finding-review", open_slots: 3 }, { kind: "area-review", open_slots: 9 }],
       }) : undefined),
-      (r) => (r.url.pathname === `/repos/${REPO}/pulls` ? jsonResponse([
-        { number: 12, title: "FND-000012 sec: claim", body: "body", user: { id: 7, login: "a" }, head: { ref: "t/TASK-000001/1/FND-000012", sha: "s", repo: null }, base: { ref: "main", sha: "b" }, labels: [{ name: "state:intake" }] },
-      ]) : undefined),
+      (r) => (r.url.pathname === "/graphql" ? jsonResponse({
+        data: {
+          repository: {
+            pullRequests: {
+              nodes: [
+                { number: 12, title: "FND-000012 sec: claim", body: "body", author: { databaseId: 7 }, headRefName: "t/TASK-000001/1/FND-000012", labels: { nodes: [{ name: "state:intake" }] } },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      }) : undefined),
       (r) => (r.url.pathname === "/internal/orchestrator/credential" ? jsonResponse({ access_token: BEARER, expires_at: "x", session_id: "s" }) : undefined),
       (r) => (r.url.pathname === "/api/v1/admin/leases/LSE-000010/reassign" ? jsonResponse({ state: "requeued" }) : undefined),
       (r) => (r.url.pathname === "/internal/events" ? jsonResponse({ result: { recorded: true } }) : undefined),
@@ -91,7 +100,7 @@ describe("TaskApiAdapter (*Effect + TestClock)", () => {
     const allReassignableEffectSpy = vi.spyOn(api, "allReassignableLeasesEffect");
     const credEffectSpy = vi.spyOn(api, "orchestratorCredentialEffect");
     const postEventEffectSpy = vi.spyOn(api, "postEventEffect");
-    const paginateEffectSpy = vi.spyOn(gh, "paginateEffect");
+    const graphqlEffectSpy = vi.spyOn(gh, "graphqlEffect");
 
     const adapter = new TaskApiAdapter({ api, github: () => gh, base: API, fetch: f });
 
@@ -118,7 +127,7 @@ describe("TaskApiAdapter (*Effect + TestClock)", () => {
     expect(allReassignableEffectSpy).toHaveBeenCalledTimes(1);
     expect(credEffectSpy).toHaveBeenCalledTimes(1);
     expect(postEventEffectSpy).toHaveBeenCalledTimes(1);
-    expect(paginateEffectSpy).toHaveBeenCalledTimes(1);
+    expect(graphqlEffectSpy).toHaveBeenCalledTimes(1);
   });
 
   it("remains compatible with partial Promise-only test fakes and vi.spyOn overrides", async () => {
@@ -130,7 +139,7 @@ describe("TaskApiAdapter (*Effect + TestClock)", () => {
     } as unknown as TaskApiClient;
     const fakeGh = {
       repo: REPO,
-      paginate: vi.fn(async () => []),
+      graphql: vi.fn(async () => ({ repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } })),
     } as unknown as GitHubClient;
     const f = fakeFetch(() => jsonResponse({ ok: true }));
 
@@ -143,7 +152,7 @@ describe("TaskApiAdapter (*Effect + TestClock)", () => {
 
     expect(fakeApi.publicGet).toHaveBeenCalledTimes(1);
     expect(fakeApi.allReassignableLeases).toHaveBeenCalledTimes(1);
-    expect(fakeGh.paginate).toHaveBeenCalledTimes(1);
+    expect(fakeGh.graphql).toHaveBeenCalledTimes(1);
     expect(fakeApi.orchestratorCredential).toHaveBeenCalledTimes(1);
     expect(fakeApi.postEvent).toHaveBeenCalledTimes(1);
   });
@@ -153,12 +162,19 @@ describe("TaskApiAdapter (*Effect + TestClock)", () => {
       let calls = 0;
       const gh = {
         repo: REPO,
-        paginateEffect: () => {
+        graphqlEffect: () => {
           calls++;
           if (calls === 1) return Effect.never;
-          return Effect.succeed([
-            { number: 9, title: "FND-000009 sec: claim", body: "", user: { id: 3, login: "u" }, head: { ref: "t/TASK-000001/1/FND-000009", sha: "s", repo: null }, base: { ref: "main", sha: "b" }, labels: [{ name: "state:intake" }] },
-          ]);
+          return Effect.succeed({
+            repository: {
+              pullRequests: {
+                nodes: [
+                  { number: 9, title: "FND-000009 sec: claim", body: "", author: { databaseId: 3 }, headRefName: "t/TASK-000001/1/FND-000009", labels: { nodes: [{ name: "state:intake" }] } },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          });
         },
       } as unknown as GitHubClient;
       const api = {} as TaskApiClient;

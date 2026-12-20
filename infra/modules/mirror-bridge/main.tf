@@ -231,7 +231,7 @@ resource "aws_sqs_queue" "feedback_dlq" {
 
 resource "aws_sqs_queue" "feedback" {
   name                       = "${local.prefix}-feedback-events"
-  visibility_timeout_seconds = 180
+  visibility_timeout_seconds = 360 # 6x mirror_translator timeout (60 s)
   message_retention_seconds  = 604800
   sqs_managed_sse_enabled    = true
   redrive_policy = jsonencode({
@@ -250,7 +250,7 @@ resource "aws_sqs_queue" "sync_dlq" {
 
 resource "aws_sqs_queue" "sync" {
   name                       = "${local.prefix}-sync-jobs"
-  visibility_timeout_seconds = 900
+  visibility_timeout_seconds = 5400 # 6x mirror_sync timeout (900 s)
   message_retention_seconds  = 604800
   sqs_managed_sse_enabled    = true
   redrive_policy = jsonencode({

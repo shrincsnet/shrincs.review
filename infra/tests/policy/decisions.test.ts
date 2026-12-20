@@ -490,3 +490,37 @@ describe("first-boot apt is bounded and skips unneeded indexes without touching 
     });
   }
 });
+
+describe("SQS visibility timeouts, dispatcher ESM batch failures, orchestrator DLQ/kill-switch, and observability queue wiring (#61421, #61531, #61669)", () => {
+  it("discussions, mirror feedback, and mirror sync SQS queues enforce 6x Lambda timeout margins", () => {
+    expect(block("modules/github-app-broker/main.tf", "aws_sqs_queue", "discussions")).toMatch(/visibility_timeout_seconds\s*=\s*3600\b/);
+    expect(block("modules/mirror-bridge/main.tf", "aws_sqs_queue", "feedback")).toMatch(/visibility_timeout_seconds\s*=\s*360\b/);
+    expect(block("modules/mirror-bridge/main.tf", "aws_sqs_queue", "sync")).toMatch(/visibility_timeout_seconds\s*=\s*5400\b/);
+  });
+
+  it("dispatcher ESM reports batch item failures", () => {
+    expect(block("modules/runner-fleet/main.tf", "aws_lambda_event_source_mapping", "dispatcher")).toMatch(/function_response_types\s*=\s*\["ReportBatchItemFailures"\]/);
+  });
+
+  it("orchestrator omits dead SSM policy/env vars, has an events DLQ, and exposes an in-place root kill switch", () => {
+    const orch = code("modules/orchestrator/main.tf");
+    expect(orch).not.toMatch(/aws_ssm_parameter|ssm:GetParameter|EXECUTOR_POLICY_PARAM|EVENT_DEBOUNCE_MINUTES|MAX_EVENT_PASSES_PER_DAY|MAX_TOTAL_PASSES_PER_DAY|\bPAUSED\s*=/);
+    expect(block("modules/orchestrator/main.tf", "aws_sqs_queue", "events_dlq")).toMatch(/message_retention_seconds\s*=\s*1209600/);
+    expect(block("modules/orchestrator/main.tf", "aws_sqs_queue", "events")).toMatch(/deadLetterTargetArn\s*=\s*aws_sqs_queue\.events_dlq\.arn/);
+    expect(variableDefault("envs/prod/variables.tf", "orchestrator_schedule_enabled")).toBe("true");
+    expect(code("envs/prod/main.tf")).toMatch(/schedule_enabled\s*=\s*var\.orchestrator_schedule_enabled/);
+    expect(read(join(INFRA, "docs/runbooks/kill-switches.md"))).toContain("orchestrator_schedule_enabled = false");
+  });
+
+  it("envs/prod wires all SQS queues (runner_fleet, merge_train, orchestrator, mirror_bridge) and DLQs into observability", () => {
+    const prod = code("envs/prod/main.tf");
+    expect(prod).not.toMatch(/\bpulls\s*=\s*module\.web_host\.role_arn/);
+    expect(prod).toContain("flatten(module.mirror_bridge[*].all_function_names)");
+    for (const mod of ["runner_fleet", "merge_train", "orchestrator", "mirror_bridge"]) {
+      expect(prod, mod).toContain(`flatten(module.${mod}[*].queue_names)`);
+    }
+    for (const mod of ["orchestrator", "mirror_bridge"]) {
+      expect(prod, `${mod} dlq`).toContain(`flatten(module.${mod}[*].dlq_names)`);
+    }
+  });
+});

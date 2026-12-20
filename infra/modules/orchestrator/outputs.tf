@@ -15,6 +15,18 @@ output "events_queue_url" {
   value = aws_sqs_queue.events.url
 }
 
+output "events_queue_name" {
+  value = aws_sqs_queue.events.name
+}
+
+output "queue_names" {
+  value = [aws_sqs_queue.events.name]
+}
+
+output "dlq_names" {
+  value = [aws_sqs_queue.events_dlq.name]
+}
+
 output "function_name" {
   value = aws_lambda_function.orchestrator.function_name
 }

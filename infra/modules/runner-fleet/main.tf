@@ -699,9 +699,10 @@ resource "aws_lambda_function" "fn" {
 }
 
 resource "aws_lambda_event_source_mapping" "dispatcher" {
-  event_source_arn = aws_sqs_queue.jobs.arn
-  function_name    = aws_lambda_function.fn["dispatcher"].arn
-  batch_size       = 1
+  event_source_arn        = aws_sqs_queue.jobs.arn
+  function_name           = aws_lambda_function.fn["dispatcher"].arn
+  batch_size              = 1
+  function_response_types = ["ReportBatchItemFailures"]
 }
 
 resource "aws_lambda_function_event_invoke_config" "collector" {

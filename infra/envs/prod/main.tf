@@ -259,6 +259,7 @@ module "orchestrator" {
   research_council_enabled = var.research_council_enabled
   internal_hmac_secret_arn = var.enable_tiered_internal_hmac ? module.github_app_broker.internal_hmac_llm_secret_arn : module.github_app_broker.internal_hmac_secret_arn
   monthly_cap_usd          = var.llm_monthly_cap_usd
+  schedule_enabled         = var.orchestrator_schedule_enabled
 }
 
 # ADR 5098: the record-PR merge train host. Private, no ingress, egress through the proxy's train source; GitHub tokens
@@ -341,9 +342,14 @@ module "observability" {
   runner_alarms_enabled         = var.enable_runner_fleet
   sqs_queue_names = concat(
     flatten(module.runner_fleet[*].queue_names),
+    flatten(module.merge_train[*].queue_names),
+    flatten(module.orchestrator[*].queue_names),
     flatten(module.mirror_bridge[*].queue_names),
   )
-  sqs_dlq_names             = flatten(module.mirror_bridge[*].dlq_names)
+  sqs_dlq_names = concat(
+    flatten(module.orchestrator[*].dlq_names),
+    flatten(module.mirror_bridge[*].dlq_names),
+  )
   health_check_ids          = module.dns.health_check_ids
   artifacts_distribution_id = module.web_host.artifacts_distribution_id
   site_distribution_id      = module.web_host.distribution_id
