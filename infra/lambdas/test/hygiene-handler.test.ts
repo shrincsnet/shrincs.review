@@ -7,7 +7,7 @@ import { loadGovernance } from "../../../checker/src/loader.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { BudgetExhaustedError, GitHubError } from "../lib/github.ts";
-import { CHECK_NAME, RECHECK_DEADLINE_MS, RECHECK_MAX, authorChecks, checkOutput, formLeaseId, handleHygiene, handleHygieneEffect, parsePrForm, prChecksDetailsUrl, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
+import { CHECK_NAME, RECHECK_DEADLINE_MS, RECHECK_MAX, RECHECK_SPREAD_WINDOW, authorChecks, checkOutput, formLeaseId, handleHygiene, handleHygieneEffect, parsePrForm, prChecksDetailsUrl, selectWaitingForRecheck, type GithubPort, type HygieneDeps, type PrDetails, type TaskApiPort } from "../hygiene/handler.ts";
 import { normalize, routesFor, sideRoutesFor } from "../webhook-ingest/core.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
@@ -399,6 +399,49 @@ describe("open-PR limit: the PR stays open and is evaluated again (owner decisio
     const getPrD = d.deps.github.getPr;
     d.deps.github.getPr = async (n) => { if (n === 8) throw new BudgetExhaustedError(120); return { ...(await getPrD(n)), number: n }; };
     expect((await handleHygiene(ev("pull_request.closed"), d.deps)).evaluated).toEqual([7]); // out of calls: stop quietly
+  });
+
+  it("spreads concurrent closed-PR rechecks deterministically across the oldest RECHECK_SPREAD_WINDOW waiting PRs", async () => {
+    const waiting = Array.from({ length: RECHECK_SPREAD_WINDOW + 40 }, (_, i) => 1000 + i);
+    // Small lists stay in strict oldest-first order.
+    expect(selectWaitingForRecheck([7, 8, 9], 42)).toEqual([7, 8, 9]);
+    // Large backlogs rotate deterministically within the oldest RECHECK_SPREAD_WINDOW entries only.
+    const a = selectWaitingForRecheck(waiting, 100);
+    const b = selectWaitingForRecheck(waiting, 101);
+    const c = selectWaitingForRecheck(waiting, 105);
+    expect(a).toEqual([1000, 1001, 1002, 1003, 1004]);
+    expect(b).toEqual([1001, 1002, 1003, 1004, 1005]);
+    expect(c).toEqual([1005, 1006, 1007, 1008, 1009]);
+    // Never reaches past the oldest RECHECK_SPREAD_WINDOW entries.
+    const wrapped = selectWaitingForRecheck(waiting, RECHECK_SPREAD_WINDOW - 2);
+    expect(wrapped).toEqual([
+      1000 + RECHECK_SPREAD_WINDOW - 2,
+      1000 + RECHECK_SPREAD_WINDOW - 1,
+      1000,
+      1001,
+      1002,
+    ]);
+    // End-to-end via handleHygiene: two closed PRs wake distinct waiting PRs on their first iteration.
+    let t1 = 0;
+    const h1 = fake({ gh: { listOpenPrsByAuthor: async () => waiting } });
+    const getPr1 = h1.deps.github.getPr;
+    h1.deps.github.getPr = async (n) => ({ ...(await getPr1(n)), number: n });
+    h1.deps.nowMs = () => t1;
+    const p1 = h1.deps.github.postCheckRun;
+    h1.deps.github.postCheckRun = async (run) => { t1 += RECHECK_DEADLINE_MS + 1; await p1(run); };
+    const r1 = await handleHygiene({ ...ev("pull_request.closed"), pr: { ...ev().pr!, number: 100, state: "closed" } }, h1.deps);
+
+    let t2 = 0;
+    const h2 = fake({ gh: { listOpenPrsByAuthor: async () => waiting } });
+    const getPr2 = h2.deps.github.getPr;
+    h2.deps.github.getPr = async (n) => ({ ...(await getPr2(n)), number: n });
+    h2.deps.nowMs = () => t2;
+    const p2 = h2.deps.github.postCheckRun;
+    h2.deps.github.postCheckRun = async (run) => { t2 += RECHECK_DEADLINE_MS + 1; await p2(run); };
+    const r2 = await handleHygiene({ ...ev("pull_request.closed"), pr: { ...ev().pr!, number: 107, state: "closed" } }, h2.deps);
+
+    expect(r1.evaluated).toEqual([1000]);
+    expect(r2.evaluated).toEqual([1007]);
   });
 
   it("without the listing port a closed PR is ignored, as before", async () => {

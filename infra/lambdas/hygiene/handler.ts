@@ -486,20 +486,46 @@ export const PR_REEVALUATE = /^pull_request\.(?:opened|reopened|synchronize|edit
 /** At most this many waiting PRs are evaluated again per closed PR, and none is started after the deadline. */
 export const RECHECK_MAX = 5;
 export const RECHECK_DEADLINE_MS = 25_000;
+/**
+ * When a burst of PRs closes together (e.g. a merge-train push), spread concurrent `pull_request.closed`
+ * rechecks deterministically across the oldest `RECHECK_SPREAD_WINDOW` waiting PRs (strictly within the 200-PR
+ * minimum non-T0 open-PR cap) so concurrent invocations wake distinct PRs instead of all stampeding on `waiting[0]`.
+ */
+export const RECHECK_SPREAD_WINDOW = 100;
+
+/**
+ * Selects up to `RECHECK_MAX` waiting PRs to re-evaluate when `closedPrNumber` closes.
+ * Small waiting lists (`<= RECHECK_MAX`) are returned in strict oldest-first order; larger backlogs rotate
+ * deterministically within the oldest `RECHECK_SPREAD_WINDOW` entries using `closedPrNumber`.
+ */
+export function selectWaitingForRecheck(waiting: readonly number[], closedPrNumber?: number): number[] {
+  if (waiting.length <= RECHECK_MAX) return [...waiting];
+  const span = Math.min(waiting.length, RECHECK_SPREAD_WINDOW);
+  const start = closedPrNumber !== undefined && Number.isInteger(closedPrNumber) && closedPrNumber > 0
+    ? closedPrNumber % span
+    : 0;
+  const out: number[] = [];
+  for (let i = 0; i < RECHECK_MAX; i++) {
+    out.push(waiting[(start + i) % span]!);
+  }
+  return out;
+}
 
 /**
  * A PR of `authorLogin` was merged or closed, so the author may be back under the open-PR limit: evaluate the
- * author's PRs that wait on it (label `hygiene:open-pr-limit`) again, oldest first. Like a review event this only
- * re-posts `shrincs-gate` and the labels; it never closes a PR and records no intake. Each PR counts the author's
- * open PRs afresh, so the ones still over the limit keep waiting. One failed evaluation does not stop the others.
+ * author's PRs that wait on it (label `hygiene:open-pr-limit`) again, oldest first (staggered across the oldest
+ * `RECHECK_SPREAD_WINDOW` entries when many PRs wait so batch merges do not stampede on index 0). Like a review
+ * event this only re-posts `shrincs-gate` and the labels; it never closes a PR and records no intake. Each PR counts
+ * the author's open PRs afresh, so the ones still over the limit keep waiting. One failed evaluation does not stop
+ * the others.
  */
-const recheckWaiting = Effect.fnUntraced(function* (deps: HygieneDeps, authorLogin: string, res: HygieneResult) {
+const recheckWaiting = Effect.fnUntraced(function* (deps: HygieneDeps, authorLogin: string, closedPrNumber: number | undefined, res: HygieneResult) {
   if (!deps.github.listOpenPrsByAuthor || !authorLogin) return res;
   const now = deps.nowMs ?? Date.now;
   const start = now();
   const waiting = yield* port(() => deps.github.listOpenPrsByAuthor!(authorLogin, OPEN_PR_LIMIT_LABEL));
   let failure: Cause.Cause<unknown> | undefined;
-  for (const n of waiting.slice(0, RECHECK_MAX)) {
+  for (const n of selectWaitingForRecheck(waiting, closedPrNumber)) {
     if (now() - start > RECHECK_DEADLINE_MS) break;
     const result = yield* Effect.exit(handlePrGate(deps, n, RECHECK_KIND));
     if (Exit.isSuccess(result)) {
@@ -588,7 +614,7 @@ export const handleHygieneEffect = Effect.fnUntraced(function* (event: Normalize
     }
     return res;
   }
-  if (event.pr && event.kind === "pull_request.closed") return yield* recheckWaiting(deps, event.pr.author_login, res);
+  if (event.pr && event.kind === "pull_request.closed") return yield* recheckWaiting(deps, event.pr.author_login, event.pr.number, res);
   if (!event.pr || !PR_REEVALUATE.test(event.kind)) return res;
   if (event.pr.state !== "open") return res;
   return yield* handlePrGate(deps, event.pr.number, event.kind);
