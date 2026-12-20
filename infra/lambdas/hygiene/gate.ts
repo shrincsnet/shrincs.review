@@ -210,7 +210,7 @@ function supersedesTargets(data: Record<string, unknown>): string {
 
 const FOREIGN_FROZEN_FIELDS = [
   "kind", "follow_ups", "stratum", "promoted_to_finding", "points_basis", "subject", "task", "lease",
-  "statement_ref", "assumptions", "kernel_type_hash", "system", "model_scope", "origin",
+  "statement_ref", "assumptions", "kernel_type_hash", "system", "model_scope", "origin", "agent",
 ] as const;
 
 const LEASE_FREE_KINDS = new Set(["withdrawal", "amendment", "proposal", "maintainer", "orchestrator"]);

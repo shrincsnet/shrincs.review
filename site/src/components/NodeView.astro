@@ -14,7 +14,7 @@ import Time from "./Time.astro";
 import FollowUpList from "./FollowUpList.astro";
 import PinTable, { type PinRow } from "./PinTable.astro";
 import AutoReviewSection from "./AutoReviewSection.astro";
-import { designationFor, followUpsOf, hrefFor, isPersonField, nodeStatus, proofStatus, taskById, type NodeEntry } from "../lib/data.ts";
+import { authorAgentOf, designationFor, followUpsOf, hrefFor, isPersonField, nodeStatus, proofStatus, taskById, type NodeEntry } from "../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../lib/config.ts";
 import { plural } from "../lib/format.ts";
 import { fieldLabel, fitHeadings, isTimestamp } from "../lib/work.ts";
@@ -49,6 +49,7 @@ const isScalarList = (v: unknown): v is (string | number | boolean)[] => Array.i
 // A flat map such as a pin's paths ({ "SHRINCS.md": "<blob id>" }) reads better as rows than as JSON.
 const isScalarMap = (v: unknown): v is Record<string, string | number | boolean> => typeof v === "object" && v !== null && !Array.isArray(v) && Object.keys(v).length > 0 && Object.values(v).every(isScalar);
 const updated = typeof node.data.updated === "string" ? node.data.updated : "";
+const authorAgent = authorAgentOf(node);
 ---
 <div class="record" data-record={node.id}>
   <header class="page-head record-head">
@@ -72,7 +73,7 @@ const updated = typeof node.data.updated === "string" ? node.data.updated : "";
     <div><dt>Type</dt><dd>{listHref ? <a href={listHref}>{node.type}</a> : node.type}{node.data.deprecated === true && <> <span class="tag tag-warn">deprecated</span></>}</dd></div>
     {headline.map((h) => <div data-field={h.key}><dt>{h.label}</dt><dd>{ID.test(h.value) && hrefFor(h.value) ? <Ref id={h.value} /> : <span class="mono">{h.value}</span>}</dd></div>)}
     {node.authors.length > 0 && (
-      <div class="field-wide"><dt>Written by</dt><dd data-credit>{node.authors.map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}{node.agent && <>, using <Agent agent={node.agent} /></>}</dd></div>
+      <div class="field-wide"><dt>Written by</dt><dd data-credit>{node.authors.map((a, i) => <>{i > 0 && ", "}<Person id={a} /></>)}{authorAgent && <>, using <Agent agent={authorAgent} /></>}</dd></div>
     )}
     {node.created && <div><dt>Created</dt><dd><Time iso={node.created} /></dd></div>}
     {updated && updated !== node.created && <div><dt>Updated</dt><dd><Time iso={updated} /></dd></div>}

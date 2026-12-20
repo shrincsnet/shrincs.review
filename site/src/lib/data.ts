@@ -12,6 +12,7 @@ import {
 } from "@shrincs/checker";
 import { API_SNAPSHOT, CONTENT_ROOT, REPO_ROOT, config } from "./config.ts";
 import { readPreloadedRepo } from "./preload.ts";
+import { earliestLedgerCredits, resolveNodeAuthorAgent, type AgentLike } from "./agent-attribution.ts";
 import { findingGroup } from "./atlas-view.ts";
 import { liveTaskRow } from "./board.ts";
 import { loadProtocolBuild } from "./protocol-build.ts";
@@ -1088,6 +1089,11 @@ export function agentLabel(a: { tool?: string; model?: string } | null | undefin
   return `${a.tool ?? "?"} / ${a.model ?? "?"}`;
 }
 
+const earliestCredits = earliestLedgerCredits(rankingLedger);
+export function authorAgentOf(node: NodeEntry): AgentLike | null {
+  return resolveNodeAuthorAgent(node, earliestCredits);
+}
+
 const declaredAgents = new Map<number, Set<string>>();
 function noteAgent(id: number, a: { tool?: string; model?: string } | null | undefined) {
   if (!a) return;
@@ -1095,8 +1101,11 @@ function noteAgent(id: number, a: { tool?: string; model?: string } | null | und
   s.add(agentLabel(a));
   declaredAgents.set(id, s);
 }
-for (const n of nodeIndex.values()) for (const a of n.authors) noteAgent(a, n.agent);
-for (const e of rankingLedger) noteAgent(e.person, e.agent);
+for (const n of nodeIndex.values()) {
+  const authorAgent = authorAgentOf(n);
+  for (const a of n.authors) noteAgent(a, authorAgent);
+}
+for (const e of earliestCredits.values()) noteAgent(e.person, e.agent);
 // Only active leases add a claim-time declaration. Records and ledger entries retain credit for completed work.
 for (const l of snapshot.leases) {
   if (l.state === "active") noteAgent(l.holder, l.agent_declared);
