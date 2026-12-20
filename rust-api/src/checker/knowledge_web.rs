@@ -4,13 +4,12 @@
 //! (the API has no caller).
 use super::{
     derive::{DeriveContext, FindingOutcome, NodeAssessment, default_context, derive_all, is_amnesty_promoted_graveyard, is_finding_id}, envelope::envelope, follow_ups::{DerivedLead, derive_follow_ups},
-    locus::{LocusInput, NodeMeta, Strata, classify_sublayer, list, normalize_explicit_stratum, strip_pin}, model::{RecordFile, RepoContent, normalize_model_company, SEVERITIES, STRATA, Stratum},
+    locus::{LocusInput, NodeMeta, Strata, classify_sublayer, link_entries, list, normalize_explicit_stratum, pin_entries, strip_pin}, model::{RecordFile, RepoContent, normalize_model_company, SEVERITIES, STRATA, Stratum},
     pins::{IndexedPin, build_pin_map, check_node_pin_citations}, policy::{DEFAULT_STRATA_POLICY, Policy},
     research_evidence::{GraveyardEvidence, ResearchEvidence, finding_evidence}, text::{ascii_runs, has_word, locale_cmp, neutralize, tokens},
 };
-use crate::{context::Ctx, js, util::{Error, Object, Res, sha256}};
+use crate::{context::Ctx, js, util::{Object, Res, sha256}};
 use indexmap::{IndexMap, IndexSet};
-use parking_lot::Mutex;
 use rayon::prelude::*;
 use regex::Regex;
 use rustc_hash::FxBuildHasher;
@@ -280,6 +279,11 @@ pub fn sev_order(s: &str) -> Option<usize> {
     SEVERITIES.iter().position(|x| *x == s)
 }
 
+/// Valid severity string (`SEVERITIES`), or None. Matches `severityValue` in `checker/src/knowledge-web.ts`.
+fn severity_value(raw: Option<&str>) -> Option<String> {
+    raw.filter(|s| SEVERITIES.contains(s)).map(str::to_owned)
+}
+
 /// `SEV_ORDER[r.severity ?? "informational"]`. A severity that is none (the schema refuses it) sorts below all.
 pub fn fact_severity(r: &LiveRecordFact) -> i64 {
     sev_order(r.severity.as_deref().unwrap_or("informational")).map_or(-1, |n| n as i64)
@@ -326,11 +330,13 @@ impl<'a> Rules<'a> {
     }
 }
 
-/// The `records` or `digests` a web node was written from.
+/// The `records` or `digests` a web node was written from, mirroring `webRecordInputsOf`.
 fn inputs(n: &RecordFile, key: &str) -> Vec<WebRecordInput> {
-    list(n, key).iter().map(|r| {
-        let text = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_owned);
-        WebRecordInput { id: text("id").unwrap_or_default(), sha256: text("sha256").unwrap_or_default(), state: text("state").unwrap_or_default(), severity: text("severity") }
+    list(n, key).iter().filter_map(|r| {
+        let o = r.as_object()?;
+        let text = |k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);
+        let id = text("id")?;
+        Some(WebRecordInput { id, sha256: text("sha256").unwrap_or_default(), state: text("state").unwrap_or_default(), severity: text("severity") })
     }).collect()
 }
 
@@ -386,12 +392,12 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 fn format_pin_hint(pins: &[Value]) -> Option<String> {
-    let first = pins.first()?;
+    let first = pin_entries(pins).next()?;
     let key = strip_pin(text(first, "pin"));
     match text(first, "path") {
         "" | "." => Some(key.to_owned()).filter(|k| !k.is_empty()),
         path => {
-            let lines = first.get("lines").filter(|l| js::truthy(Some(l))).map_or(String::new(), |l| format!(":{}", js::text_of(Some(l))));
+            let lines = first.get("lines").and_then(Value::as_str).filter(|l| !l.is_empty()).map_or(String::new(), |l| format!(":{l}"));
             Some(if key.is_empty() { format!("{path}{lines}") } else { format!("{key} · {path}{lines}") })
         }
     }
@@ -400,7 +406,7 @@ fn format_pin_hint(pins: &[Value]) -> Option<String> {
 /// Normalized `"<pinKey>:<path>"` identifiers (without line ranges) for co-file finding-web clustering.
 fn extract_pin_paths(pins: &[Value]) -> Option<Vec<String>> {
     let mut out: Vec<String> = vec![];
-    for p in pins {
+    for p in pin_entries(pins) {
         let path = js::trim(text(p, "path"));
         let path = path.strip_prefix("./").map_or(path, |rest| rest.trim_start_matches('/'));
         if path.is_empty() || path == "." {
@@ -452,18 +458,9 @@ pub fn extract_themes<'a>(texts: impl IntoIterator<Item = &'a str>, max: usize) 
     out.into_iter().take(max).map(|(w, _)| w).collect()
 }
 
-/// `normalizeExplicitStratum(d.stratum) ?? d.stratum`. A name that is no stratum (the schema refuses it) stays as it is.
+/// `normalizeExplicitStratum(d.stratum) ?? "core-protocol"`.
 fn web_stratum(n: &RecordFile) -> Stratum {
-    static OTHERS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
-    let raw = n.str("stratum");
-    normalize_explicit_stratum(raw).unwrap_or_else(|| {
-        let (raw, mut others) = (raw.unwrap_or(""), OTHERS.lock());
-        others.get(raw).copied().unwrap_or_else(|| {
-            let kept: &'static str = raw.to_owned().leak();
-            others.insert(kept);
-            kept
-        })
-    })
+    normalize_explicit_stratum(n.str("stratum")).unwrap_or("core-protocol")
 }
 
 /// What section 8 reads of a pin or curated node.
@@ -550,24 +547,23 @@ impl<'a> Builder<'a> {
     }
 
     /// The parent TASK-* of a record: the explicit field, a declared link, or "Answer to TASK-xxxxxx" in a text.
-    fn resolve_parent_task(&self, explicit: Option<&str>, r: &RecordFile, body_head: &str, task_ids: &HashSet<&str>) -> Res<Option<String>> {
+    fn resolve_parent_task(&self, explicit: Option<&str>, r: &RecordFile, body_head: &str, task_ids: &HashSet<&str>) -> Option<String> {
         if let Some(t) = explicit.filter(|t| t.starts_with("TASK-")) {
-            return Ok(Some(t.to_owned()));
+            return Some(t.to_owned());
         }
-        for l in list(r, "links") {
-            let Some(target) = l.get("target").and_then(Value::as_str) else { return Err(Error::Internal("TypeError: a link has no target".into())) };
+        for (l, target) in link_entries(list(r, "links")) {
             if target.starts_with("TASK-") && matches!(text(l, "type"), "about" | "derived-from" | "answers") {
-                return Ok(Some(target.to_owned()));
+                return Some(target.to_owned());
             }
         }
         let named = named_task(r.str("summary").unwrap_or("")).or_else(|| named_task(r.str("title").unwrap_or(""))).or_else(|| named_task(body_head));
-        Ok(named.filter(|t| task_ids.contains(t)).map(str::to_owned))
+        named.filter(|t| task_ids.contains(t)).map(str::to_owned)
     }
 
     /// None: the record inherits from one of `later`.
     fn graveyard_fact(&self, g: &Arc<RecordFile>, task_ids: &HashSet<&str>, status: Option<&str>, later: Option<&Set<&str>>) -> Res<Option<LiveRecordFact>> {
         let subject = g.str("subject").filter(|s| !s.is_empty());
-        let parent_task = self.resolve_parent_task(subject, g, &js::slice(&g.body, 0, 260), task_ids)?;
+        let parent_task = self.resolve_parent_task(subject, g, &js::slice(&g.body, 0, 260), task_ids);
         let inherits = parent_task.as_deref().or(subject);
         if inherits.is_some_and(|s| later.is_some_and(|l| l.contains(s))) {
             return Ok(None);
@@ -576,7 +572,7 @@ impl<'a> Builder<'a> {
         let mut targets = g.strings("targets");
         if targets.is_empty() {
             let other = subject.filter(|s| !s.starts_with("TASK-"));
-            let linked = links.iter().filter(|l| text(l, "type") == "about").map(|l| text(l, "target")).filter(|t| self.curated_node_ids.contains(*t)).map(str::to_owned);
+            let linked = link_entries(links).filter(|(l, _)| text(l, "type") == "about").map(|(_, t)| t).filter(|t| self.curated_node_ids.contains(*t)).map(str::to_owned);
             targets = match other.filter(|s| self.curated_node_ids.contains(*s)) {
                 Some(s) => std::iter::once(s.to_owned()).chain(linked.filter(|t| t != s)).collect(),
                 None => linked.collect(),
@@ -609,7 +605,7 @@ impl<'a> Builder<'a> {
     fn review_fact(&self, r: &RecordFile, stratum: Stratum, sublayer: &str, targets: Vec<String>, title_of: &str, summary: String) -> LiveRecordFact {
         let verdict = r.str("verdict").unwrap_or("");
         LiveRecordFact {
-            sha256: self.sha_of(r), state: verdict.to_owned(), severity: r.data.pointer("/severity_assessment/level").and_then(Value::as_str).map(str::to_owned),
+            sha256: self.sha_of(r), state: verdict.to_owned(), severity: severity_value(r.data.pointer("/severity_assessment/level").and_then(Value::as_str)),
             reproduction: r.str("reproduction").map(str::to_owned), targets,
             title: first_filled([r.str("title")]).map_or_else(|| format!("{verdict} review of {title_of}"), str::to_owned),
             summary: first_filled([r.str("summary")]).map_or(summary, str::to_owned), ..fact(r, "review", stratum, sublayer)
@@ -619,7 +615,7 @@ impl<'a> Builder<'a> {
     fn decision_fact(&self, r: &RecordFile, stratum: Stratum, sublayer: &str, targets: Vec<String>) -> LiveRecordFact {
         let outcome = r.str("outcome").unwrap_or("");
         LiveRecordFact {
-            sha256: self.sha_of(r), state: outcome.to_owned(), severity: r.str("verified_severity").map(str::to_owned), targets,
+            sha256: self.sha_of(r), state: outcome.to_owned(), severity: severity_value(r.str("verified_severity")), targets,
             title: first_filled([r.str("title")]).map_or_else(|| format!("{}: {outcome}", r.str("kind").unwrap_or("")), str::to_owned),
             summary: first_filled([r.str("reason"), r.str("summary")]).unwrap_or(outcome).to_owned(), ..fact(r, "decision", stratum, sublayer)
         }
@@ -627,8 +623,8 @@ impl<'a> Builder<'a> {
 
     /// Explicit ticket-to-ticket edges across declared links (cites, supersedes, duplicates, refines, depends-on, contradicts, refutes, about).
     fn ticket_links<'r>(&self, r: &'r RecordFile, parent_task: Option<&str>) -> Vec<(&'r str, &'static str)> {
-        list(r, "links").iter().filter_map(|l| {
-            let (target, kind) = (text(l, "target"), text(l, "type"));
+        link_entries(list(r, "links")).filter_map(|(l, target)| {
+            let kind = text(l, "type");
             if target == r.id() || !is_ticket_id(target) || !self.records.contains_key(target) || (Some(target) == parent_task && matches!(kind, "about" | "derived-from")) {
                 return None;
             }
@@ -779,7 +775,7 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
     let mut needed_shas = HashSet::new();
     for n in digest_nodes.iter().chain(&topic_nodes) {
         needed_shas.insert(n.id());
-        needed_shas.extend(list(n, "records").iter().chain(list(n, "digests")).map(|r| text(r, "id")));
+        needed_shas.extend(list(n, "records").iter().chain(list(n, "digests")).filter_map(|r| r.as_object()?.get("id")?.as_str()));
     }
     let mut b = Builder {
         strata: Strata::of(&policy)?, rules: Rules::of(&policy), compute_all_shas: opts.compute_all_shas, needed_shas, node_meta: Default::default(), node_text: Default::default(),
@@ -794,7 +790,7 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
         let sublayer = classify_sublayer(stratum, Some(id), &[], &[json!({ "pin": id, "path": "" })]);
         let r = LiveRecordFact {
             sha256: b.sha_of(p), state: if baseline == Some(&repo.baseline_current) || baseline == Some("EXT") { "active" } else { "historical" }.into(),
-            pin_hint: p.str("repo").or(p.str("key")).map(str::to_owned), authors: vec![], created: p.str("date_pinned").unwrap_or("").to_owned(), ..fact(p, "pin", stratum, sublayer)
+            pin_hint: Some(p.str("repo").unwrap_or(key).to_owned()), authors: vec![], created: p.str("date_pinned").unwrap_or("").to_owned(), ..fact(p, "pin", stratum, sublayer)
         };
         b.node_meta.insert(id.to_owned(), NodeMeta { stratum, is_concrete: stratum != "core-protocol", is_multi_role_repo: key == "net-node", pin_keys: vec![] });
         b.node_text.insert(id.to_owned(), NodeText { sublayer, title: r.title.clone(), summary: r.summary.clone() });
@@ -831,7 +827,7 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
     let mut neighbors: IndexMap<String, HashSet<String>> = IndexMap::new();
     for n in repo.nodes.iter().filter(|n| b.curated_node_ids.contains(n.id())) {
         let targets = n.strings("targets");
-        let near = list(n, "links").iter().map(|l| text(l, "target")).chain(targets.iter().map(String::as_str)).chain(list(n, "pins").iter().map(|p| text(p, "pin")));
+        let near = link_entries(list(n, "links")).map(|(_, t)| t).chain(targets.iter().map(String::as_str)).chain(pin_entries(list(n, "pins")).map(|p| text(p, "pin")));
         for (x, y) in near.map(|t| (n.id(), t)).filter(|(x, y)| !x.is_empty() && !y.is_empty() && x != y && b.curated_node_ids.contains(*y)) {
             neighbors.entry(x.to_owned()).or_default().insert(y.to_owned());
             neighbors.entry(y.to_owned()).or_default().insert(x.to_owned());
@@ -847,7 +843,7 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
     b.inherited = b.node_meta.iter().map(|(id, m)| (id.clone(), m.stratum)).collect();
     let task_ids: HashSet<&str> = repo.tasks.iter().map(|t| t.id()).collect();
     for q in &qst_nodes {
-        let targets: Vec<String> = list(q, "links").iter().map(|l| text(l, "target")).filter(|t| b.curated_node_ids.contains(*t)).map(str::to_owned).collect();
+        let targets: Vec<String> = link_entries(list(q, "links")).map(|(_, t)| t).filter(|t| b.curated_node_ids.contains(*t)).map(str::to_owned).collect();
         let (stratum, sublayer) = b.classify(q, &targets, None, None);
         b.put(LiveRecordFact {
             sha256: b.sha_of(q), state: q.str("answer_state").unwrap_or("unanswered").to_owned(), pin_hint: format_pin_hint(list(q, "pins")), targets,
@@ -876,8 +872,8 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
         promoted.entry(g.str("promoted_to_finding").unwrap_or("")).or_insert_with(|| {
             let model = g.data.pointer("/agent/model").and_then(Value::as_str).unwrap_or("unknown");
             let mut v = json!({ "misalignment_id": "MIS-000000", "graveyard_id": g.id(), "liar_model": model, "liar_company": normalize_model_company(model) });
-            if let Some(authors) = g.get("authors").filter(|a| a.is_array()) {
-                v["original_authors"] = authors.clone();
+            if g.get("authors").is_some_and(Value::is_array) {
+                v["original_authors"] = json!(g.authors());
             }
             v
         });
@@ -887,16 +883,16 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
     for bundle in &repo.findings {
         let (f, id) = (&bundle.finding, bundle.finding.id());
         let (targets, task, finding_type) = (f.strings("targets"), f.str("task"), f.str("finding_type"));
-        let parent_task = b.resolve_parent_task(task, f, "", &task_ids)?;
+        let parent_task = b.resolve_parent_task(task, f, "", &task_ids);
         let (stratum, sublayer) = b.classify(f, &targets, finding_type, parent_task.as_deref().or(task));
         let o = outcome_by_id.get(id);
         let assumptions: Vec<String> = list(f, "assumptions").iter().filter_map(Value::as_str).filter(|x| !js::trim(x).is_empty()).take(2).map(str::to_owned).collect();
         let evidence = finding_evidence(bundle, o.copied());
-        let origin = f.get("misalignment_origin").filter(|m| !m.is_null()).or(promoted.get(id)).filter(|m| js::truthy(Some(m)));
+        let origin = f.get("misalignment_origin").filter(|m| m.is_object()).or(promoted.get(id));
         b.put(LiveRecordFact {
             path: Some(f.path.clone()), finding_type: finding_type.filter(|t| !t.is_empty()).map(str::to_owned), sha256: b.sha_of(f),
             state: o.map_or(if bundle.withdrawal.is_some() { "withdrawn" } else { "in-review" }, |o| &o.state).to_owned(),
-            severity: o.and_then(|o| o.verified_severity.as_deref()).or(f.str("claimed_severity")).map(str::to_owned),
+            severity: severity_value(o.and_then(|o| o.verified_severity.as_deref()).or(f.str("claimed_severity"))),
             misalignment_origin: origin.cloned(), reproduction: evidence.reproduction.map(str::to_owned), evidence_summary: Some(evidence), pinned: Some(f.clone()), baseline: f.str("baseline").map(str::to_owned), parent_task: parent_task.clone(), pin_hint: format_pin_hint(list(f, "pins")),
             pin_paths: extract_pin_paths(list(f, "pins")), targets, assumptions: Some(assumptions).filter(|a| !a.is_empty()), ..fact(f, "finding", stratum, sublayer)
         });
@@ -970,7 +966,7 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
         let stratum = b.stratum_of(LocusInput { targets: &f.targets, subject: Some(&f.source), ..Default::default() });
         b.put(LiveRecordFact {
             id: f.id.clone(), kind: "follow-up".into(), path: None, finding_type: None, stratum, sublayer: classify_sublayer(stratum, Some(&f.id), &f.targets, &[]).into(),
-            sha256: sha256(format!("{}|{}|{}|{}", f.id, f.title, f.question, f.state)), state: f.state.clone(), severity: f.severity_guess.clone(), amnesty_promoted_to: None, misalignment_origin: None,
+            sha256: sha256(format!("{}|{}|{}|{}", f.id, f.title, f.question, f.state)), state: f.state.clone(), severity: severity_value(f.severity_guess.as_deref()), amnesty_promoted_to: None, misalignment_origin: None,
             reproduction: None, parent_task: None, pin_hint: None, pin_paths: None, pinned: None, baseline: None, targets: f.targets.clone(), title: f.title.clone(), summary: f.question.clone(), assumptions: None,
             boundary_tested: None, boundary_truncated_fields: None, evidence_summary: None, authors: f.credited.clone(), created: f.created.clone(),
         });
@@ -1021,8 +1017,8 @@ pub fn build_knowledge_atlas(repo: &RepoContent, opts: BuildAtlasOptions) -> Res
         let (id, stratum) = (t.id(), web_stratum(t));
         // Expand one tier only. Multiple digests and direct citations may point at the same live record.
         let is_digest = |id: &str| b.records.get(id).is_some_and(|r| r.kind == "web-digest");
-        let mut members: IndexSet<&str> = list(t, "records").iter().map(|r| text(r, "id")).collect();
-        let mut digests: IndexSet<&str> = list(t, "digests").iter().map(|r| text(r, "id")).collect();
+        let mut members: IndexSet<&str> = list(t, "records").iter().filter_map(|r| r.as_object()?.get("id")?.as_str()).collect();
+        let mut digests: IndexSet<&str> = list(t, "digests").iter().filter_map(|r| r.as_object()?.get("id")?.as_str()).collect();
         digests.extend(members.iter().copied().filter(|m| is_digest(m)));
         for d in digests.iter().filter(|d| is_digest(d)) {
             members.extend(digest_members(&b.edges_in, d));
@@ -1129,12 +1125,14 @@ pub fn by_score(a: &TopicCluster, b: &TopicCluster) -> Ordering {
 /// Compare only recorded file identities. Matching bytes say nothing about surrounding assumptions.
 pub fn compare_source_pin(atlas: &KnowledgeAtlas, r: &Value, baseline: Option<&str>) -> Value {
     let hash = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let pin = text(r, "pin");
     let path = text(r, "path");
-    let cited = r.get("pin").and_then(Value::as_str).and_then(|id| atlas.pins.get(id));
+    let cited = atlas.pins.get(pin);
     let current = cited.and_then(|c| atlas.pins.get(&format!("PIN-{}-{}", atlas.baseline, js::text_of(c.data.get("key")))));
     let blob = |p: &IndexedPin| -> Option<String> {
         let unverified = |field: &Value| {
-            let key = field.as_str().unwrap_or("").split(" (").next().unwrap_or("");
+            let Some(field) = field.as_str() else { return false };
+            let key = field.split(" (").next().unwrap_or("");
             let in_paths = key.strip_prefix("paths.");
             ["repo", "commit", "paths", path].contains(&key) || in_paths == Some(path) || (key.ends_with('/') && format!("paths.{path}").starts_with(key))
         };
@@ -1151,31 +1149,35 @@ pub fn compare_source_pin(atlas: &KnowledgeAtlas, r: &Value, baseline: Option<&s
     let same = |a: &IndexedPin, b: &IndexedPin, key: &str| a.data.get(key) == b.data.get(key);
     let compatibility = || {
         let (cited, current, baseline) = (cited?, current?, baseline.filter(|b| !b.is_empty())?);
-        if cited.str("baseline") != Some(baseline) || current.str("baseline") != Some(&atlas.baseline) || text(r, "pin") != format!("PIN-{baseline}-{}", js::text_of(cited.data.get("key")))
+        if cited.str("baseline") != Some(baseline) || current.str("baseline") != Some(&atlas.baseline) || pin != format!("PIN-{baseline}-{}", js::text_of(cited.data.get("key")))
             || !js::truthy(cited.data.get("repo")) || !same(cited, current, "repo") || !same(cited, current, "key")
         {
             return None;
         }
         let (then, now) = (commit(cited)?, commit(current)?);
-        if !check_node_pin_citations("", Some(baseline), &[r], &atlas.pins).is_empty() {
+        let mut safe_ref = r.clone();
+        if let Some(o) = safe_ref.as_object_mut() {
+            o.insert("pin".into(), pin.into());
+            o.insert("path".into(), path.into());
+        } else {
+            safe_ref = json!({ "pin": pin, "path": path });
+        }
+        if !check_node_pin_citations("", Some(baseline), &[&safe_ref], &atlas.pins).is_empty() {
             return None;
         }
         Some(if blob(cited)? != blob(current)? { "changed" } else if then == now { "exact" } else { "same-blob" })
     };
-    let mut v = json!({});
-    for key in ["pin", "path"] {
-        if let Some(x) = r.get(key) {
-            v[key] = x.clone();
-        }
-    }
-    v["current_pin"] = json!(current.and_then(|p| p.data.get("id")));
-    v["compatibility"] = compatibility().unwrap_or("unknown").into();
-    v
+    json!({
+        "pin": pin,
+        "path": path,
+        "current_pin": current.and_then(|p| p.data.get("id")),
+        "compatibility": compatibility().unwrap_or("unknown"),
+    })
 }
 
 /// One bounded projection for lease and MCP results. Reviewers' narrower claims are still contributor text.
 pub fn research_source_preview(ctx: &Ctx, atlas: &KnowledgeAtlas, r: &LiveRecordFact, boundary: &str) -> Object {
-    let refs = r.pin_refs();
+    let refs: Vec<&Value> = pin_entries(r.pin_refs()).collect();
     let mut out = Object::new();
     out.insert("source_baseline".into(), json!(r.baseline));
     out.insert("pin_comparison".into(), refs.iter().take(6).map(|p| compare_source_pin(atlas, p, r.baseline.as_deref())).collect());

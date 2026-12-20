@@ -1,7 +1,7 @@
 //! The knowledge atlas and what is made of it, on random small content. The first line is the policy.
 use super::Found;
 use serde_json::{Value, json};
-use shrincs_api::{checker::{derive::FindingOutcome, finding_web::*, knowledge_web::*, model::RepoContent, policy::Policy, research_methods::research_method}, context::*, db::{Db, open_db}, js, util::Object};
+use shrincs_api::{checker::{derive::FindingOutcome, finding_web::*, knowledge_web::*, locus::{list, normalized_pins}, model::RepoContent, policy::Policy, research_methods::research_method}, context::*, db::{Db, open_db}, js, util::Object};
 use std::{collections::HashMap, sync::Arc};
 
 struct H;
@@ -17,16 +17,12 @@ impl Outbound for H {
 fn record(r: &LiveRecordFact) -> Value {
     let mut v = json!({
         "amnesty_promoted_to": r.amnesty_promoted_to, "assumptions": r.assumptions, "authors": r.authors, "baseline": r.baseline, "boundary_tested": r.boundary_tested, "boundary_truncated_fields": r.boundary_truncated_fields, "created": r.created, "evidence_summary": r.evidence_summary, "finding_type": r.finding_type,
-        "id": r.id, "kind": r.kind, "misalignment_origin": r.misalignment_origin, "parent_task": r.parent_task, "path": r.path, "pin_hint": r.pin_hint, "pin_paths": r.pin_paths, "pin_refs": r.pinned.as_ref().and_then(|p| p.get("pins").cloned().or_else(|| (r.kind != "finding" && r.kind != "graveyard").then(|| json!([])))), "reproduction": r.reproduction, "severity": r.severity,
+        "id": r.id, "kind": r.kind, "misalignment_origin": r.misalignment_origin, "parent_task": r.parent_task, "path": r.path, "pin_hint": r.pin_hint, "pin_paths": r.pin_paths, "pin_refs": r.pinned.as_ref().map(|p| json!(normalized_pins(list(p, "pins")))), "reproduction": r.reproduction, "severity": r.severity,
         "sha256": r.sha256, "state": r.state, "stratum": r.stratum, "sublayer": r.sublayer, "summary": r.summary, "targets": r.targets, "title": r.title,
     });
     let o = v.as_object_mut().unwrap();
-    for k in ["misalignment_origin", "assumptions", "finding_type", "path", "pin_paths", "baseline", "boundary_truncated_fields", "evidence_summary"] { if o[k].is_null() { o.shift_remove(k); } }
-    // `pins: null` in a record stays null.
-    if o["pin_refs"].is_null() && r.pinned.as_ref().is_none_or(|p| p.get("pins").is_none()) { o.shift_remove("pin_refs"); }
+    for k in ["misalignment_origin", "assumptions", "finding_type", "path", "pin_paths", "baseline", "boundary_truncated_fields", "evidence_summary", "pin_refs"] { if o[k].is_null() { o.shift_remove(k); } }
     if r.kind != "graveyard" { o.shift_remove("boundary_tested"); }
-    // A finding without a claimed severity has none in TypeScript either, not null.
-    if r.kind == "finding" && r.severity.is_none() { o.shift_remove("severity"); }
     v
 }
 
