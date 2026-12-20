@@ -303,8 +303,9 @@ export function checkFindingRecordScope(
       if (rpcViolation) break;
     }
   }
-  if (rpcViolation && !opts.amendment) {
-    issues.push(err(filePath, "finding.out-of-scope-rpc", rpcViolation));
+  const rpcEmitted = Boolean(rpcViolation) && !opts.amendment;
+  if (rpcEmitted) {
+    issues.push(err(filePath, "finding.out-of-scope-rpc", rpcViolation!));
   }
 
   // Rule B2: Require verified SHRINCS/P2MR upgrade/modified paths on `net-node` (`bitcoin-dev`) with NO prose keyword bypass.
@@ -337,7 +338,7 @@ export function checkFindingRecordScope(
     // (When pins are empty on a genuine SHRINCS claim, `finding.pin-required` already blocks it cleanly;
     // when an RPC violation already explains the only pinned RPC path, avoid duplicating generic-node if nexus holds.)
     const onlyRpcPins = netNodePins.length > 0 && netNodePins.every((p) => ANY_RPC_PIN_PATH_RE.test(normalizePinPath(p.path)));
-    if (!passesNetNodeScope && !(rpcViolation && onlyRpcPins && hasUpgradeNexus) && (concretePins.length > 0 || !hasUpgradeNexus)) {
+    if (!passesNetNodeScope && !(rpcEmitted && onlyRpcPins && hasUpgradeNexus) && (concretePins.length > 0 || !hasUpgradeNexus)) {
       issues.push(
         err(
           filePath,

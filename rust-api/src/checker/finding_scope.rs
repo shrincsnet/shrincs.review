@@ -367,6 +367,7 @@ pub fn check_finding_record_scope(file_path: &str, data: &Value, opts: FindingSc
             }
         }
     }
+    let rpc_emitted = rpc_violation.is_some() && !opts.amendment;
     if let Some(ref msg) = rpc_violation && !opts.amendment {
         issues.push(err(file_path, "finding.out-of-scope-rpc", msg.clone()));
     }
@@ -399,7 +400,7 @@ pub fn check_finding_record_scope(file_path: &str, data: &Value, opts: FindingSc
 
         let only_rpc_pins = !net_node_pins.is_empty() && net_node_pins.iter().all(|p| ANY_RPC_PIN_PATH_RE.is_match(normalize_pin_path(p.path)));
         // Another rule says it already: the violation of the RPC rule, or the missing pins.
-        let rpc_says_it = rpc_violation.is_some() && only_rpc_pins && has_upgrade_nexus;
+        let rpc_says_it = rpc_emitted && only_rpc_pins && has_upgrade_nexus;
         let pins_say_it = concrete_pins.is_empty() && has_upgrade_nexus;
         if !passes_net_node_scope && !rpc_says_it && !pins_say_it {
             issues.push(err(

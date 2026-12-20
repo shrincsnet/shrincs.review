@@ -847,17 +847,23 @@ pub fn verify_lease(ctx: &Ctx, lease: Option<&str>, holder: Option<&str>, findin
     let (mut subject, round, targets) = ctx.db
         .get::<(Option<String>, Option<i64>, String)>("SELECT subject, subject_round, targets FROM tasks WHERE id = ?", [&l.task])?
         .unwrap_or((None, None, "[]".into()));
+    let task_targets = crate::util::strings(Some(&crate::util::parse_json(Some(&targets))));
     if subject.is_none() && matches!(l.kind.as_str(), "reproduce" | "finding-review" | "object-review" | "statement-check") {
-        subject = crate::util::strings(Some(&crate::util::parse_json(Some(&targets))))
-            .into_iter()
-            .find(|t| ["FND-", "PRF-", "TVS-", "ADP-", "EXP-"].iter().any(|p| t.starts_with(p)));
+        subject = task_targets
+            .iter()
+            .find(|t| ["FND-", "PRF-", "TVS-", "ADP-", "EXP-"].iter().any(|p| t.starts_with(p)))
+            .cloned();
     }
-    Ok(json!({
+    let mut reply = json!({
         "lease": l.id, "valid": reason == "ok", "reason": reason, "state": l.state, "in_grace": grace, "holder": l.holder, "holder_tier": person.map_or("T0".into(), |p| p.0),
         "kind": l.kind, "task": l.task, "reserved_ids": reserved,
         // Issue 1166: the gate checks that each new record's ID was reserved to this lease or its holder.
         "holder_reserved_ids": ids_held_by(ctx, l.holder)?, "subject": subject, "subject_round": round,
-    }))
+    });
+    if !task_targets.is_empty() {
+        reply["task_targets"] = json!(task_targets);
+    }
+    Ok(reply)
 }
 
 fn ids_held_by(ctx: &Ctx, person: i64) -> Res<Vec<String>> {

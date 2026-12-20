@@ -592,6 +592,11 @@ export class TreeValidation {
     if (this.records instanceof LeanRecordCache) this.records.close();
   }
 
+  /** UTC date (`YYYY-MM-DD`) used for both cache keying and submission-mode prior-work citation checks (#55940). */
+  currentDay(): string {
+    return this.today();
+  }
+
   get(
     sha: string,
     trusted: TrustedConfig,
@@ -643,7 +648,17 @@ export const validateHeadTreeEffect = Effect.fn("hygiene.validateHeadTree")(func
       : port(() => trees.loadValidationRepo(sha, issues, cache))
   );
   repo.governance = trusted.governance;
-  const check = () => validateContent(repo, trusted.policy, { tiers: o.tiers, designations: o.designations, cache });
+  const submissionDate = memo ? memo.currentDay() : new Date().toISOString().slice(0, 10);
+  const check = () =>
+    validateContent(repo, trusted.policy, {
+      tiers: o.tiers,
+      designations: o.designations,
+      cache,
+      // When `memo` caches full-tree issues per SHA+day across PRs in a merge group, keep submissionDate active on the
+      // whole tree (keepTreeIssues filters strictly to `paths`); without `memo`, restrict submission mode to `paths`.
+      ...(memo ? {} : { citationSubmissionPaths: new Set(paths) }),
+      submissionDate,
+    });
   const validated = yield* Effect.try({
     try: () => (t ? t.timeSync("validate", check) : check()),
     catch: (e) => e,
