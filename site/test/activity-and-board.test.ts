@@ -9,8 +9,8 @@ import {
 } from "../src/lib/leaderboard-telemetry.ts";
 import { INAUGURAL_CYCLE_START_MS, prizeCycleFor } from "../src/lib/prizes.ts";
 
-const item = (object: string, action: string, at: string, actor = "alice") => ({
-  at, actor, actorId: 1, action, object, objectType: "tasks", negative: false,
+const item = (object: string, action: string, at: string, actor = "alice", actorId: number | null = 1) => ({
+  at, actor, actorId, action, object, objectType: "tasks", negative: false,
 });
 const entryIds = async (items: ReturnType<typeof item>[]) => {
   const res = activityAtomFeed("https://shrincs.review", "Activity", "/activity.xml", items, (id) => `/node/${id}/`, "2026-12-16T00:00:00Z");
@@ -30,12 +30,58 @@ describe("Activity Atom entry IDs", () => {
     expect(before.every((id) => !/:0$/.test(id))).toBe(true);
   });
 
-  it("adds a suffix only when two events share the same object, action and time", async () => {
+  it("adds a suffix only when two events share the same object, action and time, and percent-encodes tag URI segments (#106617)", async () => {
     const a = item("TASK-000001", "task claimed", "2026-12-15T10:00:00Z");
     const duplicate = item("TASK-000001", "task claimed", "2026-12-15T10:00:00Z", "bob");
     const ids = await entryIds([a, duplicate]);
-    expect(ids[0]).toBe("tag:shrincs.review,2026:activity:TASK-000001:task claimed:2026-12-15T10:00:00.000Z");
+    expect(ids[0]).toBe("tag:shrincs.review,2026:activity:TASK-000001:task%20claimed:2026-12-15T10:00:00.000Z");
     expect(ids[1]).toBe(`${ids[0]}:2`);
+    for (const id of ids) expect(id).not.toMatch(/\s/);
+  });
+
+  it("percent-encodes spaces, colons, and special characters in notice/activity tag IDs without failing on lone surrogates (#106617)", async () => {
+    const notice = {
+      at: "2026-12-16T00:00:00Z",
+      actor: "maintainers",
+      actorId: null,
+      action: "notice: Rule update (quorum-4) & pins \uD800",
+      object: "NTC-2026-12-16 space",
+      objectType: "notices",
+      negative: false,
+    };
+    const ids = await entryIds([notice]);
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toBe(
+      "tag:shrincs.review,2026:activity:NTC-2026-12-16%20space:notice%3A%20Rule%20update%20(quorum-4)%20%26%20pins%20%EF%BF%BD:2026-12-16T00:00:00.000Z",
+    );
+    expect(ids[0]).not.toMatch(/[\s<>"]/);
+  });
+
+  it("emits rel=\"alternate\" pointing to /activity/ by default and to the category page for per-type feeds (#106611)", async () => {
+    const sample = [item("NTC-2026-12-16", "notice: Rule update", "2026-12-16T00:00:00Z", "maintainers")];
+    const allXml = await activityAtomFeed(
+      "https://shrincs.review",
+      "All activity",
+      "/activity.xml",
+      sample,
+      (id) => `/notices/${id}/`,
+      "2026-12-16T00:00:00Z",
+    ).text();
+    expect(allXml).toContain('<link rel="self" href="https://shrincs.review/activity.xml"/>');
+    expect(allXml).toContain('<link rel="alternate" href="https://shrincs.review/activity/"/>');
+
+    const noticesXml = await activityAtomFeed(
+      "https://shrincs.review",
+      "Notices activity",
+      "/activity/notices.xml",
+      sample,
+      (id) => `/notices/${id}/`,
+      "2026-12-16T00:00:00Z",
+      "/activity/notices/",
+    ).text();
+    expect(noticesXml).toContain('<link rel="self" href="https://shrincs.review/activity/notices.xml"/>');
+    expect(noticesXml).toContain('<link rel="alternate" href="https://shrincs.review/activity/notices/"/>');
+    expect(noticesXml).toContain('<link href="https://shrincs.review/notices/NTC-2026-12-16/"/>');
   });
 
   it("replaces lone UTF-16 surrogates before XML escaping while keeping valid surrogate pairs", async () => {

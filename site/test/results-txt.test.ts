@@ -45,6 +45,14 @@ describe("results.txt, the read line's guide", () => {
     for (const t of ["accepted", "held", "SHRINCS spec & proofs", "Bitcoin Core / SHRINCSNET", "a fork of Bitcoin Core", "core-protocol", "core-consensus", "core-node", "auxiliary-apps"]) expect(text).toContain(t);
     for (const a of AREAS) expect(text).toContain(a.name);
     expect(text).toMatch(/read-only/i);
+    // Issue #84414: Accepted is defined by the published outcome rules, not solely automatic review.
+    expect(text).not.toContain("Accepted means the automatic review judged it valid.");
+    expect(text).toContain("currently classified valid under the");
+    expect(text).toContain("published outcome rules");
+    expect(text).toContain("automatic designation");
+    expect(text).toContain("counted-review fallback or override");
+    expect(text).toContain("maintainer");
+    expect(text).toContain("disputed or reopened");
   });
 
   it("llms.txt and llms-full.txt tell agents to check uncertain bug-report writes before filing by hand (#39946, #40293)", () => {

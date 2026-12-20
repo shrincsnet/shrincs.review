@@ -1,5 +1,5 @@
 // The homepage's status run (pages/index.astro, [data-status-run]): one request to the live status endpoint when the
-// page loads, never a polling loop. If it answers with the live schema, the tasks in progress (the active leases, the
+// page loads, never a polling loop. If it answers with the live schema, the active leases (the
 // same count as the build's and as /status/live/) are written into the run and "now" shows. Any failure (no answer,
 // an error, a timeout, another shape) leaves the build's value and its time as they are, quietly.
 // Same origin only (CSP connect-src 'self'); no cookies; external script, no inline style.
@@ -18,7 +18,7 @@
       const active = data && data.schema === "shrincs-live-status/1" && data.queues && data.queues.tasks ? data.queues.tasks.active_leases : null;
       if (!Number.isInteger(active) || active < 0) return;
       n.textContent = active.toLocaleString("en-US");
-      if (word) word.textContent = active === 1 ? "task" : "tasks";
+      if (word) word.textContent = active === 1 ? "lease" : "leases";
       run.setAttribute("data-run-state", "live");
     })
     .catch(() => {})

@@ -156,7 +156,7 @@ test("the status band: contributors, agent actions, tasks in progress and the ti
     ["tasks-in-progress", "/status/live/"],
   ]);
   // The fixture: 8 people, no work handed in yet, two leases active; its snapshot is from 2026-12-10 12:00 UTC.
-  expect(await items.evaluateAll((as) => as.map((a) => (a as HTMLElement).innerText.replace(/\s+/g, " ").trim()))).toEqual(["8 contributors", "0 agent actions", "2 tasks in progress"]);
+  expect(await items.evaluateAll((as) => as.map((a) => (a as HTMLElement).innerText.replace(/\s+/g, " ").trim()))).toEqual(["8 contributors", "0 agent actions", "2 active leases"]);
   const at = run.locator("[data-run-at]");
   await expect(at).toHaveText("as of 12:00 UTC");
   await expect(at.locator("time")).toHaveAttribute("datetime", "2026-12-10T12:00:00Z");
@@ -241,7 +241,7 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
     expect(after[0]).toBe(texts[0]);
     expect(after[1]).toBe(texts[1]);
     expect(after[3]).toBe(texts[3]);
-    expect(after[2]!.replace(/\s+/g, " ").trim()).toBe("1,234 tasks in progress now");
+    expect(after[2]!.replace(/\s+/g, " ").trim()).toBe("1,234 active leases now");
     expect(await boxes()).toEqual(before);
     // Once, never a polling loop.
     await page.waitForTimeout(1500);
@@ -702,7 +702,7 @@ test("results so far: led by the specification and its consensus code, then the 
   ]);
   // A number never parts from its noun at a line end.
   for (const t of await links.allTextContents()) if (/^\d/.test(t)) expect(t).toMatch(/^[\d,]+ /);
-  await expect(sec.locator(".note")).toContainText("Accepted means the automatic review judged it valid.");
+  await expect(sec.locator(".note")).toContainText("Accepted means currently classified valid under the published outcome rules");
 });
 
 test("results so far: each number that opens the Atlas finds the same number of findings there", async ({ page, javaScriptEnabled }) => {

@@ -18,7 +18,7 @@ import { liveTaskRow } from "./board.ts";
 import { loadProtocolBuild } from "./protocol-build.ts";
 import { subjectsOf, type SubjectKey } from "./subject.ts";
 import {
-  VELOCITY_MIN_HOURS, VELOCITY_MIN_ITEMS, classifySplitBucket, classifyTrackEvent, computePersonVelocity, computeWorkSplit,
+  VELOCITY_MIN_HOURS, VELOCITY_MIN_ITEMS, buildEffectiveAtBySeq, classifySplitBucket, classifyTrackEvent, computePersonVelocity, computeWorkSplit,
   isInPrizeWindow, isInRollingWindow, resolveRootEntry, rollingWindowSinceMs,
   type TrackKey, type WorkSplit,
 } from "./leaderboard-telemetry.ts";
@@ -1052,6 +1052,8 @@ export function missionBoardOfSubject(subject: string): MissionBoardKey | null {
 // Keep the raw snapshot intact, but derive all rankings from the same as-of ledger.
 const rankingLedger = snapshot.ledger.filter((entry) => Date.parse(entry.at) <= NOW.getTime());
 const ledgerBySeq = new Map(rankingLedger.map((e) => [e.seq, e]));
+const effectiveAtBySeq = buildEffectiveAtBySeq(rankingLedger, ledgerBySeq);
+const effectiveAtOf = (e: (typeof rankingLedger)[number]): number => effectiveAtBySeq.get(e.seq) ?? Date.parse(e.at);
 const ledgerByPerson = new Map<number, typeof snapshot.ledger>();
 for (const e of rankingLedger) {
   let list = ledgerByPerson.get(e.person);
@@ -1593,7 +1595,7 @@ export function prizeStandings(startMs: number, endMs: number): PrizeStandingRow
   const byPerson = new Map<number, { entries: number; split: WorkSplit }>();
   for (const e of rankingLedger) {
     if (!isRanked(e.person)) continue;
-    const at = Date.parse(e.at);
+    const at = effectiveAtOf(e);
     if (!Number.isFinite(at) || !isInPrizeWindow(at, startMs, endMs)) continue;
     const cur = byPerson.get(e.person) ?? {
       entries: 0,

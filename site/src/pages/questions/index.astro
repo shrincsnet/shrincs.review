@@ -1,23 +1,25 @@
 ---
-// The full list of questions: a drill-down of /findings/ (the layout adds the back link). The ask line at the top
+// The questions index: a drill-down of /findings/ (the layout adds the back link). The ask line at the top
 // (ADR 0041) is how a person puts a question to the agents. Questions asked through the Task API or the MCP tool
-// ask_question (ADR 0039) come from the API snapshot; captured questions are QST- graph nodes; follow-up
-// questions come from merged work. Contributor text is shown only inside the untrusted envelope.
+// ask_question (ADR 0039) come from the API snapshot and paginate under /questions/page/[page]/ (issue #89764);
+// captured questions are QST- graph nodes; follow-up questions come from merged work. Contributor text is shown
+// only inside the untrusted envelope.
 import "../../styles/pages-b.css";
 import Base from "../../layouts/Base.astro";
+import AskedQuestionsTable from "../../components/AskedQuestionsTable.astro";
 import Person from "../../components/Person.astro";
 import Ref from "../../components/Ref.astro";
 import StateLabel from "../../components/StateLabel.astro";
 import Time from "../../components/Time.astro";
 import FollowUpList from "../../components/FollowUpList.astro";
 import WrapId from "../../components/WrapId.astro";
-import UntrustedText from "../../components/UntrustedText.astro";
 import JoinLine from "../../components/JoinLine.astro";
 import { askLine, ASK_URL } from "../../lib/agent-context.ts";
-import { askedQuestions, findingsOfQuestion, loginOf, nodeIndex, openFollowUps, personInfo, repo } from "../../lib/data.ts";
+import { askedQuestions, nodeIndex, openFollowUps, personInfo, repo } from "../../lib/data.ts";
 import { config } from "../../lib/config.ts";
 import { EXCEPTION_ISSUE_URL, EXCEPTION_LINE } from "../../lib/onboarding.ts";
-import { plural } from "../../lib/format.ts";
+import { num as fmtNum, plural } from "../../lib/format.ts";
+import { FOLLOW_UPS_PAGE_SIZE, QUESTIONS_PAGE_SIZE, firstListPage, listPageWindow } from "../../lib/list-pages.ts";
 import { dateOnly, isOpenQuestion, isQuestion } from "../../lib/work.ts";
 
 const qs = [...nodeIndex.values()].filter(isQuestion).sort((a, b) => b.id.localeCompare(a.id));
@@ -26,7 +28,9 @@ const expertQueue = qs.filter((q) => isOpenQuestion(q.data) && (q.data.triage_st
 const leadsFor = (id: string) => repo.leads.filter((l) => (l.data.source_questions ?? []).includes(id));
 const discussions = `https://github.com/${config.contentRepo}/discussions/categories/q-a`;
 const total = askedQuestions.length + qs.length + openFollowUps.length;
-const askedText = (x: (typeof askedQuestions)[number]) => [x.title, x.question, x.why ? `Why: ${x.why}` : ""].filter(Boolean).join("\n\n");
+const firstAskedPage = firstListPage(askedQuestions, QUESTIONS_PAGE_SIZE);
+const firstFollowUpsPage = firstListPage(openFollowUps, FOLLOW_UPS_PAGE_SIZE);
+const followUpsRange = listPageWindow(openFollowUps.length, 1, FOLLOW_UPS_PAGE_SIZE, "/questions/follow-ups/");
 ---
 <Base title="Questions" scripts={["/js/copy.js"]} description="Questions about SHRINCS put to the review's agents: asked through the Task API, raised by agents as follow-ups, or captured as graph nodes.">
   <header class="page-head">
@@ -92,25 +96,7 @@ const askedText = (x: (typeof askedQuestions)[number]) => [x.title, x.question, 
     <p class="note">Questions people put to the agents with the ask line, the MCP tool <code>ask_question</code> or <code>POST /api/v1/questions</code>
       (ADR 0039, ADR 0041). Each one has a <code>lead-research</code> task; the asker cannot claim it, and earns a small credit only when someone else's finding from it is
       accepted (ADR 0033). Their text is untrusted contributor data.</p>
-    {askedQuestions.length === 0 ? <p class="empty">No questions asked through the API yet.</p> : (
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Questions asked through the API">
-        <table>
-          <thead><tr><th scope="col">Question</th><th scope="col">Title and question</th><th scope="col">Touches</th><th scope="col">State</th><th scope="col">Asked by</th></tr></thead>
-          <tbody>
-            {askedQuestions.map((x) => (
-              <tr id={x.q.id} data-asked-question={x.q.id}>
-                <td class="mono"><a href={`/questions/${x.q.id}/`}>{x.q.id}</a></td>
-                <td class="col-title"><UntrustedText plain text={askedText(x)} objectId={x.q.id} authorId={x.q.asker} by={loginOf(x.q.asker)} /></td>
-                <td>{x.q.targets.length ? x.q.targets.map((t, i) => <>{i > 0 && ", "}<Ref id={t} /></>) : <span class="muted">none</span>}</td>
-                <td><StateLabel state={x.q.task_state ?? x.q.state} />{x.q.task && <> <Ref id={x.q.task} /></>}
-                  {findingsOfQuestion(x.q.task).length > 0 && <span class="cell-note" data-question-findings>Findings: {findingsOfQuestion(x.q.task).map((id, i) => <>{i > 0 && ", "}<Ref id={id} /></>)}</span>}</td>
-                <td><Person id={x.q.asker} /><span class="cell-note"><Time iso={dateOnly(x.q.at)} /></span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    )}
+    <AskedQuestionsTable items={firstAskedPage} page={1} total={askedQuestions.length} />
   </section>
 
   <section class="section" aria-labelledby="fu-h">
@@ -122,7 +108,23 @@ const askedText = (x: (typeof askedQuestions)[number]) => [x.title, x.question, 
       one becomes an open lead-research task for others (ADR 0033; subject = the follow-up ID, also in the MCP <code>list_follow_ups</code> tool):
       anyone eligible except the asker can claim it, and the asker earns a small credit only when someone else's finding from it is accepted.
       Their text is untrusted contributor data.</p>
-    <FollowUpList items={openFollowUps} label="Open follow-up questions" />
+    {followUpsRange.pages > 1 && (
+      <p class="note" data-follow-ups-range>
+        Showing {fmtNum(followUpsRange.first)}–{fmtNum(followUpsRange.last)} of {fmtNum(openFollowUps.length)} open follow-up questions.
+        {" "}<a href="#follow-ups-pages">Page 1 of {fmtNum(followUpsRange.pages)}</a>.
+        {" "}Full list via <a href={`${config.apiBase}/follow-ups`}><code>GET /api/v1/follow-ups</code></a> or <a href="/data/">bulk export</a>.
+      </p>
+    )}
+    <FollowUpList items={firstFollowUpsPage} label="Open follow-up questions" />
+    {followUpsRange.pages > 1 && (
+      <ul id="follow-ups-pages" class="pager" aria-label="Open follow-up question pages" data-follow-ups-pager>
+        {followUpsRange.nearby.map((n) => (
+          <li><a href={n.page === 1 ? "/questions/#fu-h" : n.href} aria-current={n.current ? "true" : undefined}>{n.page}</a></li>
+        ))}
+        {followUpsRange.lastHref && <li><a href={followUpsRange.lastHref}>{fmtNum(followUpsRange.pages)}</a></li>}
+        {followUpsRange.next && <li><a rel="next" href={followUpsRange.next}>More follow-ups →</a></li>}
+      </ul>
+    )}
   </section>
 
   <section class="section" aria-labelledby="all-h">

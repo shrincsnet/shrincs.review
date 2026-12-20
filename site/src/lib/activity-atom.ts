@@ -6,7 +6,10 @@ import type { ActivityItem } from "./data.ts";
 // and replace lone UTF-16 surrogates via `toWellFormed()` so emitted XML is always valid UTF-8.
 // eslint-disable-next-line no-control-regex
 const XML10_ILLEGAL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
-const esc = (s: string) => s.toWellFormed().replace(XML10_ILLEGAL_RE, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const clean = (s: string) => s.toWellFormed().replace(XML10_ILLEGAL_RE, "");
+const esc = (s: string) => clean(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Percent-encode free-text tag URI segments per RFC 4151 §2.1 after cleaning lone surrogates/control chars (#106617).
+const tagPart = (s: string) => encodeURIComponent(clean(s));
 const iso = (s: string) => {
   const t = Date.parse(s);
   return Number.isFinite(t) ? new Date(t).toISOString() : "1970-01-01T00:00:00.000Z";
@@ -20,12 +23,13 @@ export function activityAtomFeed(
   items: ActivityItem[],
   hrefFor: (object: string) => string | null,
   fallbackTime: string,
+  alternatePath = "/activity/",
 ): Response {
   const updated = items[0] ? iso(items[0].at) : iso(fallbackTime);
   const host = new URL(origin).host;
   const seen = new Map<string, number>();
   const entries = items.slice(0, 200).map((i) => {
-    const baseId = `tag:${host},2026:activity:${esc(i.object)}:${esc(i.action)}:${iso(i.at)}`;
+    const baseId = `tag:${host},2026:activity:${tagPart(i.object)}:${tagPart(i.action)}:${iso(i.at)}`;
     const occurrence = (seen.get(baseId) ?? 0) + 1;
     seen.set(baseId, occurrence);
     const id = occurrence === 1 ? baseId : `${baseId}:${occurrence}`;
@@ -45,7 +49,7 @@ export function activityAtomFeed(
   <title>${esc(title)}</title>
   <id>${esc(origin + selfPath)}</id>
   <link rel="self" href="${esc(origin + selfPath)}"/>
-  <link href="${esc(origin)}/activity/"/>
+  <link rel="alternate" href="${esc(origin + alternatePath)}"/>
   <updated>${updated}</updated>
 ${entries.join("\n")}
 </feed>

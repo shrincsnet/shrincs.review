@@ -79,7 +79,7 @@
   .atlas-other .atlas-fold-body { max-width: var(--measure-wide); }
   .atlas-area-what { margin: 0 0 8px; font-size: 15px; line-height: 1.5; color: var(--color-muted); }
   @media (max-width: 699px) {
-    .atlas-lede-long { display: none; }
+    .atlas-lede-long, .atlas-defs-detail { display: none; }
     .atlas-lede-short { display: inline; }
     .atlas-areas { display: none; }
     .atlas-area-folds { display: block; }

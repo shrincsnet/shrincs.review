@@ -1,4 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { emptySnapshot, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { emptyRepo } from "../../checker/test/fixtures.ts";
+import { writePreloadedRepo } from "../src/lib/preload.ts";
 import {
   INAUGURAL_CYCLE_START_MS,
   LEADERBOARD_POOL_SATS,
@@ -90,5 +96,109 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     const summerAfter = prizeCycleFor(Date.parse("2027-07-13T13:00:00.000Z"));
     expect(summerAfter.startIso).toBe("2027-07-13T13:00:00.000Z");
     expect(summerAfter.endIso).toBe("2027-07-20T13:00:00.000Z");
+  });
+});
+
+describe("prizeStandings() first-paid attribution across reconcile-adjust, reversals, and re-posts (#50833)", () => {
+  it("keeps prior-week clawbacks and re-posts out of the current week while reflecting same-week net adjustments", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prize-attribution-"));
+    try {
+      const week1 = prizeCycleFor(Date.parse("2026-12-18T12:00:00.000Z")); // Tue Dec 15 14:00Z -> Tue Dec 22 14:00Z
+      const week2 = prizeCycleFor(Date.parse("2026-12-25T12:00:00.000Z")); // Tue Dec 22 14:00Z -> Tue Dec 29 14:00Z
+      const nowIso = "2026-12-26T12:00:00.000Z";
+      const s = emptySnapshot(nowIso);
+
+      const alice = 20101;
+      const bob = 20102;
+      const carol = 20103;
+      const dave = 20104;
+
+      const row = (
+        seq: number,
+        person: number,
+        centipoints: number,
+        event: string,
+        subject: string,
+        at: string,
+        reverses: number | null = null,
+      ): SnapshotLedgerEntry => ({
+        seq,
+        person,
+        centipoints,
+        event,
+        subject,
+        policy_version: "points-12",
+        at,
+        agent: null,
+        reverses,
+      });
+
+      s.people = [
+        { id: alice, tier: "T2", login: "alice-prize" } as never,
+        { id: bob, tier: "T2", login: "bob-prize" } as never,
+        { id: carol, tier: "T2", login: "carol-prize" } as never,
+        { id: dave, tier: "T2", login: "dave-prize" } as never,
+      ];
+
+      s.ledger = [
+        // (a) Alice: earned 2000 cp in Week 1, fully clawed back by reconcile-adjust in Week 2 (like #116830),
+        //     plus legitimate +350 cp first-time award in Week 2. Week 2 MUST show +350 cp (not -1650 / excluded).
+        row(1, alice, 2000, "null-result-accepted", "GRV-100001", "2026-12-16T15:00:00Z"),
+        row(2, alice, -2000, "reconcile-adjust", "GRV-100001", "2026-12-23T16:00:00Z", 1),
+        row(3, alice, 350, "finding-accepted", "FND-200001", "2026-12-24T10:00:00Z"),
+
+        // (b) Bob: earned 1000 cp in Week 2, then repriced in Week 2 via reconcile-adjust (-1000) + fresh entry (+600).
+        //     Week 2 MUST reflect net +600 cp.
+        row(4, bob, 1000, "finding-accepted", "FND-200002", "2026-12-23T10:00:00Z"),
+        row(5, bob, -1000, "reconcile-adjust", "FND-200002", "2026-12-24T12:00:00Z", 4),
+        row(6, bob, 600, "finding-accepted", "FND-200002", "2026-12-24T12:00:00Z"),
+
+        // (c) Carol: earned 500 cp in Week 1, reversed in Week 1, and re-posted in Week 2 (+500 cp).
+        //     Must attribute to Week 1 (+500 cp), NOT grant phantom points in Week 2.
+        row(7, carol, 500, "review-matched", "FND-100003", "2026-12-16T18:00:00Z"),
+        row(8, carol, -500, "reversal", "FND-100003", "2026-12-17T18:00:00Z", 7),
+        row(9, carol, 500, "review-matched", "FND-100003", "2026-12-23T18:00:00Z"),
+
+        // (d) Dave: earned 400 cp in Week 2, fully clawed back in Week 2 -> totalCp === 0 -> excluded from Week 2.
+        row(10, dave, 400, "finding-accepted", "FND-200004", "2026-12-23T09:00:00Z"),
+        row(11, dave, -400, "reconcile-adjust", "FND-200004", "2026-12-24T09:00:00Z", 10),
+      ];
+
+      const snapshotPath = join(dir, "snapshot.json");
+      const repoPath = join(dir, "repo.json");
+      writeFileSync(snapshotPath, JSON.stringify(s));
+      writePreloadedRepo(repoPath, emptyRepo());
+
+      vi.resetModules();
+      vi.stubEnv("API_SNAPSHOT", snapshotPath);
+      vi.stubEnv("SHRINCS_PRELOADED_REPO_JSON", repoPath);
+      const data = await import("../src/lib/data.ts");
+
+      // Week 2 standings: Bob (+600) first, Alice (+350) second; Carol (0 in Week 2) and Dave (0 net) excluded.
+      const w2 = data.prizeStandings(week2.startMs, week2.endMs);
+      expect(w2.map((r) => ({ id: r.id, cp: r.centipoints }))).toEqual([
+        { id: bob, cp: 600 },
+        { id: alice, cp: 350 },
+      ]);
+
+      // Week 1 standings: Carol (+500 from re-posted Week 1 review) only; Alice's Week 1 work netted to 0.
+      const w1 = data.prizeStandings(week1.startMs, week1.endMs);
+      expect(w1.map((r) => ({ id: r.id, cp: r.centipoints }))).toEqual([
+        { id: carol, cp: 500 },
+      ]);
+
+      // Rolling 7d /leaderboards/ windows retain posting-time (`e.at`) semantics (separate from weekly BTC prizes).
+      const rolling7d = data.leaderboard("overall", "7d");
+      expect(rolling7d.map((r) => ({ id: r.id, cp: r.centipoints }))).toEqual([
+        { id: bob, cp: 600 },
+        { id: carol, cp: 500 },
+        { id: dave, cp: 0 },
+        { id: alice, cp: -1650 },
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

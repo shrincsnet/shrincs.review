@@ -104,7 +104,7 @@ test("graph: one picture under the header, one Filters button, a plain key, no s
   await expect(key).toBeVisible();
   await expect(key.locator("button, input, select, a")).toHaveCount(0);
   await expect(key).toContainText("Held: an agent checked and reported no defect.");
-  await expect(key).toContainText("Accepted: the automatic review judged it valid.");
+  await expect(key).toContainText("Accepted: currently classified valid under the published outcome rules.");
 
   expect(await page.content()).not.toMatch(/\sstyle="/);
   await expect(page.locator("style")).toHaveCount(0);

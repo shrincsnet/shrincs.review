@@ -3,6 +3,7 @@ import type { SnapshotLedgerEntry } from "@shrincs/checker";
 import {
   VELOCITY_MIN_HOURS,
   VELOCITY_MIN_ITEMS,
+  buildEffectiveAtBySeq,
   computePersonVelocity,
   computeWorkSplit,
   formatActiveSpan,
@@ -109,5 +110,48 @@ describe("leaderboard joined date, velocity qualification, and work split", () =
     expect(formatActiveSpan(47.4)).toBe("47h");
     expect(formatActiveSpan(48)).toBe("2.0d");
     expect(formatActiveSpan(89.8)).toBe("3.7d");
+  });
+
+  it("attributes reconcile-adjust, reversals, and re-posts to the original award's first-paid timestamp (#50833)", () => {
+    const tWeek0 = "2026-12-10T10:00:00Z";
+    const tWeek0Rev = "2026-12-12T10:00:00Z";
+    const tWeek1 = "2026-12-16T10:00:00Z";
+    const tWeek1Later = "2026-12-17T10:00:00Z";
+    const entries: SnapshotLedgerEntry[] = [
+      // Prior-week finding repriced in Week 1 (reconcile-adjust + fresh re-post)
+      entry(1, 1000, "finding-accepted", "FND-000001", tWeek0),
+      entry(2, -1000, "reconcile-adjust", "FND-000001", tWeek1, 1),
+      entry(3, 600, "finding-accepted", "FND-000001", tWeek1),
+      // Prior-week review reversed in Week 0 and re-posted in Week 1
+      entry(4, 300, "review-matched", "FND-000002", tWeek0),
+      entry(5, -300, "reversal", "FND-000002", tWeek0Rev, 4),
+      entry(6, 300, "review-matched", "FND-000002", tWeek1),
+      // Prior-week penalty reversed in Week 1, then distinct finding-accepted event first paid in Week 1
+      entry(7, -400, "finding-refuted", "FND-000003", tWeek0),
+      entry(8, 400, "reversal", "FND-000003", tWeek1, 7),
+      entry(9, 800, "finding-accepted", "FND-000003", tWeek1Later),
+      // Note-only reconcile-adjust fallback when `reverses` is absent
+      { ...entry(10, -200, "reconcile-adjust", "FND-000001", tWeek1Later, null), note: "reversal-of:finding-accepted" },
+    ];
+    const bySeq = new Map(entries.map((e) => [e.seq, e]));
+    const eff = buildEffectiveAtBySeq(entries, bySeq);
+
+    expect(eff.get(1)).toBe(Date.parse(tWeek0));
+    expect(eff.get(2)).toBe(Date.parse(tWeek0));
+    expect(eff.get(3)).toBe(Date.parse(tWeek0));
+    expect(eff.get(4)).toBe(Date.parse(tWeek0));
+    expect(eff.get(5)).toBe(Date.parse(tWeek0));
+    expect(eff.get(6)).toBe(Date.parse(tWeek0));
+    expect(eff.get(7)).toBe(Date.parse(tWeek0));
+    expect(eff.get(8)).toBe(Date.parse(tWeek0));
+    expect(eff.get(9)).toBe(Date.parse(tWeek1Later));
+    expect(eff.get(10)).toBe(Date.parse(tWeek0));
+
+    // Week 1 split (since 2026-12-15T14:00:00Z) sees only the new finding-accepted (+800), not prior-week adjustments.
+    const week1Start = Date.parse("2026-12-15T14:00:00Z");
+    const split = computeWorkSplit(entries, bySeq, week1Start, eff);
+    expect(split.totalCp).toBe(800);
+    expect(split.findingsCp).toBe(800);
+    expect(split.reviewsCp).toBe(0);
   });
 });
