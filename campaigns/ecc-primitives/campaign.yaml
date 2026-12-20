@@ -137,7 +137,7 @@ fan_out:
 dispatch:
   max_window_share_pct: 25
   replenish_auto_source: true
-  bypass_active_window: true
+  bypass_active_window: false
 
 safety:
   zero_outside_writes: true
