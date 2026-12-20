@@ -95,6 +95,29 @@ pub fn is_finding_kind(ctx: &Ctx, kind: &str) -> Res<bool> {
     in_required_list(ctx, "finding_producing_kinds", kind)
 }
 
+/// Constructive and primary-hunting task kinds allowed for `channel == "patron-bot"` sessions (ADR 5101).
+/// Quorum review and adversarial refutation lanes (`finding-review`, `object-review`, `refute-attempt`, etc.) are prohibited.
+pub const ELIGIBLE_PATRON_TASK_KINDS: [&str; 8] = [
+    "area-review",
+    "reproduce",
+    "crosstest-vectors",
+    "crosstest-adapter",
+    "lead-research",
+    "statement-check",
+    "proof-new",
+    "proof-recheck",
+];
+pub const PATRON_BOT_TASK_KIND_FORBIDDEN: &str = "patron-bot-task-kind-forbidden";
+pub const PATRON_BOT_ID_PREFIX_FORBIDDEN: &str = "patron-bot-id-prefix-forbidden";
+
+pub fn is_eligible_patron_task_kind(kind: &str) -> bool {
+    ELIGIBLE_PATRON_TASK_KINDS.contains(&kind)
+}
+
+pub fn is_forbidden_patron_id_prefix(prefix: &str) -> bool {
+    matches!(prefix.to_ascii_uppercase().as_str(), "REV" | "DEC")
+}
+
 // ---- model families -----------------------------------------------------------------------------
 
 /// Model family = vendor of the declared model (REQ-303, REQ-594). Routed IDs name the host first
@@ -1113,6 +1136,13 @@ pub fn rank_candidates(ctx: &Ctx, p: &PersonRow, cap: &Capability, fams: &[Strin
 fn rank_candidates_with_tasks(
     ctx: &Ctx, p: &PersonRow, cap: &Capability, fams: &[String], guardrail_held: Option<&HashSet<String>>, on_probation: bool, tasks: Vec<TaskRow>,
 ) -> Res<Ranked> {
+    rank_candidates_for_channel(ctx, p, cap, fams, guardrail_held, on_probation, tasks, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rank_candidates_for_channel(
+    ctx: &Ctx, p: &PersonRow, cap: &Capability, fams: &[String], guardrail_held: Option<&HashSet<String>>, on_probation: bool, tasks: Vec<TaskRow>, patron_bot: bool,
+) -> Res<Ranked> {
     let mut out = Ranked::default();
     let degraded = mode(ctx)? == "degraded-no-leases";
     let newcomer = !ctx.db.exists("SELECT 1 FROM leases WHERE holder = ? AND state = 'fulfilled'", [p.id])?;
@@ -1154,6 +1184,10 @@ fn rank_candidates_with_tasks(
             *out.reasons.entry(why.to_owned()).or_insert(0) += 1;
             out.tracks.exclude(&track, why);
         };
+        if patron_bot && !is_eligible_patron_task_kind(&t.kind) {
+            exclude(PATRON_BOT_TASK_KIND_FORBIDDEN);
+            continue;
+        }
         if declined.contains(&t.id) {
             exclude("released-before");
             continue;
@@ -1222,20 +1256,23 @@ fn rank_candidates_with_tasks(
     drop(answered);
     // Review debt (REQ-546): finding-producing kinds blocked until debt is paid, unless waived. The eligible non-deprioritized
     // review candidates are exactly the set `openReviewSlotsFor` counts for a claim. Directed questions are never withheld.
-    let open_slots = || out.eligible.iter().filter(|c| c.review && !c.deprioritized_review).try_fold(0, |n, c| Ok(n + free_slots(ctx, &c.t)?.len()));
-    if review_debt_withholds(ctx, p, open_slots)? {
-        let before = out.eligible.len();
-        let mut keep = out.eligible.iter().map(|c| Ok(!is_finding_kind(ctx, &c.t.kind)? || c.directed)).collect::<Res<Vec<bool>>>()?.into_iter();
-        let tracks = &mut out.tracks;
-        out.eligible.retain(|c| {
-            let keep = keep.next() == Some(true);
-            if !keep {
-                tracks.exclude(track_of(&c.t), "review-debt");
+    // Patron-bot sessions are barred from quorum review tasks (ADR 5101) and exempt from review-debt coercion.
+    if !patron_bot {
+        let open_slots = || out.eligible.iter().filter(|c| c.review && !c.deprioritized_review).try_fold(0, |n, c| Ok(n + free_slots(ctx, &c.t)?.len()));
+        if review_debt_withholds(ctx, p, open_slots)? {
+            let before = out.eligible.len();
+            let mut keep = out.eligible.iter().map(|c| Ok(!is_finding_kind(ctx, &c.t.kind)? || c.directed)).collect::<Res<Vec<bool>>>()?.into_iter();
+            let tracks = &mut out.tracks;
+            out.eligible.retain(|c| {
+                let keep = keep.next() == Some(true);
+                if !keep {
+                    tracks.exclude(track_of(&c.t), "review-debt");
+                }
+                keep
+            });
+            if before != out.eligible.len() {
+                out.reasons.insert("review-debt".into(), before - out.eligible.len());
             }
-            keep
-        });
-        if before != out.eligible.len() {
-            out.reasons.insert("review-debt".into(), before - out.eligible.len());
         }
     }
     out.eligible.sort_by(|a, b| {
@@ -1686,8 +1723,15 @@ fn insert_lease(ctx: &Ctx, p: &PersonRow, t: &TaskRow, agent: &Object, request_i
 }
 
 pub fn issue_lease(ctx: &Ctx, p: &PersonRow, task: &str, agent: &Object, request_id: &str) -> Res<LeaseRow> {
+    issue_lease_for_channel(ctx, p, task, agent, request_id, false)
+}
+
+pub fn issue_lease_for_channel(ctx: &Ctx, p: &PersonRow, task: &str, agent: &Object, request_id: &str, patron_bot: bool) -> Res<LeaseRow> {
     ctx.db.tx(|| {
         let t = task_of(ctx, task)?;
+        if patron_bot && !is_eligible_patron_task_kind(&t.kind) {
+            return fail(Category::NotEligible, PATRON_BOT_TASK_KIND_FORBIDDEN);
+        }
         let now = ctx.now();
         let state = live_state(ctx, &t.id, &t.base_state, t.slots, None, None)?;
         if state != "open" {
@@ -1735,6 +1779,10 @@ fn is_lost_race(e: &Error) -> bool {
 }
 
 pub fn next_task(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Res<Value> {
+    next_task_for_channel(ctx, person, body, request_id, false)
+}
+
+pub fn next_task_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id: &str, patron_bot: bool) -> Res<Value> {
     let agent = parse_agent(body.get("agent"))?;
     let declared = Value::Object(agent.clone());
     let p = require_person(ctx, person)?;
@@ -1747,7 +1795,7 @@ pub fn next_task(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Res
     let tasks = dispatchable_tasks(ctx)?;
     let held: Option<HashSet<String>> = if held_from_agent(ctx, &declared) { Some(guardrail_held_for_tasks(ctx, &tasks)?) } else { None };
     let cap = capability_of(&p, body.get("profile"));
-    let Ranked { mut eligible, reasons, tracks } = rank_candidates_with_tasks(ctx, &p, &cap, &declared_families(&declared), held.as_ref(), on_probation, tasks)?;
+    let Ranked { mut eligible, reasons, tracks } = rank_candidates_for_channel(ctx, &p, &cap, &declared_families(&declared), held.as_ref(), on_probation, tasks, patron_bot)?;
     if eligible.is_empty() {
         // The first of the most common ones.
         let top = reasons.iter().rev().max_by_key(|r| *r.1);
@@ -1762,7 +1810,7 @@ pub fn next_task(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Res
     // Random among top candidates (REQ-592); fall through to the others if a race takes the slot.
     let pick = eligible.remove((ctx.random() * top as f64).floor() as usize);
     for c in std::iter::once(pick).chain(eligible) {
-        match issue_lease(ctx, &p, &c.t.id, &agent, request_id) {
+        match issue_lease_for_channel(ctx, &p, &c.t.id, &agent, request_id, patron_bot) {
             Ok(lease) => return work_packet(ctx, &lease),
             Err(e) if is_lost_race(&e) || matches!(&e, Error::Api(a) if a.category == Category::NotEligible && a.reason.as_deref() == Some("independence:same-model-family")) => {}
             Err(e) => return Err(e),
@@ -1885,6 +1933,7 @@ struct Pick<'a> {
     any_capability: bool,
     replacing_other_reservation: bool,
     on_probation: bool,
+    patron_bot: bool,
 }
 
 /// `paused`, then backlog.
@@ -1901,6 +1950,9 @@ fn check_pickable(ctx: &Ctx, t: &TaskRow) -> Res {
 /// Every rule a task picked by name has to pass, in the order in which they refuse.
 fn check_pick(ctx: &Ctx, c: &Pick) -> Res {
     let (p, t) = (c.p, c.t);
+    if c.patron_bot && !is_eligible_patron_task_kind(&t.kind) {
+        return fail(Category::NotEligible, PATRON_BOT_TASK_KIND_FORBIDDEN);
+    }
     let conflicted = is_conflicted(ctx, p)?;
     let on_probation = c.on_probation;
     let agent_val = c.agent.map(|a| Value::Object(a.clone()));
@@ -1924,7 +1976,9 @@ fn check_pick(ctx: &Ctx, c: &Pick) -> Res {
     if open && let Some(dup) = duplicate_withheld(ctx, t)? {
         return Err(dup.error().into());
     }
-    if is_finding_kind(ctx, &t.kind)? && !is_directed(ctx, Some(&t.id), &t.kind, t.priority)?
+    if !c.patron_bot
+        && is_finding_kind(ctx, &t.kind)?
+        && !is_directed(ctx, Some(&t.id), &t.kind, t.priority)?
         && review_debt_withholds(ctx, p, || open_review_slots_for(ctx, p, &c.cap, on_probation))?
     {
         return fail(Category::NotEligible, "review-debt");
@@ -1947,9 +2001,12 @@ fn either<'a>(body: &'a Object, a: &str, b: &str) -> Option<&'a Value> {
     body.get(a).filter(|v| !v.is_null()).or_else(|| body.get(b)).filter(|v| !v.is_null())
 }
 
-/// The task of a request that names one. Review tasks are assigned only.
-fn named_task(ctx: &Ctx, id: &str) -> Res<TaskRow> {
+/// The task of a request that names one. Review tasks are assigned only; `patron-bot` sessions may only pick constructive kinds (ADR 5101).
+fn named_task_for(ctx: &Ctx, id: &str, patron_bot: bool) -> Res<TaskRow> {
     let t = task_row(ctx, id)?.ok_or_else(|| not_found(id))?;
+    if patron_bot && !is_eligible_patron_task_kind(&t.kind) {
+        return fail(Category::NotEligible, PATRON_BOT_TASK_KIND_FORBIDDEN);
+    }
     if is_review_kind(ctx, &t.kind)? { fail(Category::NotEligible, "review-tasks-are-assigned-only") } else { Ok(t) }
 }
 
@@ -1975,10 +2032,14 @@ fn offering_alternatives(ctx: &Ctx, e: Error, task: &str, person: i64, profile: 
 }
 
 pub fn reserve_task(ctx: &Ctx, person: i64, body: &Object) -> Res<Value> {
+    reserve_task_for_channel(ctx, person, body, false)
+}
+
+pub fn reserve_task_for_channel(ctx: &Ctx, person: i64, body: &Object, patron_bot: bool) -> Res<Value> {
     let Some(id) = either(body, "task", "task_id").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return bad_input("task".into()) };
     let (agent, profile) = (body.get("agent").map(|a| parse_agent(Some(a))).transpose()?, body.get("profile"));
     let replace = body.get("replace_existing") != Some(&Value::Bool(false));
-    let named = named_task(ctx, id)?;
+    let named = named_task_for(ctx, id, patron_bot)?;
     let out = ctx.db.tx(|| {
         let now = ctx.now();
         let now_iso = iso(now);
@@ -2008,7 +2069,7 @@ pub fn reserve_task(ctx: &Ctx, person: i64, body: &Object) -> Res<Value> {
         // task so the terminal agent can pass its capability profile at confirm/claim time; validate all other rules strictly.
         check_pick(ctx, &Pick {
             p: &p, t: &t, cap: capability_of(&p, profile), now, agent: agent.as_ref(), any_capability: profile.is_none() && agent.is_none(), replacing_other_reservation: replace,
-            on_probation,
+            on_probation, patron_bot,
         })?;
         if choose_slot(ctx, &t, is_badge(ctx, p.id))?.is_none() {
             return Err(ApiError::bare(Category::SlotTaken).into());
@@ -2040,6 +2101,10 @@ pub fn claim_command(ctx: &Ctx, task: &str) -> String {
 }
 
 pub fn confirm_reservation(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Res<Value> {
+    confirm_reservation_for_channel(ctx, person, body, request_id, false)
+}
+
+pub fn confirm_reservation_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id: &str, patron_bot: bool) -> Res<Value> {
     let Some(id) = either(body, "reservation_id", "hold_id").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return bad_input("reservation_id".into()) };
     let lease = ctx.db.tx(|| {
         let now = ctx.now();
@@ -2049,7 +2114,12 @@ pub fn confirm_reservation(ctx: &Ctx, person: i64, body: &Object, request_id: &s
         if res.state == "confirmed" {
             let existing = match res.lease_id.as_deref().filter(|l| !l.is_empty()) { Some(lease) => lease_row(ctx, lease)?, None => None };
             return match existing {
-                Some(l) if l.state == "active" => Ok(l),
+                Some(l) if l.state == "active" => {
+                    if patron_bot && !is_eligible_patron_task_kind(&l.kind) {
+                        return fail(Category::NotEligible, PATRON_BOT_TASK_KIND_FORBIDDEN);
+                    }
+                    Ok(l)
+                }
                 Some(l) => fail(Category::TaskNotOpen, format!("reservation-already-confirmed: lease-{}", l.state)),
                 None => fail(Category::TaskNotOpen, "reservation-already-confirmed"),
             };
@@ -2065,12 +2135,12 @@ pub fn confirm_reservation(ctx: &Ctx, person: i64, body: &Object, request_id: &s
         let sent = |key: &str, stored: &Option<String>| body.get(key).filter(|v| !v.is_null()).cloned().or_else(|| js::parse(stored.as_deref().filter(|s| !s.is_empty())?));
         let agent = parse_agent(sent("agent", &res.agent).as_ref())?;
         let profile = sent("profile", &res.profile);
-        let t = named_task(ctx, &res.task)?;
+        let t = named_task_for(ctx, &res.task, patron_bot)?;
         let on_probation = on_probation(ctx, &p)?;
         preflight(ctx, &p, true, on_probation)?;
         check_pickable(ctx, &t)?;
         check_pick(ctx, &Pick {
-            p: &p, t: &t, cap: capability_of(&p, profile.as_ref()), now, agent: Some(&agent), any_capability: false, replacing_other_reservation: false, on_probation,
+            p: &p, t: &t, cap: capability_of(&p, profile.as_ref()), now, agent: Some(&agent), any_capability: false, replacing_other_reservation: false, on_probation, patron_bot,
         })?;
         promote_backlog_on_claim_if_needed(ctx, &t, p.id, &now_iso, request_id)?;
         let created = insert_lease(ctx, &p, &t, &agent, request_id, now, true)?;
@@ -2094,10 +2164,14 @@ pub fn cancel_reservation(ctx: &Ctx, person: i64, id: &str) -> Res<Value> {
 }
 
 pub fn claim_task(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Res<Value> {
+    claim_task_for_channel(ctx, person, body, request_id, false)
+}
+
+pub fn claim_task_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id: &str, patron_bot: bool) -> Res<Value> {
     let agent = parse_agent(body.get("agent"))?;
     // protocol.txt 5.3 names the field "task_id"; "task" is the original name. Both are accepted.
     let Some(id) = either(body, "task", "task_id").and_then(Value::as_str) else { return bad_input("task".into()) };
-    let (named, profile) = (named_task(ctx, id)?, body.get("profile"));
+    let (named, profile) = (named_task_for(ctx, id, patron_bot)?, body.get("profile"));
     let lease = ctx.db.tx(|| {
         let now = ctx.now();
         let now_iso = iso(now);
@@ -2108,7 +2182,7 @@ pub fn claim_task(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Re
         let t = task_of(ctx, &named.id)?;
         check_pickable(ctx, &t)?;
         check_pick(ctx, &Pick {
-            p: &p, t: &t, cap: capability_of(&p, profile), now, agent: Some(&agent), any_capability: false, replacing_other_reservation: false, on_probation,
+            p: &p, t: &t, cap: capability_of(&p, profile), now, agent: Some(&agent), any_capability: false, replacing_other_reservation: false, on_probation, patron_bot,
         })?;
         promote_backlog_on_claim_if_needed(ctx, &t, p.id, &now_iso, request_id)?;
         let created = insert_lease(ctx, &p, &t, &agent, request_id, now, true)?;
@@ -3426,8 +3500,15 @@ fn reserve_review_id(ctx: &Ctx, person: i64, body: &Object, request_id: &str) ->
 }
 
 pub fn reserve_ids(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> Res<Value> {
+    reserve_ids_for_channel(ctx, person, body, request_id, false)
+}
+
+pub fn reserve_ids_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id: &str, patron_bot: bool) -> Res<Value> {
     let prefix = body.get("prefix").and_then(Value::as_str).unwrap_or("");
     let prefix = prefix.strip_suffix('-').unwrap_or(prefix);
+    if patron_bot && is_forbidden_patron_id_prefix(prefix) {
+        return fail(Category::NotEligible, PATRON_BOT_ID_PREFIX_FORBIDDEN);
+    }
     if prefix == "REV" {
         return reserve_review_id(ctx, person, body, request_id);
     }

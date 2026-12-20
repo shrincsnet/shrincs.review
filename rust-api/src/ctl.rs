@@ -5,6 +5,7 @@
 //! ctl control <action> --reason <text> [--operator <name>] [--body <json>] [key=value ...]     operator controls (ADR 0030)
 //! ctl controls                                                                                 the listing (private)
 //! ctl auto-review status|backfill|retry|confirm|clear|prover-verified ...                      automatic AI review (ADR 0035)
+//! ctl patron-bot mint-session --id <id> --login <login> --reason <text>                        patron bot session (ADR 5101)
 //! ctl export [--dir <path>]                                                                    the public data, as files
 //! ctl check                                                                                    whether the server can start here
 //! ```
@@ -22,8 +23,9 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 
 type Out = Result<Value, String>;
 
-const USAGE: &str = "usage: shrincs-api ctl control <action> --reason <text> [key=value ...] | controls | auto-review <subcommand> | export [--dir <path>] | check";
+const USAGE: &str = "usage: shrincs-api ctl control <action> --reason <text> [key=value ...] | controls | auto-review <subcommand> | patron-bot mint-session --id <id> --login <login> --reason <text> | export [--dir <path>] | check";
 const AUTO_REVIEW_USAGE: &str = "usage: auto-review status | backfill [--kind finding|object] [--dry-run] | retry [--object <ID>] [--dry-run] | confirm <ID> --reason <text> | clear <ID> --reason <text> | prover-verified <FND> --evidence <text>";
+const PATRON_BOT_USAGE: &str = "usage: patron-bot mint-session --id <id> --login <login> --reason <text>";
 
 struct Nobody;
 impl Outbound for Nobody {
@@ -197,6 +199,33 @@ fn check(env: &Env) -> Out {
     Ok(json!({ "ok": true, "content": s.boot.source, "content_sha": s.boot.sha, "schema": own, "database_schema": database, "note": note }))
 }
 
+fn patron_bot(env: &Env, args: &[String]) -> Out {
+    let (sub, rest) = args.split_first().map_or(("", args), |(s, rest)| (s.as_str(), rest));
+    if sub != "mint-session" {
+        return Err(PATRON_BOT_USAGE.into());
+    }
+    let (mut raw_id, mut login, mut reason) = (None::<String>, None::<String>, None::<String>);
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let mut next = || it.next().ok_or_else(|| format!("{a} needs a value"));
+        match a.as_str() {
+            "--id" => raw_id = Some(next()?.clone()),
+            "--login" => login = Some(next()?.clone()),
+            "--reason" => reason = Some(next()?.clone()),
+            _ if a.starts_with("--") => return Err(format!("unknown flag {a}")),
+            _ => return Err(format!("unexpected argument {a}")),
+        }
+    }
+    let raw_id = raw_id.ok_or("--id is required")?;
+    let id = raw_id.trim().parse::<i64>().ok().filter(|&n| n > 0).ok_or("invalid-input: --id must be a positive integer")?;
+    let login = login.ok_or("--login is required")?;
+    if !crate::auth::is_valid_github_account_login(js::trim(&login)) {
+        return Err("invalid-input: --login must be a valid GitHub login (optional [bot] suffix)".into());
+    }
+    let reason = reason.filter(|r| !js::trim(r).is_empty()).ok_or("--reason is required")?;
+    with_database(env, false, |ctx, rid| crate::auth::mint_patron_bot_session(ctx, id, &login, &reason, rid))
+}
+
 pub fn run(args: &[String], env: &Env) -> Out {
     let (command, rest) = args.split_first().map_or(("", args), |(c, rest)| (c.as_str(), rest));
     match command {
@@ -206,6 +235,7 @@ pub fn run(args: &[String], env: &Env) -> Out {
         }
         "controls" => with_database(env, false, |ctx, _| list_controls(ctx)),
         "auto-review" => auto_review(env, rest),
+        "patron-bot" => patron_bot(env, rest),
         "export" => export(env, rest),
         "check" => check(env),
         _ => Err(USAGE.into()),

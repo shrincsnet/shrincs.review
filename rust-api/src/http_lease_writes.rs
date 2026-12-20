@@ -22,18 +22,22 @@ pub const ROUTES: &[Route] = &[
     mutation("POST", "/api/v1/ids/reserve", Contributor, reserve),
 ];
 
+fn is_patron_bot(a: &Auth) -> bool {
+    a.session.channel == crate::auth::PATRON_BOT_CHANNEL
+}
+
 fn next(ctx: &Ctx, a: &Auth, body: &Object, c: &TaskRequest) -> Res<Value> {
     if !is_schnitzel(ctx, a.person)? {
         let gap = person_limit(ctx, a.person, "next_task_min_interval_seconds", ctx.policy.rate("next_task_min_interval_seconds", 10.0))?;
         ctx.app.limiter.lock().interval(&format!("next:{}", a.person), gap * 1000.0, ctx.now(), "next-task-interval")?;
     }
     sweep_if_stale(ctx)?;
-    leases::next_task(ctx, a.person, body, &c.request_id)
+    leases::next_task_for_channel(ctx, a.person, body, &c.request_id, is_patron_bot(a))
 }
 
 fn claim(ctx: &Ctx, a: &Auth, body: &Object, c: &TaskRequest) -> Res<Value> {
     sweep_if_stale(ctx)?;
-    leases::claim_task(ctx, a.person, body, &c.request_id)
+    leases::claim_task_for_channel(ctx, a.person, body, &c.request_id, is_patron_bot(a))
 }
 
 fn reserve_task(ctx: &Ctx, a: &Auth, body: &Object, _: &TaskRequest) -> Res<Value> {
@@ -42,12 +46,12 @@ fn reserve_task(ctx: &Ctx, a: &Auth, body: &Object, _: &TaskRequest) -> Res<Valu
         ctx.app.limiter.lock().take(&format!("reserve:{}", a.person), per_hour, per_hour / 3_600_000.0, ctx.now(), "lease-reservation-rate")?;
     }
     sweep_if_stale(ctx)?;
-    leases::reserve_task(ctx, a.person, body)
+    leases::reserve_task_for_channel(ctx, a.person, body, is_patron_bot(a))
 }
 
 fn confirm_reservation(ctx: &Ctx, a: &Auth, body: &Object, c: &TaskRequest) -> Res<Value> {
     sweep_if_stale(ctx)?;
-    leases::confirm_reservation(ctx, a.person, body, &c.request_id)
+    leases::confirm_reservation_for_channel(ctx, a.person, body, &c.request_id, is_patron_bot(a))
 }
 
 fn cancel_reservation(ctx: &Ctx, a: &Auth, _: &Object, c: &TaskRequest) -> Res<Value> {
@@ -113,7 +117,7 @@ fn backfill_pull(ctx: &Ctx, person: i64, lease: &str, pr: i64) -> Res {
 }
 
 fn reserve(ctx: &Ctx, a: &Auth, body: &Object, c: &TaskRequest) -> Res<Value> {
-    leases::reserve_ids(ctx, a.person, body, &c.request_id)
+    leases::reserve_ids_for_channel(ctx, a.person, body, &c.request_id, is_patron_bot(a))
 }
 
 #[cfg(test)]
