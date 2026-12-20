@@ -1,0 +1,36 @@
+== J. joinpsbts
+   locktime 0 with locktime 850000: parts [(0, 2), (850000, 2)] -> joined locktime 0, version 2, inputs 2, outputs 2
+   locktime 850000 with locktime 0: parts [(850000, 2), (0, 2)] -> joined locktime 0, version 2, inputs 2, outputs 2
+   locktime 500 with 600 with 700: parts [(500, 2), (600, 2), (700, 2)] -> joined locktime 500, version 2, inputs 3, outputs 3
+   height 100 with time 1700000000 (different kinds): parts [(100, 2), (1700000000, 2)] -> joined locktime 100, version 2, inputs 2, outputs 2
+   version 2 with version 3: parts [(0, 2), (0, 3)] -> joined locktime 0, version 3, inputs 2, outputs 2
+   version 3 with version 2: parts [(0, 3), (0, 2)] -> joined locktime 0, version 3, inputs 2, outputs 2
+   version 1 with version 2: parts [(0, 1), (0, 2)] -> joined locktime 0, version 2, inputs 2, outputs 2
+   equal parts (control): parts [(600, 2), (600, 2)] -> joined locktime 600, version 2, inputs 2, outputs 2
+== J0. default PSBTs (psbt_version 2) are refused
+   error: joinpsbts only operates on version 0 PSBTs
+== J2. a part that needs an absolute locktime (script: 100 CHECKLOCKTIMEVERIFY DROP TRUE)
+   chain height 107; the script needs a transaction locktime of at least 100
+   the locktime part on its own: locktime 100 -> allowed True
+   joinpsbts result (part with locktime 0 + part with locktime 100): locktime 0 -> allowed False, reject-reason mempool-script-verify-flag-failed (Locktime requirement not satisfied)
+   control: same join with the higher locktime set by hand: locktime 100 -> allowed True
+   RESULT J2: alone True, joined False, joined with higher locktime True
+== J3. a version 2 part spending an unconfirmed version 2 output, joined with a version 3 part
+   unconfirmed parent version 2
+   version 2 part on its own: version 2 -> allowed True
+   version 3 part on its own: version 3 -> allowed True
+   joinpsbts result: version 3 -> allowed False, reject-reason TRUC-violation
+   RESULT J3: version 2 part True, version 3 part True, joined False
+== R. listreceivedbyaddress
+   address paid by three outputs of one transaction and one output of another: amount 0.00650000, txids listed 4, distinct 2
+      7697fb51c9fd3374... listed 3 time(s)
+      90a79dc2b5649d56... listed 1 time(s)
+   control address: amount 0.00500000, txids listed 2, distinct 2
+      051e72e1de2bdb01... listed 1 time(s)
+      90a79dc2b5649d56... listed 1 time(s)
+   listreceivedbylabel has a txids field: False; entries [('', '0.01150000')]
+   RESULT R: the three-output transaction is listed 3 time(s) for its address
+   listtransactions entries for that transaction and address: 3, vout values [0, 1, 2]
+   getreceivedbyaddress: 0.00650000 (three outputs 0.006 plus 0.0005)
+Tests successful
+exit status 0
