@@ -42,3 +42,129 @@ bug_credits:
     reason: "Proposed sanctioned server-side fork PR opener and F10 unrelated-org scope clarification so fork-only fine-grained tokens can open PRs without broad GitHub PATs"
     granted_by: Rob1Ham
     granted_at: "2026-12-14"
+  - issue: 36048
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: high
+    pr: 37027
+    reason: "Identified missing proof-accepted ledger emission for accepted PRF-* proofs; fixed in #37027"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 36049
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: high
+    pr: 36886
+    reason: "Identified fulfilled lease release as no-progress and submission deletion when linking a gate-closed PR; fixed in #36886"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 36053
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: medium
+    pr: 37304
+    reason: "Identified missing id-not-reserved enforcement for reserved TASK-* IDs on proposal and maintainer PRs; fixed in #37304"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 36055
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: low
+    pr: 36886
+    reason: "Identified unactionable gh pr reopen guidance on bot-closed PRs and kept fixable failing PRs open; fixed in #36886"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40960
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: high
+    pr: 41644
+    reason: "Identified sticky probation_started field permanently stripping earned throughput after probation ended; fixed in #41644"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40967
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: medium
+    pr: 41644
+    reason: "Identified badge holders (limitsKey E) being excluded from auto-climb throughput rungs; fixed in #41644"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40971
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: medium
+    pr: 41644
+    reason: "Identified tier_rates for T4/T5/M displayed in /me limits not being enforced without an active throughput profile; fixed in #41644"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40973
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: medium
+    pr: 41644
+    reason: "Identified POST /leases/<id>/extend leaving expires_at clamped to the old hard deadline; fixed in #41644"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40977
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: medium
+    pr: 41646
+    reason: "Identified MCP draft_question and unsigned ask_question always returning empty candidate_targets; fixed in #41646"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40984
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: low
+    pr: 41653
+    reason: "Identified finding submission templates omitting required plain-writing sections enforced by the gate; fixed in #41653"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40985
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: low
+    pr: 41648
+    reason: "Identified bug-report daily cap returning retry_after 3600 instead of seconds until UTC midnight reset; fixed in #41648"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40989
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: low
+    pr: 41651
+    reason: "Identified /board/ static task picks linking to /node/<id>/ for API-only synthetic tasks without static pages; fixed in #41651"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40991
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: low
+    pr: 41651
+    reason: "Identified Activity Atom feed entry IDs embedding list index so every rebuild marked entries unread; fixed in #41651"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"
+  - issue: 40995
+    reporter: 289396684
+    login: MrHodlX
+    kind: bug
+    severity: info
+    pr: 41653
+    reason: "Identified stale follow-up and pair-cap limits in CONTRIBUTING.md and CONFLICTS.md; fixed in #41653"
+    granted_by: Rob1Ham
+    granted_at: "2026-12-20"

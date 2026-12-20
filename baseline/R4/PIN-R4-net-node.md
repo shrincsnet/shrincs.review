@@ -77,6 +77,8 @@ The node SHRINCSNET runs: branch `26-12-08-p2mr-shrincs-p521` of `shrincsnet/bit
 
 **Spec commit it implements:** `f6ec72bce4835a4b881a759c464c34c1aeb6d7a8` (`f6ec72b`, 2026-12-07), stated in `src/crypto/shrincs.h`; the functional-test framework's `test_framework/crypto/shrincs.py` copies `impl/shrincs.py` from the same commit. That is 77 commits before `PIN-R2-bip` (LEAD-A).
 
+**Pre-HashCover pin-time snapshot:** Commit `d8b78453361927175ce9c3c4465bd9294659f26a` (2026-12-09) is the pre-HashCover snapshot of branch `26-12-08-p2mr-shrincs-p521`, 8 commits prior to the 2026-12-12 HashCover (`OP_CHECKSHRINCS*`) merge commit `52785a92f5cbfa7af4be66354b151d7717b0b38f`. `OP_CHECKSHRINCS*` tapscript opcodes and post-HashCover `doc/p2mr-pqc.md` additions do not exist at `d8b78453`; records evaluating post-`d8b78453` HashCover branch changes must name that exact downstream commit explicitly while `PIN-R4-net-node` commit and blob hashes remain frozen at `d8b78453`.
+
 **As implemented, not normative.** This lane shows what one integration does. The normative references stay `PIN-R2-bip` and `PIN-R2-bip-impl`; a difference is a finding candidate, and which side it is on has to be established (AGENTS.md).
 
 Paths: the security-relevant files changed against `master` (consensus, policy, crypto, script, vectors and tests, the spec document), from the audit's `changed_vs_default` list. CI, build, manual-page, network, fee-estimation and private-broadcast changes are left out; the whole tree at the commit is still the reference.
@@ -84,7 +86,7 @@ Paths: the security-relevant files changed against `master` (consensus, policy, 
 ## Pin
 
 - Repository: `shrincsnet/bitcoin-dev` (branch `26-12-08-p2mr-shrincs-p521`)
-- Commit: `d8b78453361927175ce9c3c4465bd9294659f26a` (SHA-1 object format, 40 hex digits)
+- Commit: `d8b78453361927175ce9c3c4465bd9294659f26a` (SHA-1 object format, 40 hex digits; 2026-12-09 pre-HashCover snapshot, 8 commits before `52785a92f5cbfa7af4be66354b151d7717b0b38f`)
 - Role in this review: As deployed: SHRINCSNET node (consensus, policy, SHRINCS and P-521 verifiers); Tier-1 priority
 - Lane: as-deployed
 - Family: A; tier Tier-1
