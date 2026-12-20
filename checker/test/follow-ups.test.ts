@@ -46,11 +46,28 @@ describe("task-bound follow-up min/max shared rule", () => {
     expect(check("review", { task: "TASK-046016" })).toEqual([]);
   });
 
-  it("exempts duplicate and out-of-scope graveyards from the minimum only", () => {
-    expect(check("graveyard", { subject: "TASK-046016", reason_code: "duplicate" })).toEqual([]);
-    expect(check("graveyard", { subject: "TASK-046016", reason_code: "out-of-scope" })).toEqual([]);
-    expect(check("graveyard", { subject: "TASK-046016", reason_code: "duplicate", follow_ups: [fu(1), fu(2), fu(3)] })).toEqual(["follow-up.max"]);
+  it("exempts schema-valid prior-work/discontinuation graveyard reason codes (and legacy aliases) from the minimum only (#106082)", () => {
+    for (const reason_code of [
+      "already-known",
+      "outside-model",
+      "wrong-assumption",
+      "not-reproducible",
+      "blocked-tool",
+      "blocked-knowledge",
+      "time-exhausted",
+      "arithmetic-error",
+      "misread-spec",
+      "blocked-cost",
+      "by-design",
+      "duplicate",
+      "out-of-scope",
+    ]) {
+      expect(check("graveyard", { subject: "TASK-046016", reason_code }), reason_code).toEqual([]);
+      expect(check("graveyard", { subject: "TASK-046016", reason_code, follow_ups: [fu(1), fu(2), fu(3)] }), reason_code).toEqual(["follow-up.max"]);
+    }
     expect(check("graveyard", { subject: "TASK-046016", reason_code: "claim-survived" })).toEqual(["follow-up.min"]);
+    expect(check("graveyard", { subject: "TASK-046016", reason_code: "other" })).toEqual(["follow-up.min"]);
+    expect(check("graveyard", { subject: "TASK-046016", reason_code: "null-result" })).toEqual(["follow-up.min"]);
   });
 });
 

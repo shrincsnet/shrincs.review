@@ -580,6 +580,8 @@ fn sec30_immutable_authoritative_login_lookup_and_id_exclusive_conflicts() {
         let mut gov = (*content.governance).clone();
         gov.maintainers.push(Member { id: 1001, login: "real-maint".into(), rest: Default::default() });
         gov.conflicts.push(Conflict { id: Some(2001), login: Some("second-of-maint".into()), name: None, relationship: "second account of @real-maint".into(), source: "test".into(), date: "2026-12-10".into() });
+        gov.conflicts.push(Conflict { id: Some(3001), login: Some("conflicted-author".into()), name: None, relationship: "Listed BIP author".into(), source: "test".into(), date: "2026-12-10".into() });
+        gov.conflicts.push(Conflict { id: Some(4001), login: Some("second-of-author".into()), name: None, relationship: "second account of @conflicted-author".into(), source: "test".into(), date: "2026-12-10".into() });
         gov.conflicts.push(Conflict { id: None, login: Some("login-only-conflict".into()), name: None, relationship: "advisor".into(), source: "test".into(), date: "2026-12-10".into() });
         content.governance = Arc::new(gov);
     }
@@ -588,7 +590,9 @@ fn sec30_immutable_authoritative_login_lookup_and_id_exclusive_conflicts() {
     // Attacker (id=9999) renames their GitHub account to "real-maint" in mutable `people` table!
     ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (9999, 'real-maint', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
     ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (2001, 'second-of-maint', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
-    ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (8888, 'second-of-maint', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
+    ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (3001, 'conflicted-author', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
+    ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (4001, 'second-of-author', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
+    ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (8888, 'conflicted-author', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
     ctx.db.run("INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (7777, 'login-only-conflict', '2020-01-01T00:00:00Z', 'T1', ?)", [&now]).unwrap();
 
     // 1. Authoritative maintainer ID (1001) must NOT be overwritten by attacker's mutable `people.login` row (9999).
@@ -596,8 +600,11 @@ fn sec30_immutable_authoritative_login_lookup_and_id_exclusive_conflicts() {
     assert!(links.linked(2001, 1001), "second account must stay linked to authoritative maintainer 1001");
     assert!(!links.linked(2001, 9999), "mutable people.login row must not hijack authoritative mapping");
 
-    // 2. `is_conflicted` matches exclusively by `c.id` when `c.id.is_some()`, falling back to `c.login` only when `c.id.is_none()`.
-    assert!(is_conflicted(&ctx, &person_row(&ctx, 2001).unwrap().unwrap()).unwrap());
+    // 2. `is_conflicted` exempts non-author `second account of @login` entries (#39518), propagates conflicts to
+    //    second accounts of conflicted authors, and matches exclusively by `c.id` when `c.id.is_some()`.
+    assert!(!is_conflicted(&ctx, &person_row(&ctx, 2001).unwrap().unwrap()).unwrap(), "second account of non-conflicted account must not be marked SHRINCS-author-conflicted");
+    assert!(is_conflicted(&ctx, &person_row(&ctx, 3001).unwrap().unwrap()).unwrap());
+    assert!(is_conflicted(&ctx, &person_row(&ctx, 4001).unwrap().unwrap()).unwrap(), "second account of conflicted author must inherit conflict");
     assert!(!is_conflicted(&ctx, &person_row(&ctx, 8888).unwrap().unwrap()).unwrap(), "different ID reusing conflicted login must NOT match when c.id is set");
     assert!(is_conflicted(&ctx, &person_row(&ctx, 7777).unwrap().unwrap()).unwrap(), "c.id == None still falls back to login match");
 }

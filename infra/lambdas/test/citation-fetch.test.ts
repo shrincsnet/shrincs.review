@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { type CitationFetch, fetchCappedText } from "../auto-reviewer/main.ts";
+import { type CitationFetch, fetchCappedText, MAX_FETCH_BYTES } from "../auto-reviewer/main.ts";
 
 const fetchFile = vi.fn<CitationFetch>();
 const fetchText = () => fetchCappedText("https://example.invalid/file", fetchFile);
-const cap = 2 * 1024 * 1024;
+const cap = MAX_FETCH_BYTES;
 
 beforeEach(() => {
   fetchFile.mockReset();
@@ -90,6 +90,15 @@ it.each(["declared", "streamed"])("cancels and unlocks all three %s oversize bod
   expect(pull).toHaveBeenCalledTimes(kind === "declared" ? 0 : 3);
   expect(cancel).toHaveBeenCalledTimes(3);
   expect(bodies.map((body) => body.locked)).toEqual([false, false, false]);
+});
+
+it("allows manifest-pinned files larger than 2 MiB up to the 8 MiB ceiling (#101994)", async () => {
+  expect(MAX_FETCH_BYTES).toBe(8 * 1024 * 1024);
+  const wolfsslArm64Size = 7_002_369;
+  const payload = "x".repeat(wolfsslArm64Size);
+  fetchFile.mockResolvedValueOnce(new Response(payload, { headers: { "content-length": String(wolfsslArm64Size) } }));
+  const text = await fetchText();
+  expect(text?.length).toBe(wolfsslArm64Size);
 });
 
 it("unlocks after decoding a split UTF-8 character at the exact byte cap", async () => {

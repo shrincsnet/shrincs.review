@@ -226,15 +226,15 @@
     if (deepTask && TASK_ID_RE.test(deepTask)) {
       expandedTaskId = deepTask;
       if (!state.q) state.q = deepTask;
-      state.status = "all";
+      if (!sp.get("status")) state.status = "all";
     }
   }
 
   function syncInputsFromState() {
     searchInput.value = state.q;
     if (areaSelect) areaSelect.value = state.area;
-    if (kindSelect && state.kind) kindSelect.value = state.kind;
-    if (toolSelect && state.tool) toolSelect.value = state.tool;
+    if (kindSelect) kindSelect.value = state.kind;
+    if (toolSelect) toolSelect.value = state.tool;
     if (statusSelect) statusSelect.value = state.status;
     if (state.area === "auxiliary-apps" && auxFold) auxFold.open = true;
     const areaBtns = root.querySelectorAll("[data-pick-area]");
@@ -257,7 +257,7 @@
     if (state.kind) sp.set("kind", state.kind);
     if (state.tool) sp.set("tool", state.tool);
     if (state.status && state.status !== "available") sp.set("status", state.status);
-    if (expandedTaskId && state.q !== expandedTaskId) sp.set("task", expandedTaskId);
+    if (expandedTaskId) sp.set("task", expandedTaskId);
     const qs = sp.toString();
     const nextUrl = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
     window.history.replaceState(null, "", nextUrl);
@@ -373,7 +373,7 @@
     }
 
     if (kindSelect && data.facets && Array.isArray(data.facets.kinds)) {
-      const prev = state.kind || kindSelect.value;
+      const prev = state.kind;
       kindSelect.replaceChildren();
       const allOpt = document.createElement("option");
       allOpt.value = "";
@@ -390,7 +390,7 @@
     }
 
     if (toolSelect && data.facets && Array.isArray(data.facets.tools)) {
-      const prev = state.tool || toolSelect.value;
+      const prev = state.tool;
       toolSelect.replaceChildren();
       const allOpt = document.createElement("option");
       allOpt.value = "";

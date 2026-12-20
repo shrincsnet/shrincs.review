@@ -1,6 +1,6 @@
 //! Derived status (REQ-311, REQ-411, REQ-5101, REQ-1108): rules over merged records and policy. Mirrors checker/src/derive.ts.
 use super::{
-    auto_review::{Designation, designation_advisory, designation_requires_confirmation, designation_state}, governance::{active_exception, active_implementers}, model::{FindingBundle, RecordFile, RepoContent, SEVERITIES, TIERS},
+    auto_review::{Designation, designation_advisory, designation_requires_confirmation, designation_state}, governance::{active_exception, conflicted_accounts}, model::{FindingBundle, RecordFile, RepoContent, SEVERITIES, TIERS},
     policy::Policy, text::locale_cmp,
 };
 use crate::{js::{self, DAY, Ms}, util::{Error, Object, Res, tier_rank}};
@@ -1149,7 +1149,8 @@ pub fn default_context(policy: Arc<Policy>, repo: &RepoContent) -> DeriveContext
     let badges: HashSet<i64> = g.badges.iter().filter(|b| !js::truthy(b.rest.get("revoked"))).map(|b| b.id).collect();
     // Tier by exception (ADR 0019), in force on `now`; everyone else defaults to T1.
     // Implementers on the roster are conflicted for every SHRINCS finding (ADR 0025): no quorum, no review slots.
-    let conflicted: HashSet<i64> = g.conflicts.iter().filter_map(|c| c.id).chain(active_implementers(&g, now).map(|e| e.id)).collect();
+    // Declared `second account of @login` switches (#39518) are conflicted only if the referenced `@login` is conflicted.
+    let (conflicted, _) = conflicted_accounts(&g, now);
     let people = move |id: i64| Ok(ReviewerInfo {
         tier: active_exception(&g, id, now).map_or("T1", |e| &e.tier).to_owned(), badge: badges.contains(&id), conflicted: conflicted.contains(&id),
     });

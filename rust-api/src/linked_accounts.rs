@@ -1,12 +1,12 @@
 //! Linked accounts (REQ-593 rings/clusters, REQ-596 independence violations, REQ-204 conflicts register). One source for
 //! settlement (a linked reviewer's own review payout is withheld) and derivation (a linked reviewer's review does not
 //! count toward quorum, `DeriveContext.notCounted`).
-use crate::{checker::{derive::ById, model::{Records, RepoContent}}, context::Ctx, controls::clusters, util::Res};
-use regex::Regex;
+use crate::{
+    checker::{derive::ById, governance::second_account_target, model::{Records, RepoContent}},
+    context::Ctx, controls::clusters, util::Res,
+};
 use serde_json::Value;
-use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, sync::{Arc, LazyLock}};
-
-static SECOND_ACCOUNT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u:\bsecond account of)\s+@?([A-Za-z0-9-]+)(?-u:\b)").unwrap());
+use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc, sync::Arc};
 
 /// Directed (a, b) links plus symmetric cluster / second-account equivalence classes.
 /// Cluster and second-account links hold both ways; a violation row holds reviewer to author.
@@ -88,7 +88,7 @@ pub fn linked_accounts(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<LinkedAccou
     let violations = ctx.db.all::<(i64, i64)>("SELECT DISTINCT reviewer, author FROM review_history WHERE violation = 1", [])?;
     directed.extend(violations.into_iter().filter(|(a, b)| a != b));
     let conflicts = ctx.governance.conflicts.iter().chain(repo.iter().flat_map(|r| &r.governance.conflicts));
-    let second: Vec<_> = conflicts.filter_map(|c| Some((c, SECOND_ACCOUNT_RE.captures(&c.relationship)?[1].to_lowercase()))).collect();
+    let second: Vec<_> = conflicts.filter_map(|c| Some((c, second_account_target(&c.relationship)?))).collect();
     if !second.is_empty() {
         // SEC-30: Keep authoritative repo/governance login->ID mappings separate from mutable `people.login` rows
         // so renaming a GitHub account to a maintainer's or contributor's login can never overwrite their ID.

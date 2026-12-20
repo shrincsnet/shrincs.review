@@ -103,6 +103,93 @@ fn targets_of(v: Option<&Value>) -> Res<Vec<String>> {
     }
 }
 
+fn is_net_node_target(t: &str) -> bool {
+    t == "IMP-net-node"
+        || t.starts_with("COD-net-node-")
+        || t.starts_with("SPC-net-node-")
+        || (t.starts_with("PIN-R") && t.ends_with("-net-node"))
+}
+
+fn pin_manifest_contains(paths: &Object, path: &str) -> bool {
+    paths.contains_key(path) || paths.keys().any(|k| k.ends_with('/') && path.starts_with(k.as_str()))
+}
+
+/// Reject questions targeting `IMP-net-node` / `COD-net-node-*` (and not targeting an external/other pin whose
+/// manifest contains the path) when `title` or `question` cites an explicit `src/<path>` file absent from the active
+/// `PIN-R*-net-node` manifest (#104324).
+pub fn check_net_node_question_paths(ctx: &Ctx, title: &str, question: &str, targets: &[String]) -> Res {
+    if !targets.iter().any(|t| is_net_node_target(t)) {
+        return Ok(());
+    }
+    let Some(repo) = ctx.repo.as_deref() else { return Ok(()) };
+    let base = if repo.baseline_current.is_empty() { "R4" } else { repo.baseline_current.as_str() };
+    let wanted_id = format!("PIN-{base}-net-node");
+    let net_pin = repo
+        .pins
+        .iter()
+        .find(|p| p.id() == wanted_id)
+        .or_else(|| repo.pins.iter().find(|p| p.str("key") == Some("net-node")));
+    let Some(net_pin) = net_pin else { return Ok(()) };
+    let Some(net_paths) = net_pin.get("paths").and_then(Value::as_object).filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let net_pin_id = net_pin.id();
+
+    static SRC_PATH_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^A-Za-z0-9_/-])(?:\./)?(src/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.[A-Za-z0-9]{1,8})").unwrap()
+    });
+
+    let non_net_targets: Vec<&str> = targets.iter().map(String::as_str).filter(|t| !is_net_node_target(t)).collect();
+    let other_pin_covers = |cited_path: &str| -> bool {
+        if non_net_targets.is_empty() {
+            return false;
+        }
+        for &t in &non_net_targets {
+            for p in &repo.pins {
+                let Some(paths) = p.get("paths").and_then(Value::as_object).filter(|m| !m.is_empty()) else { continue };
+                let Some(key) = p.str("key") else { continue };
+                let matches_target = p.id() == t
+                    || t.strip_prefix("IMP-") == Some(key)
+                    || t.strip_prefix("COD-").or_else(|| t.strip_prefix("SPC-")).is_some_and(|rest| {
+                        rest == key || (rest.starts_with(key) && rest.as_bytes().get(key.len()) == Some(&b'-'))
+                    });
+                if matches_target && pin_manifest_contains(paths, cited_path) {
+                    return true;
+                }
+            }
+            if let Some(node) = repo.nodes.iter().find(|n| n.id() == t)
+                && let Some(arr) = node.get("pins").and_then(Value::as_array)
+            {
+                for entry in arr {
+                    if entry.get("path").and_then(Value::as_str) == Some(cited_path) {
+                        return true;
+                    }
+                    if let Some(pid) = entry.get("pin").and_then(Value::as_str)
+                        && let Some(p) = repo.pins.iter().find(|p| p.id() == pid)
+                        && let Some(paths) = p.get("paths").and_then(Value::as_object).filter(|m| !m.is_empty())
+                        && pin_manifest_contains(paths, cited_path)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    for text in [title, question] {
+        for cap in SRC_PATH_RE.captures_iter(text) {
+            let cited = &cap[1];
+            if !pin_manifest_contains(net_paths, cited) && !other_pin_covers(cited) {
+                return invalid(format!(
+                    "out-of-scope-path: {cited} is absent from {net_pin_id} (unmodified Bitcoin Core paths outside {net_pin_id} scope cannot produce admissible net-node deliverables)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn duplicate_in_entries(ctx: &Ctx, title: &str, question: &str, except: Option<&str>, after_rowid: Option<i64>) -> Res<Option<String>> {
     let p = follow_up_policy(&ctx.policy);
     let hit = |texts: [&str; 2]| texts.iter().any(|t| similar(t, title, &p) || similar(t, question, &p));
@@ -172,6 +259,7 @@ pub fn ask_question(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> 
     let question = contributor_text(ctx, body.get("question"), "question", None, Some(QUESTION_MAX))?;
     let why = match body.get("why").filter(|w| !w.is_null() && w.as_str() != Some("")) { Some(w) => Some(contributor_text(ctx, Some(w), "why", None, Some(WHY_MAX))?), None => None };
     let targets = targets_of(body.get("targets"))?;
+    check_net_node_question_paths(ctx, &title, &question, &targets)?;
     let pol = ask_policy(ctx, AskKind::Question);
     if !pol.auto_task {
         return fail(Category::NotEligible, "questions-closed: policy/rates.yaml questions.auto_task is off");

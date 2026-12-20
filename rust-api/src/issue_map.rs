@@ -1306,7 +1306,7 @@ pub fn search_open_tasks(ctx: &Ctx, opts: &SearchOpenTasksOptions) -> Res<Value>
     let pin = lower(&opts.pin).map(|p| REVISION_PREFIX.replace(&p, "").into_owned()).filter(|p| !p.is_empty());
     let (kind, track, tool) = (text(&opts.kind), text(&opts.track), text(&opts.tool).map(|t| tool_key(&t)));
     let q = Query::new(opts.q.as_deref());
-    let status = opts.status.as_deref().unwrap_or(if opts.available_only == Some(false) || q.exact_id { "all" } else { "available" });
+    let status = opts.status.as_deref().filter(|s| !s.is_empty()).unwrap_or(if opts.available_only == Some(false) || q.exact_id { "all" } else { "available" });
 
     let wanted = |item: &IndexedOpenTask| {
         let like = |v: &String, f: &String| v.to_lowercase().contains(f.as_str());

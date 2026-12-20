@@ -81,6 +81,10 @@ describe("edge WAFv2 and security EventBridge feeds", () => {
     expect(waf?.body).toMatch(/scope\s*=\s*"CLOUDFRONT"/);
     expect(waf?.body).toMatch(/AWSManagedRulesCommonRuleSet/);
     expect(waf?.body).toMatch(/SizeRestrictions_BODY/);
+    expect(waf?.body).toMatch(/GenericLFI_BODY[\s\S]*?count\s*\{\s*\}/);
+    expect(waf?.body).toMatch(
+      /name\s*=\s*"block-generic-lfi-body-non-markdown"[\s\S]*?priority\s*=\s*35[\s\S]*?awswaf:managed:aws:core-rule-set:GenericLFI_Body[\s\S]*?search_string\s*=\s*"POST"[\s\S]*?regex_string\s*=\s*"\^\/api\/v1\/\(\?:mcp\|reports\/\[a-z-\]\+\)\$"/,
+    );
     expect(waf?.body).toMatch(/search_string\s*=\s*"\/auth\/"/);
     expect(waf?.body).toMatch(/search_string\s*=\s*"\/api\/"/);
     const dist = resources(web, "aws_cloudfront_distribution").find((r) => r.name === "site");

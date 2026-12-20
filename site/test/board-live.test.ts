@@ -246,4 +246,176 @@ describe("board search failure state", () => {
     expect(noticeEl.textContent).not.toContain("build snapshot rows");
     expect(listEl.children.length).toBe(1);
   });
+
+  it("resets Task kind and Required tool selectors on Clear filters and chip removal, and preserves ?task= deep links (#102868, #102869)", async () => {
+    let currentSearch = "?task=TASK-088105";
+    const makeBoot = () => {
+      const searchForm = fakeElement();
+      const searchInput = fakeElement();
+      const kindSelect = fakeElement();
+      const toolSelect = fakeElement();
+      const statusSelect = fakeElement();
+      const chipsWrap = fakeElement();
+      const chipsList = fakeElement();
+      const clearBtn = fakeElement();
+      const searchCountEl = fakeElement();
+      const noticeEl = fakeElement();
+      const listEl = fakeElement();
+      const elements = new Map<string, FakeElement>([
+        ["[data-pick-form]", searchForm],
+        ["[data-pick-q]", searchInput],
+        ["[data-pick-select='kind']", kindSelect],
+        ["[data-pick-select='tool']", toolSelect],
+        ["[data-pick-select='status']", statusSelect],
+        ["[data-pick-chips-wrap]", chipsWrap],
+        ["[data-pick-chips]", chipsList],
+        ["[data-pick-clear]", clearBtn],
+        ["[data-pick-search-count]", searchCountEl],
+        ["[data-pick-notice]", noticeEl],
+        ["[data-pick-list]", listEl],
+      ]);
+      const root = fakeElement({
+        "data-site-origin": "https://shrincs.test",
+        "data-api-base": "/api/v1",
+        "data-pick-snapshot-count": "12",
+      });
+      root.querySelector = (selector: string) => elements.get(selector) ?? null;
+      const document = {
+        hidden: false,
+        cookie: "",
+        querySelector: (selector: string) => (selector === "[data-issue-explorer]" ? root : null),
+        createElement: () => fakeElement(),
+        createTextNode: () => ({}),
+      };
+      const window = {
+        location: { origin: "https://shrincs.test", pathname: "/board/", search: currentSearch, hash: "" },
+        history: {
+          replaceState(_s: unknown, _t: string, nextUrl: string) {
+            const idx = nextUrl.indexOf("?");
+            currentSearch = idx >= 0 ? nextUrl.slice(idx) : "";
+            window.location.search = currentSearch;
+          },
+        },
+        ShrincsBoardLive: live,
+      };
+      const fetch = async (url: string) => {
+        if (url.includes("/tasks/map")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ...map(5),
+              facets: {
+                kinds: [{ kind: "lead-research", available: 5 }],
+                tools: [{ tool: "none", available: 5 }],
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            total: 1,
+            offset: 0,
+            tasks: [{ id: "TASK-088105", title: "Deep-linked task", area: "core-protocol", kind: "lead-research" }],
+            viewer_seed: "seed-1",
+          }),
+        };
+      };
+      runInNewContext(source("board-explorer.js"), {
+        document,
+        window,
+        fetch,
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        clearInterval: () => undefined,
+      });
+      return { kindSelect, toolSelect, clearBtn, chipsList, listEl };
+    };
+
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    // 1. #102869: Initial load with ?task=TASK-088105 keeps task=TASK-088105 in the rewritten URL so reload expands it.
+    const first = makeBoot();
+    await flush();
+    expect(new URLSearchParams(currentSearch).get("task")).toBe("TASK-088105");
+    const firstRow = first.listEl.children[0] as FakeElement;
+    const firstSummary = firstRow.children[0] as FakeElement;
+    expect(firstSummary.getAttribute("aria-expanded")).toBe("true");
+
+    // Simulate reload with the rewritten URL `currentSearch`: row still renders expanded!
+    const reloaded = makeBoot();
+    await flush();
+    const reloadedRow = reloaded.listEl.children[0] as FakeElement;
+    const reloadedSummary = reloadedRow.children[0] as FakeElement;
+    expect(reloadedSummary.getAttribute("aria-expanded")).toBe("true");
+
+    // 2. #102868: Selecting kind + tool then clicking Clear filters resets both <select> controls to "".
+    reloaded.kindSelect.value = "lead-research";
+    for (const fn of reloaded.kindSelect.listeners.get("change") ?? []) fn({});
+    reloaded.toolSelect.value = "none";
+    for (const fn of reloaded.toolSelect.listeners.get("change") ?? []) fn({});
+    await flush();
+    expect(reloaded.kindSelect.value).toBe("lead-research");
+    expect(reloaded.toolSelect.value).toBe("none");
+
+    // Remove individual kind chip -> resets kindSelect.value to "".
+    const kindChip = (reloaded.chipsList.children as FakeElement[]).find((c) => c.textContent.startsWith("lead-research"));
+    expect(kindChip).toBeDefined();
+    for (const fn of kindChip!.listeners.get("click") ?? []) fn({});
+    await flush();
+    expect(reloaded.kindSelect.value).toBe("");
+    expect(reloaded.toolSelect.value).toBe("none");
+
+    // Re-select kind, then click Clear filters -> both kindSelect and toolSelect reset to "", and task param clears.
+    reloaded.kindSelect.value = "lead-research";
+    for (const fn of reloaded.kindSelect.listeners.get("change") ?? []) fn({});
+    await flush();
+    for (const fn of reloaded.clearBtn.listeners.get("click") ?? []) fn({});
+    await flush();
+    expect(reloaded.kindSelect.value).toBe("");
+    expect(reloaded.toolSelect.value).toBe("");
+    expect(currentSearch).toBe("");
+  });
+});
+
+describe("table free-text filter includes data-target (#102867)", () => {
+  it("matches target IDs stored in data-target even when absent from visible row textContent", () => {
+    const rowMatch = fakeElement({ "data-row": "1", "data-target": "IMP-ext-libsecp521r1 COD-ext-libsecp521r1-field" });
+    rowMatch.textContent = "FND-000001 accepted low field normalization";
+    const rowOther = fakeElement({ "data-row": "1", "data-target": "SPC-wots-c" });
+    rowOther.textContent = "FND-000002 accepted low wots chain";
+    const searchInput = fakeElement({ "data-filter-search": "1" });
+    const out = fakeElement();
+    const form = fakeElement({ "data-filter-for": "findings-table" });
+    form.hidden = true;
+    form.querySelector = (sel: string) => {
+      if (sel === "output") return out;
+      if (sel === "input[data-filter-search]") return searchInput;
+      return null;
+    };
+    const table = {
+      querySelectorAll: (sel: string) => (sel === "tbody tr[data-row]" ? [rowMatch, rowOther] : []),
+    };
+    const document = {
+      readyState: "complete",
+      querySelectorAll: (sel: string) => (sel === "form[data-filter-for]" ? [form] : []),
+      getElementById: (id: string) => (id === "findings-table" ? table : null),
+      createElement: () => fakeElement(),
+    };
+    const window = {
+      location: { pathname: "/findings/", search: "", hash: "" },
+      history: { replaceState() {} },
+    };
+    runInNewContext(source("filter.js"), { document, window, URLSearchParams, Set });
+
+    searchInput.value = "IMP-ext-libsecp521r1";
+    for (const fn of searchInput.listeners.get("input") ?? []) fn({});
+    expect(rowMatch.hidden).toBe(false);
+    expect(rowOther.hidden).toBe(true);
+    expect(out.textContent).toBe("1 of 2 shown");
+  });
 });

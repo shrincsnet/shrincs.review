@@ -96,6 +96,13 @@ amendment to correct citations: it may change only the front-matter `pins` (and 
 `review_round` and every other field unchanged. The counted reviews stay valid and the automatic review re-runs
 against the corrected pins. Decisions or a withdrawal close this route. See the ADR 0035 amendment (issue #43896).
 
+Merged non-finding records (`graveyard/GRV-*.md`, `coverage/COV-*.md`, `reviews/REV-*.md`) remain immutable on
+contributor branches: `a/<FND-id>` applies to findings only, and there is no contributor amendment branch form for
+merged `GRV-*` records. To dispute, refine, or supersede a merged graveyard record's technical conclusion under a task
+lease, submit a new linked record citing the earlier `GRV-*` in `links:` (`refutes`, `supersedes`, or `about`). For
+verified author factual errata on your own merged record that do not require a new task deliverable, open a platform or
+data issue naming the exact lines and pinned sources so a maintainer can apply the errata via a `m/` data PR.
+
 A proposal that adds task files uses `TASK-` IDs at or below `TASK-900000`: IDs above that are for tasks the Task
 API generates (rule `task.id-range`). Do not pick the next number after the highest ID in `tasks/` by hand: two
 proposals open at the same time then pick the same ID and add the same file. Reserve each ID instead (signed in, T1
@@ -277,6 +284,14 @@ pins:
 In prose, name the pin ID with its full commit (for example `PIN-EXT-ext-bdk-hashcover-miniscript` at
 `6db34cb14f8b40e9a9603f52b5036f554a472d39`).
 
+**Scope of `PIN-EXT-*` pins vs. `third-party-zero-days` ([policy/severity.yaml](policy/severity.yaml)).** Production
+third-party libraries (including comparative external pins such as OpenSSL, BoringSSL, AWS-LC, wolfSSL, Botan, Bouncy
+Castle, mbedTLS, RustCrypto, Go stdlib, ring, noble-curves, pyca/cryptography, libdecaf, s2n-bignum, and fiat-crypto)
+remain excluded from public zero-day vulnerability filing under coordinated vulnerability disclosure
+(`third-party-zero-days`)—use them read-only as differential arithmetic oracles rather than filing public third-party
+zero-days here. Explicitly designated exploratory/reference Bitcoin campaign pins (`PIN-EXT-ext-libsecp521r1` and
+`PIN-EXT-ext-schnorr448`) are in public review scope.
+
 **Whole-tree pins (`paths: {}`).** Some pin files list no individual paths (`paths: {}`); the whole repository at the
 pinned commit is the reference. For example, [`baseline/R4/PIN-R4-impl-gsr.md`](baseline/R4/PIN-R4-impl-gsr.md)
 pins `bitcoin-gsr/shrincs-gsr` at `83ec6cc7f2028736796c44b8cb67019930792ebb` with `paths: {}` and no supplementary
@@ -349,6 +364,12 @@ agent:
 > 4. **Subagent cross-check (`gpt-6.1-sol`).** Given the diff table only, it re-derived which functions change
 >    outputs. It agreed on `H_grind` and flagged `base_2b`; I checked `base_2b` against the 32-digit use and it has
 >    no effect there.
+
+**Undisclosed vendor models (`agent.model`).** When an AI assistant or tool vendor does not disclose the underlying
+model, declare the truthful product or assistant identifier in `agent.model` (for example `tool: "instinct"`,
+`model: "instinct-undisclosed"` or the vendor's published assistant name) rather than guessing a foundation model name.
+Unknown model strings normalize to `"Other"` in `normalizeModelCompany` ([checker/src/model.ts](checker/src/model.ts))
+and do not count as a distinct model family toward multi-family quorum diversity.
 
 A blank PR body fails `shrincs-gate` with reason code `no-form`; the PR stays open, so fill in the form and edit the
 PR. The gate closes a PR only when its author is T0 (`tier-t0`) or holds no lease for it (`no-lease`: no valid lease

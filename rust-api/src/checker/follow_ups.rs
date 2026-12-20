@@ -196,9 +196,31 @@ pub fn follow_up_task_bounds(tasks: &[Arc<RecordFile>]) -> HashMap<&str, (Option
     tasks.iter().map(|t| (t.id(), (number(t, "follow_up_min"), number(t, "follow_up_max")))).filter(|(_, b)| b.0.is_some() || b.1.is_some()).collect()
 }
 
+fn is_exempt_graveyard_follow_up_min_reason(reason: Option<&str>) -> bool {
+    matches!(
+        reason,
+        Some(
+            "already-known"
+                | "outside-model"
+                | "wrong-assumption"
+                | "not-reproducible"
+                | "blocked-tool"
+                | "blocked-knowledge"
+                | "time-exhausted"
+                | "arithmetic-error"
+                | "misread-spec"
+                | "blocked-cost"
+                | "by-design"
+                | "duplicate"
+                | "out-of-scope"
+        )
+    )
+}
+
 /// Check one deliverable's front-matter `follow_ups` count against its task's `follow_up_min` / `follow_up_max`. Findings,
-/// graveyards (including a `TASK-` subject fallback) and coverage notes answer tasks; duplicate and out-of-scope graveyards
-/// are exempt from the minimum.
+/// graveyards (including a `TASK-` subject fallback) and coverage notes answer tasks; prior-work, out-of-model,
+/// false-premise, non-reproducible and blocked/discontinued graveyards are exempt from the minimum, while normal
+/// `claim-survived` null results continue to require `follow_up_min` (#106082).
 pub fn check_follow_up_task_bounds(path: &str, kind: &str, data: &Value, bounds: &HashMap<&str, (Option<f64>, Option<f64>)>) -> Vec<Issue> {
     if !matches!(kind, "finding" | "graveyard" | "coverage") {
         return vec![];
@@ -211,7 +233,7 @@ pub fn check_follow_up_task_bounds(path: &str, kind: &str, data: &Value, bounds:
     if let Some(max) = max.filter(|max| count as f64 > *max) {
         out.push(err(path, "follow-up.max", format!("follow_ups: task {id} allows at most {} follow-ups (has {count})", js::number_text(max))));
     }
-    let exempt = kind == "graveyard" && matches!(text("reason_code"), Some("duplicate" | "out-of-scope"));
+    let exempt = kind == "graveyard" && is_exempt_graveyard_follow_up_min_reason(text("reason_code"));
     if let Some(min) = min.filter(|min| !exempt && *min > 0.0 && (count as f64) < *min) {
         out.push(err(path, "follow-up.min", format!("follow_ups: task {id} requires at least {} follow-ups in front matter (has {count})", js::number_text(min))));
     }

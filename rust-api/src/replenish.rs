@@ -722,11 +722,12 @@ pub fn sourcing_lease_for(ctx: &Ctx, person: i64, lease: &Value) -> Res<Sourcing
     Ok(SourcingLease { area: area_of(task.subject.as_deref().unwrap_or("")), lease, task, pol: replenish_policy(&ctx.policy) })
 }
 
-/// What a question under a sourcing lease must satisfy before the duplicate check: its target and plain wording.
-pub fn check_sourced_question(_: &Ctx, src: &SourcingLease, title: &str, question: &str, targets: &[String]) -> Res {
+/// What a question under a sourcing lease must satisfy before the duplicate check: its target, in-scope paths, and plain wording.
+pub fn check_sourced_question(ctx: &Ctx, src: &SourcingLease, title: &str, question: &str, targets: &[String]) -> Res {
     if !targets.contains(&src.area) {
         return invalid(format!("targets: a question under this lease names the part it is about; include \"{}\"", src.area));
     }
+    crate::questions::check_net_node_question_paths(ctx, title, question, targets)?;
     match plain_question_issue(title, question) {
         Some(issue) => invalid(format!("plain-words: {issue}")),
         None => Ok(()),

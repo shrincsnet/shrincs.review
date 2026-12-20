@@ -1,6 +1,6 @@
 //! People, tiers (01 §2.3, policy/tiers.yaml), probation, limits, conflicts and badges.
 use crate::{
-    audit::{AuditInput, append_audit}, checker::{governance::{active_exception, active_implementers}, model::TierException}, context::Ctx, controls::get_control,
+    audit::{AuditInput, append_audit}, checker::{governance::{active_exception, active_implementers, conflicted_accounts}, model::TierException}, context::Ctx, controls::get_control,
     db::Args, github::Viewer, js, linked_accounts::{LinkedAccounts, linked_accounts},
     throughput::{PersonThroughput, is_schnitzel, public_throughput, throughput},
     util::{ApiError, Category, DAY, Error, GUARDRAIL_REASON, Ms, Object, Res, iso, parse_json_or, parse_object, strings, tier_rank, utc_day},
@@ -58,11 +58,11 @@ pub fn is_badge(ctx: &Ctx, id: i64) -> bool {
 
 /// Listed in the maintainer-curated conflicts register (governance/conflicts.yaml, REQ-204). No self-declarations (ADR 0019).
 /// SEC-30: When `c.id` is set, match exclusively by numeric GitHub ID; only fall back to `c.login` when `c.id` is absent.
+/// Declared `second account of @login` switches (#39518) link accounts for review independence without marking the account
+/// SHRINCS-author-conflicted unless `@login` is itself conflicted.
 pub fn is_conflicted(ctx: &Ctx, p: &PersonRow) -> Res<bool> {
-    let listed = ctx.governance.conflicts.iter().any(|c| match c.id {
-        Some(id) => id == p.id,
-        None => c.login.as_ref().is_some_and(|l| !l.is_empty() && l.eq_ignore_ascii_case(&p.login)),
-    });
+    let (ids, login_only) = conflicted_accounts(&ctx.governance, ctx.now());
+    let listed = ids.contains(&p.id) || (!p.login.is_empty() && login_only.contains(&p.login.to_lowercase()));
     Ok(listed || is_implementer_id(ctx, p.id)?)
 }
 
@@ -889,13 +889,22 @@ pub struct NewAccountAllowance {
 }
 
 /// New-account lease allowance (policy/tiers.yaml `new_account`, owner decision 2026-12-14). Applies to a T1 person
-/// whose GitHub account is younger than `under_days` and who has no eligibility exception and no throughput profile.
-/// None when the rule does not apply. `on_probation`: None reads it.
+/// whose GitHub account is younger than `under_days` and who has not yet earned an accepted output (`tiers.T2.accepted_outputs`),
+/// no eligibility exception, and no non-earned throughput profile (#106070). None when the rule does not apply.
+/// `on_probation`: None reads it.
 pub fn new_account_allowance(ctx: &Ctx, p: &PersonRow, on_probation: Option<bool>) -> Res<Option<NewAccountAllowance>> {
     let under = ctx.policy.number(&["tiers", "new_account", "under_days"], 0.0);
     let total = ctx.policy.number(&["tiers", "new_account", "lease_total"], 0.0);
     let young = js::parse_date(&p.created_at).is_some_and(|at| ((ctx.now() - at) as f64) < under * DAY as f64);
     if under.is_nan() || under <= 0.0 || total.is_nan() || total <= 0.0 || effective_tier(ctx, p) != "T1" || is_maintainer(ctx, p.id) || !young {
+        return Ok(None);
+    }
+    // Once a contributor has reached the T2 accepted-outputs threshold, a later temporary reversal demotion to T1
+    // must never re-lock them under the 20-lease newcomer cap (policy/tiers.yaml: "The limit ends when the person
+    // reaches T2 (an accepted output)", #106070).
+    let t2_accepted = ctx.policy.number(&["tiers", "tiers", "T2", "accepted_outputs"], 1.0).max(1.0);
+    let stored_accepted = input(&parse_object(&p.tier_inputs), "accepted_outputs");
+    if stored_accepted >= t2_accepted || project_inputs(ctx, p.id, ctx.now())?.accepted_outputs >= t2_accepted {
         return Ok(None);
     }
     let th = throughput(ctx, p, false, on_probation)?;

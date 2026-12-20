@@ -405,3 +405,61 @@ export function activeTrustedReporter(
   const day = typeof at === "string" ? at.slice(0, 10) : at.toISOString().slice(0, 10);
   return (g?.trusted_reporters ?? []).find((e) => e.id === id && e.granted_at <= day && day < e.expires);
 }
+
+/** Matches declared contributor account switches in `governance/conflicts.yaml` (`"second account of @login"`). */
+export const SECOND_ACCOUNT_RE = /\bsecond account of\s+@?([A-Za-z0-9-]+)\b/i;
+
+/** Primary login named by a `"second account of @login"` relationship string, lowercased, or `undefined`. */
+export function secondAccountTarget(relationship: string | undefined): string | undefined {
+  if (typeof relationship !== "string") return undefined;
+  const m = SECOND_ACCOUNT_RE.exec(relationship);
+  return m?.[1]?.toLowerCase();
+}
+
+/**
+ * Numeric GitHub IDs that are SHRINCS-author / implementer conflicted on `now` (#39518).
+ * `"second account of @login"` entries link accounts for review independence without marking the account
+ * SHRINCS-author-conflicted unless the referenced `@login` is itself conflicted (or transitively chains to one).
+ */
+export function conflictedAccountIds(
+  g: Pick<GovernanceRoster, "conflicts" | "implementers">,
+  now: Date = new Date(),
+): Set<number> {
+  const ids = new Set<number>();
+  const logins = new Set<string>();
+  const secondEntries: Array<{ id?: number; login?: string; target: string }> = [];
+
+  for (const e of activeImplementers(g, now)) {
+    ids.add(e.id);
+    if (e.login) logins.add(e.login.toLowerCase());
+  }
+  for (const c of g.conflicts ?? []) {
+    const target = secondAccountTarget(c.relationship);
+    if (target !== undefined) {
+      secondEntries.push({ id: c.id, login: c.login, target });
+    } else {
+      if (typeof c.id === "number") ids.add(c.id);
+      if (typeof c.login === "string" && c.login.length > 0) logins.add(c.login.toLowerCase());
+    }
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const entry of secondEntries) {
+      if (!logins.has(entry.target)) continue;
+      if (typeof entry.id === "number" && !ids.has(entry.id)) {
+        ids.add(entry.id);
+        changed = true;
+      }
+      if (typeof entry.login === "string" && entry.login.length > 0) {
+        const lower = entry.login.toLowerCase();
+        if (!logins.has(lower)) {
+          logins.add(lower);
+          changed = true;
+        }
+      }
+    }
+  }
+  return ids;
+}

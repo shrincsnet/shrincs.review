@@ -2,7 +2,69 @@
 //! Not ported: `validateGovernance` and the bug-credit rules (part 3).
 use super::model::{GovernanceRoster, Implementer, TierException};
 use crate::js::{self, Ms, utc_day};
+use regex::Regex;
 use serde_json::Value;
+use std::{collections::HashSet, sync::LazyLock};
+
+/// Matches declared contributor account switches in `governance/conflicts.yaml` (`"second account of @login"`).
+pub static SECOND_ACCOUNT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u:\bsecond account of)\s+@?([A-Za-z0-9-]+)(?-u:\b)").unwrap());
+
+/// Primary login named by a `"second account of @login"` relationship string, lowercased, or `None`.
+pub fn second_account_target(relationship: &str) -> Option<String> {
+    SECOND_ACCOUNT_RE.captures(relationship).map(|m| m[1].to_lowercase())
+}
+
+/// Numeric GitHub IDs and fallback login-only entries (`c.id.is_none()`) that are SHRINCS-author / implementer
+/// conflicted on `now` (#39518). `"second account of @login"` entries link accounts for review independence without
+/// marking the account SHRINCS-author-conflicted unless the referenced `@login` is itself conflicted.
+pub fn conflicted_accounts(g: &GovernanceRoster, now: Ms) -> (HashSet<i64>, HashSet<String>) {
+    let mut ids = HashSet::new();
+    let mut logins = HashSet::new();
+    let mut login_only_conflicts = HashSet::new();
+    let mut second_entries = Vec::new();
+
+    for e in active_implementers(g, now) {
+        ids.insert(e.id);
+        if !e.login.is_empty() {
+            logins.insert(e.login.to_lowercase());
+        }
+    }
+    for c in &g.conflicts {
+        if let Some(target) = second_account_target(&c.relationship) {
+            second_entries.push((c, target));
+        } else {
+            if let Some(id) = c.id {
+                ids.insert(id);
+            } else if let Some(l) = c.login.as_deref().filter(|l| !l.is_empty()) {
+                login_only_conflicts.insert(l.to_lowercase());
+            }
+            if let Some(l) = c.login.as_deref().filter(|l| !l.is_empty()) {
+                logins.insert(l.to_lowercase());
+            }
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(c, ref target) in &second_entries {
+            if !logins.contains(target) {
+                continue;
+            }
+            if let Some(id) = c.id {
+                if ids.insert(id) {
+                    changed = true;
+                }
+            } else if let Some(l) = c.login.as_deref().filter(|l| !l.is_empty()) && login_only_conflicts.insert(l.to_lowercase()) {
+                changed = true;
+            }
+            if let Some(l) = c.login.as_deref().filter(|l| !l.is_empty()) && logins.insert(l.to_lowercase()) {
+                changed = true;
+            }
+        }
+    }
+    (ids, login_only_conflicts)
+}
 
 /// The exception in force for `id` on `now` (granted_at <= today < expires, UTC dates), if any.
 pub fn active_exception(g: &GovernanceRoster, id: i64, now: Ms) -> Option<&TierException> {

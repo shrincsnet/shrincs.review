@@ -612,9 +612,32 @@ export function followUpTaskBounds(tasks: readonly RecordFile<TaskFrontMatter>[]
 }
 
 /**
+ * Graveyard `reason_code` values that discontinue or decline a lead/task without completing a normal investigative
+ * `claim-survived` null result (#106082). Includes schema-valid `GRAVEYARD_REASONS` codes plus legacy/alias strings
+ * accepted on raw test fixtures.
+ */
+const EXEMPT_GRAVEYARD_FOLLOW_UP_MIN_REASONS = new Set<string>([
+  "already-known",
+  "outside-model",
+  "wrong-assumption",
+  "not-reproducible",
+  "blocked-tool",
+  "blocked-knowledge",
+  "time-exhausted",
+  "arithmetic-error",
+  "misread-spec",
+  "blocked-cost",
+  "by-design",
+  "duplicate",
+  "out-of-scope",
+]);
+
+/**
  * Check one deliverable's front-matter `follow_ups` count against its task's `follow_up_min` / `follow_up_max`.
- * Findings, graveyards (including a `TASK-` subject fallback) and coverage notes answer tasks; duplicate and
- * out-of-scope graveyards are exempt from the minimum. Shared between `validateFollowUps` and MCP `validate_draft`.
+ * Findings, graveyards (including a `TASK-` subject fallback) and coverage notes answer tasks; prior-work,
+ * out-of-model, false-premise, non-reproducible and blocked/discontinued graveyards are exempt from the minimum,
+ * while normal `claim-survived` null results continue to require `follow_up_min`. Shared between `validateFollowUps`
+ * and MCP `validate_draft`.
  */
 export function checkFollowUpTaskBounds(
   path: string,
@@ -636,7 +659,10 @@ export function checkFollowUpTaskBounds(
   if (b.max !== undefined && count > b.max) {
     out.push(err(path, "follow-up.max", `follow_ups: task ${b.id} allows at most ${b.max} follow-ups (has ${count})`));
   }
-  const exemptMin = kind === "graveyard" && (data.reason_code === "duplicate" || data.reason_code === "out-of-scope");
+  const exemptMin =
+    kind === "graveyard" &&
+    typeof data.reason_code === "string" &&
+    EXEMPT_GRAVEYARD_FOLLOW_UP_MIN_REASONS.has(data.reason_code);
   if (!exemptMin && b.min !== undefined && b.min > 0 && count < b.min) {
     out.push(err(path, "follow-up.min", `follow_ups: task ${b.id} requires at least ${b.min} follow-ups in front matter (has ${count})`));
   }

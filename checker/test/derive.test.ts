@@ -331,6 +331,24 @@ describe("node status (REQ-1108) and graveyard (REQ-341, REQ-342)", () => {
     expect(all.nodes["CON-a"]).toBe("draft");
     expect(all.rule_version).toBe(policy.quorum.version);
   });
+  it("defaultContext exempts non-author second-account disclosures unless primary login is conflicted (#39518)", () => {
+    const repo = emptyRepo({
+      governance: {
+        maintainers: [],
+        badges: [],
+        exceptions: [],
+        conflicts: [
+          { id: 100, login: "bip-author", relationship: "Listed BIP author", source: "docs/02", date: "2026-12-10" },
+          { id: 200, login: "contrib-bot", relationship: "Second account of @contrib-human (not a SHRINCS author)", source: "#39518", date: "2026-12-20" },
+          { id: 300, login: "author-bot", relationship: "Second account of @bip-author", source: "test", date: "2026-12-20" },
+        ],
+      },
+    });
+    const dc = defaultContext(policy, repo, new Date("2026-12-20T00:00:00Z"));
+    expect(dc.people(100).conflicted).toBe(true);
+    expect(dc.people(200).conflicted).toBe(false);
+    expect(dc.people(300).conflicted).toBe(true);
+  });
   it("nodeAcceptedAt uses accepted_since instead of earlier provisional/advisory des.at (#38130)", () => {
     const tvs = rec("crosstest/vectors/TVS-000801.md", common("TVS-000801", "test-vector-set") as unknown as CommonFrontMatter);
     const provisionalConfirmedCtx = ctx({}, {

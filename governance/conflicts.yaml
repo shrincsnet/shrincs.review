@@ -55,3 +55,8 @@ conflicts:
     relationship: "Author and copyright holder of flockroot (PIN-R0-impl-flockroot); 16 shrincs-bip commits; thanked in the SHRINCS.md Acknowledgements (handle-to-person mapping inferred in docs/02)."
     source: "docs/02 §2.3, X6"
     date: "2026-12-10"
+  - login: "spacebear21-bot"
+    id: 369607189
+    relationship: "Second account of @spacebear21 (account switch declared and confirmed by both accounts in #39518; not a SHRINCS author or affiliate)."
+    source: "https://github.com/shrincsnet/shrincs.review/issues/39518"
+    date: "2026-12-20"

@@ -152,7 +152,7 @@
             if (!matched) ok = false;
           });
           if (ok && qTokens.length > 0) {
-            var hay = (row.textContent || "").toLowerCase();
+            var hay = ((row.textContent || "") + " " + (row.getAttribute("data-target") || "")).toLowerCase();
             for (var i = 0; i < qTokens.length; i++) {
               if (hay.indexOf(qTokens[i]) < 0) {
                 ok = false;

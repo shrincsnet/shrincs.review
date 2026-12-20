@@ -5,7 +5,7 @@ import type {
   FindingBundle, FindingState, NodeStatus, RecordFile, ReviewFrontMatter, Severity, Tier, CommonFrontMatter,
   GraveyardKind, GraveyardReason, RepoContent, DecisionFrontMatter,
 } from "./model.ts";
-import { activeException, activeImplementers } from "./governance.ts";
+import { activeException, conflictedAccountIds } from "./governance.ts";
 import { GRAVEYARD_REASONS, SEVERITIES, TIER_RANK } from "./model.ts";
 import type { Policy } from "./policy.ts";
 import { designationAdvisory, designationRequiresConfirmation, designationState, type Designation } from "./auto-review.ts";
@@ -930,10 +930,8 @@ export function defaultContext(policy: Policy, repo: RepoContent, now = new Date
   const badges = new Set(g.badges.filter((b) => !b.revoked).map((b) => b.id));
   // Tier by exception (ADR 0019), in force on `now`; everyone else defaults to T1.
   // Implementers on the roster are conflicted for every SHRINCS finding (ADR 0025): no quorum, no review slots.
-  const conflicted = new Set([
-    ...g.conflicts.map((c) => c.id).filter((x): x is number => typeof x === "number"),
-    ...activeImplementers(g, now).map((e) => e.id),
-  ]);
+  // Declared `second account of @login` switches (#39518) are conflicted only if the referenced `@login` is conflicted.
+  const conflicted = conflictedAccountIds(g, now);
   return {
     policy,
     now,

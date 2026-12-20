@@ -58,8 +58,8 @@ fn tasks_map(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
 
 fn tasks_search(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let mut caller = viewer(ctx, c)?;
-    let status = c.query("status").map(str::to_owned);
-    if status.as_deref().is_some_and(|s| !matches!(s, "" | "available" | "reserved" | "leased" | "queue-window" | "all")) {
+    let status = c.query("status").filter(|s| !s.is_empty()).map(str::to_owned);
+    if status.as_deref().is_some_and(|s| !matches!(s, "available" | "reserved" | "leased" | "queue-window" | "all")) {
         return invalid("status: must be available | reserved | leased | queue-window | all");
     }
     let limit = c.query("limit").filter(|l| !l.is_empty()).map(js::to_number);

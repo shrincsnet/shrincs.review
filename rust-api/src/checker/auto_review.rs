@@ -1,5 +1,7 @@
 //! Automatic review designations (ADR 0035). Mirrors checker/src/auto-review.ts.
-//! Not ported: prompts and the panel's vote, which only the Lambda uses.
+//! Not ported: prompts (`AUTO_REVIEW_SYSTEM`, including `third-party-zero-days` CVD exclusion vs in-scope exploratory
+//! campaign pins `PIN-EXT-ext-libsecp521r1` and `PIN-EXT-ext-schnorr448`, #61824) and the panel's vote, which only the
+//! Lambda uses.
 use super::model::{RecordFile, SEVERITIES};
 use crate::{js, util::{Error, Res, strings}};
 use regex::Regex;

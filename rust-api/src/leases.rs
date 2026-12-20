@@ -568,6 +568,23 @@ fn subject_reviewed(subject: &str, finding: &str) -> bool {
     subject == finding || (subject.len() > finding.len() && subject.as_bytes()[finding.len()] == b'#' && subject.as_bytes()[..finding.len()].eq_ignore_ascii_case(finding.as_bytes()))
 }
 
+/// A lease `l` whose holder still occupies a slot on `l.task`: active, fulfilled, or released with `release_reason = 'submitted'`
+/// unless at least one submission/PR linked to `l` is `closed` unmerged and none remain `open`, `merged`, or unindexed (#102260).
+const SLOT_HELD_LEASE_SQL: &str = "(l.state IN ('active', 'fulfilled')
+  OR (l.state = 'released' AND l.release_reason = 'submitted' AND (
+    EXISTS (
+      SELECT 1 FROM submissions s LEFT JOIN prs p ON p.pr = s.pr
+      WHERE s.lease = l.id AND COALESCE(p.state, 'open') IN ('open', 'merged')
+    )
+    OR EXISTS (
+      SELECT 1 FROM prs p WHERE p.lease = l.id AND p.state IN ('open', 'merged')
+    )
+    OR (
+      NOT EXISTS (SELECT 1 FROM submissions s WHERE s.lease = l.id)
+      AND NOT EXISTS (SELECT 1 FROM prs p WHERE p.lease = l.id)
+    )
+  )))";
+
 impl EligibilityPreload {
     /// Whether the person reviewed `finding` or a round of it: `subject = finding OR subject LIKE 'finding#%'`.
     fn reviewed(&self, ctx: &Ctx, person: i64, finding: &str) -> Res<bool> {
@@ -581,7 +598,7 @@ impl EligibilityPreload {
     pub fn is_linked_peer(&self, person: i64) -> bool {
         self.linked_peers.binary_search(&person).is_ok()
     }
-    /// Whether any linked peer holds an active or fulfilled lease on `task` (SEC-29).
+    /// Whether any linked peer holds an active, fulfilled, or live `submitted`-released lease on `task` (SEC-29, #102260).
     pub fn peer_holds(&self, ctx: &Ctx, task: &str) -> Res<bool> {
         if self.linked_peers.is_empty() {
             return Ok(false);
@@ -590,7 +607,7 @@ impl EligibilityPreload {
             Some(held) => held,
             None => {
                 let mut a = Args::default();
-                let sql = format!("SELECT DISTINCT task FROM leases WHERE state IN ('active', 'fulfilled') AND holder IN {}", a.list(self.linked_peers.iter().copied()));
+                let sql = format!("SELECT DISTINCT l.task FROM leases l WHERE {SLOT_HELD_LEASE_SQL} AND l.holder IN {}", a.list(self.linked_peers.iter().copied()));
                 let rows: HashSet<String> = ctx.db.all::<String>(&sql, a.params())?.into_iter().collect();
                 self.peer_held.get_or_init(|| rows)
             }
@@ -637,10 +654,12 @@ impl EligibilityPreload {
 
 pub fn preload_eligibility(ctx: &Ctx, person: i64) -> Res<EligibilityPreload> {
     let review_kinds = ctx.policy.strings(&["leases", "review_kinds"]);
-    let rows = ctx.db.all::<(String, String, String, Option<String>, Option<i64>)>(
-        "SELECT l.task, l.state, l.kind, t.subject, t.subject_round
-         FROM leases l LEFT JOIN tasks t ON t.id = l.task
-         WHERE l.holder = ?",
+    let rows = ctx.db.all::<(String, String, String, Option<String>, Option<i64>, i64)>(
+        &format!(
+            "SELECT l.task, l.state, l.kind, t.subject, t.subject_round, CASE WHEN {SLOT_HELD_LEASE_SQL} THEN 1 ELSE 0 END
+             FROM leases l LEFT JOIN tasks t ON t.id = l.task
+             WHERE l.holder = ?"
+        ),
         [person],
     )?;
     let clusters = clusters(ctx)?;
@@ -650,8 +669,8 @@ pub fn preload_eligibility(ctx: &Ctx, person: i64) -> Res<EligibilityPreload> {
     let mut holder_active_review_subjects = HashSet::new();
     let mut holder_review_subject_rounds = HashSet::new();
     let mut holder_review_subjects = HashSet::new();
-    for (task, state, kind, subject, subject_round) in rows {
-        if state == "active" || state == "fulfilled" {
+    for (task, state, kind, subject, subject_round, slot_held) in rows {
+        if slot_held != 0 {
             holder_active_or_fulfilled.insert(task.clone());
         }
         if review_kinds.iter().any(|k| k == &kind)
@@ -693,7 +712,7 @@ pub fn focus_family_collision(ctx: &Ctx, t: &TaskRow, agent: Option<&Value>, now
     match on_task_agents {
         Some(on_task) => Ok(family_clash(&fams, on_task) == 2),
         None => {
-            let rows = ctx.db.all::<String>("SELECT agent FROM leases WHERE task = ? AND state IN ('active', 'fulfilled')", [&t.id])?;
+            let rows = ctx.db.all::<String>(&format!("SELECT l.agent FROM leases l WHERE l.task = ? AND {SLOT_HELD_LEASE_SQL}"), [&t.id])?;
             let parsed: Vec<Value> = rows.iter().map(|r| parse_json(Some(r))).collect();
             Ok(family_clash(&fams, &parsed) == 2)
         }
@@ -1679,6 +1698,16 @@ fn insert_lease(ctx: &Ctx, p: &PersonRow, t: &TaskRow, agent: &Object, request_i
         return fail(Category::NotEligible, "independence:same-model-family");
     }
     let slot_taken = || Error::from(ApiError::bare(Category::SlotTaken));
+    if t.kind != UNSOLICITED {
+        let already_holds = if is_review_kind(ctx, &t.kind)? {
+            ctx.db.exists("SELECT 1 AS x FROM leases WHERE holder = ? AND task = ? LIMIT 1", params![p.id, t.id])?
+        } else {
+            ctx.db.exists(&format!("SELECT 1 AS x FROM leases l WHERE l.holder = ? AND l.task = ? AND {SLOT_HELD_LEASE_SQL} LIMIT 1"), params![p.id, t.id])?
+        };
+        if already_holds {
+            return Err(slot_taken());
+        }
+    }
     let slot = choose_slot(ctx, t, is_badge(ctx, p.id))?.ok_or_else(slot_taken)?;
     let id = next_id(ctx, "LSE")?;
     let hard = add_ms(now, ttl_ms(ctx, &t.kind))?;

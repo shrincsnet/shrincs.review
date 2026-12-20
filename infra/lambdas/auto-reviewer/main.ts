@@ -66,7 +66,7 @@ export function panelModels(env: Record<string, string | undefined>, jobModel: s
   return ids.length > 0 ? [...new Set(ids)] : [...DEFAULT_PANEL];
 }
 
-const MAX_FETCH_BYTES = 2 * 1024 * 1024; // 2 MiB cap to prevent 512 MiB Lambda OOM DoS
+export const MAX_FETCH_BYTES = 8 * 1024 * 1024; // 8 MiB cap: covers manifest-pinned wolfSSL SP math files (up to 7.0 MiB, #101994) without Lambda OOM DoS
 /** Deadline for one citation fetch attempt, body included; each retry gets a fresh one. */
 export const CITATION_FETCH_TIMEOUT = Duration.seconds(15);
 

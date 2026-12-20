@@ -67,6 +67,8 @@ pub fn fetch_user(ctx: &Ctx, login: &str, from: Ms, to: Ms) -> Res<Viewer> {
 // ---- the client -----------------------------------------------------------------------------------------------------------------
 
 pub const GITHUB_TIMEOUT: Duration = Duration::from_secs(10);
+const VIEWER_GRAPHQL_TIMEOUT: Duration = Duration::from_secs(7);
+const VIEWER_REST_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -74,10 +76,17 @@ enum Operation {
     DevicePoll,
     OauthExchange,
     Graphql,
+    RestUser,
 }
 impl Operation {
     fn name(self) -> &'static str {
-        match self { Operation::DeviceStart => "device-start", Operation::DevicePoll => "device-poll", Operation::OauthExchange => "oauth-exchange", Operation::Graphql => "graphql" }
+        match self {
+            Operation::DeviceStart => "device-start",
+            Operation::DevicePoll => "device-poll",
+            Operation::OauthExchange => "oauth-exchange",
+            Operation::Graphql => "graphql",
+            Operation::RestUser => "rest-user",
+        }
     }
     /// `github-<operation>-<reason>`: only safe diagnostics, never a request, token or answer.
     fn failed(self, reason: impl std::fmt::Display) -> ApiError {
@@ -188,15 +197,30 @@ fn decode_viewer(v: &Value, login: Option<&str>) -> Result<Value, ApiError> {
     Ok(json!({ "databaseId": id, "login": name, "createdAt": created, "contributionsByMonth": by_month }))
 }
 
+/// Decode GitHub REST `GET /user` (`{ id, login, created_at }`) with empty contribution calendar (#102007).
+fn decode_rest_viewer(v: &Value) -> Result<Value, ApiError> {
+    let malformed = || Operation::RestUser.failed("invalid-json");
+    let o = v.as_object().ok_or_else(malformed)?;
+    let id = positive(o.get("id")).ok_or_else(malformed)?;
+    let name = o.get("login").and_then(Value::as_str).filter(|l| !l.is_empty()).ok_or_else(malformed)?;
+    let created = o.get("created_at").and_then(Value::as_str).filter(|c| js::parse_date(c).is_some()).ok_or_else(malformed)?;
+    Ok(json!({ "databaseId": id, "login": name, "createdAt": created, "contributionsByMonth": Object::new() }))
+}
+
 impl HttpGitHubClient {
     async fn post_json(&self, op: Operation, body: Value, token: Option<&str>) -> Result<Value, ApiError> {
+        self.post_json_within(op, body, token, self.timeout).await
+    }
+
+    async fn post_json_within(&self, op: Operation, body: Value, token: Option<&str>, timeout: Duration) -> Result<Value, ApiError> {
         let url = match op {
-            Operation::DeviceStart => self.web.at("/login/device/code"), Operation::DevicePoll | Operation::OauthExchange => self.web.at("/login/oauth/access_token"),
-            Operation::Graphql => self.api.at("/graphql"),
+            Operation::DeviceStart => self.web.at("/login/device/code"),
+            Operation::DevicePoll | Operation::OauthExchange => self.web.at("/login/oauth/access_token"),
+            Operation::Graphql | Operation::RestUser => self.api.at("/graphql"),
         };
         let request = self.http.request(Method::POST, &url).header(header::CONTENT_TYPE, "application/json").body(js::Utf8::into_utf8(js::stringify(&body)));
         let request = match token { None => request.header(header::ACCEPT, "application/json"), Some(t) => request.header(header::AUTHORIZATION, format!("bearer {t}")) };
-        let answer = within(self.timeout, async {
+        let answer = within(timeout, async {
             let response = send(request).await?;
             let status = response.status();
             Ok(if status.is_success() { Ok(read_json(response).await?) } else { Err(status.as_u16()) })
@@ -208,6 +232,30 @@ impl HttpGitHubClient {
             Err(Fault::Transport(_) | Fault::Redirect) => Err(op.failed("network")),
             Err(Fault::Body) => Err(op.failed("invalid-json")),
         }
+    }
+
+    /// Fast REST `GET /user` fallback when 365-day `contributionsCollection` GraphQL hangs or returns 5xx/429 (#102007).
+    async fn fetch_viewer_rest(&self, token: &str) -> Result<Value, ApiError> {
+        let op = Operation::RestUser;
+        let url = self.api.at("/user");
+        let request = self
+            .http
+            .request(Method::GET, &url)
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .header(header::AUTHORIZATION, format!("bearer {token}"));
+        let answer = within(self.timeout.min(VIEWER_REST_TIMEOUT), async {
+            let response = send(request).await?;
+            let status = response.status();
+            Ok(if status.is_success() { Ok(read_json(response).await?) } else { Err(status.as_u16()) })
+        }).await;
+        let v = match answer {
+            Ok(Ok(v)) => v,
+            Ok(Err(status)) => return Err(op.failed(status)),
+            Err(Fault::Timeout) => return Err(op.failed("timeout")),
+            Err(Fault::Transport(_) | Fault::Redirect) => return Err(op.failed("network")),
+            Err(Fault::Body) => return Err(op.failed("invalid-json")),
+        };
+        decode_rest_viewer(&v)
     }
 
     pub async fn start_device_flow(&self) -> Result<Value, ApiError> {
@@ -257,23 +305,28 @@ impl HttpGitHubClient {
         }
     }
 
-    /// `from` and `to` are ISO times.
+    /// `from` and `to` are ISO times. Falls back to fast REST `GET /user` when the 365-day `contributionsCollection`
+    /// GraphQL query fails transiently (timeout, network, 429, 5xx; #102007).
     pub async fn fetch_viewer(&self, token: &str, from: &str, to: &str) -> Result<Value, ApiError> {
-        self.query(token, from, to, None).await
+        match self.query_within(token, from, to, None, self.timeout.min(VIEWER_GRAPHQL_TIMEOUT)).await {
+            Ok(v) => Ok(v),
+            Err(err) if transient_viewer_failure(&err) => self.fetch_viewer_rest(token).await.or(Err(err)),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn fetch_user(&self, login: &str, from: &str, to: &str) -> Result<Value, ApiError> {
         let Some(credential) = &self.app_token else { return Err(lookup_failed(Category::Unavailable, "github-app-credential-unconfigured")) };
         let token = tokio::time::timeout(self.timeout, credential.get()).await.ok().and_then(Result::ok).filter(|t| !t.is_empty())
             .ok_or_else(|| lookup_failed(Category::Unavailable, "github-app-credential-unavailable"))?;
-        let out = self.query(&token, from, to, Some(login)).await;
+        let out = self.query_within(&token, from, to, Some(login), self.timeout).await;
         if out.as_ref().is_err_and(|e| e.reason.as_deref() == Some("github-graphql-401")) {
             credential.invalidate(&token);
         }
         out
     }
 
-    async fn query(&self, token: &str, from: &str, to: &str, login: Option<&str>) -> Result<Value, ApiError> {
+    async fn query_within(&self, token: &str, from: &str, to: &str, login: Option<&str>, timeout: Duration) -> Result<Value, ApiError> {
         let (root, vars) = (if login.is_some() { "user(login: $login)" } else { "viewer" }, if login.is_some_and(|l| !l.is_empty()) { "$login: String!, " } else { "" });
         let query = format!("query({vars}$from: DateTime!, $to: DateTime!) {{ u: {root} {{ databaseId login createdAt
       contributionsCollection(from: $from, to: $to) {{ contributionCalendar {{ weeks {{ contributionDays {{ date contributionCount }} }} }} }} }} }}");
@@ -283,7 +336,7 @@ impl HttpGitHubClient {
         }
         variables.insert("from".into(), from.into());
         variables.insert("to".into(), to.into());
-        decode_viewer(&self.post_json(Operation::Graphql, json!({ "query": query, "variables": variables }), Some(token)).await?, login)
+        decode_viewer(&self.post_json_within(Operation::Graphql, json!({ "query": query, "variables": variables }), Some(token), timeout).await?, login)
     }
 
     /// The `github` dependency, as `ctx.call` names it.

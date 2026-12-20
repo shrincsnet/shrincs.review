@@ -7,6 +7,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  conflictedAccountIds,
   deriveFinding,
   escalationClosedFromSnapshot,
   extractMirrorFindingIds,
@@ -126,7 +127,7 @@ export function collectAcceptedFindingsFromSnapshot(
   const policy = loadPolicy(repoRoot);
   const governance = loadGovernance(repoRoot);
   const badgeIds = new Set((governance.badges ?? []).filter((b) => !b.revoked).map((b) => b.id));
-  const conflictIds = new Set((governance.conflicts ?? []).map((c) => c.id));
+  const conflictIds = conflictedAccountIds(governance);
   const tierById = new Map((snapshot.people ?? []).map((p) => [p.id, p.tier]));
   const reviewLeaseIssuedAt = new Map<string, string>();
   for (const l of snapshot.leases ?? []) {

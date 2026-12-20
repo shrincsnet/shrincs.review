@@ -137,6 +137,32 @@ async fn looks_up_people_with_the_right_credential() {
 }
 
 #[tokio::test]
+async fn fetch_viewer_falls_back_to_rest_user_on_transient_graphql_failure_only() {
+    let rest_user = json!({ "id": 777, "login": "FastRestUser", "created_at": "2024-05-01T12:00:00Z" });
+    let short = Duration::from_millis(150);
+    // 1. GraphQL 502 -> falls back to GET /user and succeeds with empty contributionsByMonth (#102007).
+    let f = Fake::replies(vec![status(502), ok(rest_user.clone())]).await;
+    let c = github(&f, None, LONG);
+    let got = c.fetch_viewer("tok-rest", FROM, TO).await.unwrap();
+    assert_eq!(
+        got,
+        json!({ "databaseId": 777, "login": "FastRestUser", "createdAt": "2024-05-01T12:00:00Z", "contributionsByMonth": {} })
+    );
+    let seen = f.requests();
+    assert_eq!((seen[0].path.as_str(), seen[1].path.as_str()), ("/graphql", "/user"));
+    assert_eq!(seen[1].header("authorization"), Some("bearer tok-rest"));
+
+    // 2. GraphQL timeout -> falls back to GET /user and succeeds.
+    let f2 = Fake::replies(vec![Answer::Hang, ok(rest_user)]).await;
+    let got2 = github(&f2, None, short).fetch_viewer("tok-timeout", FROM, TO).await.unwrap();
+    assert_eq!(got2["databaseId"], 777);
+
+    // 3. When both GraphQL and GET /user fail transiently, preserves the transient `github-graphql-*` error for sign_in retry.
+    let f3 = Fake::replies(vec![status(503), status(502)]).await;
+    assert_eq!(refused(github(&f3, None, LONG).fetch_viewer("tok-down", FROM, TO)).await, (503, "github-graphql-503".into()));
+}
+
+#[tokio::test]
 async fn graphql_errors_and_malformed_fields() {
     let missing = json!({ "errors": [{ "type": "NOT_FOUND" }], "data": { "u": { "login": "partial" } } });
     let f = Fake::replies(vec![ok(missing.clone()), ok(missing), ok(json!({ "data": { "u": null } })), ok(json!({ "data": null })), ok(json!({ "errors": null }))]).await;
