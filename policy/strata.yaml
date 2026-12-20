@@ -59,8 +59,12 @@ strata:
 core_library_pin_keys:
   - "net-wallet"
   - "net-miniscript"
-# Unified with policy/dispatch.yaml replenish.excluded_pin_keys: inventory-only,
-# related-work-only, and non-Bitcoin-SHRINCS pins outside active security review scope.
+# Unified with policy/dispatch.yaml replenish.excluded_pin_keys and policy/points.yaml
+# inventory_only_pins (0.35x inventory-only weight): deprioritized inventory-only,
+# related-work-only, and non-Bitcoin-SHRINCS pins. Excluded from question-pool
+# auto-replenishment and standalone finding intake (finding.out-of-scope-excluded-pin
+# applies to findings/FND-*.md only); cross-comparisons citing in-scope pins and
+# null-result graveyard records remain permitted at the 0.35x inventory-only weight.
 inventory_only_pin_keys:
   - "net-explorer"
   - "impl-rue"

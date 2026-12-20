@@ -2,10 +2,10 @@
 id: "PIN-R4-famC-quip"
 type: "baseline-pin"
 title: "hashsigs-rs (family C, AGPL-3.0, inventory only)"
-summary: "Family-C Rust code under AGPL-3.0. Inventory only: never vendored or run."
+summary: "Family-C Rust code under AGPL-3.0. Inventory-only pin: never vendored or run (0.35x inventory-only weight)."
 key: "famC-quip"
 baseline: "R4"
-role: "inventory only (AGPL-3.0; out of review/CI scope)"
+role: "inventory only (AGPL-3.0; not built in CI; 0.35x inventory-only weight)"
 repo: "QuipNetwork/hashsigs-rs"
 commit: "2aee878ffbe50e43779f0f5b1e2a0af7388a8eee"
 object_format: "sha1"
@@ -28,7 +28,7 @@ Family C: inventory only. Copyleft, so it is incompatible with this MIT-only rep
 
 - Repository: `QuipNetwork/hashsigs-rs`
 - Commit: `2aee878ffbe50e43779f0f5b1e2a0af7388a8eee` (SHA-1 object format, 40 hex digits)
-- Role in this review: inventory only (AGPL-3.0; out of review/CI scope)
+- Role in this review: inventory only (AGPL-3.0; not built in CI; 0.35x inventory-only weight)
 - Family: C
 - BIP window (spec commit it targets): n/a
 - Constant-time claim: no (timing side-channel claims are out of scope while this is false, 01 §3.5)

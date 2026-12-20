@@ -59,7 +59,9 @@ paths:
   "p521/src/ecmult_gen_compute_table_impl.h": "d0cd4cdc63906a31c565700a9154a93cc870b898"
   "p521/src/precompute_ecmult.c": "fe7c86a5d47240c88d9cd3b3a5b08fa818bf9795"
   "p521/src/precompute_ecmult_gen.c": "a1c13793a1f83750c325f8109134efbcaf041838"
+  "p521/src/precomputed_ecmult.c": "b77a0dcab214a238db12f25446ac714174b717b7"
   "p521/src/precomputed_ecmult.h": "f794041dc536b4eb3ca79ae065e309f26ed501a2"
+  "p521/src/precomputed_ecmult_gen.c": "64703d077ba76df4e82b04769e0f1c54c05cbd42"
   "p521/src/precomputed_ecmult_gen.h": "11994fbe8a6c6aaf3ad96d3bd1933de944f7db44"
   "p521/src/scratch.h": "30cfe5a61681a4e523084c6cb985ae302cc34212"
   "p521/src/sha512.h": "5df876a62167a2160be166c3445c6ba926949a00"
@@ -118,4 +120,4 @@ Port of libsecp256k1 to NIST P-521 (secp521r1) with Roasbeef libp521/v4 packed66
 - Role: Bitcoin-targeted C89/C++ NIST P-521 consensus reference implementation (packed66 encodings, curve ops, SHAKE256 hash-to-scalar/field sizing, nonces, and I/O protections)
 - Lane: `as-deployed`
 - License: `MIT`
-- Verified file blobs: 84
+- Verified file blobs: 86

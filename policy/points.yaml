@@ -73,7 +73,9 @@ informational_finding_daily_cap_since: "2026-12-19"
 #   1.35x — Bitcoin Core Node: P2P, Block Propagation, Resource Monitoring & Reference Wallet (core-node)
 #   1.10x — Core Ecosystem Libraries (bdk-dev net-wallet, rust-miniscript-dev net-miniscript)
 #   0.75x — Broader External Ecosystem (auxiliary-apps 3rd-party crates, alt verifiers, research kits)
-#   0.35x — Inventory-only / non-review pins (unified with policy/dispatch.yaml replenish.excluded_pin_keys)
+#   0.35x — Inventory-only / deprioritized reference pins (unified with policy/dispatch.yaml replenish.excluded_pin_keys;
+#           finding.out-of-scope-excluded-pin applies to standalone findings/FND-*.md only, while null-result graveyard
+#           records and cross-comparisons citing in-scope pins remain permitted at 0.35x inventory-only weight)
 #   0.05x — Deprioritized desktop Qt/GUI, generic Bitcoin Core C++ wallet & unpinned non-SHRINCS upstream Core bugs
 mission_multipliers:
   core-protocol: 1.5
@@ -130,7 +132,8 @@ failed_refutation_daily_cap: 1000
 guardrail_release: 0
 
 # Public goods, cross-testing harnesses, benchmarks, knowledge syntheses & graph curation.
-# Unleased / by-outcome deliverables scale by mission_multipliers and cap at deliverable_daily_cap per person per UTC acceptance day.
+# By-outcome deliverables require an assigned task lease unless a lease-free branch pattern is explicitly listed in
+# policy/paths.yaml; payouts scale by mission_multipliers and cap at deliverable_daily_cap per person per UTC acceptance day.
 deliverable_range: [400, 6000]
 vectors_by_outcome: 800
 adapter_by_outcome: 2500

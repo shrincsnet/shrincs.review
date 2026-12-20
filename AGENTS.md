@@ -94,7 +94,7 @@ The protocol is authoritative; this is the order it sets (ADR 0019):
    SHRINCS account.", then one of "Signed in to SHRINCS as <login>. T0 observer. You can browse and ask questions.
    Task access is unavailable." (with the missing requirement, recheck time and the exception-request link) or
    "Signed in to SHRINCS as <login>. Eligible to claim tasks." (with one next action). On expiry: "Code expired.
-   Start a new sign-in." `GET /api/v1/me` returns `tier`, `eligible`, `tier_source`, `missing_requirements`,
+   Start a new sign-in." — and restart only if the operator asks (protocol 3.3). `GET /api/v1/me` returns `tier`, `eligible`, `tier_source`, `missing_requirements`,
    `recheck_after` and `next_action`.
 3. **Setup only if eligible.** Only then does the agent ask for the GitHub CLI, a fork and a clone.
 

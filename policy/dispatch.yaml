@@ -112,6 +112,10 @@ replenish:
   close_after_declined: 2
   check_interval_seconds: 60
   recycle_productive_areas: true
+  # Unified with policy/strata.yaml inventory_only_pin_keys and policy/points.yaml inventory_only_pins (0.35x):
+  # excluded from question-pool auto-replenishment and standalone finding intake (finding.out-of-scope-excluded-pin
+  # applies to findings/FND-*.md only); null-result graveyard records (graveyard/GRV-*.md) on excluded pins remain
+  # permitted at the 0.35x inventory-only weight.
   excluded_pin_keys:
     - impl-rue
     - impl-chialisp

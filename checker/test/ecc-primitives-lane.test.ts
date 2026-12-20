@@ -1,8 +1,13 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkFindingRecordScope, HAS_SHRINCS_UPGRADE_NEXUS_RE } from "../src/finding-scope.ts";
+import { parseFrontMatter } from "../src/frontmatter.ts";
 import { classifyPinKey, classifyRecordMission, classifyTargetIdStratum } from "../src/knowledge-web.ts";
+import type { PinFrontMatter } from "../src/model.ts";
+import { buildPinMap, checkNodePinCitations } from "../src/pins.ts";
 import { DEFAULT_STRATA_POLICY } from "../src/policy.ts";
-import { policy } from "./fixtures.ts";
+import { policy, ROOT } from "./fixtures.ts";
 
 const ECC_PIN_KEYS = [
   "ext-fiat-crypto",
@@ -75,5 +80,35 @@ describe("P-521 & Decaf448 cryptographic primitive review lane", () => {
       policy: { ...policy, strata: DEFAULT_STRATA_POLICY },
     });
     expect(issues).toEqual([]);
+  });
+
+  it("pins both generated P-521 precomputed table files in PIN-EXT-ext-libsecp521r1 and rejects mismatched blobs (#112123)", () => {
+    const pinPath = "baseline/external/PIN-EXT-ext-libsecp521r1.md";
+    const { data } = parseFrontMatter(readFileSync(join(ROOT, pinPath), "utf8"), pinPath);
+    const pin = data as unknown as PinFrontMatter;
+    const pinMap = buildPinMap([pin]);
+    const commit = "5576d1da62415864b2046e0e208ad63f89d95258";
+    const tables = [
+      { path: "p521/src/precomputed_ecmult.c", blob: "b77a0dcab214a238db12f25446ac714174b717b7" },
+      { path: "p521/src/precomputed_ecmult_gen.c", blob: "64703d077ba76df4e82b04769e0f1c54c05cbd42" },
+    ];
+    for (const t of tables) {
+      expect(
+        checkNodePinCitations("findings/FND-999902/finding.md", "R4", [
+          {
+            pin: "PIN-EXT-ext-libsecp521r1",
+            path: t.path,
+            blob: t.blob,
+            lines: "1-20",
+            permalink: `https://github.com/rbitcoin-org/libsecp521r1/blob/${commit}/${t.path}#L1-L20`,
+          },
+        ], pinMap),
+      ).toEqual([]);
+      expect(
+        checkNodePinCitations("findings/FND-999902/finding.md", "R4", [
+          { pin: "PIN-EXT-ext-libsecp521r1", path: t.path, blob: "0".repeat(40) },
+        ], pinMap).map((i) => i.rule),
+      ).toEqual(["pin.blob-mismatch"]);
+    }
   });
 });

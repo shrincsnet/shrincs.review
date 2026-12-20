@@ -2,10 +2,10 @@
 id: "PIN-R4-famC-hashsig"
 type: "baseline-pin"
 title: "hashsig (family C, inventory only)"
-summary: "Code following the ePrint paper directly (family C). Out of review and CI scope."
+summary: "Code following the ePrint paper directly (family C). Inventory-only pin (not built in CI; 0.35x inventory-only weight)."
 key: "famC-hashsig"
 baseline: "R4"
-role: "inventory only (out of review/CI scope, Q-B2/Q-B6)"
+role: "inventory only (not built in CI; 0.35x inventory-only weight, Q-B2/Q-B6)"
 repo: "andrepatta/hashsig"
 commit: "da711b11f03c4af0d610996f89848e9e15770b73"
 object_format: "sha1"
@@ -28,7 +28,7 @@ Family C: inventory only.
 
 - Repository: `andrepatta/hashsig`
 - Commit: `da711b11f03c4af0d610996f89848e9e15770b73` (SHA-1 object format, 40 hex digits)
-- Role in this review: inventory only (out of review/CI scope, Q-B2/Q-B6)
+- Role in this review: inventory only (not built in CI; 0.35x inventory-only weight, Q-B2/Q-B6)
 - Family: C
 - BIP window (spec commit it targets): n/a
 - Constant-time claim: no (timing side-channel claims are out of scope while this is false, 01 §3.5)
