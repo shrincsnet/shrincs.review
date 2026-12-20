@@ -3,15 +3,17 @@
 
 Stdlib only (Python 3.12+). Supports two modes:
   1. `--dry-run <TVS-dir-or-jsonl> [...]`:
-     Validates `shrincs-vector/1` JSONL rows (required fields, hex formatting for keys, `id`/`op`/`input`/`expected`
-     for vector rows, unique IDs) and verifies that the vector row count matches `count:` in the sibling `TVS-*.md`
-     metadata record when present.
+     Validates `shrincs-vector/1` JSONL rows across `vectors.jsonl` and any `vectors-*.jsonl` shard files
+     (required fields, hex formatting for keys, `id`/`op` (or `function`)/`input`/`expected` for vector rows,
+     unique IDs across shards) and verifies that the total vector row count matches `count:` in the sibling
+     `TVS-*.md` metadata record when present.
   2. Offline execution (default, without `--dry-run`):
      Validates schema first, then executes each vector offline against read-only mounted pinned binaries/adapters in
      `--bin-dir` (or `SHRINCS_PIN_BIN_DIR`, default `/opt/shrincs/pins/bin`), reporting structured pass/fail/skip
-     counts to stdout as JSON.
+     counts, per-binary totals, and cross-binary disagreements to stdout as JSON.
 
-Outputs a single structured JSON summary (`passed`, `failed`, `skipped`, `total`, ...) and exits 0 iff `failed == 0`.
+Outputs a single structured JSON summary (`passed`, `failed`, `skipped`, `total`, ...) and exits 0 iff `failed == 0`
+(or exit 6 in execute mode when zero vectors were executed against pinned binaries).
 """
 
 from __future__ import annotations
@@ -26,22 +28,55 @@ from pathlib import Path
 
 VECTOR_FORMAT = "shrincs-vector/1"
 HEX_RE = re.compile(r"^(?:[0-9a-fA-F]{2})*$")
+OP_RE = re.compile(r"^[a-z][a-z0-9_+-]{0,48}$")
 FRONTMATTER_COUNT_RE = re.compile(r"^count:\s*(\d+)\s*$", re.MULTILINE)
-VALID_OPS = {"verify", "sign", "keygen", "serialize", "deserialize", "hash", "derive", "encode", "decode", "parse", "script-verify", "address"}
+MAX_DETAIL_LEN = 200
+MAX_ACTUAL_PREVIEW = 256
+MAX_DISAGREEMENTS = 100
+_NO_ACTUAL = object()
+
+
+def _collect_dir_vector_files(d: Path) -> list[Path]:
+    """Collect `vectors.jsonl` plus sorted `vectors-*.jsonl` shard files in directory `d`."""
+    files: list[Path] = []
+    primary = d / "vectors.jsonl"
+    if os.path.lexists(primary):
+        files.append(primary)
+    try:
+        shards = sorted(
+            (
+                entry
+                for entry in d.iterdir()
+                if entry.name.startswith("vectors-") and entry.name.endswith(".jsonl")
+            ),
+            key=lambda p: p.name,
+        )
+    except OSError:
+        shards = []
+    files.extend(shards)
+    return files if files else [primary]
+
+
+def resolve_vector_files(target: str) -> tuple[list[Path], Path | None, bool]:
+    """Return (vector jsonl paths, optional sibling TVS-*.md path, whether to verify declared_count)."""
+    p = Path(target)
+    if p.is_dir():
+        md = p.parent / f"{p.name}.md"
+        return _collect_dir_vector_files(p), (md if md.is_file() else None), True
+    if p.is_file() and p.suffix == ".md":
+        vec_dir = p.with_suffix("")
+        files = _collect_dir_vector_files(vec_dir) if vec_dir.is_dir() else [vec_dir / "vectors.jsonl"]
+        return files, p, True
+    md = p.parent.parent / f"{p.parent.name}.md"
+    sibling_shards = _collect_dir_vector_files(p.parent) if p.parent.is_dir() else [p]
+    check_count = len(sibling_shards) <= 1
+    return [p], (md if md.is_file() else None), check_count
 
 
 def resolve_vector_file(target: str) -> tuple[Path, Path | None]:
-    """Return (vectors.jsonl path, optional sibling TVS-*.md path)."""
-    p = Path(target)
-    if p.is_dir():
-        jsonl = p / "vectors.jsonl"
-        md = p.parent / f"{p.name}.md"
-        return jsonl, md if md.is_file() else None
-    if p.is_file() and p.suffix == ".md":
-        jsonl = p.with_suffix("") / "vectors.jsonl"
-        return jsonl, p
-    md = p.parent.parent / f"{p.parent.name}.md"
-    return p, md if md.is_file() else None
+    """Backwards-compatible single-file resolver returning the primary JSONL file and optional `.md` record."""
+    files, md, _ = resolve_vector_files(target)
+    return files[0], md
 
 
 def declared_count_from_md(md_path: Path | None) -> int | None:
@@ -58,112 +93,176 @@ def declared_count_from_md(md_path: Path | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def validate_key_row(row: dict, line_no: int) -> list[str]:
+def validate_key_row(row: dict, loc: str) -> list[str]:
     errs: list[str] = []
     if not isinstance(row.get("key"), str) or not row["key"].strip():
-        errs.append(f"line {line_no}: key row missing non-empty `key`")
-    for field in ("seed", "sf_structure", "pubkey"):
-        val = row.get(field)
-        if not isinstance(val, str) or not val or not HEX_RE.match(val):
-            errs.append(f"line {line_no}: key row `{field}` must be a non-empty even-length hex string")
+        errs.append(f"{loc}: key row missing non-empty `key`")
+    pubkey = row.get("pubkey")
+    if not isinstance(pubkey, str) or not pubkey or not HEX_RE.match(pubkey):
+        errs.append(f"{loc}: key row `pubkey` must be a non-empty even-length hex string")
+    for opt_field in ("seed", "sf_structure", "seckey"):
+        if opt_field in row:
+            val = row.get(opt_field)
+            if not isinstance(val, str) or not val or not HEX_RE.match(val):
+                errs.append(f"{loc}: key row `{opt_field}` must be a non-empty even-length hex string")
     return errs
 
 
-def validate_vector_row(row: dict, line_no: int, seen_ids: set[str]) -> list[str]:
+def is_negative_vector(row: dict) -> bool:
+    """Return True when a vector row declares an expected rejection/failure (V-neg)."""
+    if row.get("negative") is True:
+        return True
+    exp = row.get("expected")
+    if exp is False:
+        return True
+    if isinstance(exp, dict):
+        if exp.get("valid") is False or exp.get("ok") is False:
+            return True
+        if exp.get("error") not in (None, "", False):
+            return True
+        if exp.get("result") in ("error", "reject", "fail", "invalid"):
+            return True
+    return False
+
+
+def _bound_actual(val: object) -> tuple[str, object]:
+    """Return (canonical JSON for exact comparison, bounded preview safe for JSON logs)."""
+    canon = json.dumps(val, sort_keys=True, separators=(",", ":"))
+    if len(canon) <= MAX_ACTUAL_PREVIEW:
+        return canon, val
+    return canon, canon[: MAX_ACTUAL_PREVIEW - 15] + "...(truncated)"
+
+
+def validate_vector_row(row: dict, loc: str, seen_ids: set[str]) -> list[str]:
     errs: list[str] = []
     vid = row.get("id")
     if not isinstance(vid, str) or not vid.strip():
-        errs.append(f"line {line_no}: vector row missing non-empty `id`")
+        errs.append(f"{loc}: vector row missing non-empty `id`")
     elif vid in seen_ids:
-        errs.append(f"line {line_no}: duplicate vector id `{vid}`")
+        errs.append(f"{loc}: duplicate vector id `{vid}`")
     else:
         seen_ids.add(vid)
-    op = row.get("op")
-    if not isinstance(op, str) or not op.strip():
-        errs.append(f"line {line_no}: vector row missing non-empty `op`")
-    elif not re.fullmatch(r"[a-z][a-z0-9_-]{0,48}", op):
-        errs.append(f"line {line_no}: vector row has invalid `op` `{op}`")
+
+    has_op = "op" in row
+    has_fn = "function" in row
+    if has_op and has_fn and row.get("op") != row.get("function"):
+        errs.append(f"{loc}: vector row has conflicting `op` (`{row.get('op')}`) and `function` (`{row.get('function')}`)")
+    else:
+        op_field = "op" if has_op else ("function" if has_fn else "op")
+        op = row.get(op_field)
+        if not isinstance(op, str) or not op.strip():
+            errs.append(f"{loc}: vector row missing non-empty `op`")
+        elif not OP_RE.fullmatch(op):
+            errs.append(f"{loc}: vector row has invalid `{op_field}` `{op}`")
+
     inp = row.get("input")
     if not isinstance(inp, dict) or len(inp) == 0:
-        errs.append(f"line {line_no}: vector row missing non-empty object `input`")
+        errs.append(f"{loc}: vector row missing non-empty object `input`")
     if "expected" not in row or row["expected"] is None:
-        errs.append(f"line {line_no}: vector row missing `expected`")
+        errs.append(f"{loc}: vector row missing `expected`")
     return errs
 
 
 def validate_target(target: str) -> dict:
-    jsonl_path, md_path = resolve_vector_file(target)
+    jsonl_paths, md_path, check_count = resolve_vector_files(target)
     errors: list[str] = []
     keys: dict[str, dict] = {}
     vectors: list[dict] = []
     seen_ids: set[str] = set()
+    multi_file = len(jsonl_paths) > 1
 
-    if not jsonl_path.is_file():
+    if Path(target).is_symlink():
         return {
             "target": target,
-            "jsonl": str(jsonl_path),
+            "jsonl": str(jsonl_paths[0]),
+            "jsonl_files": [str(p) for p in jsonl_paths],
             "md": str(md_path) if md_path else None,
             "keys": {},
             "vectors": [],
+            "schema_valid": 0,
+            "negative_vectors": 0,
             "passed": 0,
             "failed": 1,
             "skipped": 0,
             "total": 0,
-            "errors": [f"vectors file not found: {jsonl_path}"],
+            "errors": [f"refused symlink target: {target}"],
         }
 
-    raw_lines = jsonl_path.read_text(encoding="utf-8").splitlines()
     row_passed = 0
     row_failed = 0
-    for idx, line in enumerate(raw_lines, start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            row = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            errors.append(f"line {idx}: invalid JSON ({exc.msg})")
+    negative_vectors = 0
+
+    for jsonl_path in jsonl_paths:
+        if jsonl_path.is_symlink():
+            errors.append(f"refused symlink vector file: {jsonl_path}")
             row_failed += 1
             continue
-        if not isinstance(row, dict):
-            errors.append(f"line {idx}: JSONL row must be an object")
+        if not jsonl_path.is_file():
+            errors.append(f"vectors file not found: {jsonl_path}")
             row_failed += 1
             continue
-        if row.get("format") != VECTOR_FORMAT:
-            errors.append(f"line {idx}: `format` must be `{VECTOR_FORMAT}`, got `{row.get('format')}`")
-            row_failed += 1
-            continue
-        if row.get("kind") == "key":
-            row_errs = validate_key_row(row, idx)
-            if row_errs:
-                errors.extend(row_errs)
+
+        raw_lines = jsonl_path.read_text(encoding="utf-8").splitlines()
+        for idx, line in enumerate(raw_lines, start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            loc = f"{jsonl_path.name}:{idx}" if multi_file else f"line {idx}"
+            try:
+                row = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                errors.append(f"{loc}: invalid JSON ({exc.msg})")
                 row_failed += 1
-            else:
-                keys[row["key"]] = row
-        else:
-            row_errs = validate_vector_row(row, idx, seen_ids)
-            if row_errs:
-                errors.extend(row_errs)
+                continue
+            if not isinstance(row, dict):
+                errors.append(f"{loc}: JSONL row must be an object")
                 row_failed += 1
+                continue
+            if row.get("format") != VECTOR_FORMAT:
+                errors.append(f"{loc}: `format` must be `{VECTOR_FORMAT}`, got `{row.get('format')}`")
+                row_failed += 1
+                continue
+            if row.get("kind") == "key":
+                row_errs = validate_key_row(row, loc)
+                if row_errs:
+                    errors.extend(row_errs)
+                    row_failed += 1
+                else:
+                    keys[row["key"]] = row
             else:
-                vectors.append(row)
-                row_passed += 1
+                row_errs = validate_vector_row(row, loc, seen_ids)
+                if row_errs:
+                    errors.extend(row_errs)
+                    row_failed += 1
+                else:
+                    vectors.append(row)
+                    row_passed += 1
+                    if is_negative_vector(row):
+                        negative_vectors += 1
 
     declared = declared_count_from_md(md_path)
-    if declared is not None and len(vectors) != declared:
+    if check_count and declared is not None and len(vectors) != declared:
+        source_desc = (
+            f"{len(jsonl_paths)} vector files in {jsonl_paths[0].parent}"
+            if multi_file
+            else str(jsonl_paths[0])
+        )
         errors.append(
-            f"{md_path}: declared count ({declared}) does not match vector rows in {jsonl_path} ({len(vectors)})"
+            f"{md_path}: declared count ({declared}) does not match vector rows in {source_desc} ({len(vectors)})"
         )
         row_failed += 1
 
     return {
         "target": target,
-        "jsonl": str(jsonl_path),
+        "jsonl": str(jsonl_paths[0]),
+        "jsonl_files": [str(p) for p in jsonl_paths],
         "md": str(md_path) if md_path else None,
         "declared_count": declared,
         "keys": keys,
         "vectors": vectors,
-        "passed": row_passed if row_failed == 0 else row_passed,
+        "schema_valid": row_passed,
+        "negative_vectors": negative_vectors,
+        "passed": row_passed,
         "failed": row_failed,
         "skipped": 0,
         "total": len(vectors),
@@ -171,14 +270,18 @@ def validate_target(target: str) -> dict:
     }
 
 
-def execute_against_binary(binary: Path, vector: dict, keys: dict[str, dict], timeout_sec: int) -> tuple[str, str]:
+def execute_against_binary(
+    binary: Path, vector: dict, keys: dict[str, dict], timeout_sec: int
+) -> tuple[str, str, object]:
     """Execute one vector against a pinned offline adapter binary over stdin/stdout JSON.
 
-    Protocol:
+    Protocol (fail-closed on exit 0):
       stdin:  {"format": "shrincs-vector/1", "vector": {...}, "keys": {...}}
-      stdout: {"status": "pass"|"fail"|"skip", "detail": "..."}
+      stdout: last non-empty line MUST be a JSON object with explicit
+              {"status": "pass"|"fail"|"skip", "detail"?: "...", "actual"?: ...}
     """
-    payload = json.dumps({"format": VECTOR_FORMAT, "vector": vector, "keys": keys}).encode("utf-8")
+    wire_vec = vector if "op" in vector or "function" not in vector else {**vector, "op": vector["function"]}
+    payload = json.dumps({"format": VECTOR_FORMAT, "vector": wire_vec, "keys": keys}).encode("utf-8")
     try:
         proc = subprocess.run(
             [str(binary)],
@@ -189,29 +292,43 @@ def execute_against_binary(binary: Path, vector: dict, keys: dict[str, dict], ti
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return "fail", f"{binary.name}: timeout after {timeout_sec}s"
+        return "fail", f"{binary.name}: timeout after {timeout_sec}s", _NO_ACTUAL
     except OSError as exc:
-        return "fail", f"{binary.name}: exec failed ({exc})"
+        return "fail", f"{binary.name}: exec failed ({exc})", _NO_ACTUAL
 
-    out = proc.stdout.decode("utf-8", errors="replace").strip()
+    stdout_text = proc.stdout.decode("utf-8", errors="replace")
+    lines = [ln.strip() for ln in stdout_text.splitlines() if ln.strip()]
     if proc.returncode == 0:
-        if not out:
-            return "pass", ""
+        if not lines:
+            return "fail", f"{binary.name}: empty stdout on exit 0", _NO_ACTUAL
+        last = lines[-1]
         try:
-            res = json.loads(out.splitlines()[-1])
-            st = res.get("status", "pass")
-            if st in ("pass", "fail", "skip"):
-                return st, str(res.get("detail", ""))
-        except json.JSONDecodeError:
-            pass
-        return "pass", ""
-    return "fail", f"{binary.name}: exit {proc.returncode} ({out[:200]})"
+            res = json.loads(last)
+        except json.JSONDecodeError as exc:
+            return "fail", f"{binary.name}: invalid JSON on exit 0 ({exc.msg}: {last[:120]})", _NO_ACTUAL
+        if not isinstance(res, dict):
+            return "fail", f"{binary.name}: non-object JSON on exit 0 ({type(res).__name__})", _NO_ACTUAL
+        st = res.get("status")
+        if not isinstance(st, str) or st not in ("pass", "fail", "skip"):
+            return "fail", f"{binary.name}: missing or invalid status on exit 0 ({str(st)[:64]})", _NO_ACTUAL
+        detail = str(res.get("detail", ""))[:MAX_DETAIL_LEN]
+        actual = res["actual"] if ("actual" in res and res["actual"] is not None) else _NO_ACTUAL
+        return st, detail, actual
+    err_snip = (lines[-1] if lines else proc.stderr.decode("utf-8", errors="replace").strip())[:MAX_DETAIL_LEN]
+    return "fail", f"{binary.name}: exit {proc.returncode} ({err_snip})", _NO_ACTUAL
 
 
 def run_offline_execution(validated: dict, bin_dir: Path, timeout_sec: int) -> dict:
     """Run validated vectors against any executable pinned binaries mounted read-only in `bin_dir`."""
+    schema_valid = validated.get("schema_valid", validated["passed"])
     if validated["failed"] > 0:
-        return validated
+        # Never report passed vectors in execute mode when schema validation failed and zero binaries ran.
+        return {
+            **validated,
+            "schema_valid": schema_valid,
+            "passed": 0,
+            "skipped": 0,
+        }
     binaries = sorted(
         p for p in (bin_dir.iterdir() if bin_dir.is_dir() else [])
         if p.is_file() and os.access(p, os.X_OK)
@@ -219,6 +336,7 @@ def run_offline_execution(validated: dict, bin_dir: Path, timeout_sec: int) -> d
     if not binaries:
         return {
             **validated,
+            "schema_valid": schema_valid,
             "passed": 0,
             "failed": 0,
             "skipped": validated["total"],
@@ -228,39 +346,88 @@ def run_offline_execution(validated: dict, bin_dir: Path, timeout_sec: int) -> d
     failed = 0
     skipped = 0
     errors = list(validated["errors"])
+    by_binary: dict[str, dict[str, int]] = {
+        b.name: {"passed": 0, "failed": 0, "skipped": 0} for b in binaries
+    }
+    disagreements: list[dict] = []
+    disagreement_count = 0
+    status_bucket = {"pass": "passed", "fail": "failed", "skip": "skipped"}
+
     for vec in validated["vectors"]:
+        vid = str(vec.get("id", "?"))
         vec_failed = False
         vec_skipped = True
+        b_statuses: dict[str, str] = {}
+        b_actual_canon: dict[str, str] = {}
+        b_actual_preview: dict[str, object] = {}
+
         for b in binaries:
-            st, detail = execute_against_binary(b, vec, validated["keys"], timeout_sec)
+            st, detail, actual = execute_against_binary(b, vec, validated["keys"], timeout_sec)
+            b_statuses[b.name] = st
+            by_binary[b.name][status_bucket[st]] += 1
+            if actual is not _NO_ACTUAL:
+                canon, preview = _bound_actual(actual)
+                b_actual_canon[b.name] = canon
+                b_actual_preview[b.name] = preview
             if st == "fail":
                 vec_failed = True
                 vec_skipped = False
-                errors.append(f"{vec.get('id', '?')}: {detail}")
+                errors.append(f"{vid}: {detail}" if detail else f"{vid}: {b.name}: failed")
             elif st == "pass":
                 vec_skipped = False
+
+        status_disagree = "pass" in b_statuses.values() and "fail" in b_statuses.values()
+        actual_disagree = len(b_actual_canon) >= 2 and len(set(b_actual_canon.values())) > 1
+        if status_disagree or actual_disagree:
+            reasons = []
+            if status_disagree:
+                reasons.append("status")
+            if actual_disagree:
+                reasons.append("actual")
+            reason = "+".join(reasons)
+            vec_failed = True
+            vec_skipped = False
+            disagreement_count += 1
+            errors.append(f"{vid}: cross-binary disagreement ({reason})")
+            if len(disagreements) < MAX_DISAGREEMENTS:
+                entry: dict[str, object] = {
+                    "id": vid,
+                    "reason": reason,
+                    "statuses": b_statuses,
+                }
+                if actual_disagree:
+                    entry["actual"] = b_actual_preview
+                disagreements.append(entry)
+
         if vec_failed:
             failed += 1
         elif vec_skipped:
             skipped += 1
         else:
             passed += 1
-    return {
+
+    out = {
         **validated,
+        "schema_valid": schema_valid,
         "binaries": [b.name for b in binaries],
+        "by_binary": by_binary,
+        "disagreements": disagreements,
         "passed": passed,
         "failed": failed,
         "skipped": skipped,
         "errors": errors,
     }
+    if disagreement_count > len(disagreements):
+        out["disagreements_truncated"] = disagreement_count - len(disagreements)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Validate and execute SHRINCS cross-test vector sets offline.")
-    ap.add_argument("--dry-run", action="store_true", help="Schema-validate vectors.jsonl and check count against TVS-*.md without running binaries")
+    ap.add_argument("--dry-run", action="store_true", help="Schema-validate vector JSONL files and check count against TVS-*.md without running binaries")
     ap.add_argument("--bin-dir", default=os.environ.get("SHRINCS_PIN_BIN_DIR", "/opt/shrincs/pins/bin"), help="Read-only directory containing pinned offline binaries")
     ap.add_argument("--timeout-sec", type=int, default=30, help="Per-vector execution timeout in seconds")
-    ap.add_argument("targets", nargs="+", help="TVS-* directory, TVS-*.md, or vectors.jsonl paths")
+    ap.add_argument("targets", nargs="+", help="TVS-* directory, TVS-*.md, or vectors*.jsonl paths")
     args = ap.parse_args(argv)
 
     results = []
@@ -268,8 +435,13 @@ def main(argv: list[str] | None = None) -> int:
     total_failed = 0
     total_skipped = 0
     total_vectors = 0
+    total_schema_valid = 0
+    total_negative_vectors = 0
     total_keys = 0
     all_errors: list[str] = []
+    total_by_binary: dict[str, dict[str, int]] = {}
+    all_disagreements: list[dict] = []
+    total_disagreements_truncated = 0
 
     for target in args.targets:
         v = validate_target(target)
@@ -279,18 +451,37 @@ def main(argv: list[str] | None = None) -> int:
         total_failed += v["failed"]
         total_skipped += v["skipped"]
         total_vectors += v["total"]
+        total_schema_valid += v.get("schema_valid", 0)
+        total_negative_vectors += v.get("negative_vectors", 0)
         total_keys += len(v["keys"])
         all_errors.extend(v["errors"])
+        if "by_binary" in v:
+            for bname, counts in v["by_binary"].items():
+                agg = total_by_binary.setdefault(bname, {"passed": 0, "failed": 0, "skipped": 0})
+                agg["passed"] += counts["passed"]
+                agg["failed"] += counts["failed"]
+                agg["skipped"] += counts["skipped"]
+        if "disagreements" in v:
+            room = max(0, MAX_DISAGREEMENTS - len(all_disagreements))
+            all_disagreements.extend(v["disagreements"][:room])
+            overflow = max(0, len(v["disagreements"]) - room)
+            total_disagreements_truncated += overflow + v.get("disagreements_truncated", 0)
         results.append({
             "target": v["target"],
             "keys": len(v["keys"]),
             "declared_count": v.get("declared_count"),
+            "schema_valid": v.get("schema_valid", 0),
+            "negative_vectors": v.get("negative_vectors", 0),
             "passed": v["passed"],
             "failed": v["failed"],
             "skipped": v["skipped"],
             "total": v["total"],
             "errors": v["errors"],
+            **({"jsonl_files": v["jsonl_files"]} if len(v.get("jsonl_files", [])) > 1 else {}),
             **({"binaries": v["binaries"]} if "binaries" in v else {}),
+            **({"by_binary": v["by_binary"]} if "by_binary" in v else {}),
+            **({"disagreements": v["disagreements"]} if "disagreements" in v else {}),
+            **({"disagreements_truncated": v["disagreements_truncated"]} if "disagreements_truncated" in v else {}),
             **({"note": v["note"]} if "note" in v else {}),
         })
 
@@ -298,12 +489,17 @@ def main(argv: list[str] | None = None) -> int:
         "schema": "shrincs-tvs-run/1",
         "mode": "dry-run" if args.dry_run else "execute",
         "keys": total_keys,
+        "schema_valid": total_schema_valid,
+        "negative_vectors": total_negative_vectors,
         "passed": total_passed,
         "failed": total_failed,
         "skipped": total_skipped,
         "total": total_vectors,
         "targets": results,
         "errors": all_errors,
+        **({"by_binary": total_by_binary} if total_by_binary else {}),
+        **({"disagreements": all_disagreements} if (total_by_binary or all_disagreements) else {}),
+        **({"disagreements_truncated": total_disagreements_truncated} if total_disagreements_truncated else {}),
     }
     print(json.dumps(summary, sort_keys=True))
     if total_failed > 0:

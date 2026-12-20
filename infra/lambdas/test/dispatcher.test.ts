@@ -4,7 +4,7 @@ import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import { createHash } from "node:crypto";
 import { hashRecordMarkdown } from "../../../checker/src/auto-review.ts";
 import { Dispatcher, jobFile, jobWorthy, limitBytes, makeHandler, parseMessage, parseTestMessage, verifySha256, type DispatchMessage } from "../dispatcher/handler.ts";
-import { ACTIVE_JOB_TYPES, JOB_TYPES, canTransition, evidenceDirs, inferObjectId, jobHoursUsed, jobId, jobTypesFor, recordPathForObject, runningCount, sourcesOf, vmMayBeAlive, type JobRecord, type TestSpec } from "../dispatcher/jobs.ts";
+import { ACTIVE_JOB_TYPES, JOB_TYPES, canTransition, evidenceDirs, inferObjectId, jobHoursUsed, jobId, jobTypesFor, recordPathForObject, runningCount, sourcesOf, tvsDirs, vmMayBeAlive, type JobRecord, type TestSpec } from "../dispatcher/jobs.ts";
 import { REQUIRED_ENV, configFromEnv } from "../dispatcher/main.ts";
 import type { CompareFile, DispatcherDeps, QuotaConsumeRequest, RunInstancesRequest } from "../dispatcher/ports.ts";
 import { Clock, FakeJobsTable } from "./dispatcher-fakes.ts";
@@ -983,5 +983,62 @@ describe("job.json and evidence dirs", () => {
     expect(await both.d.handle(await arrive(both.d, both.calls, prEvent()))).toEqual([`launched:${jobId(7, "crosstest", SHA1)}`]);
     const withRecord = JSON.parse(both.calls.text.at(-1)!.Body);
     expect(withRecord).toMatchObject({ object_id: "TVS-000001", content_hash: recordHash });
+  });
+
+  it("scopes crosstest jobs via validated tvs_dirs in job.json, supports vectors-*.jsonl shards, and refuses >50 TVS dirs (#63501, #72449)", async () => {
+    expect(tvsDirs([
+      "crosstest/vectors/TVS-000023/vectors.jsonl",
+      "crosstest/vectors/TVS-000060/vectors-sweep-f.jsonl",
+      "crosstest/vectors/TVS-000001.md",
+      "crosstest/vectors/TVS-000023.md",
+      "crosstest/vectors/TVS-bad/vectors.jsonl",
+      "crosstest/vectors/TVS-000002/../TVS-000003/vectors.jsonl",
+      "crosstest/adapters/ADP-000001/run.py",
+    ])).toEqual(["crosstest/vectors/TVS-000001", "crosstest/vectors/TVS-000023", "crosstest/vectors/TVS-000060"]);
+
+    expect(inferObjectId("crosstest", ["crosstest/vectors/TVS-000060/vectors-sweep-f.jsonl"])).toBe("TVS-000060");
+    expect(inferObjectId("crosstest", ["crosstest/vectors/TVS-000060/vectors-sweep-f.jsonl", "crosstest/vectors/TVS-000061.md"])).toBeUndefined();
+
+    // PR touching specific TVS-* vector set writes tvs_dirs to job.json and preserves on Spot requeue
+    const s1 = setup();
+    s1.deps.config.enabledJobTypes = ["crosstest"];
+    s1.deps.config.launchTemplates = { crosstest: "lt-ct" };
+    s1.deps.github.compareCommits = async () => ({
+      files: [
+        { filename: "crosstest/vectors/TVS-000023/vectors.jsonl", status: "added" },
+        { filename: "crosstest/vectors/TVS-000023.md", status: "added" },
+      ],
+    });
+    const out1 = await s1.d.handle(await arrive(s1.d, s1.calls, prEvent()));
+    const ctId = jobId(7, "crosstest", SHA1);
+    expect(out1).toEqual([`launched:${ctId}`]);
+    expect(JSON.parse(s1.calls.text.at(-1)!.Body).tvs_dirs).toEqual(["crosstest/vectors/TVS-000023"]);
+    await s1.jobs.updateItem(ctId, { state: "FAILED", requeued: true });
+    await s1.d.handle({ type: "requeue", job_id: ctId, market: "on-demand" });
+    expect(JSON.parse(s1.calls.text.at(-1)!.Body).tvs_dirs).toEqual(["crosstest/vectors/TVS-000023"]);
+
+    // PR touching only adapters omits tvs_dirs so runner scans all TVS-* dirs
+    const s2 = setup();
+    s2.deps.config.enabledJobTypes = ["crosstest"];
+    s2.deps.config.launchTemplates = { crosstest: "lt-ct" };
+    s2.deps.github.compareCommits = async () => ({
+      files: [{ filename: "crosstest/adapters/ADP-000001/adapter.py", status: "added" }],
+    });
+    await s2.d.handle(await arrive(s2.d, s2.calls, prEvent()));
+    expect(JSON.parse(s2.calls.text.at(-1)!.Body).tvs_dirs).toBeUndefined();
+
+    // >50 TVS dirs refused before quota/VM launch
+    const s3 = setup();
+    s3.deps.config.enabledJobTypes = ["crosstest"];
+    s3.deps.config.launchTemplates = { crosstest: "lt-ct" };
+    s3.deps.github.compareCommits = async () => ({
+      files: Array.from({ length: 51 }, (_, i) => ({
+        filename: `crosstest/vectors/TVS-${String(i + 1).padStart(6, "0")}/vectors.jsonl`,
+        status: "added",
+      })),
+    });
+    expect(await s3.d.handle(await arrive(s3.d, s3.calls, prEvent()))).toEqual(["failed:too-many-tvs-dirs"]);
+    expect(s3.calls.quota).toHaveLength(0);
+    expect(s3.calls.run).toHaveLength(0);
   });
 });

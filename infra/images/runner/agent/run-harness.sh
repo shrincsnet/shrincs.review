@@ -29,33 +29,44 @@ HARNESS_DIR=${SHRINCS_HARNESS_DIR:-/harness}
 SRC=$WORK/src
 export HOME=/tmp TMPDIR=/tmp LC_ALL=C.UTF-8
 
-# 1. Job file: job_type + evidence dirs, re-validated (python3 -I: no site, no cwd on sys.path, no PYTHON* env).
+# 1. Job file: job_type + evidence dirs + optional tvs_dirs, re-validated (python3 -I: no site, no cwd on sys.path, no PYTHON* env).
 META_FILE=$(mktemp) || exit 4
 if ! python3 -I - "$INPUT/job.json" >"$META_FILE" <<'PY'
 import json, re, sys
 ALLOWED_TYPES = {"harness-untrusted", "crosstest", "lean-build", "lean-check", "rocq-build", "rocq-check"}
+EVIDENCE_RE = re.compile(r"^findings/FND-[0-9]{1,9}/evidence$")
+TVS_DIR_RE = re.compile(r"^crosstest/vectors/TVS-[0-9]{1,9}$")
 try:
     with open(sys.argv[1], "rb") as f:
         raw = f.read(65537)
     if len(raw) > 65536:
         sys.exit(4)
     job = json.loads(raw.decode("utf-8"))
+    if not isinstance(job, dict) or job.get("schema") != "shrincs-job-1":
+        sys.exit(4)
     jtype = job.get("job_type", "harness-untrusted")
     dirs = job["evidence_dirs"]
+    tdirs = job.get("tvs_dirs", [])
     obj = job.get("object_id")
     ok = (
         isinstance(jtype, str)
         and jtype in ALLOWED_TYPES
         and isinstance(dirs, list)
         and len(dirs) <= 50
-        and all(isinstance(d, str) and re.fullmatch(r"findings/FND-[0-9]{1,9}/evidence", d) for d in dirs)
+        and all(isinstance(d, str) and EVIDENCE_RE.fullmatch(d) for d in dirs)
+        and isinstance(tdirs, list)
+        and len(tdirs) <= 50
+        and all(isinstance(d, str) and TVS_DIR_RE.fullmatch(d) for d in tdirs)
+        and tdirs == sorted(set(tdirs))
         and (obj is None or (isinstance(obj, str) and re.fullmatch(r"[A-Z]+-[A-Za-z0-9-]{1,56}", obj) is not None))
     )
-    if not ok or job.get("schema") != "shrincs-job-1":
+    if not ok:
         sys.exit(4)
     print(f"{jtype}\t{obj or ''}")
     for d in dirs:
-        print(d)
+        print(f"E:{d}")
+    for d in tdirs:
+        print(f"T:{d}")
 except Exception:
     sys.exit(4)
 PY
@@ -69,7 +80,14 @@ mapfile -t META_LINES <"$META_FILE"
 rm -f -- "$META_FILE"
 META_HEAD="${META_LINES[0]:-harness-untrusted}"
 IFS=$'\t' read -r JOB_TYPE JOB_OBJECT_ID <<<"$META_HEAD"
-EVIDENCE_DIRS=("${META_LINES[@]:1}")
+EVIDENCE_DIRS=()
+TVS_DIRS=()
+for line in "${META_LINES[@]:1}"; do
+  case "$line" in
+    E:*) EVIDENCE_DIRS+=("${line#E:}") ;;
+    T:*) TVS_DIRS+=("${line#T:}") ;;
+  esac
+done
 TARGET_OBJECT_ID="${JOB_OBJECT_ID:-${SHRINCS_OBJECT_ID:-}}"
 if [ -n "$TARGET_OBJECT_ID" ]; then
   export SHRINCS_OBJECT_ID="$TARGET_OBJECT_ID"
@@ -102,6 +120,24 @@ resolve_under_src() {
       return 1
       ;;
   esac
+}
+
+# Verify every `vectors.jsonl` / `vectors-*.jsonl` entry in `$1` is a real regular file under `$SRC_REAL`
+# (return 2 on symlink/escape, 1 if no vector JSONL files exist, 0 if valid).
+check_tvs_vector_files() {
+  local dir_real="$1"
+  local found=0 vf v_real
+  for vf in "$dir_real/vectors.jsonl" "$dir_real"/vectors-*.jsonl; do
+    [ -e "$vf" ] || [ -L "$vf" ] || continue
+    v_real=$(resolve_under_src "$vf") || {
+      echo "shrincs-harness: refused ($vf is a symlink or escapes the source tree)"
+      return 2
+    }
+    if [ -f "$v_real" ]; then
+      found=1
+    fi
+  done
+  [ "$found" -eq 1 ] && return 0 || return 1
 }
 
 check_lakefiles() {
@@ -339,20 +375,48 @@ case "$JOB_TYPE" in
       exit 5
     fi
     TARGETS=()
-    for d in "$VECTORS_REAL"/TVS-*; do
-      [ -e "$d" ] || [ -L "$d" ] || continue
-      d_real=$(resolve_under_src "$d") || {
-        echo "shrincs-harness: refused (crosstest target $d is a symlink or escapes the source tree)"
-        exit 1
-      }
-      if [ -d "$d_real" ] && { [ -e "$d_real/vectors.jsonl" ] || [ -L "$d_real/vectors.jsonl" ]; }; then
-        v_real=$(resolve_under_src "$d_real/vectors.jsonl") || {
-          echo "shrincs-harness: refused ($d/vectors.jsonl is a symlink or escapes the source tree)"
+    if [ "${#TVS_DIRS[@]}" -gt 0 ]; then
+      # Scoped to PR-touched TVS-* directories from trusted job.json: every declared dir must exist inside $SRC_REAL.
+      for td in "${TVS_DIRS[@]}"; do
+        [ -n "$td" ] || continue
+        if [ ! -e "$SRC/$td" ] && [ ! -L "$SRC/$td" ]; then
+          echo "shrincs-harness: requested tvs_dir $td missing"
+          exit 1
+        fi
+        d_real=$(resolve_under_src "$SRC/$td") || {
+          echo "shrincs-harness: refused (requested tvs_dir $td is a symlink or escapes the source tree)"
           exit 1
         }
-        [ -f "$v_real" ] && TARGETS+=("$d_real")
-      fi
-    done
+        if [ ! -d "$d_real" ]; then
+          echo "shrincs-harness: requested tvs_dir $td is not a directory"
+          exit 1
+        fi
+        check_tvs_vector_files "$d_real"
+        vrc=$?
+        if [ "$vrc" -ne 0 ]; then
+          [ "$vrc" -eq 1 ] && echo "shrincs-harness: requested tvs_dir $td missing vectors.jsonl"
+          exit 1
+        fi
+        TARGETS+=("$d_real")
+      done
+    else
+      for d in "$VECTORS_REAL"/TVS-*; do
+        [ -e "$d" ] || [ -L "$d" ] || continue
+        d_real=$(resolve_under_src "$d") || {
+          echo "shrincs-harness: refused (crosstest target $d is a symlink or escapes the source tree)"
+          exit 1
+        }
+        if [ -d "$d_real" ]; then
+          check_tvs_vector_files "$d_real"
+          vrc=$?
+          if [ "$vrc" -eq 2 ]; then
+            exit 1
+          elif [ "$vrc" -eq 0 ]; then
+            TARGETS+=("$d_real")
+          fi
+        fi
+      done
+    fi
     if [[ "$TARGET_OBJECT_ID" =~ ^TVS-[0-9]+$ ]]; then
       TARGET_DIR="$VECTORS_REAL/$TARGET_OBJECT_ID"
       if [ ! -e "$TARGET_DIR" ] && [ ! -L "$TARGET_DIR" ]; then
@@ -363,14 +427,18 @@ case "$JOB_TYPE" in
         echo "shrincs-harness: refused (target $TARGET_OBJECT_ID is a symlink or escapes the source tree)"
         exit 1
       }
-      if [ ! -d "$TARGET_REAL" ] || { [ ! -e "$TARGET_REAL/vectors.jsonl" ] && [ ! -L "$TARGET_REAL/vectors.jsonl" ]; }; then
+      if [ ! -d "$TARGET_REAL" ]; then
         echo "shrincs-harness: target $TARGET_OBJECT_ID has no vectors.jsonl"
         exit 5
       fi
-      resolve_under_src "$TARGET_REAL/vectors.jsonl" >/dev/null || {
-        echo "shrincs-harness: refused (target $TARGET_OBJECT_ID vectors.jsonl escapes the source tree)"
+      check_tvs_vector_files "$TARGET_REAL"
+      vrc=$?
+      if [ "$vrc" -eq 2 ]; then
         exit 1
-      }
+      elif [ "$vrc" -ne 0 ]; then
+        echo "shrincs-harness: target $TARGET_OBJECT_ID has no vectors.jsonl"
+        exit 5
+      fi
       FOUND=0
       for d in "${TARGETS[@]}"; do
         if [ "$d" = "$TARGET_REAL" ]; then FOUND=1; fi

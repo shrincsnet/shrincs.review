@@ -290,6 +290,22 @@ class JobValidation(unittest.TestCase):
         j["test"]["deadline_minutes"] = 5
         self.bad(j, "job-test-keys")
 
+    def test_tvs_dirs_validation(self):
+        def mod(**kv):
+            j = copy.deepcopy(JOB)
+            j.update(kv)
+            return j
+
+        self.assertEqual(
+            self.ok(mod(tvs_dirs=["crosstest/vectors/TVS-000001", "crosstest/vectors/TVS-000023"]))["tvs_dirs"],
+            ["crosstest/vectors/TVS-000001", "crosstest/vectors/TVS-000023"],
+        )
+        self.bad(mod(tvs_dirs=["crosstest/vectors/TVS-000023", "crosstest/vectors/TVS-000001"]), "job-tvs-dirs-order")
+        self.bad(mod(tvs_dirs=["crosstest/vectors/TVS-000001"] * 2), "job-tvs-dirs-order")
+        self.bad(mod(tvs_dirs=["crosstest/vectors/../etc"]), "job-tvs-dirs")
+        self.bad(mod(tvs_dirs=["/crosstest/vectors/TVS-000001"]), "job-tvs-dirs")
+        self.bad(mod(tvs_dirs=[f"crosstest/vectors/TVS-{i:06d}" for i in range(51)]), "job-tvs-dirs")
+
     def test_bytes(self):
         ud = A.validate_user_data(UD)
         with self.assertRaises(A.Refuse):

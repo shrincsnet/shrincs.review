@@ -66,6 +66,7 @@ HOLD_MAX_S = 300  # test hold_seconds cap (job.json allows 0-900); keeps a held 
 ISOLATION_TIMEOUT_S = 300
 
 EVIDENCE_RE = re.compile(r"^findings/FND-[0-9]{1,9}/evidence$")
+TVS_DIR_RE = re.compile(r"^crosstest/vectors/TVS-[0-9]{1,9}$")
 JOB_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,127}$")
 JOB_TYPE_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 IID_RE = re.compile(r"^i-[0-9a-f]{8,32}$")
@@ -180,7 +181,7 @@ def validate_user_data(ud) -> dict:
 
 
 JOB_REQUIRED_KEYS = {"schema", "job_id", "instance_id", "job_type", "timeout_minutes", "evidence_dirs", "test"}
-JOB_OPTIONAL_KEYS = {"object_id", "content_hash", "witness"}
+JOB_OPTIONAL_KEYS = {"object_id", "content_hash", "witness", "tvs_dirs"}
 JOB_KEYS = JOB_REQUIRED_KEYS | JOB_OPTIONAL_KEYS
 TEST_KEYS = {"scenario", "selftest", "hold_seconds"}
 WITNESS_KEYS = {"schema", "kind", "entry", "pins", "expected_exit", "timeout_sec"}
@@ -223,6 +224,14 @@ def validate_job(job, ud: dict, iid: str) -> dict:
         raise Refuse("job-evidence-dirs")
     if dirs != sorted(set(dirs)):
         raise Refuse("job-evidence-dirs-order")
+    if "tvs_dirs" in job:
+        tdirs = job["tvs_dirs"]
+        if not isinstance(tdirs, list) or len(tdirs) > 50:
+            raise Refuse("job-tvs-dirs")
+        if not all(isinstance(d, str) and TVS_DIR_RE.fullmatch(d) for d in tdirs):
+            raise Refuse("job-tvs-dirs")
+        if tdirs != sorted(set(tdirs)):
+            raise Refuse("job-tvs-dirs-order")
     if "object_id" in job:
         if not isinstance(job["object_id"], str) or not OBJECT_ID_RE.match(job["object_id"]):
             raise Refuse("job-object-id")

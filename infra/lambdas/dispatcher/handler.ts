@@ -15,9 +15,9 @@ import { hashRecordMarkdown } from "../../../checker/src/auto-review.ts";
 import { validateWitnessManifest } from "../../../checker/src/schema.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import {
-  BOOT_GRACE_MIN, HOLD_MAX_SECONDS, JOB_TYPES, MAX_EVIDENCE_DIRS, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA,
+  BOOT_GRACE_MIN, HOLD_MAX_SECONDS, JOB_TYPES, MAX_EVIDENCE_DIRS, MAX_TVS_DIRS, SELFTESTS, TEST_EVIDENCE_DIRS, TEST_PR, TEST_SCENARIOS, TEST_SHA,
   checkerTypeForBuild, evidenceDirs, inferObjectId, instanceKey, isCheckerJobType, jobHoursUsed, jobId, jobTimeoutMinutes,
-  jobTypesFor, latestKey, recordPathForObject, runningCount, sourcesOf, utcDay,
+  jobTypesFor, latestKey, recordPathForObject, runningCount, sourcesOf, tvsDirs, utcDay,
   type CheckerDispatchMessage, type JobRecord, type Market, type Selftest, type TestScenario, type TestSpec, type WitnessJobMeta,
 } from "./jobs.ts";
 import type { CompareFile, DispatcherDeps, RunInstancesRequest } from "./ports.ts";
@@ -248,6 +248,7 @@ export function jobFile(job: JobRecord, instanceId: string, evidence: readonly s
     job_type: job.job_type,
     timeout_minutes: jobTimeoutMinutes(job.job_type),
     evidence_dirs: [...evidence],
+    ...(job.tvs_dirs && job.tvs_dirs.length > 0 ? { tvs_dirs: [...job.tvs_dirs] } : {}),
     ...(job.object_id ? { object_id: job.object_id } : {}),
     ...(job.content_hash ? { content_hash: job.content_hash } : {}),
     ...(job.witness ? { witness: job.witness } : {}),
@@ -337,12 +338,14 @@ export class Dispatcher {
     const types = jobTypesFor(touched, this.d.config.enabledJobTypes);
     if (types.length === 0) return [...out, "no-job"];
     const evidence = evidenceDirs(touched);
+    const tvs = tvsDirs(touched);
     for (const t of types) {
       // harness-untrusted runs per evidence dir; `FND-*` matching a non-numeric ID leaves nothing to run.
       if (t === "harness-untrusted" && evidence.length === 0) out.push(`no-evidence:${t}`);
       // More than the contract allows: fail the job visibly instead of running a subset (no VM, no quota).
       else if (t === "harness-untrusted" && evidence.length > MAX_EVIDENCE_DIRS) out.push(yield* this.refuse(ev, t, "too-many-evidence-dirs", evidence.length));
-      else out.push(yield* this.dispatchOne(ev, t, msg.deferrals, t === "harness-untrusted" ? evidence : [], nonRemoved));
+      else if (t === "crosstest" && tvs.length > MAX_TVS_DIRS) out.push(yield* this.refuse(ev, t, "too-many-tvs-dirs", tvs.length));
+      else out.push(yield* this.dispatchOne(ev, t, msg.deferrals, t === "harness-untrusted" ? evidence : [], nonRemoved, t === "crosstest" ? tvs : []));
     }
     return out;
   });
@@ -405,6 +408,7 @@ export class Dispatcher {
     deferrals: number,
     evidence: string[],
     touchedFiles: readonly CompareFile[] = [],
+    tvs: string[] = [],
   ) {
     const pr = ev.pr;
     const id = jobId(pr.number, jobType, pr.head_sha);
@@ -451,6 +455,7 @@ export class Dispatcher {
     const job: JobRecord = existing && existing.kind === "job" ? existing : {
       kind: "job", job_id: id, pr: pr.number, head_sha: pr.head_sha, job_type: jobType, role: "job", author_id: pr.author_id,
       market: "spot", attempt: 1, state: "QUEUED", created_at: iso(now), expires_at: ttl(now), evidence_dirs: evidence,
+      ...(tvs.length > 0 ? { tvs_dirs: tvs } : {}),
       ...(objectId ? { object_id: objectId } : {}),
       ...(contentHash ? { content_hash: contentHash } : {}),
       ...(witness ? { witness } : {}),
@@ -618,6 +623,7 @@ export class Dispatcher {
       market: "on-demand", attempt: 2, parent_job_id: parent.job_id, state: "QUEUED", created_at: iso(now), expires_at: ttl(now),
       ...(parent.check_run_id !== undefined ? { check_run_id: parent.check_run_id } : {}),
       ...(parent.evidence_dirs ? { evidence_dirs: parent.evidence_dirs } : {}),
+      ...(parent.tvs_dirs ? { tvs_dirs: parent.tvs_dirs } : {}),
       ...(parent.input_key ? { input_key: parent.input_key } : {}),
       ...(parent.input_sha256 ? { input_sha256: parent.input_sha256 } : {}),
       ...(parent.object_id ? { object_id: parent.object_id } : {}),

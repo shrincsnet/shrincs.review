@@ -176,6 +176,8 @@ export interface JobRecord {
   attestation_sent_at?: string;
   /** `evidence_dirs` written to job.json (CONTRACT §3); copied to the on-demand re-run. */
   evidence_dirs?: string[];
+  /** Optional scoped `crosstest/vectors/TVS-*` dirs written to job.json; copied to the on-demand re-run. */
+  tvs_dirs?: string[];
   /** Subject record ID (`FND-*` | `PRF-*` | `TVS-*` | `ADP-*`) attested by this job. */
   object_id?: string;
   /** Deterministic SHA-256 `hashRecord` content hash of the subject markdown record for attestation binding. */
@@ -281,6 +283,10 @@ export const MAX_EVIDENCE_DIRS = 50;
 const EVIDENCE_RE = /^(findings\/FND-[0-9]{1,9}\/evidence)\/./;
 export const EVIDENCE_DIR_RE = /^findings\/FND-[0-9]{1,9}\/evidence$/;
 
+export const MAX_TVS_DIRS = 50;
+const TVS_TOUCHED_RE = /^(crosstest\/vectors\/TVS-[0-9]{1,9})(?:\/.|\.md$)/;
+export const TVS_DIR_RE = /^crosstest\/vectors\/TVS-[0-9]{1,9}$/;
+
 /**
  * Sorted, unique `findings/FND-<digits>/evidence` dirs of the touched paths (CONTRACT §3). Never truncated: the
  * caller refuses more than MAX_EVIDENCE_DIRS (`too-many-evidence-dirs`) rather than run a subset.
@@ -294,9 +300,24 @@ export function evidenceDirs(paths: readonly string[]): string[] {
   return [...s].sort();
 }
 
+/**
+ * Sorted, unique `crosstest/vectors/TVS-<digits>` dirs of touched paths. Empty when a crosstest PR touches only
+ * adapters or model code (in which case the runner scans all repo `TVS-*` dirs). Never truncated: the caller
+ * refuses more than MAX_TVS_DIRS (`too-many-tvs-dirs`) rather than run a subset.
+ */
+export function tvsDirs(paths: readonly string[]): string[] {
+  const s = new Set<string>();
+  for (const p of paths) {
+    const m = TVS_TOUCHED_RE.exec(p);
+    if (m && !p.split("/").includes("..")) s.add(m[1]!);
+  }
+  return [...s].sort();
+}
+
 const FINDING_ID_RE = /^findings\/(FND-[0-9]{1,9})\//;
 const ANY_FINDING_DIR_RE = /^findings\/(FND-[^/]+)\//;
-const TVS_ID_RE = /^crosstest\/vectors\/(TVS-[0-9]{1,9})\/vectors\.jsonl$/;
+const TVS_ID_RE = /^crosstest\/vectors\/(TVS-[0-9]{1,9})\/vectors(?:-[A-Za-z0-9_.-]+)?\.jsonl$/;
+const ANY_CROSSTEST_SUBJECT_RE = /^crosstest\/(?:vectors\/(TVS-[^/]+?)(?:\.md|\/)|adapters\/(ADP-[^/]+)\/)/;
 const PRF_ID_RE = /^proofs\/registry\/(PRF-[0-9]{1,9})\.md$/;
 
 /** Canonical repo path for a subject record ID (`FND-*` | `TVS-*` | `ADP-*` | `PRF-*`). */
@@ -335,7 +356,14 @@ export function inferObjectId(jobType: string, paths: readonly string[]): string
       const m = TVS_ID_RE.exec(p);
       if (m) ids.add(m[1]!);
     }
-    return ids.size === 1 ? [...ids][0] : undefined;
+    if (ids.size !== 1) return undefined;
+    const id = [...ids][0]!;
+    for (const p of sorted) {
+      const m = ANY_CROSSTEST_SUBJECT_RE.exec(p);
+      const subject = m?.[1] ?? m?.[2];
+      if (subject && subject !== id) return undefined;
+    }
+    return id;
   }
   if (jobType === "lean-build" || jobType === "rocq-build" || jobType === "lean-check" || jobType === "rocq-check") {
     // Only attest a single explicit proof record (`PRF-*`): never fall back to an unrelated finding in the same PR.

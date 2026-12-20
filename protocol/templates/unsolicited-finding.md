@@ -51,6 +51,25 @@ executes it. Report only work actually checked. Required evidence and review rul
 The work packet may include an optional `research_method` worksheet. It does not change the assignment, rules or
 permissions; use it only to organize your check.
 
+### Optional declarative witness (`evidence/witness.json`)
+For reproducible isolated-runner execution (`harness-untrusted`), you may add a non-executable (`100644`)
+`findings/<FND-id>/evidence/witness.json` manifest instead of an ad-hoc `run.sh`. Exactly six keys are allowed:
+```json
+{
+  "schema": "shrincs-witness/1",
+  "kind": "python",
+  "entry": "repro.py",
+  "pins": ["PIN-R4-libshrincs"],
+  "expected_exit": 0,
+  "timeout_sec": 60
+}
+```
+- `kind`: `"python"` | `"rust"` | `"cpp"` | `"shell"`.
+- `entry`: safe relative path inside `evidence/` (`[A-Za-z0-9._-]+` path segments; no `..`, leading `/`, `\`, spaces, or ASCII control characters).
+- `pins`: unique baseline pin IDs from `baseline/` (verified by `presubmit`, `validate`, and the runner).
+- `expected_exit`: integer `0..255`. **Prefer `expected_exit: 0` with explicit internal positive and negative controls** inside your reproducer; compiler failures (`rustc`/`g++`) and execution timeouts always fail closed and never match `expected_exit`.
+- `timeout_sec`: integer `1..600`.
+
 ## Allowed paths (policy/paths.yaml)
 - `findings/FND-*/finding.md`
 - `findings/FND-*/evidence/**`

@@ -2,7 +2,7 @@
 // run-harness.sh locally with temp dirs standing in for /input and /work, and cross-checks the Python result writer
 // and SigV4 against the TypeScript implementations (result-collector/result.ts, host/src/sigv4.ts).
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -371,5 +371,184 @@ describe.skipIf(!BASH)("run-harness.sh", () => {
     expect(rRun.out).not.toContain("TAMPERED_LEAN");
     expect(rRun.out).toContain("HARNESS_ARGV=");
     expect(rRun.out).toContain("--run-lean");
+  });
+
+  it("scopes crosstest targets to job.json tvs_dirs and fails closed when a requested tvs_dir is missing (#63501)", () => {
+    const harnessDir = mkdtempSync(join(tmpdir(), "ro-harness-scoped-"));
+    const pinDir = mkdtempSync(join(tmpdir(), "pins-scoped-"));
+    roots.push(harnessDir, pinDir);
+    const repoRoot = resolve(import.meta.dirname, "../..");
+    writeFileSync(join(harnessDir, "run_tvs.py"), execFileSync("cat", [join(repoRoot, "crosstest/harness/run_tvs.py")]));
+    writeFileSync(join(pinDir, "bin-a"), "#!/bin/sh\necho '{\"status\":\"pass\"}'\n", { mode: 0o755 });
+
+    const validVec = JSON.stringify({ format: "shrincs-vector/1", id: "v1", op: "sign+verify", input: { a: "00" }, expected: true }) + "\n";
+    const brokenVec = "{not valid json\n";
+    const scopedJob = JSON.stringify({
+      schema: "shrincs-job-1", job_id: "ct-scoped", instance_id: "i-0123456789abcdef0",
+      job_type: "crosstest", timeout_minutes: 45, evidence_dirs: [], tvs_dirs: ["crosstest/vectors/TVS-000001"], test: null,
+    });
+
+    // Scoped run ignores unrelated broken TVS-000099 and passes TVS-000001
+    const sOk = setup({
+      "crosstest/vectors/TVS-000001/vectors.jsonl": validVec,
+      "crosstest/vectors/TVS-000099/vectors.jsonl": brokenVec,
+    }, [], { jobRaw: scopedJob });
+    const rOk = run({ ...sOk, extraEnv: { SHRINCS_HARNESS_DIR: harnessDir, SHRINCS_PIN_BIN_DIR: pinDir } });
+    expect(rOk.code, rOk.out).toBe(0);
+    expect(rOk.out).toContain('"passed": 1');
+
+    // Missing requested tvs_dir fails closed (exit 1)
+    const sMissing = setup({ "crosstest/vectors/TVS-000099/vectors.jsonl": validVec }, [], { jobRaw: scopedJob });
+    const rMissing = run({ ...sMissing, extraEnv: { SHRINCS_HARNESS_DIR: harnessDir, SHRINCS_PIN_BIN_DIR: pinDir } });
+    expect(rMissing.code, rMissing.out).toBe(1);
+
+    // Invalid tvs_dirs in job.json exits 4
+    const badJob = JSON.stringify({
+      schema: "shrincs-job-1", job_id: "ct-bad", instance_id: "i-0123456789abcdef0",
+      job_type: "crosstest", timeout_minutes: 45, evidence_dirs: [], tvs_dirs: ["crosstest/vectors/../etc"], test: null,
+    });
+    expect(run(setup({}, [], { jobRaw: badJob })).code).toBe(4);
+  });
+
+  it("run_tvs.py fails closed on exit-0 decoding, separates schema_valid on schema failure, and reports by_binary and disagreements (#63501)", () => {
+    const work = mkdtempSync(join(tmpdir(), "run-tvs-unit-"));
+    roots.push(work);
+    const repoRoot = resolve(import.meta.dirname, "../..");
+    const runTvs = join(repoRoot, "crosstest/harness/run_tvs.py");
+
+    const runPy = (args: string[]) => {
+      const r = spawnSync("python3", ["-I", runTvs, ...args], { encoding: "utf8", timeout: 15000 });
+      return { code: r.status, json: JSON.parse(r.stdout) as Record<string, unknown>, stderr: r.stderr };
+    };
+
+    // 1. Schema failure in execute mode reports passed: 0, schema_valid: 1, failed: 1
+    const tBadSchema = join(work, "TVS-bad");
+    mkdirSync(tBadSchema);
+    writeFileSync(
+      join(tBadSchema, "vectors.jsonl"),
+      JSON.stringify({ format: "shrincs-vector/1", id: "v1", op: "verify", input: { a: "00" }, expected: false }) + "\n" +
+      "{broken json\n",
+    );
+    const passBinDir = join(work, "bin-pass");
+    mkdirSync(passBinDir);
+    writeFileSync(join(passBinDir, "adapter-a"), "#!/bin/sh\necho '{\"status\":\"pass\"}'\n", { mode: 0o755 });
+    const rSchemaFail = runPy(["--bin-dir", passBinDir, tBadSchema]);
+    expect(rSchemaFail.code).toBe(1);
+    expect(rSchemaFail.json.passed).toBe(0);
+    expect(rSchemaFail.json.schema_valid).toBe(1);
+    expect(rSchemaFail.json.negative_vectors).toBe(1);
+    expect(rSchemaFail.json.failed).toBe(1);
+
+    // 2. Fail-closed on exit 0 with empty stdout, invalid JSON, non-dict JSON, missing status, unknown status
+    const tGood = join(work, "TVS-good");
+    mkdirSync(tGood);
+    writeFileSync(
+      join(tGood, "vectors.jsonl"),
+      JSON.stringify({ format: "shrincs-vector/1", id: "v1", op: "sign+verify", input: { a: "00" }, expected: true }) + "\n",
+    );
+    const badOutputs = [
+      ["empty", ""],
+      ["invalid-json", "not-json"],
+      ["list-json", "[]"],
+      ["bool-json", "true"],
+      ["missing-status", "{}"],
+      ["unknown-status", '{"status":"ok"}'],
+    ];
+    for (const [label, out] of badOutputs) {
+      const bdir = join(work, `bin-${label}`);
+      mkdirSync(bdir);
+      writeFileSync(join(bdir, "adapter"), `#!/bin/sh\nprintf '%s\\n' '${out}'\n`, { mode: 0o755 });
+      const res = runPy(["--bin-dir", bdir, tGood]);
+      expect(res.code, label).toBe(1);
+      expect(res.json.passed, label).toBe(0);
+      expect(res.json.failed, label).toBe(1);
+    }
+
+    // 3. Multi-binary: 1 pass + 1 skip reports exact by_binary counts and 0 disagreements
+    const bPassSkip = join(work, "bin-pass-skip");
+    mkdirSync(bPassSkip);
+    writeFileSync(join(bPassSkip, "a-wallet"), "#!/bin/sh\necho '{\"status\":\"pass\",\"actual\":\"deadbeef\"}'\n", { mode: 0o755 });
+    writeFileSync(join(bPassSkip, "b-node"), "#!/bin/sh\necho '{\"status\":\"skip\"}'\n", { mode: 0o755 });
+    const rPassSkip = runPy(["--bin-dir", bPassSkip, tGood]);
+    expect(rPassSkip.code).toBe(0);
+    expect(rPassSkip.json.passed).toBe(1);
+    expect(rPassSkip.json.by_binary).toEqual({
+      "a-wallet": { passed: 1, failed: 0, skipped: 0 },
+      "b-node": { passed: 0, failed: 0, skipped: 1 },
+    });
+    expect(rPassSkip.json.disagreements).toEqual([]);
+
+    // 4. Multi-binary: both return status=pass but differing non-null actual -> disagreement fails vector!
+    const bActualDiff = join(work, "bin-actual-diff");
+    mkdirSync(bActualDiff);
+    writeFileSync(join(bActualDiff, "a-impl"), "#!/bin/sh\necho '{\"status\":\"pass\",\"actual\":\"aa\"}'\n", { mode: 0o755 });
+    writeFileSync(join(bActualDiff, "b-impl"), "#!/bin/sh\necho '{\"status\":\"pass\",\"actual\":\"bb\"}'\n", { mode: 0o755 });
+    const rDiff = runPy(["--bin-dir", bActualDiff, tGood]);
+    expect(rDiff.code).toBe(1);
+    expect(rDiff.json.passed).toBe(0);
+    expect(rDiff.json.failed).toBe(1);
+    expect(rDiff.json.disagreements).toEqual([
+      { id: "v1", reason: "actual", statuses: { "a-impl": "pass", "b-impl": "pass" }, actual: { "a-impl": "aa", "b-impl": "bb" } },
+    ]);
+
+    // 5. Multi-binary: differing pass vs fail status -> disagreement recorded
+    const bStatusDiff = join(work, "bin-status-diff");
+    mkdirSync(bStatusDiff);
+    writeFileSync(join(bStatusDiff, "a-impl"), "#!/bin/sh\necho '{\"status\":\"pass\"}'\n", { mode: 0o755 });
+    writeFileSync(join(bStatusDiff, "b-impl"), "#!/bin/sh\necho '{\"status\":\"fail\",\"detail\":\"mismatch\"}'\n", { mode: 0o755 });
+    const rStatusDiff = runPy(["--bin-dir", bStatusDiff, tGood]);
+    expect(rStatusDiff.code).toBe(1);
+    expect(rStatusDiff.json.disagreements).toEqual([
+      { id: "v1", reason: "status", statuses: { "a-impl": "pass", "b-impl": "fail" } },
+    ]);
+  });
+
+  it("run_tvs.py validates multi-file vectors-*.jsonl sets, function alias rows, public-only key rows, and the live TVS-* corpus (#72449)", () => {
+    const work = mkdtempSync(join(tmpdir(), "run-tvs-72449-"));
+    roots.push(work);
+    const repoRoot = resolve(import.meta.dirname, "../..");
+    const runTvs = join(repoRoot, "crosstest/harness/run_tvs.py");
+
+    // Unit check: multi-shard vectors.jsonl + vectors-sweep-*.jsonl + auxiliary non-vector jsonl + function alias + public-only key row
+    const vecRoot = join(work, "vectors");
+    const tMulti = join(vecRoot, "TVS-000900");
+    mkdirSync(tMulti, { recursive: true });
+    writeFileSync(join(vecRoot, "TVS-000900.md"), "---\nid: TVS-000900\ncount: 3\n---\n");
+    writeFileSync(
+      join(tMulti, "vectors.jsonl"),
+      JSON.stringify({ format: "shrincs-vector/1", kind: "key", key: "k1", pubkey: "aa".repeat(48) }) + "\n" +
+      JSON.stringify({ format: "shrincs-vector/1", id: "v1", op: "sign+verify", input: { x: "00" }, expected: true }) + "\n",
+    );
+    writeFileSync(
+      join(tMulti, "vectors-sweep-a.jsonl"),
+      JSON.stringify({ format: "shrincs-vector/1", id: "v2", function: "wots_c_sign_verify", input: { x: "01" }, expected: { ok: true } }) + "\n",
+    );
+    writeFileSync(
+      join(tMulti, "vectors-hashtype-0.jsonl"),
+      JSON.stringify({ format: "shrincs-vector/1", id: "v3", op: "verify", input: { x: "02" }, expected: false }) + "\n",
+    );
+    // Auxiliary non-vector JSONL (as in TVS-000021 / TVS-000026) must not be ingested as vector shards
+    writeFileSync(join(tMulti, "published-results.jsonl"), JSON.stringify({ check: "aux", expected: true }) + "\n");
+
+    const rUnit = spawnSync("python3", ["-I", runTvs, "--dry-run", tMulti], { encoding: "utf8", timeout: 15000 });
+    expect(rUnit.status, rUnit.stdout + rUnit.stderr).toBe(0);
+    const parsedUnit = JSON.parse(rUnit.stdout) as { total: number; keys: number; failed: number; passed: number };
+    expect(parsedUnit).toMatchObject({ total: 3, keys: 1, failed: 0, passed: 3 });
+
+    // Live corpus check across all checked-out crosstest/vectors/TVS-* sets
+    const liveVectorsDir = join(repoRoot, "crosstest/vectors");
+    if (existsSync(liveVectorsDir)) {
+      const liveDirs = readdirSync(liveVectorsDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /^TVS-\d+$/.test(e.name))
+        .map((e) => join(liveVectorsDir, e.name))
+        .sort();
+      if (liveDirs.length > 0) {
+        const rLive = spawnSync("python3", ["-I", runTvs, "--dry-run", ...liveDirs], { encoding: "utf8", timeout: 30000 });
+        expect(rLive.status, rLive.stdout + rLive.stderr).toBe(0);
+        const parsedLive = JSON.parse(rLive.stdout) as { failed: number; targets: Array<{ target: string; total: number }> };
+        expect(parsedLive.failed).toBe(0);
+        expect(parsedLive.targets.filter((t) => t.total === 0)).toEqual([]);
+      }
+    }
   });
 });
