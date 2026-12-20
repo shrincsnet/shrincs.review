@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -105,7 +105,21 @@ impl PendingFile {
         let hash = hex(&self.hasher.take().expect("open export file").finalize());
         let rel = format!("api/{kind}-{hash}.json");
         let path = dir.join(&rel);
-        if path.exists() {
+        // Verify on-disk length and streamed SHA-256 before skipping so a previously torn segment self-heals (#62221).
+        let intact = fs::metadata(&path).is_ok_and(|m| m.len() == self.bytes)
+            && File::open(&path).is_ok_and(|f| {
+                let mut reader = BufReader::with_capacity(WRITE_BUFFER, f);
+                let mut check = Sha256::new();
+                let mut buf = [0u8; 64 * 1024];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break hex(&check.finalize()) == hash,
+                        Ok(n) => check.update(&buf[..n]),
+                        Err(_) => break false,
+                    }
+                }
+            });
+        if intact {
             fs::remove_file(&self.tmp).map_err(io)?;
         } else {
             fs::rename(&self.tmp, &path).map_err(io)?;

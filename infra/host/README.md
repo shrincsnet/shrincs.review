@@ -125,7 +125,7 @@ For example, with Fluent Bit's systemd input and a writable cursor directory (su
 [FILTER]
     Name grep
     Match api.alert
-    Regex MESSAGE ^ALERT (api-worker-failed|api-shutdown-failed|auto-review-failed|auto-review-budget-exhausted)([ :]|$)
+    Regex MESSAGE ^ALERT (api-worker-failed|api-shutdown-failed|content-sync-failed|bug-report-record-failed|auto-review-failed|auto-review-budget-exhausted)([ :]|$)
 [FILTER]
     Name modify
     Match api.alert
@@ -136,6 +136,16 @@ For example, with Fluent Bit's systemd input and a writable cursor directory (su
     Match api.alert
     Condition Key_value_matches MESSAGE ^ALERT api-shutdown-failed
     Set marker ALERT api-shutdown-failed
+[FILTER]
+    Name modify
+    Match api.alert
+    Condition Key_value_matches MESSAGE ^ALERT content-sync-failed
+    Set marker ALERT content-sync-failed
+[FILTER]
+    Name modify
+    Match api.alert
+    Condition Key_value_matches MESSAGE ^ALERT bug-report-record-failed
+    Set marker ALERT bug-report-record-failed
 [FILTER]
     Name modify
     Match api.alert

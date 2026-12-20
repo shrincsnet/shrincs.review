@@ -5,7 +5,7 @@ use crate::{
     checker::{
         campaigns::{bypass_window_campaign_ids, campaign_by_id},
         derive::{ById, CountedReview, DeriveContext, ReviewerInfo, classify_reviews, derive_finding, derive_node_status},
-        knowledge_web::record_content_sha256, follow_ups::{FOLLOW_UP_SUBJECT_PREFIX, DerivedLead, FollowUpPolicy, follow_up_leads, follow_up_policy, normalise_text}, ids::GENERATED_TASK_ID_FLOOR, model::{RecordFile, RepoContent},
+        knowledge_web::record_content_sha256, follow_ups::{FOLLOW_UP_SUBJECT_PREFIX, DerivedLead, FollowUpPolicy, follow_up_leads, follow_up_policy, normalise_text}, ids::{CONTRIBUTOR_TASK_ID_FLOOR, GENERATED_TASK_ID_FLOOR}, model::{RecordFile, RepoContent},
         policy::Policy,
         schema::is_lead_auto_id, text::tokens,
     },
@@ -131,8 +131,9 @@ pub fn all_merged_slots(ctx: &Ctx) -> Res<HashMap<String, i64>> {
 
 /// Live task state (§4.1): stored base state plus the automatic open/full/awaiting-outcome/done moves (REQ-402).
 /// A task whose slots are all fulfilled is `awaiting-outcome` while a submitted pull request is still open, and
-/// `done` once every slot's work is merged (REQ-403). A slot whose only pull request was closed unmerged keeps the
-/// task in `awaiting-outcome`: no policy says when such a slot is offered again.
+/// `done` once every slot's work is merged (REQ-403). When a closing pull request closes unmerged with no other
+/// open or merged closing submission, `release_on_close` releases its fulfilled lease so the task returns to `open`
+/// (policy/dispatch.yaml dispatch-5, #61850).
 /// `slots` is the number, or NaN for legacy text; `counts` are read when not given, and `merged` with them.
 pub fn live_state(ctx: &Ctx, id: &str, base_state: &str, slots: f64, counts: Option<SlotCounts>, merged: Option<i64>) -> Res<String> {
     if base_state != "open" || slots == UNBOUNDED {
@@ -961,7 +962,11 @@ pub fn withheld(ctx: &Ctx, t: &TaskRow, exclude_holder: Option<i64>) -> Res<Opti
     if has_open_answer(ctx, &t.id)? {
         return Ok(Some(Withheld::AnswerInReview));
     }
-    let held = reserved || ctx.db.exists("SELECT 1 AS x FROM leases WHERE task = ? AND state = 'active' LIMIT 1", [&t.id])?;
+    let now = ctx.now_iso();
+    let held = reserved || ctx.db.exists(
+        &format!("SELECT 1 AS x FROM leases l, (SELECT ?1 AS now) clock WHERE l.task = ?2 AND {LIVE_LEASE_SQL} LIMIT 1"),
+        [&now, &t.id],
+    )?;
     Ok(held.then_some(Withheld::InProgress))
 }
 
@@ -976,11 +981,15 @@ pub struct WithheldSets {
 }
 
 pub fn withheld_sets(ctx: &Ctx, pre: AnsweredOrPending) -> Res<WithheldSets> {
-    let mut held: IndexSet<String> = ctx.db.all("SELECT DISTINCT task FROM leases WHERE state = 'active'", [])?.into_iter().collect();
+    let now = ctx.now_iso();
+    let mut held: IndexSet<String> = ctx.db.all(
+        &format!("SELECT DISTINCT l.task FROM leases l, (SELECT ? AS now) clock WHERE {LIVE_LEASE_SQL}"),
+        [&now],
+    )?.into_iter().collect();
     let mut reserved = IndexSet::new();
     let mut reserved_counts = HashMap::new();
     for (task, n) in ctx.db.all::<(String, i64)>(
-        "SELECT task, COUNT(*) AS n FROM lease_reservations WHERE state = 'pending' AND expires_at > ? GROUP BY task", [ctx.now_iso()],
+        "SELECT task, COUNT(*) AS n FROM lease_reservations WHERE state = 'pending' AND expires_at > ? GROUP BY task", [&now],
     )? {
         reserved.insert(task.clone());
         reserved_counts.insert(task.clone(), n);
@@ -1028,7 +1037,12 @@ pub fn next_id(ctx: &Ctx, prefix: &str) -> Res<String> {
         repair_task_counters(ctx)?;
         next = counter(ctx, prefix)?;
     }
-    let n = next.unwrap_or(1);
+    let mut n = next.unwrap_or(1);
+    if prefix == "TASK" && n < CONTRIBUTOR_TASK_ID_FLOOR {
+        // Contributor reservations stay in `[CONTRIBUTOR_TASK_ID_FLOOR, GENERATED_TASK_ID_FLOOR]` so they never
+        // collide with maintainer campaign/wave seeders (`1..799_999`, #61180).
+        n = CONTRIBUTOR_TASK_ID_FLOOR;
+    }
     // Every ID up to the floor is in use: refuse, never hand out an ID in the generated range.
     if prefix == "TASK" && n > GENERATED_TASK_ID_FLOOR {
         return fail(Category::LimitReached, "task-id-range-exhausted");
@@ -1042,7 +1056,13 @@ pub fn next_id(ctx: &Ctx, prefix: &str) -> Res<String> {
 }
 
 pub fn bump_counter(ctx: &Ctx, prefix: &str, used: i64) -> Res {
-    // A used task ID moves the counter of the range it is in (repo files and reservations, or generated tasks).
+    // A used task ID moves the counter of the range it is in:
+    // - `> GENERATED_TASK_ID_FLOOR`: API-generated tasks (`TASKGEN`)
+    // - `CONTRIBUTOR_TASK_ID_FLOOR..=GENERATED_TASK_ID_FLOOR`: contributor-reserved tasks (`TASK`)
+    // - `< CONTRIBUTOR_TASK_ID_FLOOR`: curated/campaign repo tasks (disjoint from `TASK` reservations, #61180)
+    if prefix == "TASK" && used < CONTRIBUTOR_TASK_ID_FLOOR {
+        return Ok(());
+    }
     let prefix = if prefix == "TASK" && used > GENERATED_TASK_ID_FLOOR { GENERATED_COUNTER } else { prefix };
     match counter(ctx, prefix)? {
         None => { ctx.db.run("INSERT INTO counters (prefix, next) VALUES (?, ?)", params![prefix, used + 1])?; }
@@ -1061,28 +1081,34 @@ fn next_generated_task_id(ctx: &Ctx) -> Res<String> {
     Ok(format_id("TASK", n))
 }
 
-/// Keeps the two task counters in their ranges. A database from before the split, or one where the shared counter was
-/// pushed past the floor (release 372b570, 2026-12-13), has its `TASK` counter above the floor: reservations would then
-/// fail the validator's task.id-range rule. The generated counter takes over from there, and the `TASK` counter goes
-/// back to one past the highest ID in use at or below the floor (task rows and reserved IDs).
+/// Keeps the task counters in their disjoint ranges: curated/campaign (`< CONTRIBUTOR_TASK_ID_FLOOR`),
+/// contributor reservations (`CONTRIBUTOR_TASK_ID_FLOOR..=GENERATED_TASK_ID_FLOOR`), and generated (`> GENERATED_TASK_ID_FLOOR`).
 pub fn repair_task_counters(ctx: &Ctx) -> Res {
     // Scalar SQL over the primary-key range of TASK-* IDs instead of loading every task and every reserved ID into
     // memory on each import (95k tasks and a full lease_ids scan before). Matches parse_id_number: six or more digits.
-    let max_task = |table: &str, low: bool| -> Res<Option<i64>> {
-        let cond = if low { "<=" } else { ">" };
+    let max_task = |table: &str, contributor_band: bool| -> Res<Option<i64>> {
+        let range = if contributor_band {
+            format!("BETWEEN {CONTRIBUTOR_TASK_ID_FLOOR} AND {GENERATED_TASK_ID_FLOOR}")
+        } else {
+            format!("> {GENERATED_TASK_ID_FLOOR}")
+        };
         let sql = format!(
             "SELECT MAX(CAST(substr(id, 6) AS INTEGER)) FROM {table}
              WHERE id >= 'TASK-' AND id < 'TASK.' AND length(substr(id, 6)) >= 6
-               AND substr(id, 6) NOT GLOB '*[^0-9]*' AND CAST(substr(id, 6) AS INTEGER) {cond} {GENERATED_TASK_ID_FLOOR}"
+               AND substr(id, 6) NOT GLOB '*[^0-9]*' AND CAST(substr(id, 6) AS INTEGER) {range}"
         );
         Ok(ctx.db.get::<Option<i64>>(&sql, [])?.flatten())
     };
-    let next = counter(ctx, "TASK")?;
-    let generated = match (max_task("tasks", false)?, max_task("lease_ids", false)?) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (a, b) => a.or(b),
+    let max_pair = |contributor_band: bool| -> Res<Option<i64>> {
+        Ok(match (max_task("tasks", contributor_band)?, max_task("lease_ids", contributor_band)?) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        })
     };
-    if let Some(top) = generated {
+    let next = counter(ctx, "TASK")?;
+    let contributor_top = max_pair(true)?;
+    let generated_top = max_pair(false)?;
+    if let Some(top) = generated_top {
         bump_counter(ctx, GENERATED_COUNTER, top)?;
     }
     // `next` itself is the ID the next reservation gets, so floor + 1 is already out of range (issue 3363).
@@ -1090,11 +1116,10 @@ pub fn repair_task_counters(ctx: &Ctx) -> Res {
         if next - 1 > GENERATED_TASK_ID_FLOOR {
             bump_counter(ctx, GENERATED_COUNTER, next - 1)?;
         }
-        let low = match (max_task("tasks", true)?, max_task("lease_ids", true)?) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        ctx.db.run("UPDATE counters SET next = ? WHERE prefix = 'TASK'", [low.unwrap_or(0) + 1])?;
+        let reset = contributor_top.map_or(CONTRIBUTOR_TASK_ID_FLOOR, |t| t + 1);
+        ctx.db.run("UPDATE counters SET next = ? WHERE prefix = 'TASK'", [reset])?;
+    } else if let Some(top) = contributor_top {
+        bump_counter(ctx, "TASK", top)?;
     }
     Ok(())
 }
@@ -1407,7 +1432,7 @@ fn insert_synthetic(ctx: &Ctx, spec: &SynthSpec, request_id: &str, actor: &str) 
     let (kind, subject, round) = (&spec.kind, &spec.subject, spec.round);
     let scope = spec.scope.clone().unwrap_or_else(|| format!("Assigned {kind} of {subject} (review round {round}). Follow protocol/templates/{kind}.md."));
     // Active task window (ADR 0041): a generated question enters the backlog when the active set is full.
-    let backlog = place_new_task(ctx, &Windowable { kind, synthetic: true, subject: Some(subject), slots: spec.slots, unwindowed: spec.unwindowed })?;
+    let backlog = place_new_task(ctx, &Windowable { kind, synthetic: true, subject: Some(subject), slots: spec.slots, unwindowed: spec.unwindowed, campaign: spec.campaign.as_deref() })?;
     let deliverable = spec.deliverable.as_deref().unwrap_or(if kind == "finding-review" { "One review file: findings/<FND>/reviews/<REV>.md" } else { "One review file: reviews/<REV>.md" });
     let imported_at = iso(now);
     let pins_json = json_text(&unique_pin_ids(spec.pins.as_deref().unwrap_or_default()));
@@ -1605,7 +1630,7 @@ impl Change<'_> {
     }
 }
 
-/// Gives a generated task a fresh ID in the generated range; its leases, notes and round entries follow it.
+/// Gives a generated task a fresh ID in the generated range; its leases, reservations, notes, mirror pointers, and round entries follow it.
 fn move_generated_task(ctx: &Ctx, t: &TaskRow, now: &str, by: &Change) -> Res {
     let to = next_generated_task_id(ctx)?;
     let leases = ctx.db.all::<String>("SELECT id FROM leases WHERE task = ? ORDER BY id", [&t.id])?;
@@ -1613,9 +1638,11 @@ fn move_generated_task(ctx: &Ctx, t: &TaskRow, now: &str, by: &Change) -> Res {
         "UPDATE tasks SET id = ? WHERE id = ?",
         "UPDATE tasks SET parent_task = ? WHERE parent_task = ?",
         "UPDATE leases SET task = ? WHERE task = ?",
+        "UPDATE lease_reservations SET task = ? WHERE task = ?",
         "UPDATE notes SET task = ? WHERE task = ?",
         "UPDATE implementer_entries SET round_task = ? WHERE round_task = ?",
         "UPDATE misalignments SET task_id = ? WHERE task_id = ?",
+        "UPDATE mirror_feedback SET second_look_task = ? WHERE second_look_task = ?",
     ] {
         ctx.db.run(sql, [&to, &t.id])?;
     }
@@ -1964,7 +1991,7 @@ fn import_tasks(ctx: &Ctx, repo: &RepoContent, by: &Change, settle: bool) -> Res
             // Active task window (ADR 0041): a new task of a windowed kind is active while the active set has room and
             // enters the backlog otherwise, unless its campaign explicitly enables `bypass_active_window`. A task that is
             // not open takes no room: it waits in the backlog if it opens later. Tasks already here are not moved.
-            let fresh = Windowable { kind: &fields.kind, synthetic: false, subject: None, slots: fields.slots, unwindowed: bypass_window };
+            let fresh = Windowable { kind: &fields.kind, synthetic: false, subject: None, slots: fields.slots, unwindowed: bypass_window, campaign: fields.campaign.as_deref() };
             let backlog = if base == "open" { place_new_task(ctx, &fresh)? } else { windowed(&task_window(ctx), &fresh) && !ctx.db.suppressed.get() };
             fields.insert(ctx, id, &now, base, backlog)?;
             let mut data = json!({ "kind": fields.kind, "slots": js::num(fields.slots), "path": f.path });
@@ -2605,7 +2632,7 @@ fn synthesize_follow_ups(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64>
             let (id, kind) = (e.task.id.as_str(), e.kind.as_str());
             let removed = last_state_change(ctx, id)?.is_some_and(|c| c.0.as_deref() == Some(FOLLOW_UP_REMOVED));
             if removed && answer_of(ctx, id, kind)?.is_none() {
-                let backlog = place_new_task(ctx, &Windowable { kind: "lead-research", synthetic: true, subject: Some(&d.id), slots, unwindowed: bypass_window })?;
+                let backlog = place_new_task(ctx, &Windowable { kind: "lead-research", synthetic: true, subject: Some(&d.id), slots, unwindowed: bypass_window, campaign: camp_id.as_deref() })?;
                 ctx.db.run("UPDATE tasks SET base_state = 'open', slots = ?, backlog = ? WHERE id = ?", params![number(slots.max(1.0)), backlog, id])?;
                 by.audit_state(ctx, ctx.now_iso(), id, "done", "open", FOLLOW_UP_RESTORED, json!({ "subject": d.id, "backlog": backlog }))?;
                 n += 1;
@@ -2648,7 +2675,7 @@ fn synthesize_follow_ups(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64>
         let (id, kind) = (existing.task.id.as_str(), existing.kind.as_str());
         let removed = last_state_change(ctx, id)?.is_some_and(|c| c.0.as_deref() == Some(FOLLOW_UP_REMOVED));
         if removed && answer_of(ctx, id, kind)?.is_none() {
-            let backlog = place_new_task(ctx, &Windowable { kind: "lead-research", synthetic: true, subject: Some(&d.id), slots, unwindowed: bypass_window })?;
+            let backlog = place_new_task(ctx, &Windowable { kind: "lead-research", synthetic: true, subject: Some(&d.id), slots, unwindowed: bypass_window, campaign: camp_id.as_deref() })?;
             ctx.db.run("UPDATE tasks SET base_state = 'open', slots = ?, backlog = ? WHERE id = ?", params![number(slots.max(1.0)), backlog, id])?;
             by.audit_state(ctx, ctx.now_iso(), id, "done", "open", FOLLOW_UP_RESTORED, json!({ "subject": d.id, "backlog": backlog }))?;
             n += 1;
