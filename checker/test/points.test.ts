@@ -51,7 +51,72 @@ describe("rounding and splits (§9.1)", () => {
     expect(splitHalfEven(15, [0.5, 0.5, 0])).toEqual([7, 8, 0]);
     expect(splitHalfEven(-1, [0.5, 0.5, 0])).toEqual([-1, 0, 0]);
     expect(splitHalfEven(3, [7, 7, 6, 6, 4])).toEqual([1, 1, 0, 1, 0]);
-    expect(splitHalfEven(100, [1, 1, 1, 3])).toEqual([17, 17, 17, 49]);
+    expect(splitHalfEven(100, [1, 1, 1, 3])).toEqual([16, 17, 17, 50]);
+  });
+  it("preserves exact whole shares and monotonicity in weight (#57541)", () => {
+    expect(splitHalfEven(15, [20, 18, 17, 45])).toEqual([3, 3, 2, 7]);
+    expect(splitHalfEven(15, [0.2, 0.18, 0.17, 0.45])).toEqual([3, 3, 2, 7]);
+    expect(splitHalfEven(-15, [20, 18, 17, 45])).toEqual([-3, -3, -2, -7]);
+    expect(splitHalfEven(-15, [0.2, 0.18, 0.17, 0.45])).toEqual([-3, -3, -2, -7]);
+    expect(splitHalfEven(100, [1, 1, 1, 3])).toEqual([16, 17, 17, 50]);
+    expect(splitHalfEven(-100, [1, 1, 1, 3])).toEqual([-16, -17, -17, -50]);
+    // Exhaustive monotonicity and exact-whole-share preservation across hundreds of totals and weight tuples.
+    const totals = [1, 2, 3, 5, 7, 11, 15, 19, 25, 37, 75, 100, 101, 300, 800, -15, -75, -100];
+    const weightSets = [
+      [20, 18, 17, 45],
+      [1, 1, 1, 3],
+      [1, 1, 8],
+      [1, 2, 3, 4],
+      [7, 7, 6, 6, 4],
+      [19, 20, 20, 41],
+      [33, 33, 34],
+      [12, 13, 25, 50],
+      [1, 3, 5, 7, 9],
+      [0, 17, 18, 20, 45],
+      [1, 1, 1, 1, 1],
+    ];
+    for (const total of totals) {
+      for (const w of weightSets) {
+        const out = splitHalfEven(total, w);
+        const wSum = w.reduce((a, b) => a + b, 0);
+        expect(out.reduce((a, b) => a + b, 0)).toBe(total);
+        // Scale invariance with decimal weights.
+        expect(splitHalfEven(total, w.map((x) => x / 100))).toEqual(out);
+        // Sign symmetry.
+        expect(splitHalfEven(-total, w)).toEqual(out.map((p) => (p === 0 ? 0 : -p)));
+        for (let i = 0; i < w.length; i++) {
+          if (w[i] === 0) expect(out[i]).toBe(0);
+          if ((total * w[i]!) % wSum === 0) expect(out[i]).toBe(((total * w[i]!) / wSum) || 0);
+          for (let j = 0; j < w.length; j++) {
+            if (w[i]! > w[j]!) {
+              if (total >= 0) expect(out[i]).toBeGreaterThanOrEqual(out[j]!);
+              else expect(out[i]).toBeLessThanOrEqual(out[j]!);
+            } else if (w[i] === w[j]) {
+              expect(Math.abs(out[i]! - out[j]!)).toBeLessThanOrEqual(1);
+            }
+          }
+        }
+      }
+    }
+    // Check a broad grid of 4-way percentage splits summing to 100 for total = 15 (matching #57541).
+    let checked = 0;
+    for (let a = 1; a <= 90; a += 3) {
+      for (let b = 1; a + b <= 95; b += 3) {
+        for (let c = 1; a + b + c < 100; c += 3) {
+          const w = [a, b, c, 100 - a - b - c];
+          const out = splitHalfEven(15, w);
+          checked++;
+          expect(out.reduce((s, x) => s + x, 0)).toBe(15);
+          for (let i = 0; i < 4; i++) {
+            if ((15 * w[i]!) % 100 === 0) expect(out[i]).toBe((15 * w[i]!) / 100);
+            for (let j = 0; j < 4; j++) {
+              if (w[i]! > w[j]!) expect(out[i]).toBeGreaterThanOrEqual(out[j]!);
+            }
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(5000);
   });
 });
 

@@ -65,55 +65,91 @@ export function roundHalfEven(x: number): number {
   return Math.round(x);
 }
 
-/** Exact decimal remainders as integers, or null when inputs are outside the checked range. */
-function decimalRemainders(total: number, weights: number[]): bigint[] | null {
+const I128_MAX = (1n << 127n) - 1n;
+
+/**
+ * Exact integer half-even split and residue adjustment, or null when inputs fall outside the
+ * checked 128-bit decimal range (matching Rust `exact_split_half_even` bit-for-bit).
+ */
+function exactSplitHalfEven(total: number, weights: number[]): number[] | null {
   if (!Number.isSafeInteger(total)) return null;
   const decimals: { digits: bigint; places: number }[] = [];
   for (const weight of weights) {
     if (!Number.isFinite(weight) || weight < 0) return null;
     const [mantissa = "0", exp = "0"] = String(weight).split("e");
     const [whole = "0", fraction = ""] = mantissa.split(".");
-    decimals.push({ digits: BigInt(whole + fraction), places: fraction.length - Number(exp) });
+    const digits = BigInt(whole + fraction);
+    if (digits > I128_MAX) return null;
+    decimals.push({ digits, places: fraction.length - Number(exp) });
   }
   const scale = decimals.reduce((n, w) => (w.digits === 0n ? n : Math.max(n, w.places)), 0);
   if (decimals.some((w) => w.digits !== 0n && scale - w.places > 38)) return null;
-  const max = (1n << 127n) - 1n;
   const units = decimals.map((w) => (w.digits === 0n ? 0n : w.digits * 10n ** BigInt(scale - w.places)));
   const denom = units.reduce((a, b) => a + b, 0n);
-  const magnitude = BigInt(Math.abs(total));
-  if (denom <= 0n || denom > max || units.some((unit) => unit < 0n || unit * magnitude > max)) return null;
-  return units.map((unit) => (unit * magnitude) % denom);
+  const totalBig = BigInt(total);
+  const magnitude = totalBig < 0n ? -totalBig : totalBig;
+  if (denom <= 0n || denom > I128_MAX || units.some((unit) => unit < 0n || unit > I128_MAX || unit * magnitude > I128_MAX)) {
+    return null;
+  }
+  const negative = totalBig < 0n;
+  const parts: bigint[] = [];
+  const errors: bigint[] = [];
+  let partsSum = 0n;
+  for (const unit of units) {
+    const absNum = unit * magnitude;
+    const q = absNum / denom;
+    const r = absNum % denom;
+    const remToNext = denom - r;
+    const roundUp = r > remToNext || (r === remToNext && (q & 1n) === 1n);
+    const absPart = roundUp ? q + 1n : q;
+    const part = negative ? -absPart : absPart;
+    // Exact scaled signed rounding shortfall: exact * denom - part * denom = total * unit - part * denom.
+    const absErr = roundUp ? -remToNext : r;
+    const err = negative ? -absErr : absErr;
+    parts.push(part);
+    errors.push(err);
+    partsSum += part;
+  }
+  let diff = totalBig - partsSum;
+  if (diff !== 0n) {
+    const order = units.map((_, i) => i);
+    const descending = diff > 0n;
+    order.sort((a, b) => {
+      const ea = errors[a] ?? 0n;
+      const eb = errors[b] ?? 0n;
+      return ea === eb ? a - b : (ea < eb ? -1 : 1) * (descending ? -1 : 1);
+    });
+    for (let k = 0; diff !== 0n && k < order.length * 2; k++) {
+      const idx = order[k % order.length] ?? 0;
+      if ((units[idx] ?? 0n) <= 0n) continue;
+      if ((diff < 0n && !negative && (parts[idx] ?? 0n) <= 0n)
+        || (diff > 0n && negative && (parts[idx] ?? 0n) >= 0n)) continue;
+      const step = diff > 0n ? 1n : -1n;
+      parts[idx] = (parts[idx] ?? 0n) + step;
+      diff -= step;
+    }
+  }
+  return parts.map((p) => (p === 0n ? 0 : Number(p)));
 }
 
 /**
  * Split an integer total by weights. Each share is rounded half-even; any residue from rounding is then
- * assigned ±1 centipoint at a time by largest remainder (ties: earlier index), so the parts always sum
- * exactly to the total (REQ-906: a split never raises the total). ADR-1004. Zero-weight shares get 0, and
- * a non-negative total never gives a share a negative part.
+ * assigned ±1 centipoint at a time by largest signed rounding error (shortfall `exact - rounded` when
+ * adding, excess `rounded - exact` when subtracting; ties: earlier index), so exact whole shares are
+ * never altered, shares stay monotonic in weight, and parts always sum exactly to the total (REQ-906).
+ * ADR-1004. Zero-weight shares get 0, and a non-negative total never gives a share a negative part.
  */
 export function splitHalfEven(total: number, weights: number[]): number[] {
   const sum = weights.reduce((a, b) => a + b, 0);
   if (weights.length === 0 || sum <= 0) return weights.map(() => 0);
+  const exact = exactSplitHalfEven(total, weights);
+  if (exact) return exact;
   const raw = weights.map((w) => (total * w) / sum);
   const parts = raw.map(roundHalfEven);
   let diff = total - parts.reduce((a, b) => a + b, 0);
   if (diff === 0) return parts.map((p) => (p === 0 ? 0 : p));
-  // Compare written decimal remainders as integers. Equivalent decimal weights can
-  // have unequal binary fractions after multiplication (e.g. 75 × 0.18 and 75 × 0.82).
-  const order = raw.map((r, i) => ({ i, rem: r - Math.floor(r) }));
-  const exact = decimalRemainders(total, weights);
-  if (exact) {
-    // Order residuals by the magnitude of the total so negative splits mirror positive ones, including
-    // integral shares whose remainder is zero.
-    const descending = (total >= 0 ? diff : -diff) > 0;
-    order.sort((a, b) => {
-      const ra = exact[a.i] ?? 0n;
-      const rb = exact[b.i] ?? 0n;
-      return ra === rb ? a.i - b.i : (ra < rb ? -1 : 1) * (descending ? -1 : 1);
-    });
-  } else {
-    order.sort((a, b) => (diff > 0 ? b.rem - a.rem : a.rem - b.rem) || a.i - b.i);
-  }
+  const order = raw.map((r, i) => ({ i, err: r - (parts[i] ?? 0) }));
+  order.sort((a, b) => (diff > 0 ? b.err - a.err : a.err - b.err) || a.i - b.i);
   for (let k = 0; diff !== 0 && k < order.length * 2; k++) {
     const idx = order[k % order.length]?.i ?? 0;
     if (!((weights[idx] ?? 0) > 0)) continue;

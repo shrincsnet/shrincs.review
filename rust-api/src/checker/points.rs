@@ -111,10 +111,9 @@ pub fn round_half_even(x: f64) -> f64 {
     js::round(x)
 }
 
-// Compare written decimal weights as integers only when a residue must be assigned.
-// Use the same shortest decimal representation as the checker. Keep the previous
-// ordering for inputs outside the checked integer range.
-fn decimal_remainders(total: f64, weights: &[f64]) -> Option<Vec<i128>> {
+// Exact integer half-even split and signed rounding error adjustment when inputs fit in
+// checked 128-bit decimal arithmetic (matching checker/src/points.ts bit-for-bit).
+fn exact_split_half_even(total: f64, weights: &[f64]) -> Option<Vec<f64>> {
     if !total.is_finite() || total.fract() != 0.0 || total.abs() > MAX_SAFE_INTEGER {
         return None;
     }
@@ -146,49 +145,84 @@ fn decimal_remainders(total: f64, weights: &[f64]) -> Option<Vec<i128>> {
             digits.checked_mul(10_i128.checked_pow((scale - places) as u32)?)
         })
         .collect::<Option<Vec<_>>>()?;
-    let sum = units
-        .iter()
-        .try_fold(0_i128, |sum, &w| sum.checked_add(w))?;
-    if sum <= 0 {
+    let denom = units.iter().try_fold(0_i128, |sum, &w| sum.checked_add(w))?;
+    if denom <= 0 {
         return None;
     }
-    let magnitude = total.abs() as i128;
-    units
-        .into_iter()
-        .map(|w| Some(w.checked_mul(magnitude)?.rem_euclid(sum)))
-        .collect()
+    let total_int = total as i128;
+    let negative = total_int < 0;
+    let magnitude = total_int.abs();
+    let mut parts = Vec::with_capacity(units.len());
+    let mut errors = Vec::with_capacity(units.len());
+    let mut parts_sum = 0_i128;
+    for &unit in &units {
+        let abs_num = unit.checked_mul(magnitude)?;
+        let q = abs_num / denom;
+        let r = abs_num % denom;
+        let rem_to_next = denom - r;
+        let round_up = r > rem_to_next || (r == rem_to_next && (q & 1) == 1);
+        let abs_part = if round_up { q + 1 } else { q };
+        let part = if negative { -abs_part } else { abs_part };
+        // Exact scaled signed rounding shortfall: exact * denom - part * denom = total * unit - part * denom.
+        let abs_err = if round_up { -rem_to_next } else { r };
+        let err = if negative { -abs_err } else { abs_err };
+        parts.push(part);
+        errors.push(err);
+        parts_sum += part;
+    }
+    let mut diff = total_int - parts_sum;
+    if diff != 0 {
+        let mut order: Vec<usize> = (0..units.len()).collect();
+        let descending = diff > 0;
+        order.sort_by(|&a, &b| {
+            let cmp = errors[a].cmp(&errors[b]);
+            (if descending { cmp.reverse() } else { cmp }).then(a.cmp(&b))
+        });
+        for &idx in order.iter().chain(&order) {
+            if diff == 0 {
+                break;
+            }
+            if units[idx] <= 0 {
+                continue;
+            }
+            if (diff < 0 && !negative && parts[idx] <= 0) || (diff > 0 && negative && parts[idx] >= 0) {
+                continue;
+            }
+            let step = if diff > 0 { 1 } else { -1 };
+            parts[idx] += step;
+            diff -= step;
+        }
+    }
+    Some(parts.into_iter().map(|p| if p == 0 { 0.0 } else { p as f64 }).collect())
 }
 
 /// Split an integer total by weights. Each share is rounded half-even; any residue from rounding is then
-/// assigned ±1 centipoint at a time by largest remainder (ties: earlier index), so the parts always sum
-/// exactly to the total (REQ-906: a split never raises the total). ADR-1004. Zero-weight shares get 0, and
-/// a non-negative total never gives a share a negative part.
+/// assigned ±1 centipoint at a time by largest signed rounding error (shortfall `exact - rounded` when
+/// adding, excess `rounded - exact` when subtracting; ties: earlier index), so exact whole shares are
+/// never altered, shares stay monotonic in weight, and parts always sum exactly to the total (REQ-906).
+/// ADR-1004. Zero-weight shares get 0, and a non-negative total never gives a share a negative part.
 pub fn split_half_even(total: f64, weights: &[f64]) -> Vec<f64> {
     let sum: f64 = weights.iter().sum();
     if sum <= 0.0 {
         return vec![0.0; weights.len()];
     }
+    if let Some(exact) = exact_split_half_even(total, weights) {
+        return exact;
+    }
     let raw: Vec<f64> = weights.iter().map(|w| total * w / sum).collect();
     let mut parts: Vec<f64> = raw.iter().map(|r| round_half_even(*r)).collect();
     let mut diff = total - parts.iter().sum::<f64>();
-    let exact = if diff == 0.0 {
-        None
-    } else {
-        decimal_remainders(total, weights)
+    if diff == 0.0 {
+        return parts.into_iter().map(|p| if p == 0.0 { 0.0 } else { p }).collect();
+    }
+    let err = |i: usize| {
+        let e = raw[i] - parts[i];
+        if e == 0.0 { 0.0 } else { e }
     };
-    let rem = |i: usize| raw[i] - raw[i].floor();
     let mut order: Vec<usize> = (0..raw.len()).collect();
-    let descending = match &exact {
-        // Order residuals by the magnitude of the total so negative splits mirror positive ones, including
-        // integral shares whose remainder is zero.
-        Some(_) => (if total >= 0.0 { diff } else { -diff }) > 0.0,
-        None => diff > 0.0,
-    };
+    let descending = diff > 0.0;
     order.sort_by(|&a, &b| {
-        let cmp = match &exact {
-            Some(r) => r[a].cmp(&r[b]),
-            None => rem(a).total_cmp(&rem(b)),
-        };
+        let cmp = err(a).total_cmp(&err(b));
         (if descending { cmp.reverse() } else { cmp }).then(a.cmp(&b))
     });
     for i in order.iter().chain(&order) {
@@ -1867,7 +1901,87 @@ mod tests {
         assert_eq!(split_half_even(15.0, &[0.5, 0.5, 0.0]), [7.0, 8.0, 0.0]);
         assert_eq!(split_half_even(-1.0, &[0.5, 0.5, 0.0]), [-1.0, 0.0, 0.0]);
         assert_eq!(split_half_even(3.0, &[7.0, 7.0, 6.0, 6.0, 4.0]), [1.0, 1.0, 0.0, 1.0, 0.0]);
-        assert_eq!(split_half_even(100.0, &[1.0, 1.0, 1.0, 3.0]), [17.0, 17.0, 17.0, 49.0]);
+        assert_eq!(split_half_even(100.0, &[1.0, 1.0, 1.0, 3.0]), [16.0, 17.0, 17.0, 50.0]);
+    }
+
+    #[test]
+    fn splitting_preserves_exact_whole_shares_and_monotonicity() {
+        assert_eq!(split_half_even(15.0, &[20.0, 18.0, 17.0, 45.0]), [3.0, 3.0, 2.0, 7.0]);
+        assert_eq!(split_half_even(15.0, &[0.2, 0.18, 0.17, 0.45]), [3.0, 3.0, 2.0, 7.0]);
+        assert_eq!(split_half_even(-15.0, &[20.0, 18.0, 17.0, 45.0]), [-3.0, -3.0, -2.0, -7.0]);
+        assert_eq!(split_half_even(-15.0, &[0.2, 0.18, 0.17, 0.45]), [-3.0, -3.0, -2.0, -7.0]);
+        assert_eq!(split_half_even(100.0, &[1.0, 1.0, 1.0, 3.0]), [16.0, 17.0, 17.0, 50.0]);
+        assert_eq!(split_half_even(-100.0, &[1.0, 1.0, 1.0, 3.0]), [-16.0, -17.0, -17.0, -50.0]);
+
+        let totals = [1, 2, 3, 5, 7, 11, 15, 19, 25, 37, 75, 100, 101, 300, 800, -15, -75, -100];
+        let weight_sets: &[&[i64]] = &[
+            &[20, 18, 17, 45],
+            &[1, 1, 1, 3],
+            &[1, 1, 8],
+            &[1, 2, 3, 4],
+            &[7, 7, 6, 6, 4],
+            &[19, 20, 20, 41],
+            &[33, 33, 34],
+            &[12, 13, 25, 50],
+            &[1, 3, 5, 7, 9],
+            &[0, 17, 18, 20, 45],
+            &[1, 1, 1, 1, 1],
+        ];
+        for &total in &totals {
+            for &w in weight_sets {
+                let wf: Vec<f64> = w.iter().map(|&x| x as f64).collect();
+                let w_dec: Vec<f64> = w.iter().map(|&x| x as f64 / 100.0).collect();
+                let out = split_half_even(total as f64, &wf);
+                let w_sum: i64 = w.iter().sum();
+                assert_eq!(out.iter().sum::<f64>(), total as f64, "total={total} w={w:?}");
+                assert_eq!(split_half_even(total as f64, &w_dec), out, "scale invariance total={total} w={w:?}");
+                let neg: Vec<f64> = out.iter().map(|&p| if p == 0.0 { 0.0 } else { -p }).collect();
+                assert_eq!(split_half_even(-total as f64, &wf), neg, "sign symmetry total={total} w={w:?}");
+                for i in 0..w.len() {
+                    if w[i] == 0 {
+                        assert_eq!(out[i], 0.0);
+                    }
+                    if (total * w[i]) % w_sum == 0 {
+                        assert_eq!(out[i], ((total * w[i]) / w_sum) as f64, "exact share total={total} w={w:?} i={i}");
+                    }
+                    for j in 0..w.len() {
+                        if w[i] > w[j] {
+                            if total >= 0 {
+                                assert!(out[i] >= out[j], "inversion total={total} w={w:?} out={out:?}");
+                            } else {
+                                assert!(out[i] <= out[j], "inversion total={total} w={w:?} out={out:?}");
+                            }
+                        } else if w[i] == w[j] {
+                            assert!((out[i] - out[j]).abs() <= 1.0, "equal weight spread total={total} w={w:?} out={out:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // Broad 4-way percentage split grid matching #57541.
+        let mut checked = 0_usize;
+        for a in (1..=90).step_by(3) {
+            for b in (1..=(95 - a)).step_by(3) {
+                for c in (1..(100 - a - b)).step_by(3) {
+                    let w = [a, b, c, 100 - a - b - c];
+                    let wf = w.map(|x| x as f64);
+                    let out = split_half_even(15.0, &wf);
+                    checked += 1;
+                    assert_eq!(out.iter().sum::<f64>(), 15.0);
+                    for i in 0..4 {
+                        if (15 * w[i]) % 100 == 0 {
+                            assert_eq!(out[i], ((15 * w[i]) / 100) as f64);
+                        }
+                        for j in 0..4 {
+                            if w[i] > w[j] {
+                                assert!(out[i] >= out[j], "inversion w={w:?} out={out:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 5000);
     }
 
     #[test]

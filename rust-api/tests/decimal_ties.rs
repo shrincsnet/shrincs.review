@@ -64,11 +64,11 @@ fn signed_splits_mirror_when_a_positive_weight_integral_share_has_zero_remainder
     assert_eq!(split(-5.0, &[1.0, 1.0, 8.0]), [-1.0, 0.0, -4.0]);
     assert_eq!(split(5.0, &[0.1, 0.1, 0.8]), [1.0, 0.0, 4.0]);
     assert_eq!(split(-5.0, &[0.1, 0.1, 0.8]), [-1.0, 0.0, -4.0]);
-    // 15 arrives from the other residual direction; the negative still mirrors the positive.
-    assert_eq!(split(15.0, &[1.0, 1.0, 8.0]), [2.0, 2.0, 11.0]);
-    assert_eq!(split(-15.0, &[1.0, 1.0, 8.0]), [-2.0, -2.0, -11.0]);
-    assert_eq!(split(15.0, &[0.1, 0.1, 0.8]), [2.0, 2.0, 11.0]);
-    assert_eq!(split(-15.0, &[0.1, 0.1, 0.8]), [-2.0, -2.0, -11.0]);
+    // 15 arrives from the other residual direction; exact whole share 12 stays untouched and negative mirrors positive (#57541).
+    assert_eq!(split(15.0, &[1.0, 1.0, 8.0]), [1.0, 2.0, 12.0]);
+    assert_eq!(split(-15.0, &[1.0, 1.0, 8.0]), [-1.0, -2.0, -12.0]);
+    assert_eq!(split(15.0, &[0.1, 0.1, 0.8]), [1.0, 2.0, 12.0]);
+    assert_eq!(split(-15.0, &[0.1, 0.1, 0.8]), [-1.0, -2.0, -12.0]);
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn bounded_exact_path_retains_fallback_ordering_and_conservation() {
     );
     assert_eq!(
         split(-unsafe_total, &[0.18, 0.82]),
-        [-1621295865853378.0, -7385903388887614.0]
+        [-1621295865853379.0, -7385903388887613.0]
     );
     assert_eq!(sum(&split(unsafe_total, &[0.18, 0.82])), unsafe_total);
     assert_eq!(sum(&split(-unsafe_total, &[0.18, 0.82])), -unsafe_total);

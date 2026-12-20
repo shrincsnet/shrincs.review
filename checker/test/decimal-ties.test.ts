@@ -56,11 +56,11 @@ describe("decimal ties in splitHalfEven (#56707)", () => {
     expect(splitHalfEven(-5, [1, 1, 8])).toEqual([-1, 0, -4]);
     expect(splitHalfEven(5, [0.1, 0.1, 0.8])).toEqual([1, 0, 4]);
     expect(splitHalfEven(-5, [0.1, 0.1, 0.8])).toEqual([-1, 0, -4]);
-    // 15 arrives from the other residual direction; the negative still mirrors the positive.
-    expect(splitHalfEven(15, [1, 1, 8])).toEqual([2, 2, 11]);
-    expect(splitHalfEven(-15, [1, 1, 8])).toEqual([-2, -2, -11]);
-    expect(splitHalfEven(15, [0.1, 0.1, 0.8])).toEqual([2, 2, 11]);
-    expect(splitHalfEven(-15, [0.1, 0.1, 0.8])).toEqual([-2, -2, -11]);
+    // 15 arrives from the other residual direction; exact whole share 12 stays untouched and negative mirrors positive (#57541).
+    expect(splitHalfEven(15, [1, 1, 8])).toEqual([1, 2, 12]);
+    expect(splitHalfEven(-15, [1, 1, 8])).toEqual([-1, -2, -12]);
+    expect(splitHalfEven(15, [0.1, 0.1, 0.8])).toEqual([1, 2, 12]);
+    expect(splitHalfEven(-15, [0.1, 0.1, 0.8])).toEqual([-1, -2, -12]);
   });
 
   it("keeps zero-weight shares at zero and orders unequal remainders by size", () => {
@@ -96,7 +96,7 @@ describe("decimal ties in splitHalfEven (#56707)", () => {
     // Totals outside the safe integer range also fall back while conserving the total.
     const unsafe = 2 ** 53;
     expect(splitHalfEven(unsafe, [0.18, 0.82])).toEqual([1621295865853379, 7385903388887613]);
-    expect(splitHalfEven(-unsafe, [0.18, 0.82])).toEqual([-1621295865853378, -7385903388887614]);
+    expect(splitHalfEven(-unsafe, [0.18, 0.82])).toEqual([-1621295865853379, -7385903388887613]);
     expect(sum(splitHalfEven(unsafe, [0.18, 0.82]))).toBe(unsafe);
     expect(sum(splitHalfEven(-unsafe, [0.18, 0.82]))).toBe(-unsafe);
   });
