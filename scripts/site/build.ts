@@ -19,7 +19,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { availableParallelism, tmpdir, totalmem } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRepo } from "../../checker/src/loader.ts";
 import { writePreloadedRepo } from "../../site/src/lib/preload.ts";
@@ -46,12 +46,16 @@ function resolveFromCwd(value: string | undefined, fallback: string): string {
   return isAbsolute(value) ? value : resolve(process.cwd(), value);
 }
 
-function parseOutDirArg(argv: string[]): { outDir: string; passthrough: string[] } {
+export function parseOutDirArg(
+  argv: string[],
+  envOutDir: string | undefined = process.env.SITE_OUT_DIR,
+): { outDir: string; passthrough: string[] } {
   const passthrough: string[] = [];
-  let outDir = process.env.SITE_OUT_DIR || "dist";
+  let outDir = envOutDir || "dist";
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--outDir" && argv[i + 1]) {
+    if (arg === "--outDir") {
+      if (i + 1 >= argv.length) throw new Error("--outDir requires a value");
       outDir = argv[++i]!;
     } else if (arg.startsWith("--outDir=")) {
       outDir = arg.slice("--outDir=".length);
@@ -60,6 +64,30 @@ function parseOutDirArg(argv: string[]): { outDir: string; passthrough: string[]
     }
   }
   return { outDir, passthrough };
+}
+
+export function resolveSafeOutDir(
+  outDir: string,
+  siteDir: string = SITE_DIR,
+  repoRoot: string = REPO_ROOT,
+): string {
+  if (!outDir || outDir.trim().length === 0) {
+    throw new Error("Refusing empty --outDir / SITE_OUT_DIR");
+  }
+  const normSite = resolve(siteDir);
+  const normRepo = resolve(repoRoot);
+  const primaryOutAbs = resolve(normSite, outDir);
+  const fsRoot = parse(primaryOutAbs).root;
+  if (
+    primaryOutAbs === normSite ||
+    primaryOutAbs === normRepo ||
+    primaryOutAbs === fsRoot ||
+    normSite.startsWith(primaryOutAbs + sep) ||
+    normRepo.startsWith(primaryOutAbs + sep)
+  ) {
+    throw new Error(`Refusing to clean dangerous outDir "${outDir}" (resolved to ${primaryOutAbs})`);
+  }
+  return primaryOutAbs;
 }
 
 function prepareShardRoot(shardIndex: number): string {
@@ -135,6 +163,7 @@ function mergeDirectoryChildren(srcDir: string, dstDir: string): void {
 async function main(): Promise<void> {
   const t0 = performance.now();
   const { outDir, passthrough } = parseOutDirArg(process.argv.slice(2));
+  const primaryOutAbs = resolveSafeOutDir(outDir);
   const contentRoot = resolveFromCwd(process.env.CONTENT_ROOT, REPO_ROOT);
   const tmpDir = mkdtempSync(join(tmpdir(), "shrincs-site-preload-"));
   const preloadedJson = join(tmpDir, "repo.jsonl");
@@ -172,7 +201,6 @@ async function main(): Promise<void> {
         ? Math.min(14336, Math.max(workerHeapMb, Math.floor(totalMemMb * 0.25)))
         : workerHeapMb;
 
-    const primaryOutAbs = isAbsolute(outDir) ? outDir : join(SITE_DIR, outDir);
     rmSync(primaryOutAbs, { recursive: true, force: true });
 
     for (let k = 1; k < shardCount; k++) {
@@ -182,26 +210,33 @@ async function main(): Promise<void> {
     console.log(`[site-build] preloaded ${totalRecords} records under Bun in ${preloadSec}s (shards=${shardCount}, sampled=${isSampled}, heap=${primaryHeapMb}MB/${workerHeapMb}MB)`);
 
     const children = new Set<ChildProcess>();
+    const workerPromises = Array.from({ length: shardCount }, (_, k) =>
+      runAstroWorker({
+        workDir: k === 0 ? SITE_DIR : shardRoots[k - 1]!,
+        outDir: k === 0 ? primaryOutAbs : join(shardRoots[k - 1]!, "dist"),
+        passthrough,
+        shardIndex: k,
+        shardCount,
+        heapMb: k === 0 ? primaryHeapMb : workerHeapMb,
+        preloadedJson,
+        children,
+      }),
+    );
     try {
-      await Promise.all(
-        Array.from({ length: shardCount }, (_, k) =>
-          runAstroWorker({
-            workDir: k === 0 ? SITE_DIR : shardRoots[k - 1]!,
-            outDir: k === 0 ? primaryOutAbs : join(shardRoots[k - 1]!, "dist"),
-            passthrough,
-            shardIndex: k,
-            shardCount,
-            heapMb: k === 0 ? primaryHeapMb : workerHeapMb,
-            preloadedJson,
-            children,
-          }),
-        ),
-      );
+      await Promise.all(workerPromises);
     } catch (err) {
-      // Stop surviving shard workers before `finally` deletes their `.site-shard-*` working directories.
+      // Stop and await surviving shard workers before `finally` deletes their `.site-shard-*` working directories.
       for (const child of children) {
         try { child.kill("SIGTERM"); } catch { /* best effort */ }
       }
+      const killTimer = setTimeout(() => {
+        for (const child of children) {
+          try { child.kill("SIGKILL"); } catch { /* best effort */ }
+        }
+      }, 5_000);
+      killTimer.unref();
+      await Promise.allSettled(workerPromises);
+      clearTimeout(killTimer);
       throw err;
     }
 
@@ -232,5 +267,8 @@ async function main(): Promise<void> {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  await main();
+  main().catch((err) => {
+    console.error(`[site-build] ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
 }
