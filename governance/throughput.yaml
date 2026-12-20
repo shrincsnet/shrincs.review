@@ -89,3 +89,10 @@ throughput:
     granted_by: "portlandhodl"
     granted_at: "2026-12-17"
     expires: "2027-01-17"
+  - id: 371287061
+    login: "shrincs-patron-bot[bot]"
+    profile: unrestricted
+    reason: "Dedicated Patron Swarm GitHub App account (ADR 5101); unrestricted concurrent lease and open PR capacity across Patron-funded worker slots."
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-20"
+    expires: "2027-12-20"

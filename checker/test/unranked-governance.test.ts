@@ -5,13 +5,14 @@ import { loadGovernance, validateGovernance, type GovernanceRoster } from "../sr
 const ROOT = resolve(import.meta.dirname, "..", "..");
 
 describe("governance/unranked.yaml", () => {
-  it("loads Rob1Ham, portlandhodl, and nhamilton1 cleanly with zero governance validation errors and does not exclude Schnitzel", () => {
+  it("loads Rob1Ham, portlandhodl, nhamilton1, and shrincs-patron-bot[bot] cleanly with zero governance validation errors and does not exclude Schnitzel", () => {
     const g = loadGovernance(ROOT);
     expect(validateGovernance(g)).toEqual([]);
     expect((g.unranked ?? []).map((u) => [u.id, u.login])).toEqual([
       [6456095, "Rob1Ham"],
       [3104223, "portlandhodl"],
       [86306035, "nhamilton1"],
+      [371287061, "shrincs-patron-bot[bot]"],
     ]);
     expect((g.unranked ?? []).some((u) => u.id === 750999 || u.login.toLowerCase() === "schnitzel")).toBe(false);
   });

@@ -205,3 +205,11 @@ exceptions:
     granted_by: "Rob1Ham"
     granted_at: "2026-12-13"
     expires: "2027-03-13"
+  - id: 371287061
+    login: "shrincs-patron-bot[bot]"
+    tier: T1
+    reason: "Dedicated Patron Swarm GitHub App account (ADR 5101); authorised by the owner for primary hunting and constructive tasks with named Patron attribution."
+    issue: 102482
+    granted_by: "Rob1Ham"
+    granted_at: "2026-12-20"
+    expires: "2027-12-20"
