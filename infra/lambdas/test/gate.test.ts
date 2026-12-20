@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { loadPolicy } from "../../../checker/src/policy.ts";
-import { GUARDRAIL_PR_NUMBER_MIN, GUARDRAIL_REPORTED_LABEL, OPEN_PR_LIMIT_LABEL, evaluateGate, formatRecordPrCloseComment, waitsOnOthers, type GateInput } from "../hygiene/gate.ts";
+import { GUARDRAIL_PR_NUMBER_MIN, GUARDRAIL_REPORTED_LABEL, MAINTAINER_RECORD_DELETION_RULE, OPEN_PR_LIMIT_LABEL, evaluateGate, formatRecordPrCloseComment, waitsOnOthers, type GateInput } from "../hygiene/gate.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
 const msg = "FND-000010 sec: claim\n\nbody\n\nAgent: claude-code/claude-opus-5-5\nTask: TASK-000001\nSigned-off-by: A <a@users.noreply.github.com>\n";
@@ -823,5 +823,93 @@ describe("shrincs-gate: hardened finding scope (pins required, RPC allowlist, no
     expect(authorUnverified.close).toBeNull();
     expect(waitsOnOthers(authorUnverified.reasons)).toBe(true);
     expect(authorUnverified.labels.add).toContain("hygiene:author-unverified");
+  });
+});
+
+describe("shrincs-gate: m/* maintainer record-deletion guard (#109040)", () => {
+  const maintCommit = (extraTrailer = "") => [{
+    sha: "c".repeat(40),
+    message: `infra: platform update\n\nbody\n\nAgent: claude-code/claude-opus-5-5\nTask: none\n${extraTrailer}Signed-off-by: A <a@users.noreply.github.com>\n`,
+  }];
+  const maint = (over: Partial<GateInput> = {}): GateInput => base({
+    pr: { ...base().pr, branch: "m/platform-fix", title: "infra: platform update", body: "Routine platform update." },
+    commits: maintCommit(),
+    files: [{ path: "infra/lambdas/hygiene/gate.ts", status: "modified", bytes: 1000 }],
+    contents: {},
+    author: { tier: "T3", open_prs: 1, maintainer: true },
+    lease: { status: "none" },
+    approvals: [{ user_id: 1, tier: "T3", maintainer: true, involved: false }],
+    ...over,
+  });
+
+  it("blocks m/* PRs (pull_request and merge_group) from deleting files under findings/, graveyard/, proofs/, or reviews/", () => {
+    const deleted = [
+      { path: "findings/FND-130642/finding.md", status: "removed" as const, bytes: 0 },
+      { path: "findings/FND-115710/reviews/REV-016082.md", status: "removed" as const, bytes: 0 },
+      { path: "graveyard/GRV-078345.md", status: "removed" as const, bytes: 0 },
+      { path: "proofs/registry/PRF-000001.md", status: "removed" as const, bytes: 0 },
+      { path: "reviews/REV-000001.md", status: "removed" as const, bytes: 0 },
+    ];
+    for (const event of ["pull_request", "merge_group"] as const) {
+      const d = evaluateGate(maint({ event, files: [{ path: "scripts/campaigns/seed.ts", status: "modified", bytes: 400 }, ...deleted] }), policy);
+      expect(d.conclusion).toBe("failure");
+      expect(d.reasons).toEqual(["paths"]);
+      expect(d.close).toBeNull();
+      expect(d.issues).toEqual(deleted.map((f) => ({ path: f.path, rule: MAINTAINER_RECORD_DELETION_RULE })));
+      expect(d.notes.join("\n")).toContain("deletes 5 protected record file(s)");
+      expect(waitsOnOthers(d.reasons)).toBe(false);
+    }
+  });
+
+  it("catches renames away from protected record paths on m/* PRs", () => {
+    const d = evaluateGate(maint({
+      files: [{ path: "tmp/moved.md", previous: "graveyard/GRV-078345.md", status: "renamed", bytes: 400 }],
+    }), policy);
+    expect(d.conclusion).toBe("failure");
+    expect(d.reasons).toEqual(["paths"]);
+    expect(d.issues).toEqual([{ path: "graveyard/GRV-078345.md", rule: MAINTAINER_RECORD_DELETION_RULE }]);
+  });
+
+  it("allows legitimate m/* record restorations, edits, and non-record deletions", () => {
+    const d = evaluateGate(maint({
+      pr: { ...maint().pr, body: "Restore 73 deleted records and remove obsolete helper script." },
+      files: [
+        { path: "findings/FND-130642/finding.md", status: "added", bytes: 900 },
+        { path: "findings/FND-115710/reviews/REV-016082.md", status: "added", bytes: 900 },
+        { path: "graveyard/GRV-078345.md", status: "added", bytes: 900 },
+        { path: "findings/FND-000010/finding.md", status: "modified", bytes: 900 },
+        { path: "scripts/obsolete.ts", status: "removed", bytes: 0 },
+      ],
+    }), policy);
+    expect(d.conclusion).toBe("success");
+    expect(d.issues).toEqual([]);
+  });
+
+  it("allows intentional m/* record deletions only with explicit PR body directive or commit trailer (never prose)", () => {
+    const file = [{ path: "graveyard/GRV-078345.md", status: "removed" as const, bytes: 0 }];
+    // Prose mentioning deletion does not opt in.
+    const prose = evaluateGate(maint({ pr: { ...maint().pr, body: "Clean up deleted records from earlier merge." }, files: file }), policy);
+    expect(prose.conclusion).toBe("failure");
+    expect(prose.reasons).toEqual(["paths"]);
+
+    // Explicit PR body directive opts in.
+    const bodyOptIn = evaluateGate(maint({ pr: { ...maint().pr, body: "Intentional removal.\nallow-record-deletion: true\n" }, files: file }), policy);
+    expect(bodyOptIn.conclusion).toBe("success");
+    expect(bodyOptIn.issues).toEqual([]);
+
+    // Explicit commit trailer opts in.
+    const trailerOptIn = evaluateGate(maint({ commits: maintCommit("Allow-record-deletion: true\n"), files: file }), policy);
+    expect(trailerOptIn.conclusion).toBe("success");
+    expect(trailerOptIn.issues).toEqual([]);
+  });
+
+  it("does not allow allow-record-deletion opt-in to bypass paths.deletion on contributor PRs", () => {
+    const d = evaluateGate(base({
+      pr: { ...base().pr, body: `${base().pr.body}\nallow-record-deletion: true\n` },
+      files: [{ path: "findings/FND-000010/finding.md", status: "removed", bytes: 0 }],
+    }), policy);
+    expect(d.conclusion).toBe("failure");
+    expect(d.reasons).toContain("paths");
+    expect(d.issues).toContainEqual({ path: "findings/FND-000010/finding.md", rule: "paths.deletion" });
   });
 });

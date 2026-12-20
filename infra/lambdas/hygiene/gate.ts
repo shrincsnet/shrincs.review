@@ -1,7 +1,7 @@
 // `shrincs-gate` core for the `hygiene` handler (01 §5.9, REQ-212, 541, 563, 564, 576, 577, 581, 711, 721, 742, 754,
 // 755, 1211, 1218; 03 §2.3 D–E). Pure decision logic: GitHub and Task API access are injected by the handler.
 // The check-run output carries only structured fields generated here (REQ-577) — never free text from the PR.
-import { checkPr, type CommitInput, type PrFile, type PrForm } from "../../../checker/src/pr.ts";
+import { checkPr, parseTrailers, withRenameSources, type CommitInput, type PrFile, type PrForm } from "../../../checker/src/pr.ts";
 import { parseFrontMatter } from "../../../checker/src/frontmatter.ts";
 import { EXP_ID, SEQ_ID } from "../../../checker/src/ids.ts";
 import { checkFindingMissionScope } from "../../../checker/src/finding-scope.ts";
@@ -662,6 +662,40 @@ function bugCreditChanges(input: GateInput): Issue[] {
   return checkBugCreditChanges(base, input.contents[BUG_CREDITS_PATH], input.now ?? new Date().toISOString());
 }
 
+/**
+ * Protected merged-record directories that `m/*` / platform PRs must not delete accidentally (issue #109040).
+ * Non-platform record PRs already refuse all deletions via `checkPaths` (`paths.deletion`); maintainer PRs bypass
+ * `checkPaths`, so this guard catches accidental record deletions unless the PR explicitly opts in.
+ */
+export const MAINTAINER_RECORD_DELETION_RULE = "paths.maintainer-record-deletion";
+const PROTECTED_RECORD_PREFIXES = ["findings/", "graveyard/", "proofs/", "reviews/"] as const;
+const ALLOW_RECORD_DELETION_BODY_RE = /^\s*(?:-\s*)?allow[-_]record[-_]deletion\s*:\s*(?:true|yes)\s*$/im;
+
+function hasRecordDeletionOptIn(body: string, commits: CommitInput[]): boolean {
+  if (ALLOW_RECORD_DELETION_BODY_RE.test(body)) return true;
+  for (const c of commits) {
+    const vals = parseTrailers(c.message)?.get("allow-record-deletion");
+    if (vals?.some((v) => /^(?:true|yes)$/i.test(v.trim()))) return true;
+  }
+  return false;
+}
+
+function checkMaintainerRecordDeletions(input: GateInput): Issue[] {
+  if (hasRecordDeletionOptIn(input.pr.body, input.commits)) return [];
+  const out: Issue[] = [];
+  for (const f of withRenameSources(input.files)) {
+    if (f.status !== "removed") continue;
+    if (!PROTECTED_RECORD_PREFIXES.some((p) => f.path.startsWith(p))) continue;
+    out.push({
+      path: f.path,
+      rule: MAINTAINER_RECORD_DELETION_RULE,
+      message: "maintainer/platform PRs may not delete protected record files without explicit allow-record-deletion opt-in",
+      level: "error",
+    });
+  }
+  return out;
+}
+
 const SAFE_PATH_RE = /[^A-Za-z0-9._/ -]/g;
 const cleanPath = (p: string): string => p.replace(SAFE_PATH_RE, "?").slice(0, 140);
 
@@ -699,6 +733,18 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
   for (const e of errors) reasons.add(reasonFor(e.rule));
 
   const kind = r.branch?.kind;
+  if (kind === "maintainer" || (r.platform && kind === undefined)) {
+    const deletedRecords = checkMaintainerRecordDeletions(input);
+    if (deletedRecords.length > 0) {
+      for (const e of deletedRecords) {
+        errors.push(e);
+        reasons.add(reasonFor(e.rule));
+      }
+      notes.push(
+        `paths: this maintainer/platform pull request deletes ${deletedRecords.length} protected record file(s) under findings/, graveyard/, proofs/, or reviews/. Record files are normally never deleted (deprecate or supersede instead). Restore the deleted file(s), or if deletion is intentional, add \`allow-record-deletion: true\` on its own line in the PR body or as a commit trailer.`,
+      );
+    }
+  }
   // GitHub PR head branches cannot be renamed in place: a non-platform PR on an unparseable branch (e.g. `g/GRV-*` or
   // `patch-1`) can never pass `pr.branch`, so close it immediately with structured branch guidance.
   if (input.event === "pull_request" && kind === undefined && !r.platform) {
