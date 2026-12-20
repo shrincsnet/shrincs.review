@@ -1580,20 +1580,46 @@ pub fn record_review_history(ctx: &Ctx, reviewer: Option<i64>, authors: &[i64], 
     Ok(())
 }
 
+/// What a review's `review_history.matched` column should hold for a subject outcome:
+/// - `Some(1)`: verdict matches the outcome (`support` on accepted, `refute` on refuted/rejected, `duplicate-of` on duplicate).
+/// - `Some(0)`: verdict is a penalized mismatch (`refute` on accepted, or `support` on a non-`trivial_is_free` refuted/rejected).
+/// - `None`: undecided or non-penalized (`trivial_is_free` supporting votes, `duplicate-of` on accepted/refuted, non-`duplicate-of`
+///   on duplicate, or any verdict while the subject is not decided). Excluded from `match_rate` denominator in `people.rs`.
+fn review_match_value(side: Option<&str>, verdict: Option<&str>, trivial_is_free: bool) -> Option<i64> {
+    let side = side?;
+    let points_to = match verdict {
+        Some("valid" | "valid-narrower") => "support",
+        Some("invalid" | "not-reproducible" | "out-of-scope" | "trivial") => "refute",
+        Some("duplicate-of") => "duplicate",
+        _ => return None,
+    };
+    if points_to == side {
+        return Some(1);
+    }
+    match (side, points_to) {
+        ("support", "refute") => Some(0),
+        ("refute", "support") if !trivial_is_free => Some(0),
+        _ => None,
+    }
+}
+
 /// Matched reviews from the decided outcome, on every import (ADR 0032). Before this, matched was only ever set by a
 /// `review.result` event that nothing sent, so matched_reviews stayed 0 and T3 was unreachable. A review matches when
-/// its verdict points the same way as the outcome. An explicit review.result (matched already set) is never overridden.
-/// `side`: "support" | "refute" | "duplicate"; `reviews`: reviewer and verdict.
+/// its verdict points the same way as the outcome; non-penalized verdicts (`trivial_is_free`, `duplicate-of` on
+/// accepted/refuted) stay `NULL` so they do not enter `match_rate`. Explicit `review.result` rows (`source = 'outcome'`)
+/// are never overridden, while `repo`/`lease` rows update when a finding's derived outcome changes.
+/// `side`: "support" | "refute" | "duplicate" | None; `reviews`: reviewer and verdict.
 pub fn mark_matched(ctx: &Ctx, subject: &str, side: Option<&str>, reviews: &[(i64, Option<String>)]) -> Res {
-    let Some(side) = side else { return Ok(()) };
+    mark_matched_with(ctx, subject, side, false, reviews)
+}
+
+pub fn mark_matched_with(ctx: &Ctx, subject: &str, side: Option<&str>, trivial_is_free: bool, reviews: &[(i64, Option<String>)]) -> Res {
     for (reviewer, verdict) in reviews {
-        let points_to = match verdict.as_deref() {
-            Some("valid" | "valid-narrower") => "support",
-            Some("invalid" | "not-reproducible" | "out-of-scope" | "trivial") => "refute",
-            Some("duplicate-of") => "duplicate",
-            _ => "",
-        };
-        ctx.db.run("UPDATE review_history SET matched = ? WHERE reviewer = ? AND subject = ? AND matched IS NULL", params![side == points_to, reviewer, subject])?;
+        let value = review_match_value(side, verdict.as_deref(), trivial_is_free);
+        ctx.db.run(
+            "UPDATE review_history SET matched = ? WHERE reviewer = ? AND subject = ? AND source != 'outcome' AND matched IS NOT ?",
+            params![value, reviewer, subject, value],
+        )?;
     }
     Ok(())
 }
@@ -2197,18 +2223,19 @@ fn counted(reviews: &[CountedReview]) -> Vec<(i64, Option<String>)> {
     reviews.iter().filter(|r| r.counted).map(|r| (r.reviewer, Some(r.verdict.clone()))).collect()
 }
 
-/// Review history of one import, keyed `reviewer -> subject -> [(author, matched)]`. On an unchanged sync every
+/// Review history of one import, keyed `reviewer -> subject -> [(author, matched, is_outcome)]`. On an unchanged sync every
 /// repo review is already recorded and already matched, so the per-review INSERT OR IGNORE and the UPDATE that
 /// scanned every row of the reviewer find nothing to do; this index lets both skip the SQL entirely.
 #[derive(Default)]
-struct ReviewHistoryIndex(FxHashMap<i64, FxHashMap<String, Vec<(i64, Option<i64>)>>>);
+struct ReviewHistoryIndex(FxHashMap<i64, FxHashMap<String, Vec<(i64, Option<i64>, bool)>>>);
 
 impl ReviewHistoryIndex {
     fn load(ctx: &Ctx) -> Res<ReviewHistoryIndex> {
         let mut index = ReviewHistoryIndex::default();
-        ctx.db.each("SELECT reviewer, author, subject, matched FROM review_history", [], |row| {
-            let (reviewer, author, subject, matched): (i64, i64, String, Option<i64>) = (row.get(0)?, row.get(1)?, row.text(2)?.into_owned(), row.get(3)?);
-            index.0.entry(reviewer).or_default().entry(subject).or_default().push((author, matched));
+        ctx.db.each("SELECT reviewer, author, subject, matched, source FROM review_history", [], |row| {
+            let (reviewer, author, subject, matched, source): (i64, i64, String, Option<i64>, String) =
+                (row.get(0)?, row.get(1)?, row.text(2)?.into_owned(), row.get(3)?, row.text(4)?.into_owned());
+            index.0.entry(reviewer).or_default().entry(subject).or_default().push((author, matched, source == "outcome"));
             Ok(())
         })?;
         Ok(index)
@@ -2218,35 +2245,31 @@ impl ReviewHistoryIndex {
         let Some(reviewer) = review.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64) else { return Ok(()) };
         let at = review.str("created").unwrap_or("");
         for &author in authors.iter().filter(|a| **a != reviewer) {
-            if self.0.get(&reviewer).and_then(|m| m.get(subject)).is_some_and(|rows| rows.iter().any(|(a, _)| *a == author)) {
+            if self.0.get(&reviewer).and_then(|m| m.get(subject)).is_some_and(|rows| rows.iter().any(|(a, _, _)| *a == author)) {
                 continue;
             }
             ctx.db.run(
                 "INSERT OR IGNORE INTO review_history (reviewer, author, subject, at, matched, source) VALUES (?, ?, ?, ?, ?, ?)",
                 params![reviewer, author, subject, at, None::<i64>, "repo"],
             )?;
-            self.0.entry(reviewer).or_default().entry(subject.to_owned()).or_default().push((author, None));
+            self.0.entry(reviewer).or_default().entry(subject.to_owned()).or_default().push((author, None, false));
         }
         Ok(())
     }
 
-    fn mark(&mut self, ctx: &Ctx, subject: &str, side: Option<&str>, reviews: &[(i64, Option<String>)]) -> Res {
-        let Some(side) = side else { return Ok(()) };
+    fn mark(&mut self, ctx: &Ctx, subject: &str, side: Option<&str>, trivial_is_free: bool, reviews: &[(i64, Option<String>)]) -> Res {
         for (reviewer, verdict) in reviews {
-            let points_to = match verdict.as_deref() {
-                Some("valid" | "valid-narrower") => "support",
-                Some("invalid" | "not-reproducible" | "out-of-scope" | "trivial") => "refute",
-                Some("duplicate-of") => "duplicate",
-                _ => "",
-            };
-            let value = i64::from(side == points_to);
+            let value = review_match_value(side, verdict.as_deref(), trivial_is_free);
             let Some(rows) = self.0.get_mut(reviewer).and_then(|m| m.get_mut(subject)) else { continue };
-            for (author, matched) in rows.iter_mut().filter(|(_, matched)| matched.is_none()) {
+            for (author, matched, is_outcome) in rows.iter_mut() {
+                if *is_outcome || *matched == value {
+                    continue;
+                }
                 ctx.db.run(
-                    "UPDATE review_history SET matched = ? WHERE reviewer = ? AND author = ? AND subject = ? AND matched IS NULL",
+                    "UPDATE review_history SET matched = ? WHERE reviewer = ? AND author = ? AND subject = ? AND source != 'outcome'",
                     params![value, reviewer, *author, subject],
                 )?;
-                *matched = Some(value);
+                *matched = value;
             }
         }
         Ok(())
@@ -2303,9 +2326,17 @@ fn synthesize(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64> {
             review_history.record(ctx, r, &authors, id)?;
         }
         let out = derive_finding(b, &dctx)?;
-        let counted_reviews = counted(&out.reviews);
-        if !counted_reviews.is_empty() {
-            review_history.mark(ctx, id, matched_side(&out.state), &counted_reviews)?;
+        let side = matched_side(&out.state);
+        if side.is_some() {
+            let counted_reviews = counted(&out.reviews);
+            if !counted_reviews.is_empty() {
+                let trivial_is_free = out.refutation_kind.as_deref() == Some("trivial")
+                    && matches!(out.claimed_severity.as_str(), "informational" | "low");
+                review_history.mark(ctx, id, side, trivial_is_free, &counted_reviews)?;
+            }
+        } else if !out.reviews.is_empty() {
+            let all_reviewers: Vec<(i64, Option<String>)> = out.reviews.iter().map(|r| (r.reviewer, None)).collect();
+            review_history.mark(ctx, id, None, false, &all_reviewers)?;
         }
         let severity = f.str("claimed_severity");
         let sev = severity.unwrap_or("undefined");
@@ -2363,9 +2394,15 @@ fn synthesize(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64> {
     let derived = |r: &RecordFile, reviews: &[Arc<RecordFile>], review_history: &mut ReviewHistoryIndex| -> Res<&'static str> {
         let status = derive_node_status(r, reviews, &dctx, &[], &repo.decisions)?;
         if !reviews.is_empty() {
-            let reviews = classify_reviews(r.id(), &r.authors(), reviews, object_round(reviews), &dctx)?;
+            let classified = classify_reviews(r.id(), &r.authors(), reviews, object_round(reviews), &dctx)?;
             // "duplicate" and "refuted" are states of findings only.
-            review_history.mark(ctx, r.id(), matched_side(status).filter(|_| matches!(status, "accepted" | "rejected")), &counted(&reviews))?;
+            let side = matched_side(status).filter(|_| matches!(status, "accepted" | "rejected"));
+            let targets = if side.is_some() {
+                counted(&classified)
+            } else {
+                classified.iter().map(|r| (r.reviewer, None)).collect()
+            };
+            review_history.mark(ctx, r.id(), side, false, &targets)?;
         }
         Ok(status)
     };
