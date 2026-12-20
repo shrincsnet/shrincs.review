@@ -172,8 +172,11 @@ const HygieneVerdictResponse = Schema.Struct({
 });
 const decodeHygieneVerdictResponse = Schema.decodeUnknownEffect(HygieneVerdictResponse);
 
-/** Maximum parallel `train.verdict` Lambda invocations per batch (matches `broker-train-verdict` reserved concurrency). */
-export const VERDICT_CONCURRENCY = 8;
+/**
+ * Maximum parallel `train.verdict` Lambda invocations per batch. Bounded to 4 (× 3 inner PR concurrency = 12 PRs
+ * in flight) so 300-PR batches do not trigger GitHub secondary rate limits on the single `train` App installation.
+ */
+export const VERDICT_CONCURRENCY = 4;
 
 /** Bounded backoff for transient `TrainAws.FunctionError` responses (e.g. cold-start broker concurrency burst). */
 const VERDICT_FUNCTION_ERROR_RETRY = Schedule.exponential(Duration.millis(500)).pipe(

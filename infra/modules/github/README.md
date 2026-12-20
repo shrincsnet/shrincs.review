@@ -15,7 +15,7 @@ queue, squash message).
 
 | Ruleset | Target | Bypass list | Rules |
 |---|---|---|---|
-| `M-main` | default branch (`main`) | repository role **Admin** (always); while the merge train is live, its App (always) | no deletion, no force push; PR required (0 approvals, Code Owners review, dismiss stale approvals, approval of the last push, squash only); `shrincs-gate` from `shrincs-review-bot` plus `ci-merge-group` from GitHub Actions until approved cutover; merge queue (squash) |
+| `M-main` | default branch (`main`) | repository role **Admin** (always); while the merge train is live, its App (always) | no deletion, no force push; PR required (0 approvals, Code Owners review, dismiss stale approvals, squash only; `require_last_push_approval` off so unapproved content PRs can enter the merge queue); `shrincs-gate` from `shrincs-review-bot` plus `ci-merge-group` from GitHub Actions until approved cutover; merge queue (squash) |
 | `B1-orchestrator-branches` | `refs/heads/orchestrator/**` | team `maintainers`, App `shrincs-review-orchestrator` | restrict creations, updates, deletions; block force pushes |
 | `B2-other-branches` | all branches except the default, `orchestrator/**` and `gh-readonly-queue/**` | team `maintainers` | restrict creations, updates, deletions; block force pushes |
 | `T1-protected-tags-protocol` | `refs/tags/protocol-v*` | team `maintainers` | restrict creations, updates, deletions; block force pushes |

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { GithubPort, HygieneDeps, PrDetails, TaskApiPort } from "../hygiene/handler.ts";
-import { isTrainVerdictRequest, MAX_TRAIN_VERDICT_PRS, trainVerdict, trainVerdictPrs, type TrainVerdictRequest } from "../hygiene/train-verdict.ts";
+import { isTrainVerdictRequest, MAX_TRAIN_VERDICT_PRS, TRAIN_VERDICT_PR_CONCURRENCY, trainVerdict, trainVerdictPrs, type TrainVerdictRequest } from "../hygiene/train-verdict.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
 const FORM = "## Record\n\n```\ntask: TASK-000001\nlease: 7\nfinding: FND-000010\nreview: none\nsubject: none\n```\n\n- [x] No writes outside the `shrincsnet` organisation: neither I nor my agent created anything outside it.\n";
@@ -72,5 +72,26 @@ describe("hygiene train.verdict (ADR 5098)", () => {
       Array.from({ length: MAX_TRAIN_VERDICT_PRS + 1 }, (_, i) => ({ number: i + 1, head_sha: HEAD }))]) {
       expect(() => trainVerdictPrs(req(bad)), JSON.stringify(bad).slice(0, 40)).toThrow();
     }
+  });
+
+  it("bounds per-invocation PR evaluation concurrency to TRAIN_VERDICT_PR_CONCURRENCY", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const { deps } = fake({
+      gh: {
+        getPr: async (n) => {
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 15));
+          inFlight--;
+          return { number: n, head_sha: HEAD, head_ref: "t/TASK-000001/7/FND-000010", title: "FND-000010 sec: a short claim summary", body: FORM, author_id: 42, author_login: "alice", changed_files: 1 };
+        },
+      },
+    });
+    const batch = Array.from({ length: MAX_TRAIN_VERDICT_PRS }, (_, i) => ({ number: i + 1, head_sha: HEAD }));
+    const res = await trainVerdict(deps, batch);
+    expect(res.verdicts).toHaveLength(MAX_TRAIN_VERDICT_PRS);
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThanOrEqual(TRAIN_VERDICT_PR_CONCURRENCY);
   });
 });

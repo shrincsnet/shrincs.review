@@ -395,7 +395,14 @@ export function githubPort(
         : Effect.fail(new Error("merge-queue: enqueuePullRequest returned no queue entry"))),
       Effect.catchIf(
         (e): e is GitHubError => e instanceof GitHubError && e.status === 200 && e.graphqlType === "UNPROCESSABLE",
-        () => Effect.succeed("unprocessable" as const),
+        (e) => Effect.sync(() => {
+          warn("merge-queue.enqueue-unprocessable-detail", {
+            pullRequestId: i.pullRequestId,
+            head_sha: i.expectedHeadOid,
+            detail: e.detail?.slice(0, 300),
+          });
+          return "unprocessable" as const;
+        }),
       ),
     )),
     mergePullRequest: (i) => runHttpClient(mergePullRequestEffect({

@@ -1302,4 +1302,18 @@ describe("merge-queue", () => {
     const r2 = await mq.run({ source: "aws.events", time: new Date(SCAN_INTERVAL_MS).toISOString() });
     expect(r2.enqueued).toEqual([4]);
   });
+
+  it("does not abort scheduled scans as queue-at-capacity on per-PR UNPROCESSABLE rejections when queueDepth is below capacity", async () => {
+    const prs = [pr(1), pr(2), pr(3), pr(4), pr(5), pr(6)];
+    const { mq, deps } = setup(prs);
+    deps.requestGroupGate = async () => {};
+    deps.github.listQueueGroups = async () => Object.assign([] as QueueGroup[], { totalCount: 0 });
+    deps.github.enqueuePullRequest = async (i) => (i.pullRequestId === "PR_6" ? "enqueued" : "unprocessable");
+
+    const r = await mq.run({ source: "aws.events", time: new Date(0).toISOString() });
+    expect(r.enqueued).toEqual([6]);
+    expect(r.truncated).toBe(false);
+    expect(r.skipped[1]).toBe("enqueue-unprocessable");
+    expect(r.skipped[5]).toBe("enqueue-unprocessable");
+  });
 });

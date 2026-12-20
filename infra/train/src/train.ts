@@ -18,7 +18,7 @@ import { isWaitOnlyDecision } from "../../lambdas/hygiene/gate.ts";
 import { buildBatch, type Batch, type Candidate, type DroppedEntry } from "./batch.ts";
 import { evaluate, GATE_APP, GATE_CHECK, OPEN_PRS_QUERY, pullsByNumberQuery, type GqlPull, type Verdict } from "./candidates.ts";
 import { failingRecordPaths, failureLine, type CheckOutcome } from "./checks.ts";
-import { GitCommandError, TrainGit, type GitError, type Identity } from "./git.ts";
+import { GitCommandError, OID, TrainGit, type GitError, type Identity } from "./git.ts";
 import { TrainGitHub, type GitHubError } from "./github.ts";
 import { EVIDENCE_PATH, type ScopeParseError } from "./scope.ts";
 
@@ -272,6 +272,8 @@ export const DEFAULT_PRUNE_PACKED_INTERVAL_MS = 10 * 60_000;
 export const DEFAULT_GC_INTERVAL_MS = 6 * 3600_000;
 export const DEFAULT_GC_PRUNE_EXPIRE = "1.hour.ago";
 export const DEFAULT_GC_TIMEOUT_MS = 120_000;
+/** Consecutive identical `(headOid, fetchedRefOid)` `head-moved` drops before escalating to permanent park + close. */
+export const STALE_HEAD_MOVED_CLOSE_THRESHOLD = 3;
 export const MAX_HEADS_CACHE = 20_000;
 export const MAX_CONFIRMED_GATES = 20_000;
 export const MAX_REFUSED_CACHE = 10_000;
@@ -333,6 +335,8 @@ interface TrainInternalState {
   lastPrunePackedAt: number | undefined;
   lastGcAt: number | undefined;
   readonly parked: Map<number, ParkedEntry>;
+  /** Consecutive identical `(headOid, fetchedRefOid)` `head-moved` drops to detect stuck GitHub pull refs. */
+  readonly staleHeadMoves: Map<number, { readonly key: string; count: number }>;
   /** PRs the checks refused, with the head and gate they had: offered again after every PR not tried yet. */
   readonly refused: Map<number, string>;
   readonly pushed: Map<number, { readonly head: string; readonly at: number }>;
@@ -364,8 +368,9 @@ function loadParkedMap(parkFile: string | undefined): Map<number, ParkedEntry> {
     const decoded = decodeParkedFile(raw);
     if (Option.isSome(decoded)) {
       for (const r of decoded.value) {
-        // Releases before 2026-12-15 kept these for good, and most had been refused by mistake: try them again.
-        if (r.why === "checks-failed") continue;
+        // Releases before 2026-12-15 kept `checks-failed` for good; releases before 2026-12-20 rejected 2-commit fixup
+        // record PRs as `history` without closing them. Drop both on load so valid PRs recover and bad ones close cleanly.
+        if (r.why === "checks-failed" || r.why === "history") continue;
         parked.set(r.n, { key: r.key, until: Infinity, why: r.why });
       }
     }
@@ -417,6 +422,7 @@ export const layer = Layer.effect(
       lastPrunePackedAt: undefined,
       lastGcAt: undefined,
       parked: loadParkedMap(cfg.parkFile),
+      staleHeadMoves: new Map(),
       refused: new Map(),
       pushed: new Map(),
       heads: new Map(),
@@ -447,6 +453,7 @@ export const layer = Layer.effect(
       // A new head on a PR still waiting to be closed: the author pushed a fix, so the close is not sent.
       const pending = pendingCloses.get(p.number);
       if (pending?.head !== undefined && p.headRefOid && p.headRefOid !== pending.head) pendingCloses.delete(p.number);
+      if (prevEligible && p.headRefOid && p.headRefOid !== prevEligible.headOid) st.staleHeadMoves.delete(p.number);
       if (v.ok) {
         st.eligible.set(p.number, v);
         st.skips.delete(p.number);
@@ -459,6 +466,7 @@ export const layer = Layer.effect(
           st.skips.delete(p.number);
           st.checkedAtMs.delete(p.number);
           st.parked.delete(p.number);
+          st.staleHeadMoves.delete(p.number);
           st.refused.delete(p.number);
           st.pushed.delete(p.number);
           pendingCloses.delete(p.number);
@@ -625,6 +633,9 @@ export const layer = Layer.effect(
             st.parked.delete(num);
             parkedChanged = true;
           }
+        }
+        for (const num of st.staleHeadMoves.keys()) {
+          if (!seenNumbers.has(num)) st.staleHeadMoves.delete(num);
         }
         if (parkedChanged) saveParkedMap(cfg.parkFile, st.parked);
         for (const [sha, num] of st.heads) {
@@ -819,6 +830,27 @@ export const layer = Layer.effect(
           `**How to resubmit:** Check your lease and standing (\`GET /api/v1/me\`), address the reason above, and open a new pull request under an active lease (linking it with \`POST /api/v1/leases/<id>/submissions\`).`,
         ].join("\n");
       }
+      if (reason === "history") {
+        return [
+          header,
+          "",
+          `Pull request #${n} failed merge-train commit-history safety checks${safeDetail ? ` (\`${safeDetail}\`)` : ""} and was automatically closed so it does not stall in the backlog or hold up your open-PR limit. Any active lease and reserved IDs remain intact.`,
+          "",
+          "**How to resubmit:**",
+          `1. Ensure every added file has regular non-executable mode (\`chmod 644\`), no merge commits or non-record files appear in the commit history, and squash onto one clean commit on top of \`origin/${cfg.base}\` carrying \`Agent:\`, \`Task:\`, and \`Signed-off-by:\` trailers.`,
+          `2. Push the updated branch, open a new pull request, and link it to your lease (\`POST /api/v1/leases/<id>/submissions\`).`,
+        ].join("\n");
+      }
+      if (reason === "head-moved") {
+        return [
+          header,
+          "",
+          `Pull request #${n} was automatically closed because GitHub's internal \`refs/pull/${n}/head\` ref remained permanently desynced from the PR's head commit${safeDetail ? ` (remote ref stuck at \`${safeDetail}\`)` : ""} across repeated merge-train cycles. Any active lease and reserved IDs remain intact.`,
+          "",
+          "**How to resubmit:**",
+          `1. Open a fresh pull request from your branch (with your current commit) so GitHub creates a clean pull ref, and link it to your lease (\`POST /api/v1/leases/<id>/submissions\`).`,
+        ].join("\n");
+      }
       return [
         header,
         "",
@@ -831,7 +863,7 @@ export const layer = Layer.effect(
       ].join("\n");
     };
 
-    const AUTO_CLOSE_DROP_REASONS = new Set(["checks-failed", "conflict", "gate-failed"]);
+    const AUTO_CLOSE_DROP_REASONS = new Set(["checks-failed", "conflict", "gate-failed", "history"]);
     const closedInProcess = new Set<number>();
 
     const closeStepFailed = (n: number, p: PendingClose, step: "comment" | "close") => (e: GitHubError) =>
@@ -876,9 +908,12 @@ export const layer = Layer.effect(
       if ((p.commented && p.closed) || p.attempts >= CLOSE_ATTEMPTS) pendingCloses.delete(n);
     });
 
-    const notifyAndCloseDropped = Effect.fn("Train.notifyAndCloseDropped")(function* (d: DroppedEntry) {
+    const notifyAndCloseDropped = Effect.fn("Train.notifyAndCloseDropped")(function* (
+      d: DroppedEntry,
+      opts?: { readonly force?: boolean },
+    ) {
       if (cfg.mode !== "live" || !cfg.closeDropped) return;
-      if (!AUTO_CLOSE_DROP_REASONS.has(d.reason) || closedInProcess.has(d.number) || pendingCloses.has(d.number)) return;
+      if ((!opts?.force && !AUTO_CLOSE_DROP_REASONS.has(d.reason)) || closedInProcess.has(d.number) || pendingCloses.has(d.number)) return;
       const st = yield* Ref.get(stRef);
       const p: PendingClose = { entry: d, head: st.eligible.get(d.number)?.headOid, commented: false, closed: false, attempts: 0 };
       pendingCloses.set(d.number, p);
@@ -1300,15 +1335,30 @@ export const layer = Layer.effect(
       ms.fetch = (yield* Clock.currentTimeMillis) - t;
 
       const processDrops = Effect.fnUntraced(function* (drops: readonly DroppedEntry[]) {
+        const escalated = new Set<number>();
         for (const d of drops) {
-          yield* park(d.number, d.reason, d.reason === "head-missing" || d.reason === "head-moved");
+          let transient = d.reason === "head-missing" || d.reason === "head-moved";
+          if (d.reason === "head-moved" && d.detail !== undefined && OID.test(d.detail)) {
+            const headOid = st.eligible.get(d.number)?.headOid ?? "";
+            const pairKey = `${headOid}->${d.detail}`;
+            const prev = st.staleHeadMoves.get(d.number);
+            const count = prev?.key === pairKey ? prev.count + 1 : 1;
+            st.staleHeadMoves.delete(d.number);
+            st.staleHeadMoves.set(d.number, { key: pairKey, count });
+            trimMap(st.staleHeadMoves, MAX_PARKED_ENTRIES);
+            if (count >= STALE_HEAD_MOVED_CLOSE_THRESHOLD) {
+              transient = false;
+              escalated.add(d.number);
+            }
+          }
+          yield* park(d.number, d.reason, transient);
         }
         yield* Effect.forEach(
           drops,
           (d) =>
             Effect.all([
               stateSink.prState(d.number, "dropped", { reason: d.reason, ...(d.detail ? { detail: d.detail } : {}) }),
-              notifyAndCloseDropped(d),
+              notifyAndCloseDropped(d, { force: escalated.has(d.number) }),
             ]),
           { concurrency: 6, discard: true },
         );

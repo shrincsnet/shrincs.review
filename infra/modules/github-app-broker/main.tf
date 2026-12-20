@@ -694,6 +694,7 @@ resource "aws_lambda_function" "train_verdict" {
       BROKER_FUNCTION_NAME     = aws_lambda_function.broker["train-verdict"].function_name
       ORCHESTRATOR_BOT_USER_ID = var.orchestrator_bot_user_id
       TRAIN_VERDICT_ONLY       = "true"
+      GITHUB_CALL_BUDGET       = "250"
     }
   }
 

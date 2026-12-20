@@ -12,8 +12,13 @@ import { isWaitOnlyDecision } from "./gate.ts";
 import { evaluatePrEffect, type HygieneDeps } from "./handler.ts";
 
 export const TRAIN_VERDICT_KIND = "train.verdict";
-/** At most this many PRs per invocation: about 7 GitHub calls each against the 120-call budget. */
+/** At most this many PRs per invocation: about 7 GitHub calls each against the verdict Lambda's call budget. */
 export const MAX_TRAIN_VERDICT_PRS = 10;
+/**
+ * Bounded per-invocation PR evaluation concurrency so parallel verdict chunks never fire an unbounded burst of
+ * simultaneous REST calls against a single GitHub App installation (2026-12-20 `verdict=unavail` storm).
+ */
+export const TRAIN_VERDICT_PR_CONCURRENCY = 3;
 
 export const TrainVerdictPr = Schema.Struct({
   number: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -103,11 +108,18 @@ export const trainVerdictEffect = Effect.fn("TrainVerdict.evaluate")(function* (
               ? { ...p, conclusion: "unavailable", reasons: [...decision.reasons] }
               : { ...p, conclusion: decision.conclusion, reasons: [...decision.reasons] },
         ),
-        Effect.catch((): Effect.Effect<TrainVerdict> =>
-          Effect.succeed({ ...p, conclusion: "unavailable", reasons: [] }),
+        Effect.catch((error): Effect.Effect<TrainVerdict> =>
+          Effect.logWarning("train-verdict.pr-unavailable").pipe(
+            Effect.annotateLogs({
+              pr: p.number,
+              head_sha: p.head_sha,
+              error: error instanceof Error ? `${error.name}: ${error.message}`.slice(0, 240) : String(error).slice(0, 240),
+            }),
+            Effect.as({ ...p, conclusion: "unavailable", reasons: [] }),
+          ),
         ),
       ),
-    { concurrency: "unbounded" },
+    { concurrency: TRAIN_VERDICT_PR_CONCURRENCY },
   );
   return { verdicts } satisfies TrainVerdictResult;
 });

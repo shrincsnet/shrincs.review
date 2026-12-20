@@ -78,10 +78,15 @@ const addedCommits = Effect.fn("TrainBatch.addedCommits")(function* (tip: string
   return added;
 });
 
+/** `:100644 100644 <old> <new> M`: regular non-executable in-place fixup of a record created earlier in the same PR. */
+const MODIFIED_REGULAR = /^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/;
+
 /**
  * A `--no-ff` merge brings every commit of the PR into main's history, not only its final tree (a squash did not).
  * So every commit the PR adds must itself touch record paths only, and none may be a merge commit: a file added and
  * later removed in the PR (a stray binary, a secret) would otherwise stay in main's history for good.
+ * Trailer-signed fixup commits (1..5 commits per REQ-541) that edit a regular `100644` record file added earlier in
+ * the same PR are permitted, while executables, symlinks, deletions, and edits to pre-existing base files stay refused.
  * Returns `Option.some(offence)` on the first offence, or `Option.none()`.
  */
 export const historyOffence = Effect.fn("TrainBatch.historyOffence")(function* (tip: string, head: string) {
@@ -91,6 +96,11 @@ export const historyOffence = Effect.fn("TrainBatch.historyOffence")(function* (
   for (const line of commits) {
     const [c, ...parents] = line.split(" ");
     if (parents.length > 1) return Option.some(`merge commit ${c!.slice(0, 12)}`);
+  }
+  // Every commit has at most one parent, so reversing walks the PR's linear chain strictly oldest-to-newest.
+  const createdInPr = new Set<string>();
+  for (const line of [...commits].reverse()) {
+    const [c, ...parents] = line.split(" ");
     const raw = parents.length === 0
       ? yield* git.run(["diff-tree", "--root", "-r", "-z", "--raw", "--no-renames", "--no-commit-id", c!])
       : yield* git.run(["diff-tree", "-r", "-z", "--raw", "--no-renames", parents[0]!, c!]);
@@ -99,7 +109,9 @@ export const historyOffence = Effect.fn("TrainBatch.historyOffence")(function* (
       if (!RECORD_PATH.test(ch.path) && !EVIDENCE_PATH.test(ch.path) && !GRAPH_PATH.test(ch.path)) {
         return Option.some(`commit ${c!.slice(0, 12)} touches ${ch.path}`);
       }
-      if (!ADDED_REGULAR.test(ch.meta)) {
+      if (ADDED_REGULAR.test(ch.meta)) {
+        createdInPr.add(ch.path);
+      } else if (!(MODIFIED_REGULAR.test(ch.meta) && createdInPr.has(ch.path))) {
         return Option.some(`commit ${c!.slice(0, 12)} non-regular-addition ${ch.path}`);
       }
     }

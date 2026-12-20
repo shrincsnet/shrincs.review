@@ -165,13 +165,16 @@ describe("edge WAFv2 and security EventBridge feeds", () => {
     expect(orch).toMatch(/scheduler\.amazonaws\.com[\s\S]*?aws:SourceAccount/);
   });
 
-  it("brokers reserve concurrency by default and hygiene is not capped below its peak; GitHub rulesets enforce last-push approval and refs/tags/* (SEC-19, SEC-23)", () => {
+  it("brokers reserve concurrency by default and hygiene is not capped below its peak; GitHub rulesets enforce CODEOWNERS stale-review dismissal, content-PR queueability, and refs/tags/* (SEC-19, SEC-23)", () => {
     const gabVars = tf.find((t) => t.path === "modules/github-app-broker/variables.tf")?.code ?? "";
     expect(gabVars).toMatch(/variable "hygiene_reserved_concurrency"[\s\S]*?default\s*=\s*-1\b/);
     expect(gabVars).toMatch(/variable "broker_reserved_concurrency"[\s\S]*?default\s*=\s*2\b/);
     const gh = tf.find((t) => t.path === "modules/github/main.tf")?.code ?? "";
     const mainRuleset = resources(gh, "github_repository_ruleset").find((r) => r.name === "main")?.body ?? "";
-    expect(mainRuleset).toMatch(/require_last_push_approval\s*=\s*true\b/);
+    expect(mainRuleset).toMatch(/require_code_owner_review\s*=\s*true\b/);
+    expect(mainRuleset).toMatch(/dismiss_stale_reviews_on_push\s*=\s*true\b/);
+    // Must stay false while required_approving_review_count = 0 so GitHub's merge queue accepts unapproved content PRs.
+    expect(mainRuleset).toMatch(/require_last_push_approval\s*=\s*false\b/);
     const allTags = resources(gh, "github_repository_ruleset").find((r) => r.name === "all_tags")?.body ?? "";
     expect(allTags).toMatch(/include\s*=\s*\["~ALL"\]/);
   });

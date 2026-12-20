@@ -254,6 +254,36 @@ describe("historyOffence when commit dates on main are out of order (2026-12-15:
     expect(Option.getOrThrow(await offence(symHead))).toContain("non-regular-addition findings/FND-000010/evidence/link.txt");
   });
 
+  it("allows regular 100644 fixup modifications to a record created earlier in the same PR while still rejecting base edits, deletions, and mode flips", async () => {
+    // Commit 1 adds regular 100644 record, commit 2 edits that same record in-place (REQ-541 fixup commit).
+    at(NEW, "checkout", "-q", "--detach", fork);
+    commit(NEW + 2, "graveyard/GRV-000011.md", "v1\n");
+    const fixupHead = commit(NEW + 3, "graveyard/GRV-000011.md", "v2\n");
+    expect(Option.isNone(await offence(fixupHead))).toBe(true);
+
+    // Commit 1 modifies a pre-existing base record -> still rejected.
+    at(NEW, "checkout", "-q", "--detach", tip);
+    const baseEditHead = commit(NEW + 4, "reviews/REV-100000.md", "tampered\n");
+    expect(Option.getOrThrow(await offence(baseEditHead))).toContain("non-regular-addition reviews/REV-100000.md");
+
+    // Commit 1 adds regular record, commit 2 flips mode to 100755 -> still rejected.
+    at(NEW, "checkout", "-q", "--detach", fork);
+    commit(NEW + 5, "graveyard/GRV-000012.md", "v1\n");
+    chmodSync(join(skew, "graveyard/GRV-000012.md"), 0o755);
+    at(NEW + 6, "add", "-A");
+    at(NEW + 6, "commit", "-qm", "chmod exec");
+    const flipHead = at(NEW, "rev-parse", "HEAD");
+    expect(Option.getOrThrow(await offence(flipHead))).toContain("non-regular-addition graveyard/GRV-000012.md");
+
+    // Commit 1 adds regular record, commit 2 deletes it -> still rejected.
+    at(NEW, "checkout", "-q", "--detach", fork);
+    commit(NEW + 7, "graveyard/GRV-000013.md", "v1\n");
+    at(NEW + 8, "rm", "-q", "graveyard/GRV-000013.md");
+    at(NEW + 8, "commit", "-qm", "delete record");
+    const delHead = at(NEW, "rev-parse", "HEAD");
+    expect(Option.getOrThrow(await offence(delHead))).toContain("non-regular-addition graveyard/GRV-000013.md");
+  });
+
   it("TrainGit ignores HOME/.gitconfig and disables hooksPath and fsmonitor (SEC-03)", async () => {
     const hostileHome = join(skew, "hostile-home");
     mkdirSync(hostileHome, { recursive: true });

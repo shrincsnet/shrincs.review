@@ -102,11 +102,16 @@ resource "github_repository_ruleset" "main" {
 
   rules {
     pull_request {
-      allowed_merge_methods             = ["squash"] # REQ-541/751: one squash commit keeps the trailers
-      required_approving_review_count   = 0          # approvals are counted by shrincs-gate; CODEOWNERS paths still need maintainers
-      require_code_owner_review         = true
-      dismiss_stale_reviews_on_push     = true
-      require_last_push_approval        = true
+      allowed_merge_methods           = ["squash"] # REQ-541/751: one squash commit keeps the trailers
+      required_approving_review_count = 0          # approvals are counted by shrincs-gate; CODEOWNERS paths still need maintainers
+      require_code_owner_review       = true
+      dismiss_stale_reviews_on_push   = true
+      # GitHub enforces require_last_push_approval on EVERY PR even when required_approving_review_count = 0,
+      # which rejects all unapproved non-record content PRs (withdrawals, digests, proofs, vectors) from
+      # enqueuePullRequest with UNPROCESSABLE ("New changes require approval from someone other than the last
+      # pusher"). Platform/baseline paths keep fresh non-author CODEOWNERS review via require_code_owner_review
+      # + dismiss_stale_reviews_on_push + shrincs-gate platform-approval-required.
+      require_last_push_approval        = false
       required_review_thread_resolution = false
     }
 

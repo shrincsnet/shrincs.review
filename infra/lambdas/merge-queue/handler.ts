@@ -783,8 +783,13 @@ export class MergeQueue {
     }
     const outcome = yield* this.call(() => gh.enqueuePullRequest({ pullRequestId: p.node_id, expectedHeadOid: sha }));
     if (outcome === "unprocessable") {
-      this.consecutiveUnprocessable++;
-      this.d.log("merge-queue.enqueue-unprocessable", { pr: p.number, head_sha: sha });
+      // Only treat consecutive UNPROCESSABLE responses as a full-queue capacity stop when the live queue depth is
+      // unknown or actually near capacity; per-PR ruleset rejections on an empty queue must not abort the scan and
+      // rewind the cursor (2026-12-20 incident).
+      if (this.queueDepth === undefined || this.queueDepth + this.attempts >= GITHUB_QUEUE_CAPACITY - MAX_SCAN_CONSECUTIVE_UNPROCESSABLE) {
+        this.consecutiveUnprocessable++;
+      }
+      this.d.log("merge-queue.enqueue-unprocessable", { pr: p.number, head_sha: sha, queue_depth: this.queueDepth ?? null });
       if (recent.length) {
         this.d.log("merge-queue.evicted-green", {
           pr: p.number, head_sha: sha, action: "enqueue-unprocessable",

@@ -1,6 +1,6 @@
 // The merge-train cycle end to end against a local bare repository standing in for GitHub (ADR 5098).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Cause from "effect/Cause";
@@ -91,7 +91,7 @@ function fakeGitHubLayer(
     queueEntries?: () => number;
     enqueuedAt?: () => string;
     lastRate?: RateLimit;
-    rest?: (path: string) => unknown;
+    rest?: (path: string, restOpts?: { method?: string; body?: unknown }) => unknown;
     graphql?: (query: string) => unknown;
     gitEnv?: Record<string, string>;
   } = {},
@@ -2034,5 +2034,87 @@ describe("Train.cycle (ADR 5098)", () => {
     expect(checkCalls).toBe(2); // 1 batch check + 1 bare-base check, then immediate abort
     expect(restCalls).toEqual([]); // zero PRs auto-closed!
     expect(r.batch?.failures).toContainEqual(expect.stringContaining("base: seed-baseline: Error: EACCES"));
+  });
+
+  it("auto-closes genuine history drops with structured feedback and unparks legacy history entries on restart", async () => {
+    const base = setup([1]);
+    mkdirSync(work, { recursive: true });
+    // Replace PR 1 with commit 1 adding an executable (100755) record and commit 2 fixing its mode to 100644:
+    // final diff is a regular addition (passes classify), while commit 1 triggers a genuine `history` offence.
+    const tmp = join(work, "exec-pr");
+    g(work, "clone", "-q", remote, tmp);
+    g(tmp, "checkout", "-q", "--detach", base);
+    mkdirSync(join(tmp, "graveyard"), { recursive: true });
+    writeFileSync(join(tmp, "graveyard/GRV-000099.md"), "exec\n", { mode: 0o755 });
+    chmodSync(join(tmp, "graveyard/GRV-000099.md"), 0o755);
+    g(tmp, "add", "-A");
+    g(tmp, "commit", "-qm", "PR 1 commit 1\n\nAgent: a/b\nTask: TASK-000001\nSigned-off-by: T <t@e>");
+    chmodSync(join(tmp, "graveyard/GRV-000099.md"), 0o644);
+    g(tmp, "add", "-A");
+    g(tmp, "commit", "-qm", "PR 1 commit 2\n\nAgent: a/b\nTask: TASK-000001\nSigned-off-by: T <t@e>");
+    const execSha = g(tmp, "rev-parse", "HEAD");
+    g(tmp, "push", "-q", "origin", `${execSha}:refs/pull/1/head`, "--force");
+    heads.set(1, execSha);
+
+    const parkFile = join(work, "parked.json");
+    writeFileSync(parkFile, JSON.stringify([{ n: 1, key: `${execSha}@2026-12-16T00:00:00Z`, why: "history" }]));
+
+    const restCalls: { path: string; method?: string; body?: unknown }[] = [];
+    const ghLayer = fakeGitHubLayer(() => [pull(1)], {
+      rest: (path, opts) => {
+        restCalls.push({ path, method: opts?.method, body: opts?.body });
+        return {};
+      },
+    });
+    const layer = makeTrainLayer(cfg("live", { closeDropped: true, parkFile }), ghLayer);
+    const r = await Effect.runPromise(
+      Effect.gen(function* () {
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+        return yield* t.cycle();
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(r.batch?.dropped).toEqual([
+      expect.objectContaining({ number: 1, reason: "history", detail: expect.stringContaining("non-regular-addition graveyard/GRV-000099.md") }),
+    ]);
+    expect(restCalls.some((c) => c.path.endsWith("/pulls/1/reviews") && String((c.body as { body?: string })?.body).includes("chmod 644"))).toBe(true);
+    expect(restCalls.some((c) => c.path.endsWith("/pulls/1") && c.method === "PATCH")).toBe(true);
+  });
+
+  it("escalates persistent identical head-moved ref mismatches after 3 cycles to permanent park + auto-close", async () => {
+    const base = setup([1]);
+    // Point remote refs/pull/1/head at an older commit while GraphQL advertises heads.get(1)!.
+    g(remote, "update-ref", "refs/pull/1/head", base);
+    const restCalls: { path: string; method?: string; body?: unknown }[] = [];
+    const ghLayer = fakeGitHubLayer(() => [pull(1)], {
+      rest: (path, opts) => {
+        restCalls.push({ path, method: opts?.method, body: opts?.body });
+        return {};
+      },
+    });
+    const layer = makeTrainLayer(cfg("live", { closeDropped: true }), ghLayer).pipe(Layer.merge(TestClock.layer()));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-20T12:00:00Z"));
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+        // Cycles 1 & 2: transient park only, no close.
+        yield* t.cycle();
+        expect(restCalls.filter((c) => c.path.endsWith("/pulls/1"))).toHaveLength(0);
+        yield* TestClock.adjust(Duration.minutes(3));
+        yield* t.cycle();
+        expect(restCalls.filter((c) => c.path.endsWith("/pulls/1"))).toHaveLength(0);
+        // Cycle 3: reaches STALE_HEAD_MOVED_CLOSE_THRESHOLD -> permanent park + comment + close.
+        yield* TestClock.adjust(Duration.minutes(3));
+        yield* t.cycle();
+        expect(restCalls.some((c) => c.path.endsWith("/pulls/1/reviews") && String((c.body as { body?: string })?.body).includes("refs/pull/1/head"))).toBe(true);
+        expect(restCalls.some((c) => c.path.endsWith("/pulls/1") && c.method === "PATCH")).toBe(true);
+        // Cycle 4 after transient window: permanently parked -> 0 candidates picked.
+        yield* TestClock.adjust(Duration.minutes(10));
+        const r4 = yield* t.cycle();
+        expect(r4.candidates).toBe(0);
+      }).pipe(Effect.provide(layer)),
+    );
   });
 });
