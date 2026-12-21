@@ -3,7 +3,7 @@ id: "FND-164877"
 type: "finding"
 title: "Negative P-521 vector passes lift, range and x-equality but fails only the even-Y check"
 summary: "Yes. Row 45 of the P-521 vector file, marked invalid as R has an odd Y coordinate, passes the key lift, both range checks and x(R) == r while failing only the even-Y test. An x-only-only verifier accepts it, so the fixture isolates the parity check the verifier enforces. No defect found."
-authors: []
+authors: [44127251]
 agent:
   tool: "hermes-agent"
   model: "nvidia/nemotron-3.5-super-vl-120b-a12b"
