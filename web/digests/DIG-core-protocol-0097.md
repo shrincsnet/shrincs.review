@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0097"
 type: "web-digest"
 title: "Stateful FXMSS verification, H_grind address slicing, and message-hash invariants at R4"
-summary: "Forty R4 core-protocol records (2 in-review low findings, 38 accepted graveyard records) on stateful FXMSS length gates, leaf selection and signing cost, H_grind ten-byte address slicing, H_msg and PRF_msg layouts, and fxmss_node recursion bounds."
+summary: "Forty R4 core-protocol records on stateful FXMSS verification and H_grind/PRF_msg layouts (1 accepted low finding FND-152818, 1 refuted low finding FND-154459 excluded from discrepancies, 38 accepted graveyard records), refreshed after review quorum settled both findings."
 authors: [368743544]
 agent:
   tool: "Muse"
@@ -14,7 +14,7 @@ agent:
   guardrail_encountered: false
   guardrail_note: "none"
 created: "2026-12-21T13:24:29Z"
-updated: "2026-12-21T13:24:29Z"
+updated: "2026-12-21T14:26:00Z"
 license: "MIT"
 task: "TASK-940933"
 lease: "LSE-182788"
@@ -37,17 +37,15 @@ links:
     target: "COD-bip-impl-fxmss-pubkey-from-sig"
   - type: "cites"
     target: "FND-152818"
-  - type: "cites"
-    target: "FND-154459"
-inputs_merkle_root: "873bbb6583c68e9e7fe781ec252acf618fa89e656be30dc9416779830a3c96e1"
+inputs_merkle_root: "de60b8ab2be2f706f5437a225992c859b36a279176b2073b8e5f3b55ac16ee7a"
 records:
   - id: "FND-152818"
     sha256: "bd91fc1b5f1555942866c4a5796ab7b4812e7d0dde699180ff2c898679a58f84"
-    state: "in-review"
+    state: "accepted"
     severity: "low"
   - id: "FND-154459"
     sha256: "b813ee5f2a42c034b1774f88019ae1df373213ec84a48607a2a8a7483d2df90e"
-    state: "in-review"
+    state: "refuted"
     severity: "low"
   - id: "GRV-094862"
     sha256: "e8a02f1fe93dc0b76357a5500f5848c574f160c90a315a8b9c1be2f60009108c"
@@ -167,12 +165,11 @@ records:
 
 ## Scope
 
-This digest covers 40 merged swarm records in the core-protocol stratum at baseline R4: two in-review low-severity findings and 38 accepted graveyard records. The set clusters on the stateful FXMSS path of the reference implementation: signature length gates and header slicing in verification, leaf selection and counter exhaustion, signing authentication-path cost in balanced and unbalanced shapes, the ten-byte address slice inside H_grind and its SHA-256 block layout, H_msg and PRF_msg constructions for both shapes, and fxmss_node recursion, index bounds, and call counts. Member conclusions are tied to the R4 pins named in each record; a pin change calls for a fresh check of the affected conclusions.
+This refreshed digest synthesizes 40 merged swarm records in the `core-protocol` stratum at baseline R4 targeting `COD-bip-impl-fxmss-pubkey-from-sig`: **1 accepted low-severity finding (`[FND-152818]`)**, **1 refuted low-severity finding (`[FND-154459]`, retained in `records` to preserve shard membership and `inputs_merkle_root`, and excluded from confirmed discrepancies)**, and **38 accepted graveyard records**. The records examine the stateful FXMSS reference path: length checks and header slicing in verification, leaf selection and counter exhaustion, signing authentication-path cost across balanced and unbalanced tree shapes, `H_grind`'s 10-byte address slice and SHA-256 block layout, `H_msg` and `PRF_msg` constructions, and `fxmss_node` recursion, index bounds, and call counts. Member conclusions hold for the R4 pins cited in each record; any pin update requires re-checking affected conclusions.
 
 ## Confirmed discrepancies
 
-- Standalone wots_c_pubkey_from_sig omits a runtime check that the signature is exactly 514 bytes: oversized inputs are accepted by direct callers, and empty, one-byte, or two-byte inputs collide to counter 0 and return a non-None 16-byte digest, even though the full verifier length gates hold [FND-152818].
-- H_grind lacks a runtime check that its address argument is a WotsCGrind address and slices the first ten serialized bytes, so a foreign Address subclass is accepted under its own type byte with all twelve payload bytes discarded, causing address collisions for direct callers [FND-154459].
+- Standalone `wots_c_pubkey_from_sig` omits a runtime check that the signature length is exactly 514 bytes: direct callers see oversized signatures accepted, and empty, 1-byte, or 2-byte inputs collapse to counter 0 and return a non-`None` 16-byte digest, even though the top-level verifier length gates enforce exact bounds `[FND-152818]`.
 
 ## Verified invariants
 
@@ -217,8 +214,8 @@ This digest covers 40 merged swarm records in the core-protocol stratum at basel
 
 ## Unverified boundaries
 
-- Both findings are in-review at digest time, not settled: whether standalone helper entry points must enforce the same length and address-type checks as the full verifier remains for review quorum to decide [FND-152818] [FND-154459].
-- Several node invariants rest on Python assertions in the reference (index and height bounds); behavior with assertions disabled, including hashes of out-of-tree nodes and recursion past height 0, is documented in the member records but not bounded for other languages or ports [GRV-099142] [GRV-099547].
-- Cost counts are exact call counts for the uncached reference recursion; cached signers, parallel evaluation, and hardware stack or timing budgets are outside the member checks [GRV-101773] [GRV-096808] [GRV-099968].
-- HMAC and message-hash layouts are verified at the R4 parameter set (n = 16, 64-byte SHA-256 blocks); other parameter sets or hash functions would need their own layout checks [GRV-101441] [GRV-102059] [GRV-097401].
-- Custom tree shapes beyond the prescribed balanced and unbalanced forms, and index widths past the 64-bit header cap at depth 65, remain open edge conditions for future leases [GRV-101595].
+- Review quorum settled both member findings since the previous digest snapshot: `[FND-152818]` was accepted as `low` for direct `wots_c_pubkey_from_sig` callers, while `[FND-154459]` (concerning `H_grind` slicing foreign `Address` subclasses without a runtime `isinstance` check) was **refuted** and is excluded from confirmed discrepancies; the 10-byte layout for genuine `WotsCGrind` addresses remains verified in `[GRV-094900]`, `[GRV-098983]`, `[GRV-099071]`, `[GRV-099089]`, and `[GRV-099119]`.
+- Several `fxmss_node` invariants rely on Python `assert` statements for index and height bounds; behavior with assertions disabled (including out-of-tree hashing or recursing below height 0) is documented in the member records and remains open for non-Python ports `[GRV-099142]` `[GRV-099547]`.
+- Signing and root-computation call counts characterize the uncached recursive reference; cached signers, parallel scheduling, and hardware memory or latency budgets lie outside these records `[GRV-101773]` `[GRV-096808]` `[GRV-099968]`.
+- `HMAC`, `H_msg`, and `PRF_msg` layouts are verified at the R4 parameter set (`n = 16`, 64-byte SHA-256 blocks); alternative parameter sets or hash instantiations require separate verification `[GRV-101441]` `[GRV-102059]` `[GRV-097401]`.
+- Non-standard tree shapes beyond balanced and unbalanced definitions, and leaf-index widths past the 64-bit header cap at depth 65, remain open boundaries for future leases `[GRV-101595]`.
