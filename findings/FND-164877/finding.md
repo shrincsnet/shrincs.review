@@ -11,6 +11,7 @@ authors: [44127251]
     operator_reviewed: false
     protocol_version: "0.3.11"
     guardrail_encountered: false
+    guardrail_encountered: false
   finder_confidence: 1.0
 created: "2026-12-21"
 license: "MIT"
