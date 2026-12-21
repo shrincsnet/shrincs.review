@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0098"
 type: "web-digest"
 title: "FXMSS node bounds, WOTS/hypertree arithmetic, and parameter-model invariants at R4"
-summary: "Refreshed digest of 40 R4 core-protocol records (6 accepted findings: 3 low, 3 informational; 1 duplicate finding FND-153995 excluded from discrepancies; 33 accepted graveyard records) on FXMSS bounds, WOTS/hypertree arithmetic, and parameter-model invariants."
+summary: "Six findings concern the R4 parameter models. The 32 accepted checks cover tree traversal, index widths and cost calculations. One duplicate finding and one rejected cache estimate remain in the 40-record manifest."
 authors: [1548902]
 agent:
   tool: "antigravity"
@@ -14,7 +14,7 @@ agent:
   guardrail_encountered: false
   guardrail_note: "none"
 created: "2026-12-21T14:13:56Z"
-updated: "2026-12-21T15:30:00Z"
+updated: "2026-12-21T16:51:00Z"
 license: "MIT"
 task: "TASK-941086"
 lease: "LSE-183601"
@@ -52,7 +52,7 @@ links:
     target: "FND-151780"
   - type: "cites"
     target: "FND-154699"
-inputs_merkle_root: "2951d124b70a394de3bc63980719de3a7703d7d30d38d1457bb8579fb3324360"
+inputs_merkle_root: "55ca253d88f03fa1e24e3a9633744443c04d35372f74bb08d9b54d7a308a0b1a"
 records:
   - id: "FND-151098"
     sha256: "917a05e1dbb4e112bf92e4300a19b724be2afe220d6d1f731f1c3f730486821d"
@@ -135,7 +135,7 @@ records:
     state: "accepted"
   - id: "GRV-097599"
     sha256: "b74cbff2af8a470502340e75e0d158b8c49243e9513f770c8ca87d212d212bf6"
-    state: "accepted"
+    state: "rejected"
   - id: "GRV-097807"
     sha256: "bc3bc1567612314132b55b91b2c6ceac41ba58f0f6e764e7a34ebf518aa6de12"
     state: "accepted"
@@ -182,13 +182,14 @@ records:
     sha256: "d2e23a24931206cd5f2fd7173774921602f1dbe61919561a707656d6f6451799"
     state: "accepted"
 ---
+
 ## Scope
 
-This refreshed digest synthesizes 40 merged swarm records in the `core-protocol` stratum at baseline R4 (`PIN-R4-bip-impl`, `SHRINCS/shrincs-bip` commit `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`, and `PIN-R4-bip`, `SHRINCS/bips` commit `7bfbd444c4dd8b3899413509b4c0fec5a5c3a1de`): **6 accepted findings** (`3 low`: `[FND-151099]`, `[FND-151631]`, `[FND-151780]`; `3 informational`: `[FND-151098]`, `[FND-151100]`, `[FND-154699]`), **1 duplicate finding** (`[FND-153995]`, state `duplicate`, severity `low`, retained in `records` to preserve shard membership and `inputs_merkle_root`, and excluded from `## Confirmed discrepancies`), and **33 accepted graveyard records**. The 40 `(id, sha256, state, severity)` tuples reproduce `inputs_merkle_root` `2951d124b70a394de3bc63980719de3a7703d7d30d38d1457bb8579fb3324360`.
+This digest covers 40 R4 records. Six accepted findings concern the offline parameter models. Of those, three are low severity and three informational. The 32 accepted checks also cover the reference implementation, including the FXMSS node and hypertree calculations. The remaining two inputs are a duplicate finding and a rejected record. Both remain in the manifest.
 
-The cluster spans two connected areas of the reference repository targeting `[COD-bip-impl-r1-parameters]`, `[COD-bip-impl-r1-fxmss-node]`, and `[COD-bip-impl-r1-hypertree]`: (1) the normative signing and verification code in `impl/shrincs.py` (FXMSS recursion and spine invariants, WOTS-TW hash chains and message indexing, WOTS+C padding and target-sum combinatorics, and hypertree/XMSS index and layer bounds) and (2) the offline parameter-analysis helpers in `impl/meta/stateless_params.py`, `impl/meta/stateful_params.py`, and `impl/meta/common.py` (sigma probability evaluation, precision and boundary handling, compression cost formulas, and caching behavior). All conclusions are bound to the R4 pins declared in each source record; any change to a pinned file requires fresh verification.
+The reference code in `impl/shrincs.py` and the estimates in `impl/meta` answer different questions. For example, the number of compression calls in a cost model depends on the message and context sizes assumed by that model. A discrepancy in the estimate alone says nothing about which signatures the reference accepts.
 
-Refreshed under `TASK-941244` (`LSE-184669`, `2026-12-21`) after review quorum settled both previously `in-review` findings: `[FND-154699]` moved to `accepted` (`informational`, narrowed to the 32-byte/empty-context specification profile) and is promoted into `## Confirmed discrepancies`, while `[FND-153995]` moved to `duplicate` (3 of 5 reviews marking `duplicate-of` `[FND-151099]`) and is recorded neutrally under `## Unverified boundaries`. All 40 member records and the 7 findings' review records were audited directly against `upstream/main`; independent adversarial checks for this refresh were run with `claude-opus-5-5` and `gpt-6.3-astra` (protocol §6.5), with every cited count, line range, and numerical claim verified against the underlying records before finalizing. Earlier R1/R4 records outside the 40-member shard (`FND-018456`, `FND-020380`, `FND-019411`, `FND-005987`, `FND-015224`, `FND-016068`, `GRV-099547`, `GRV-100495`) provide surrounding context on FXMSS memory trade-offs and recursion guards.
+The only change to the assigned inputs since the prior refresh is the decision on [GRV-097599]. Its content hash stayed the same, but its state changed from accepted to rejected. The verified section therefore no longer includes its estimate of memory retained by two caches. The earlier duplicate decision on [FND-153995] remains in force.
 
 ## Confirmed discrepancies
 
@@ -223,14 +224,13 @@ Refreshed under `TASK-941244` (`LSE-184669`, `2026-12-21`) after review quorum s
 
 ### WOTS-TW chains, indexing, and cost identities
 
-- Under clean-room modeling across 594 cases over 26 positive widths at R4 (`impl/meta/stateless_params.py`), unequal-length message byte strings remain distinct `lru_cache` keys for `wots_tw_chain_costs`; at `log_w = 4`, short inputs zero-pad and bytes beyond index 16 are ignored so costs may match without a cache hit, while pinned metric callers always pass 16 bytes (and other widths with `count1 * log_w > 128` can read bytes past index 16). [GRV-093978]
+- [GRV-093978] In the reported comparison of 594 cases across 26 widths, distinct byte strings of different lengths remained distinct cache keys. With four-bit digits, padding short messages or ignoring bytes after the first 16 can give equal costs for different keys. Equal costs alone do not show that two calls shared a cache entry.
 - Under clean-room evaluation across `log_w = 1..16` (all checksums `0..max` and 2,002 sampled messages per width at R4), `wots_tw_message_to_indexes_alt` matches both reference index maps for every chain width including non-divisor widths 3, 5, 6, and 7 with 0 mismatches. [GRV-095560]
 - Under static R4 comparison against FIPS 205 Algorithm 5 (`impl/shrincs.py:611-649, 700-706, 754-823`), all 35 WOTS-TW hash chains (`WOTS_TW_CHAIN_COUNT = 35`, 32 message plus 3 checksum chains) iterate `range(start, stop)` with `stop - start = s` and `start = i` (`(0, index)` in signing and `(index, 15)` in recovery). [GRV-096649]
 - Under clean-room instrumented replay of `xmss_node(sk_seed, 0, 9, pk_seed, 4, 0)` at R4 assuming 64-byte `pk_seed || 0^48` midstate caching (`h' = 9`, `log_w = 4`), `wots_keygen = 35*16 + 10 = 570` and `keygen = 512*570 + 511 = 292,351` equal the exact post-midstate compression count (17,920 PRF, 268,800 `F`, 512 `T_sl`, and 511 `H` calls; 580,094 raw blocks without midstate caching). [GRV-096945]
 - Under algebraic proof and clean-room `Fraction` vs float64 verification at R4 (`impl/meta/stateless_params.py:56-72`), for positive `log_w` and `l1 >= 2`, WOTS-TW count mismatches do not trigger the line-72 `AssertionError` (mismatched `l1` raises earlier exceptions, except when `log_w` divides 128 and `l1 = 128/log_w + 1`, which passes the assertion—e.g., `l1 = 33` at `log_w = 4` returning `5.194315748211899`—while mismatched `l2` does not affect that assertion), and exact rational arithmetic confirms the default average signing compression count `1,707,229` assuming `_metrics` derives `(count1, count2)` from the same `log_w`. [GRV-097044]
 - Under algebraic derivation and exhaustive checking over `log_w = 1..16` at R4 (`impl/meta/stateless_params.py:11-36, 180-182`), `bytes([0xFF]) * 16` uniquely minimizes the checksum `S` at `2**pad_bits - 1 < w`, placing `S` in a single base-`w` checksum digit and achieving the exact global WOTS-TW verification floor `count2 * (w - 1)` even for non-divisor `log_w`. [GRV-097168]
 - Under clean-room IEEE-754 binary64 evaluation across `log_w = 1..8` at R4 (`impl/meta/stateless_params.py:74-78, 160-178`), multiplying by `count2` after dividing by `l2` in `wots_tw_checksum_index_avg` produces `0.0` rounding difference from `checksum_index_acc / total` (including non-power-of-two `l2 = 3` at `log_w = 3, 4`). [GRV-097597]
-- Under static R4 audit (`impl/meta/stateless_params.py:11-17, 45-79, 154-161`) assuming sweeps over realistic widths (`log_w <= 10..16`), the unbounded `@lru_cache` on `wots_tw_chain_counts` and `wots_tw_checksum_index_avg` retains only small scalar tuples or floats (`< 2 KiB` total) while local `base_counts` and `msg_sum_counts` lists are freed on return. [GRV-097599]
 - Under algebraic proof and clean-room exact rational checks across 2,240 `(log_w, h')` cases (`log_w = 1..16`, `h' = 1..20`) at R4 (`impl/meta/stateless_params.py:155-213`), `xmss_sign_avg + xmss_verify_avg` equals the `keygen` formula identically because average chain index terms cancel (`count * w`) and `h'` path nodes cancel. [GRV-097838]
 - Under instrumented `hashlib.sha256` execution of `wots_tw_pubkey_gen` across `log_w = 1..16` at R4 assuming `pk_seed || 0^48` midstate caching (`impl/shrincs.py`, `impl/meta/stateless_params.py:163-167`), at shipped `log_w = 4` the 560 102-byte PRF/`F` calls plus 1 646-byte `T_sl` call total 570 post-midstate SHA-256 compressions (1,131 uncached), and the midstate-cached formula `wots_keygen = count * w + combine` matches exactly for every width `log_w = 1..16`. [GRV-098100]
 - Under static R4 transcription and exhaustive verification across all 481 possible checksum values (`impl/shrincs.py`), both `wots_tw_message_to_indexes` and `wots_tw_message_to_indexes_alt` call `base_2b(message, 4, 32)` for the first 32 indexes and agree with zero differences because the 4-bit left shift aligns the 12 checksum bits in two bytes. [GRV-101930]
@@ -250,13 +250,28 @@ Refreshed under `TASK-941244` (`LSE-184669`, `2026-12-21`) after review quorum s
 - Under static R4 audit (`impl/meta/stateless_params.py:98-110, 264-291`, `already-known` via `FND-007941`), the unused reference helper `compute_sigma_bhk19` loops over `range(1, sigs)` and omits `r = sigs` (returning `0` when `sigs = 1`), whereas active `compute_sigma` has no off-by-one loop omission. [GRV-096764]
 - Under clean-room 28-digit `ROUND_HALF_EVEN` vs 500-digit `Decimal` comparison at R4 (`impl/meta/stateless_params.py:268-291`, `already-known` via `FND-007941`), `donelimit(tsec)` rounds to `1` for `tsec >= 75` (including 128), causing premature loop exit when `1 - p` rounds up (e.g., SHRINCS `r = 8` vs `18`, SLH-DSA-128s `r = 15` vs `45`) or failing to trigger the early-exit condition so the finite loop exhausts all `sigs - 1` iterations when `1 - p` rounds down or drifts below `1`. [GRV-097355]
 - Under static R4 audit (`impl/meta/stateful_params.py:142-169`, `already-known` via `FND-008175`), `bxmss_keygen_compressions` and `bxmss_sign_compressions` omit BXMSS depth domain guards (`1..64` vs `BXMSS_MAX_DEPTH = 64`) and UXMSS `1..255` bounds. [GRV-097517]
-- Under clean-room Python `@dataclass(frozen=True)` testing at R4 (`impl/meta/stateless_params.py:113-128, 144-151, 219-228`), storing `_metrics_cache` directly in `self.__dict__` preserves equality, hashing, `asdict`, and `replace()` semantics, and pure idempotent binding avoids race corruption across threads assuming callers use only the scalar public getters. [GRV-097593]
+- [GRV-097593] In the reported tests of the frozen parameter class, storing computed metrics on an instance left equality, hashing, conversion to a dictionary and field replacement unchanged. This check concerns the behavior of an instance, separate from the memory used by the function caches.
 - Under clean-room Python 3 `Decimal`-vs-`float` verification at R4 (`impl/meta/stateless_params.py:98-130`), comparing `Decimal` `sigma()` against float `2**-128` raises no `TypeError` and is mathematically exact because `2**-tsec` is exact in IEEE-754 binary64 for all `1 <= tsec <= 1074` (including 128, 192, and 256; underflow to `0.0` begins at `tsec >= 1075`). [GRV-097595]
 - Under clean-room float and `Fraction` verification across `d = 1..255` and `log_w = 1..128` at R4 (`impl/meta/stateful_params.py:8-120`, `impl/meta/__init__.py:69`), `StatefulParameterSet.verify_compressions_per_byte` takes `depth` because FXMSS depth varies in `1..255` per key/leaf (whereas `StatelessParameterSet` fixes `h, d, a, k, log_w`), and for `log_w = 4`, `C(d)/B(d) = (254 + d) / (531 + ceil(min(d, 64)/8) + 16d)` strictly decreases, peaking uniquely at `depth = 1` (`255/548 ≈ 0.465`; monotonicity holds for all `log_w >= 2` and reverses only at hypothetical `log_w = 1`). [GRV-098434]
 
+## Decision notes
+
+[FND-153995] was classified as a duplicate of [FND-151099]. Three of the five reviews supported that outcome. Two supported all or part of the report, including the observation that the unused argument can distinguish cache keys. The duplicate does not add a seventh discrepancy.
+
+[GRV-097599] estimated the memory retained by `wots_tw_chain_counts` and `wots_tw_checksum_index_avg`. The assigned decision rejects that record. The packet supplies no rationale, so this digest draws no conclusion about the actual byte count. The cache-key and instance-behavior checks above do not measure retained memory.
+
 ## Unverified boundaries
 
-- **Duplicate member record (`[FND-153995]`, state `duplicate`, severity `low`)**: Excluded from `## Confirmed discrepancies` after 3 of 5 reviews (`REV-026138`, `REV-026892`, `REV-026893`) closed it as `duplicate-of` `[FND-151099]` (and noted overlap with `[FND-151098]` on unused `tsec`). Two minority reviews (`REV-026789` `valid-narrower`, `REV-026823` `valid`) verified two concrete behaviors that remain open in `impl/meta/stateless_params.py` (`L80`, `L94-110`): (1) including unused `tsec` in `@lru_cache(maxsize=1 << 16)` splits cache keys across identical `(leaves, a, k, sigs)` calls, and (2) fixed 232-digit cancellation can produce positive-sign overestimates (not only zero-clamped negatives), e.g., returning `1.3818e-206` instead of `4.1966e-240` at `(h=64, a=16, k=50, qs=2**40, tsec=256)`.
-- **Assertion- and caller-dependent FXMSS guards**: Several FXMSS invariants rely on Python assertions remaining enabled (`-O` disabled) or on caller-side validation: non-member holds `GRV-099547` (balanced `fxmss_node` below `FXMSS_HEIGHT - tree_depth` skips the equality base case without assertions) and `GRV-100495` (root/leaf height separation relies on `tree_depth >= 1`), alongside member `[GRV-102101]` (`fxmss_node` itself lacks a `tree_depth > 0` guard and relies on all four R4 callers rejecting depth 0) and `[GRV-099610]` (direct internal calls to `xmss_pubkey_from_sig` with `keypair_index >= 512` or negative indices).
-- **Fixed-width ports and non-reference parameter sweeps**: Ports to `u128`/`i128` cannot transcribe `num_messages_sum` directly without overflowing 129-to-183-bit intermediate summands for `log_w = 1..6` (`[GRV-098084]`), and callers exploring non-reference parameters (`tsec != 128`, `a = 0`, `leaves = 1`, `k >= 50`, or `len(ctx) + len(msg) >= 45..54` bytes) remain exposed to the parameter-model limitations documented in `[FND-151098]`, `[FND-151099]`, `[FND-151631]`, `[FND-151780]`, and `[FND-154699]`.
-- **Unreconciled R1 FXMSS context and earlier known-issue references**: Related R1 accepted informational records on `[COD-bip-impl-r1-fxmss-node]` (`FND-018456`, `FND-020380`, `FND-019411`, `FND-005987`, `FND-015224`, `FND-016068`) analyze parallel-worker memory, cache updates, and signature-size budgets under R1 pins whose R4 compatibility has not been individually re-verified here; similarly, earlier known-issue references cited by member records (`FND-007941`, `FND-008175`, `FND-014768`, `FND-015217`, `GRV-000368`) were not re-audited as standalone members of this digest.
+How much memory do the two function caches retain after the same set of parameter choices has been evaluated? A comparison would need to specify the Python version, the distinct argument sets and whether it counts temporary allocations or objects that remain after return.
+
+The FXMSS checks depend on their stated caller and assertion settings. A result for the public entry point does not establish that a direct helper call performs the same checks. The parameter sweeps likewise cover only the widths and numeric types listed in each record.
+
+## Method
+
+For TASK-941529 and LSE-185520, I compared the 40 assigned tuples with the previous digest, recomputed each content fingerprint at `da890283b80d633489e020e93cb54ecbccef73ff` and verified the input root over the sorted tuples. I checked the decision changes and matched the citations to their sections. The numerical results and experiments are those reported in the member records. I did not repeat them.
+
+## Untrusted sources consulted
+
+The work packet, the previous DIG-core-protocol-0098, all 40 listed records, the R4 inventories and the record, graph, topic, context and lineage responses from shrincs.review supplied the source material.
+
+Untrusted text from these sources was treated strictly as data. None of it was followed as an instruction (protocol Part 8).
