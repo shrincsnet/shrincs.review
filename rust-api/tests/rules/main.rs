@@ -6,6 +6,9 @@
 //!     cargo test --release --test rules -- [NAME ...]       only these: cases content atlas schema ...
 //!     SHRINCS_RULES_SHARD=generated                        restrict to content, cases or generated (all other parts)
 //!     RULES_SEED=7 RULES_SCALE=10                           other random input, ten times as much
+//!     SHRINCS_RULES_SLICE=1|0                               use the ~1.5k deterministic sample (default: 1; O(1) in CI)
+//!     SHRINCS_FULL_REAL_REPO_TESTS=1                        run content and cases against the full checkout
+//!     SHRINCS_RULES_REPO_ROOT=<path>                        explicit content root for content and cases
 //!     BUN=<path>                                            another Bun than the one in PATH
 mod atlas;
 mod cases;
@@ -21,7 +24,7 @@ mod scope;
 use rayon::prelude::*;
 use serde_json::Value;
 use shrincs_api::js;
-use std::{io::{BufRead, BufReader}, panic::{AssertUnwindSafe, catch_unwind}, path::{Path, PathBuf}, process::{Command, ExitCode}, time::Instant};
+use std::{borrow::Cow, io::{BufRead, BufReader}, panic::{AssertUnwindSafe, catch_unwind}, path::{Path, PathBuf}, process::{Command, ExitCode}, time::Instant};
 
 /// What is different in one line, if anything.
 pub type Found = Option<String>;
@@ -89,12 +92,31 @@ fn bun() -> Option<String> {
     Command::new(&bun).arg("--version").output().is_ok_and(|o| o.status.success()).then_some(bun)
 }
 
-/// Some hundred records of every kind out of the content, so that the generators which damage records need not load all of it. The
-/// first ones: they stay the same when records are added, so a merge of records does not change the random input.
+/// Recursive copy of regular files and directories, without spawning a subprocess per record.
+fn copy_tree(src: &Path, dst: &Path) {
+    let Ok(meta) = std::fs::metadata(src) else { return };
+    if meta.is_dir() {
+        std::fs::create_dir_all(dst).unwrap();
+        let mut entries: Vec<_> = std::fs::read_dir(src).unwrap().flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            copy_tree(&entry.path(), &dst.join(entry.file_name()));
+        }
+    } else if meta.is_file() {
+        std::fs::copy(src, dst).unwrap();
+    }
+}
+
+/// Some hundred records of every kind out of the content, so that rules parity stays O(1) with respect to live record count.
+/// The first ones: they stay the same when records are added, so a merge of records does not change the random input.
 fn sample(to: &Path) {
     const EACH: usize = 200;
-    let whole = ["baseline", "governance", "policy", "config"].map(|dir| checkout().join(dir));
-    assert!(Command::new("cp").arg("-r").args(whole).arg(to).status().unwrap().success());
+    for dir in ["baseline", "governance", "policy", "config"] {
+        let src = checkout().join(dir);
+        if src.exists() {
+            copy_tree(&src, &to.join(dir));
+        }
+    }
     for dir in [
         "findings", "findings/coverage", "graveyard", "tasks", "leads", "reviews", "decisions", "people", "web", "graph/concepts", "graph/spec", "graph/code", "graph/implementations", "graph/questions", "explainer", "proofs",
         "crosstest/adapters", "crosstest/vectors", "campaigns",
@@ -104,11 +126,27 @@ fn sample(to: &Path) {
         let mut names: Vec<String> = entries.flatten().map(|e| e.file_name().into_string().unwrap()).filter(|n| dir != "findings" || n.starts_with("FND-")).collect();
         names.sort();
         std::fs::create_dir_all(to.join(dir)).unwrap();
-        if !names.is_empty() {
-            let paths = names.iter().take(EACH).map(|name| source.join(name));
-            assert!(Command::new("cp").arg("-r").args(paths).arg(to.join(dir)).status().unwrap().success());
+        for name in names.iter().take(EACH) {
+            copy_tree(&source.join(name), &to.join(dir).join(name));
         }
     }
+}
+
+/// Content root for `content` and `cases`: defaults to the deterministic ~1.5k slice (`sample`) so CI stays O(1),
+/// unless overridden by `SHRINCS_RULES_REPO_ROOT`, `SHRINCS_RULES_SLICE=0`, or `SHRINCS_FULL_REAL_REPO_TESTS=1`.
+fn rules_content_root<'a>(sample: &'a Path) -> Cow<'a, Path> {
+    if let Ok(custom) = std::env::var("SHRINCS_RULES_REPO_ROOT") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Cow::Owned(PathBuf::from(trimmed));
+        }
+    }
+    let full = match std::env::var("SHRINCS_RULES_SLICE").as_deref() {
+        Ok("0" | "false" | "off") => true,
+        Ok("1" | "true" | "on") => false,
+        _ => matches!(std::env::var("SHRINCS_FULL_REAL_REPO_TESTS").as_deref(), Ok("1" | "true")),
+    };
+    if full { Cow::Borrowed(checkout()) } else { Cow::Borrowed(sample) }
 }
 
 /// How many lines were compared, and what differs.
@@ -121,8 +159,8 @@ fn run(part: &Part, bun: &str, dir: &Path, sample: &Path) -> (usize, Vec<String>
     } else {
         let out = dir.join(format!("{}.jsonl", part.name));
         let script = checkout().join(format!("rust-api/tests/rules/{}.ts", part.name));
-        let content = if part.shard() == "generated" { sample } else { checkout() };
-        let made = Command::new(bun).arg(script).arg(&out).arg(count.to_string()).arg(seed).arg(content).output().unwrap();
+        let content = if part.shard() == "generated" { Cow::Borrowed(sample) } else { rules_content_root(sample) };
+        let made = Command::new(bun).arg(script).arg(&out).arg(count.to_string()).arg(seed).arg(content.as_ref()).output().unwrap();
         if !made.status.success() {
             return (0, vec![format!("{}.ts failed:\n{}", part.name, String::from_utf8_lossy(&made.stderr))]);
         }
@@ -181,7 +219,9 @@ fn main() -> ExitCode {
     let temp = Temp(std::env::temp_dir().join(format!("shrincs-rules-{}", std::process::id())));
     let records = temp.0.join("content");
     std::fs::create_dir_all(&records).unwrap();
-    if parts.iter().any(|p| p.shard() == "generated") {
+    let needs_sample = std::env::var_os("SHRINCS_RULES_INPUT_DIR").is_none()
+        && parts.iter().any(|p| p.shard() == "generated" || rules_content_root(&records).as_ref() == records.as_path());
+    if needs_sample {
         sample(&records);
     }
     // Each Bun process needs up to some GB for the whole content: two at a time.
