@@ -22,8 +22,3 @@ unranked:
     reason: "Dedicated Patron Swarm GitHub App account (ADR 5101); omitted from competitive leaderboard rankings and weekly BTC prize payouts while retaining named Patron attribution and permissions."
     granted_by: "Rob1Ham"
     date: "2026-12-20"
-  - id: 750999
-    login: "Schnitzel"
-    reason: "Exclusive schnitzel-only graveyard-mission API access and uncapped graveyard_mission_check/misalignment_promoted awards (#36716, #47005); omitted from competitive leaderboard rankings and weekly BTC prize standings while retaining full named attribution, audit trail, and permissions."
-    granted_by: "Rob1Ham"
-    date: "2026-12-20"
