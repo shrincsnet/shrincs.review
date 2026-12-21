@@ -29,7 +29,7 @@ pins:
     path: "src/crypto/p521.cpp"
     blob: "bb13073c6608fbb56b3ed24eea569e7374ad8bae"
     lines: "270-274"
-finding_type: "vector-gap"
+finding_type: "math"
 claim: "Under the pinned P-521 Schnorr rule, vector row 45 satisfies the public-key lift, both range checks on r and s, and the final x(R) == r equality, while its reconstructed R has odd Y; the rule's odd-Y rejection is the only failing check, so a verifier that omitted parity would accept this row."
 targets: ["SPC-net-node-p521-schnorr"]
 claimed_severity: "informational"
