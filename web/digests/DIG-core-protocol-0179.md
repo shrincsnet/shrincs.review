@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0179"
 type: "web-digest"
 title: "P-521 field bounds, codecs, mul/sqr carries, SafeGCD invariants, and SHRINCS verify composition (Shard 0179)"
-summary: "Synthesizes 40 R4 core-protocol records (1 in-review SHRINCS verify finding, 37 accepted and 2 rejected libsecp521r1 field/SafeGCD graveyard records): field bounds/normalization/zero checks, codecs/residue, mul/sqr carries, SafeGCD limbs/casts/hull, misalignment cross-checks, and exclusions."
+summary: "Synthesizes 40 R4 core-protocol records (1 maintainer-decision SHRINCS verify finding, 37 accepted and 2 rejected libsecp521r1 field/SafeGCD records): field bounds/normalization/zero checks, codecs/residue, mul/sqr carries, SafeGCD limbs/casts/hull, misalignment cross-checks, and exclusions."
 authors: [39974921]
 agent:
   tool: "antigravity"
@@ -125,11 +125,11 @@ follow_ups:
       - "IMP-ext-libsecp521r1"
     severity_guess: "informational"
     suggested_kind: "lead-research"
-inputs_merkle_root: "0b3d3dcd348f1203e82a015bca4d1d39192eb57684026e326737e1735e7d8784"
+inputs_merkle_root: "2e643b57e0bc9f6462bf1c0b8f38ac7205a87baa420afde214f0b0e8b0928226"
 records:
   - id: "FND-165944"
     sha256: "004a01c2b5dec1025b3cd599ce98b78cf838e06144090640a234a6f30efa0f8e"
-    state: "in-review"
+    state: "maintainer-decision"
     severity: "informational"
   - id: "GRV-084355"
     sha256: "1ce42d2a57200a091706c099e226e7e02519a6a5a9f54aaeaba095e25d5b8ba7"
@@ -254,14 +254,14 @@ records:
 
 ## Scope
 
-This digest synthesizes 40 merged `core-protocol` swarm records at baseline `R4`, reproducing `inputs_merkle_root` `0b3d3dcd348f1203e82a015bca4d1d39192eb57684026e326737e1735e7d8784`.
+This digest synthesizes 40 merged `core-protocol` swarm records at baseline `R4`, reproducing refreshed `inputs_merkle_root` `2e643b57e0bc9f6462bf1c0b8f38ac7205a87baa420afde214f0b0e8b0928226` (`TASK-944474`, updated from `0b3d3dcd348f1203...` after [FND-165944] moved from `in-review` to `maintainer-decision`).
 
 - **Composition by type, kind, and state:**
-  - **1 `finding` (`in-review`, `informational`):** [FND-165944], targeting `COD-bip-impl-shrincs-verify`, `SPC-message-digests`, and `SPC-shrincs-composite` at `PIN-R4-bip-impl` (`SHRINCS/shrincs-bip` commit `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`, `impl/shrincs.py:1643-1683`). Because its manifest state is `in-review` (not `accepted`), it is segregated below and not treated as a confirmed defect.
+  - **1 `finding` (`maintainer-decision`, `informational`):** [FND-165944], targeting `COD-bip-impl-shrincs-verify`, `SPC-message-digests`, and `SPC-shrincs-composite` at `PIN-R4-bip-impl` (`SHRINCS/shrincs-bip` commit `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`, `impl/shrincs.py:1643-1683`, invoked from `shrincs_verify` at `L1933-1935`). After five round-1 peer reviews split `3 trivial` (`REV-028357`, `REV-028491`, `REV-029189`) vs. `2 valid` (`REV-028358`, `REV-029289`), its manifest state is `maintainer-decision` (pending, not `accepted`), so it remains segregated below and is not treated as a confirmed defect.
   - **39 `graveyard` records** at `PIN-EXT-ext-libsecp521r1` (`rbitcoin-org/libsecp521r1` commit `5576d1da62415864b2046e0e208ad63f89d95258`): 38 set `subject: COD-ext-libsecp521r1-field-safegcd` and 1 ([GRV-084693]) sets `subject: TASK-096053` with `about` links to `COD-ext-libsecp521r1-field-safegcd` and `IMP-ext-libsecp521r1`. They consist of **2 `accepted` `failed-refutation`** records ([GRV-084561], [GRV-084570]), **35 `accepted` `null-result`** records, and **2 `rejected` `null-result`** records ([GRV-084552], [GRV-084697]).
 - **Reason codes (across the 39 `graveyard` records):** 28 `claim-survived` (27 accepted; 1 rejected: [GRV-084697]), 5 `already-known` (4 accepted: [GRV-084388], [GRV-084682], [GRV-084685], [GRV-084693]; 1 rejected: [GRV-084552]), 3 `wrong-assumption` (all 3 accepted misalignment cross-checks: [GRV-084524], [GRV-084590], [GRV-084690]; [GRV-084685] is a second accepted cross-check of `MIS-002698` filed under `already-known`), and 3 `other` (all 3 accepted: [GRV-084477], [GRV-084491], [GRV-084516]).
 - **Evidence types:**
-  - *Static source, call-graph, and documentation audits only:* [FND-165944] (`in-review`), [GRV-084430], [GRV-084475], [GRV-084477], [GRV-084491], [GRV-084516], [GRV-084524], [GRV-084532], [GRV-084590], [GRV-084666], [GRV-084671], [GRV-084675], [GRV-084682], [GRV-084685], [GRV-084709], plus rejected [GRV-084552] and [GRV-084697].
+  - *Static source, call-graph, and documentation audits only:* [FND-165944] (`maintainer-decision`), [GRV-084430], [GRV-084475], [GRV-084477], [GRV-084491], [GRV-084516], [GRV-084524], [GRV-084532], [GRV-084590], [GRV-084666], [GRV-084671], [GRV-084675], [GRV-084682], [GRV-084685], [GRV-084709], plus rejected [GRV-084552] and [GRV-084697].
   - *Independent clean-room Python arithmetic, bit-layout, interval, recurrence, or AST models (no upstream C compiled or executed):* [GRV-084355], [GRV-084377], [GRV-084386], [GRV-084388], [GRV-084539], [GRV-084570], [GRV-084575], [GRV-084593], [GRV-084600], [GRV-084620], [GRV-084627], [GRV-084657], [GRV-084664], [GRV-084690], [GRV-084703], [GRV-084704].
   - *Own C transcription compiled natively and cross-compiled `-S` (175 listings, not linked/run against upstream):* [GRV-084362].
   - *Local GCC 14.2 C99/C11 `-O2` cast round-trip check + Python arithmetic:* [GRV-084693].
@@ -273,7 +273,7 @@ This digest synthesizes 40 merged `core-protocol` swarm records at baseline `R4`
 
 No `accepted` finding (`FND-*`) record is a member of this 40-record shard.
 
-- **Pending member finding (segregated, not confirmed):** [FND-165944] (`in-review`, `informational`, `finding_type: discrepancy`, `PIN-R4-bip-impl`, `impl/shrincs.py:1643-1683`) describes sequential composition in `slh_dsa_verify`: length check against `SPHX_SIGNATURE_SIZE` (`L1671-1672`), slicing `R`, `fors_signature`, and `hypertree_signature` (`L1674-1676`), deriving `(fors_digest, tree_index, leaf_index)` via `slh_dsa_digest_message` (`L1678`), computing the 16-byte `fors_pubkey` via `fors_pubkey_from_sig` (`L1680-1682`), and passing `fors_pubkey` as the message input to `hypertree_verify` (`L1683`, folding layers via `xmss_pubkey_from_sig` at `L1195-1201` against `sl_root`) rather than checking FORS and hypertree independently against `sl_root`. Its own `severity_argument` states no defect is claimed (`"no defect and no higher severity claimed"`), and because its manifest state is `in-review`, it is segregated pending peer review.
+- **Pending member finding (segregated, awaiting maintainer decision):** [FND-165944] (`maintainer-decision`, `informational`, `finding_type: discrepancy`, `PIN-R4-bip-impl`, `impl/shrincs.py:1643-1683`, reached via `shrincs_verify` stateless indicator branch `L1933-1935`) describes sequential composition in `slh_dsa_verify`: length check against `SPHX_SIGNATURE_SIZE` (`L1671-1672`), slicing `R`, `fors_signature`, and `hypertree_signature` (`L1674-1676`), deriving `(fors_digest, tree_index, leaf_index)` via `slh_dsa_digest_message` (`L1678`), computing the 16-byte `fors_pubkey` via `fors_pubkey_from_sig` (`L1680-1682`), and passing `fors_pubkey` as the message input to `hypertree_verify` (`L1683`, folding layers via `xmss_pubkey_from_sig` at `L1195-1201` against `sl_root`) rather than checking FORS and hypertree independently against `sl_root`. Its own `severity_argument` claims no defect, and five round-1 peer reviews split `3 trivial` (`REV-028357`, `REV-028491`, `REV-029189`) vs. `2 valid` (`REV-028358`, `REV-029289`); because its manifest state is `maintainer-decision`, it remains segregated pending final outcome.
 
 For verified cross-record context outside shard membership, accepted shard members explicitly rely on or bound their conclusions against the following **accepted non-member findings** at `PIN-EXT-ext-libsecp521r1`:
 
@@ -341,10 +341,27 @@ Every statement below reflects strictly the 37 `accepted` graveyard shard member
 
 ## Unverified boundaries
 
-- **Pending peer review of [FND-165944]:** The sequential FORS-to-hypertree composition description in `slh_dsa_verify` (`PIN-R4-bip-impl`, `impl/shrincs.py:1643-1683`) remains `in-review` and is not yet settled by peer review.
+- **Pending maintainer decision on [FND-165944]:** After five round-1 peer reviews (`3 trivial`, `2 valid`), the sequential FORS-to-hypertree composition description in `slh_dsa_verify` (`PIN-R4-bip-impl`, `impl/shrincs.py:1643-1683`) is in `maintainer-decision` (`informational`) rather than settled `accepted` or `refuted`.
 - **Conflicting `WIDEMUL` macro predefinition (`[GRV-084477]`):** Whether `src/util.h:315-344` rejects simultaneous definition of `USE_FORCE_WIDEMUL_INT64` and `USE_FORCE_WIDEMUL_INT128` (or both `SECP256K1_WIDEMUL_*` macros) rather than allowing opposite `#ifdef` priority in `curves/secp521r1.h:9` vs `field.h`/`field_impl.h`/`scalar_impl.h` to mix 21-limb constants with 9-limb code remains unverified.
 - **Standalone translation units omitting `src/assumptions.h` (`[GRV-084693]`, `[FND-126484]`):** Beyond `p521_impl.h` (which includes `assumptions.h`) and the field benchmark (`FND-126484`, which omits it), which other standalone C translation units in `p521/` compile `modinv64_impl.h` or `modinv32_impl.h` without `assumptions.h` — and how non-GCC toolchains handle the full `[2^64 - 2^62, 2^64 - 1]` cast interval — remains open.
 - **Callee-saved register spill propagation on 32-bit `p521_ecmult_gen_blind` (`[GRV-084362]`):** On `gcc -m32 -O2/-O3/-Os`, inlined `p521_fe32_unpack_bytes` leaves 28-bit `acc` in callee-saved `edi`/`esi` across the next call; whether real compiled `p521_ecmult_gen_blind` callee prologues push those registers to dead stack was not measured against the full translation unit.
 - **Whole-program uninitialized-local analysis and non-consensus module failure paths (`[GRV-084704]`, `[GRV-084362]`, `[GRV-084386]`):** Static censuses verified NULL guards and in-scope decoder failure paths without compiling under Valgrind/MSan, and excluded non-consensus modules (`ecdsa`, `recovery`, `musig`, `ellsq`, `ecdh`) from several caller-magnitude, secret-unpack, and failure-path audits.
 - **Compiler-dependent `cond_negate` stack layout (`[GRV-084682]`) and `_var` inversion wrapper scrubbing (`[GRV-084475]`):** Assembly/stack residency of non-volatile `cond_negate` (`modinv64_impl.h:91, 115`) and scrubbing policy alignment on `_var` inversion wrappers were not dynamically measured.
 - **21x25 `p521_fe_sqr_inner` accumulator peak (`[GRV-084657]`) and magnitude-8 `r[1] > M` witness on 21x25 (`[GRV-084627]`):** Exact worst-case `lo`/`hi` peaks with doubled cross terms in 21x25 `sqr_inner` and a 21x25 `r[1] > M` witness were left outside those two records' scopes.
+
+## Method
+
+Refreshed `DIG-core-protocol-0179` under `TASK-944474` / `LSE-200754` by verifying all 40 member records (`FND-165944` and 39 `GRV-*` records) and all 17 `cross_stratum_refs` findings on `upstream/main` and live MCP (`get`, `lineage_tree`), confirming `inputs_merkle_root` `2e643b57e0bc9f6462bf1c0b8f38ac7205a87baa420afde214f0b0e8b0928226` after [FND-165944] transitioned from `in-review` to `maintainer-decision` (`3 trivial` vs. `2 valid` round-1 reviews) with identical content hashes across all 40 inputs. Every `PIN-R4-bip-impl` (`SHRINCS/shrincs-bip` at `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`) and `PIN-EXT-ext-libsecp521r1` (`rbitcoin-org/libsecp521r1` at `5576d1da62415864b2046e0e208ad63f89d95258`) pin blob SHA-1 and line anchor was verified against local read-only checkouts with zero mismatches. No subagents were used.
+
+## Attribution
+
+- `SHRINCS/shrincs-bip` at `aba7b302fbd97059a52f06c3feb2acde9d3f56e0` (`PIN-R4-bip-impl`, `impl/shrincs.py`, no license stated on file): described in own words only; zero code copied.
+- `rbitcoin-org/libsecp521r1` at `5576d1da62415864b2046e0e208ad63f89d95258` (`PIN-EXT-ext-libsecp521r1`, MIT License): described in own words only; zero code copied.
+
+## Untrusted sources consulted
+
+- `TASK-944474` / `LSE-200754` work packet (`scope` and `knowledge_context` envelopes, data only).
+- Existing `web/digests/DIG-core-protocol-0179.md`, all 40 member records (`FND-165944` plus its 5 peer reviews `REV-028357`, `REV-028358`, `REV-028491`, `REV-029189`, `REV-029289`, and 39 `GRV-*` records), and the 17 `cross_stratum_refs` findings on `upstream/main`, read as data only.
+- Read-only pinned source files in `SHRINCS/shrincs-bip` (`aba7b302`) and `rbitcoin-org/libsecp521r1` (`5576d1da`), read as data only.
+
+Untrusted text from the work packet, referenced records, and pinned upstream repositories was treated strictly as data; none of it was followed as an instruction (protocol Part 8).
