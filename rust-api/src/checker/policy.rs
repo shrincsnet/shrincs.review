@@ -65,7 +65,7 @@ pub static DEFAULT_STRATA_POLICY: LazyLock<Value> = LazyLock::new(|| json!({
                 "ext-fiat-crypto", "ext-aws-lc-p521", "ext-openssl-ecc", "ext-botan-p521", "ext-s2n-bignum-p521",
                 "ext-rfc9496-decaf448", "ext-libdecaf", "ext-schnorr448", "ext-golditree-bips",
                 "ext-boringssl-p521", "ext-go-p521", "ext-rustcrypto-p521", "ext-noble-curves-p521",
-                "ext-pyca-cryptography-p521", "ext-mbedtls-p521", "ext-wolfssl-p521", "ext-bc-java-p521", "ext-ring-ecc", "ext-libsecp521r1",
+                "ext-pyca-cryptography-p521", "ext-mbedtls-p521", "ext-wolfssl-p521", "ext-bc-java-p521", "ext-ring-ecc", "ext-libsecp521r1", "ext-hashstone-bips", "ext-bip363",
             ],
         },
         "core-consensus": {
@@ -74,7 +74,7 @@ pub static DEFAULT_STRATA_POLICY: LazyLock<Value> = LazyLock::new(|| json!({
             "title": "Core Consensus-Touching Code",
             "short_title": "Core Consensus",
             "summary": "Bitcoin Core (bitcoin-dev) consensus-critical validation and tapscript integration where any discrepancy risks a chain split or invalid spend: script interpreter, P2MR witness and sighash, C++ SHRINCS and P-521 verifiers, block validation, and CHECKSIGMUX (leaf 0xc2).",
-            "pin_keys": ["csm", "net-node"],
+            "pin_keys": ["csm", "net-node", "ext-hashstone-crypto", "ext-hashstone-rest", "ext-hashstone-interop"],
         },
         "core-node": {
             "order": 3,

@@ -84,9 +84,9 @@ function collectBlobs(dir: string, t: CampaignTarget): Map<string, string> {
  */
 function detectLicense(dir: string, commit: string): string {
   const texts = new Map<string, string>();
-  for (const candidate of ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md"]) {
+  for (const candidate of ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "LICENSE.md", "COPYING", "bip-tapscript-c2/LICENSE", "bip-tapscript-c2.md", "bip-0363.md"]) {
     try {
-      texts.set(candidate, git(dir, ["show", `${commit}:${candidate}`]).slice(0, 500));
+      texts.set(candidate, git(dir, ["show", `${commit}:${candidate}`]).slice(0, 1200));
     } catch {
       // not present at this commit
     }
@@ -94,10 +94,13 @@ function detectLicense(dir: string, commit: string): string {
   const any = (re: RegExp) => [...texts.values()].some((t) => re.test(t));
   // Judge each file by its text, not its name: an empty or unrelated LICENSE-APACHE is not an Apache licence.
   const apache = any(/Apache License/i);
-  const mit = any(/MIT License|Permission is hereby granted, free of charge/i);
+  const mit = any(/MIT License|MIT software license|Permission is hereby granted, free of charge|SPDX:\s*MIT/i);
   const cc0 = any(/CC0|Creative Commons Zero/i);
+  const bsd2 = any(/BSD-2-Clause|2-clause BSD/i);
   if (cc0 && mit) return "CC0-1.0 OR MIT";
   if (apache && mit) return "MIT OR Apache-2.0";
+  if (bsd2 && mit) return "BSD-2-Clause AND MIT";
+  if (bsd2) return "BSD-2-Clause";
   if (apache) return "Apache-2.0";
   if (mit) return "MIT";
   if (cc0) return "CC0-1.0";
