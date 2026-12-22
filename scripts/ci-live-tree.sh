@@ -15,9 +15,15 @@ checkout() {
   fi
   # Keep record writes off the volume being used for dependency installation.
   # A linked checkout also keeps the live tests' git grep on the complete tree.
+  # Only place 230k+ record files in /dev/shm on >=32 GiB runners (>14 GiB tmpfs free);
+  # on 16 GiB ubuntu-24.04 runners, use $RUNNER_TEMP on NVMe SSD so tmpfs never pins ~4 GiB RAM.
   root=$PWD
-  if [[ -d /dev/shm && $(df -B1 --output=avail /dev/shm | tail -1) -gt 3221225472 ]]; then
+  if [[ -d /dev/shm && $(df -B1 --output=avail /dev/shm | tail -1) -gt 15032385536 ]]; then
     root=$(mktemp -d /dev/shm/records.XXXXXXXX)
+    git worktree add --detach --no-checkout "$root" HEAD
+    git -C "$root" -c core.sparseCheckout=false -c checkout.workers=0 read-tree --reset -u HEAD
+  elif [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" && $(df -B1 --output=avail "$RUNNER_TEMP" | tail -1) -gt 6442450944 ]]; then
+    root=$(mktemp -d "$RUNNER_TEMP/records.XXXXXXXX")
     git worktree add --detach --no-checkout "$root" HEAD
     git -C "$root" -c core.sparseCheckout=false -c checkout.workers=0 read-tree --reset -u HEAD
   else
