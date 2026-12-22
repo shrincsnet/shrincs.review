@@ -112,7 +112,11 @@ function put(r: any, where: { repo: unknown } | { root: string }, all: boolean):
 }
 
 // The content itself, then the two small trees of the tests, then random ones.
-put(C.loadRepo(CONTENT), { root: CONTENT }, false);
+// Release the full live-corpus object graph before generating synthetic cases.
+{
+  put(C.loadRepo(CONTENT), { root: CONTENT }, false);
+}
+if (typeof Bun !== "undefined") Bun.gc(true);
 for (const root of [`${ROOT}tests/fixtures/content`, `${ROOT}rust-api/tests/fixtures/repo`]) for (let n = 0; n < 20; n++) put(C.loadRepo(root), { root }, true);
 reseed();
 for (let n = 0; n < COUNT; n++) {

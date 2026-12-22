@@ -51,13 +51,14 @@ function generateRules(part: "content" | "cases", dir: string, root: string) {
   return once(spawn(process.execPath, [`tests/rules/${part}.ts`, out, String(count), seed, root], { stdio: "inherit" }), "close");
 }
 
+// Run content.ts and cases.ts sequentially: each loads the full live corpus (~10 GiB RSS),
+// which exceeds 16 GiB ubuntu-24.04 runner memory when spawned via Promise.all.
 async function generateLiveRuleInputs(dir: string, root: string): Promise<number> {
-  const [[contentCode], [casesCode]] = await Promise.all([
-    generateRules("content", dir, root),
-    generateRules("cases", dir, root),
-  ]);
-  if ((contentCode ?? 1) !== 0) return Number(contentCode ?? 1);
-  return Number(casesCode ?? 1);
+  for (const part of ["content", "cases"] as const) {
+    const [code] = await generateRules(part, dir, root);
+    if ((code ?? 1) !== 0) return Number(code ?? 1);
+  }
+  return 0;
 }
 
 if (import.meta.main) {
@@ -96,7 +97,7 @@ if (import.meta.main) {
       const local = sparse ? undefined : generateLiveRuleInputs(dir, REPO_ROOT);
       execFileSync("cargo", [...allArgs, "--no-run"], { stdio: "inherit" });
       const generated = local ? await local :
-        execFileSync("timeout", ["180", "cat", join(dir, "status")], { encoding: "utf8" }).trim();
+        execFileSync("timeout", ["300", "cat", join(dir, "status")], { encoding: "utf8" }).trim();
       if (sparse) process.stdout.write(readFileSync(join(dir, "generator.log")));
       if (String(generated) !== "0") throw new Error(`Rust CI: rules generator exited ${generated}`);
       for (const part of ["content", "cases"] as const) {

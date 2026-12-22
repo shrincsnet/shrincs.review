@@ -15,9 +15,17 @@ checkout() {
   fi
   # Keep record writes off the volume being used for dependency installation.
   # A linked checkout also keeps the live tests' git grep on the complete tree.
+  # Only stage 268k+ live records in /dev/shm when host RAM exceeds 24 GiB; on
+  # 16 GiB ubuntu-24.04 runners, /dev/shm consumes ~2.5-3 GiB of unswappable RAM
+  # needed by full-corpus Node/Bun rules and validation passes.
   root=$PWD
-  if [[ -d /dev/shm && $(df -B1 --output=avail /dev/shm | tail -1) -gt 3221225472 ]]; then
+  mem_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2>/dev/null || echo 0)
+  if [[ "${mem_kib:-0}" -gt 25165824 && -d /dev/shm && $(df -B1 --output=avail /dev/shm | tail -1) -gt 3221225472 ]]; then
     root=$(mktemp -d /dev/shm/records.XXXXXXXX)
+    git worktree add --detach --no-checkout "$root" HEAD
+    git -C "$root" -c core.sparseCheckout=false -c checkout.workers=0 read-tree --reset -u HEAD
+  elif [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" && $(df -B1 --output=avail "$RUNNER_TEMP" | tail -1) -gt 4294967296 ]]; then
+    root=$(mktemp -d "$RUNNER_TEMP/records.XXXXXXXX")
     git worktree add --detach --no-checkout "$root" HEAD
     git -C "$root" -c core.sparseCheckout=false -c checkout.workers=0 read-tree --reset -u HEAD
   else
