@@ -37,6 +37,27 @@ export interface MirrorPatchWriterConfig {
   max_changed_lines?: number;
 }
 
+export interface MirrorStackedPrConfig {
+  /** Short stable identifier within the mirror (e.g. `"pr-6"`, `"pr-7"`, `"pr-4"`). */
+  id: string;
+  /** Upstream pull request number mirrored in isolation. */
+  upstream_pr: number;
+  /** Pin key corresponding to this PR's head tree. */
+  pin_key: string;
+  /** Clean mirror base branch for this PR (e.g. `"main"` or `"upstream/pr-6-hashstone-crypto"`). */
+  base_branch: string;
+  /** Clean mirror head branch for this PR. */
+  head_branch: string;
+  /** Upstream base commit SHA before this PR's changes. */
+  diff_base: string;
+  /** Upstream head commit SHA for this PR. */
+  commit: string;
+  /** Optional PR isolation label applied on the mirror (e.g. `"pr: upstream-6"`). */
+  label?: string;
+  /** Optional human-facing title for the mirrored PR. */
+  title?: string;
+}
+
 export interface MirrorEntryConfig {
   key: string;
   pin_key: string;
@@ -51,6 +72,8 @@ export interface MirrorEntryConfig {
   enabled: boolean;
   sync_mode?: MirrorSyncMode;
   license_opt_in?: string;
+  /** Optional stacked upstream PR chain mirrored as isolated clean branches/PRs for per-PR review commentary. */
+  stacked_prs?: MirrorStackedPrConfig[];
   upstream_maintainers: Array<number | string>;
   trusted_reviewers: Array<number | string>;
   patch_writer?: MirrorPatchWriterConfig;
@@ -62,8 +85,19 @@ export function mirrorPinKeys(entry: MirrorEntryConfig): string[] {
   return [...new Set(keys)];
 }
 
-const SPEC_REFERENCE_PINS = new Set(["bip", "bip-src", "bip-impl", "bip-vectors", "sa", "sa-lean-1", "sa-lean-2", "csm"]);
-const SPEC_ANALYSIS_COMPANION_PINS = new Set(["sa", "sa-lean-1", "sa-lean-2"]);
+const SPEC_REFERENCE_PINS = new Set([
+  "bip",
+  "bip-src",
+  "bip-impl",
+  "bip-vectors",
+  "ext-bip363",
+  "ext-hashstone-bips",
+  "sa",
+  "sa-lean-1",
+  "sa-lean-2",
+  "csm",
+]);
+const SPEC_ANALYSIS_COMPANION_PINS = new Set(["sa", "sa-lean-1", "sa-lean-2", "ext-bip363"]);
 const PIN_ID_PREFIX_RE = /^PIN-(?:R\d+|EXT)-/;
 const META_REBUTTAL_RE = /\b(?:graveyard record|the prior analysis|prior analysis['’]?s|contradicts graveyard|null-result graveyard|mutation [a-z]\b)\b/i;
 const EXTERNAL_IMPL_IN_SPEC_RE =
@@ -201,6 +235,19 @@ export function loadMirrorsConfig(root: string): MirrorsConfig | null {
           const extraPinKeys = Array.isArray(m.extra_pin_keys)
             ? m.extra_pin_keys.map(String).map((s) => s.trim()).filter(Boolean)
             : [];
+          const stackedPrs: MirrorStackedPrConfig[] = Array.isArray(m.stacked_prs)
+            ? m.stacked_prs.map((sp) => ({
+                id: String(sp?.id ?? "").trim(),
+                upstream_pr: Number(sp?.upstream_pr ?? 0),
+                pin_key: String(sp?.pin_key ?? "").trim(),
+                base_branch: String(sp?.base_branch ?? "").trim(),
+                head_branch: String(sp?.head_branch ?? "").trim(),
+                diff_base: String(sp?.diff_base ?? "").trim(),
+                commit: String(sp?.commit ?? "").trim(),
+                ...(typeof sp?.label === "string" && sp.label.trim() ? { label: sp.label.trim() } : {}),
+                ...(typeof sp?.title === "string" && sp.title.trim() ? { title: sp.title.trim() } : {}),
+              }))
+            : [];
           return {
             key: String(m.key ?? ""),
             pin_key: String(m.pin_key ?? ""),
@@ -212,6 +259,7 @@ export function loadMirrorsConfig(root: string): MirrorsConfig | null {
             enabled: m.enabled !== false,
             ...(m.sync_mode ? { sync_mode: m.sync_mode } : {}),
             ...(typeof m.license_opt_in === "string" && m.license_opt_in.trim() ? { license_opt_in: m.license_opt_in.trim() } : {}),
+            ...(stackedPrs.length > 0 ? { stacked_prs: stackedPrs } : {}),
             upstream_maintainers: Array.isArray(m.upstream_maintainers) ? m.upstream_maintainers : [],
             trusted_reviewers: Array.isArray(m.trusted_reviewers) ? m.trusted_reviewers : [],
             ...(m.patch_writer ? { patch_writer: m.patch_writer } : {}),
@@ -318,6 +366,51 @@ export function validateMirrorsConfig(
         });
       }
     }
+
+    if (m.stacked_prs && m.stacked_prs.length > 0) {
+      const mirrorKeySet = new Set(allPinKeys);
+      const seenStackIds = new Set<string>();
+      const seenHeadBranches = new Set<string>();
+      for (const sp of m.stacked_prs) {
+        if (!/^[a-z0-9][a-z0-9-]*$/.test(sp.id) || seenStackIds.has(sp.id)) {
+          issues.push({
+            key,
+            rule: "mirror.stacked-pr-id",
+            message: `invalid or duplicate stacked_prs id "${sp.id}"`,
+          });
+        }
+        seenStackIds.add(sp.id);
+        if (!Number.isSafeInteger(sp.upstream_pr) || sp.upstream_pr <= 0) {
+          issues.push({
+            key,
+            rule: "mirror.stacked-pr-number",
+            message: `stacked_prs "${sp.id}" requires a positive upstream_pr number`,
+          });
+        }
+        if (!mirrorKeySet.has(sp.pin_key)) {
+          issues.push({
+            key,
+            rule: "mirror.stacked-pr-pin",
+            message: `stacked_prs "${sp.id}" pin_key "${sp.pin_key}" must belong to mirror pin keys (${allPinKeys.join(", ")})`,
+          });
+        }
+        if (!sp.base_branch || !sp.head_branch || sp.base_branch === sp.head_branch || seenHeadBranches.has(sp.head_branch)) {
+          issues.push({
+            key,
+            rule: "mirror.stacked-pr-branch",
+            message: `stacked_prs "${sp.id}" has invalid or duplicate base/head branches ("${sp.base_branch}" -> "${sp.head_branch}")`,
+          });
+        }
+        seenHeadBranches.add(sp.head_branch);
+        if (!/^[0-9a-f]{40}$/.test(sp.diff_base) || !/^[0-9a-f]{40}$/.test(sp.commit)) {
+          issues.push({
+            key,
+            rule: "mirror.stacked-pr-sha",
+            message: `stacked_prs "${sp.id}" requires full 40-hex diff_base and commit SHAs`,
+          });
+        }
+      }
+    }
   }
 
   return issues;
@@ -386,4 +479,186 @@ export function parseMirrorSignals(labels: readonly string[], body = ""): Parsed
 /** True when the actor tier has final say over mirror classifications. */
 export function isAuthoritativeMirrorTier(tier: MirrorActorTier): boolean {
   return tier === "upstream_maintainer" || tier === "implementer" || tier === "shrincs_maintainer";
+}
+
+export interface DiffHunkRange {
+  start: number;
+  end: number;
+}
+
+/** Map of normalized file path -> added/modified RIGHT-side line ranges in a PR's `diff_base..commit` unified diff. */
+export type PrDiffIndex = Map<string, DiffHunkRange[]>;
+
+/**
+ * Parse `git diff --unified=0 <diff_base> <commit>` output into per-file RIGHT-side added/modified line ranges.
+ */
+export function parseUnifiedZeroDiffIndex(diffText: string): PrDiffIndex {
+  const index: PrDiffIndex = new Map();
+  let currentFile: string | null = null;
+  for (const rawLine of diffText.split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (line.startsWith("+++ ")) {
+      const target = line.slice(4).trim();
+      if (target === "/dev/null") {
+        currentFile = null;
+      } else {
+        currentFile = target.startsWith("b/") ? target.slice(2) : target;
+        if (!index.has(currentFile)) index.set(currentFile, []);
+      }
+      continue;
+    }
+    if (!currentFile || !line.startsWith("@@ ")) continue;
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (!m) continue;
+    const start = Number.parseInt(m[1]!, 10);
+    const count = m[2] !== undefined ? Number.parseInt(m[2]!, 10) : 1;
+    if (count <= 0) {
+      index.get(currentFile)!.push({ start: Math.max(1, start), end: Math.max(1, start) });
+    } else {
+      index.get(currentFile)!.push({ start, end: start + count - 1 });
+    }
+  }
+  return index;
+}
+
+export function parsePinLineSpan(lines: string | undefined): DiffHunkRange | null {
+  if (!lines) return null;
+  const m = /^(\d+)(?:-(\d+))?$/.exec(lines.trim());
+  if (!m) return null;
+  const start = Number.parseInt(m[1]!, 10);
+  const end = m[2] ? Number.parseInt(m[2]!, 10) : start;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start <= 0 || end < start) return null;
+  return { start, end };
+}
+
+function rangesOverlap(a: DiffHunkRange, b: DiffHunkRange): boolean {
+  return a.start <= b.end && b.start <= a.end;
+}
+
+export interface FindingPinLocation {
+  pin: string;
+  path?: string;
+  lines?: string;
+}
+
+export interface StackedPrRouteInput {
+  findingId: string;
+  pins: readonly FindingPinLocation[];
+  targets?: readonly string[];
+}
+
+export interface StackedPrRouteDecision {
+  stackedPr: MirrorStackedPrConfig;
+  reason: "diff-hunk" | "diff-file" | "target-id" | "pin-key" | "fallback-top";
+  anchor?: {
+    path: string;
+    line: number;
+    inDiffHunk: boolean;
+  };
+}
+
+/**
+ * Deterministically isolate a finding to a single `MirrorStackedPrConfig` within a stacked-PR mirror:
+ *  1. Exact `(file, line)` overlap with a PR's `diff_base..commit` hunks (handles files edited by multiple stacked PRs).
+ *  2. File touched exclusively in one PR's `diff_base..commit` diff.
+ *  3. Explicit target node naming the PR (`COD-*-pr6-*`, `COD-*-pr7-*`, or `PIN-EXT-<pin_key>`).
+ *  4. First matching `pin_key` on `pins`.
+ *  5. Top-of-stack PR fallback (for post-merge untouched callers).
+ */
+export function routeFindingToStackedPr(
+  input: StackedPrRouteInput,
+  mirror: MirrorEntryConfig,
+  diffByPrId?: ReadonlyMap<string, PrDiffIndex>,
+): StackedPrRouteDecision | null {
+  const stack = mirror.stacked_prs ?? [];
+  if (stack.length === 0) return null;
+
+  const mirrorPins = new Set(mirrorPinKeys(mirror));
+  const relevantPins = input.pins
+    .map((p) => ({
+      pinKey: p.pin.replace(PIN_ID_PREFIX_RE, "").trim(),
+      path: p.path?.trim().replace(/^\/+/, "") || undefined,
+      span: parsePinLineSpan(p.lines),
+    }))
+    .filter((p) => mirrorPins.has(p.pinKey));
+
+  if (diffByPrId && diffByPrId.size > 0) {
+    for (const loc of relevantPins) {
+      if (!loc.path || !loc.span) continue;
+      for (const pr of stack) {
+        const hunks = diffByPrId.get(pr.id)?.get(loc.path);
+        if (!hunks || hunks.length === 0) continue;
+        const hit = hunks.find((h) => rangesOverlap(loc.span!, h));
+        if (hit) {
+          const anchorLine = Math.min(Math.max(loc.span.start, hit.start), hit.end);
+          return {
+            stackedPr: pr,
+            reason: "diff-hunk",
+            anchor: { path: loc.path, line: anchorLine, inDiffHunk: true },
+          };
+        }
+      }
+    }
+
+    for (const loc of relevantPins) {
+      if (!loc.path) continue;
+      const touching = stack.filter((pr) => diffByPrId.get(pr.id)?.has(loc.path!));
+      if (touching.length === 1) {
+        const pr = touching[0]!;
+        const hunks = diffByPrId.get(pr.id)!.get(loc.path)!;
+        const firstHunk = hunks[0];
+        return {
+          stackedPr: pr,
+          reason: "diff-file",
+          ...(firstHunk ? { anchor: { path: loc.path, line: firstHunk.start, inDiffHunk: true } } : {}),
+        };
+      }
+    }
+  }
+
+  const targets = (input.targets ?? []).map((t) => t.trim()).filter(Boolean);
+  for (const t of targets) {
+    const mPr = /(?:^|-)pr(\d+)(?:-|$)/i.exec(t);
+    if (mPr) {
+      const prNum = Number.parseInt(mPr[1]!, 10);
+      const hit = stack.find((pr) => pr.upstream_pr === prNum);
+      if (hit) {
+        const loc = relevantPins.find((p) => p.path);
+        return {
+          stackedPr: hit,
+          reason: "target-id",
+          ...(loc?.path ? { anchor: { path: loc.path, line: loc.span?.start ?? 1, inDiffHunk: false } } : {}),
+        };
+      }
+    }
+    const cleanPin = t.replace(PIN_ID_PREFIX_RE, "");
+    const byPinTarget = stack.find((pr) => pr.pin_key === cleanPin);
+    if (byPinTarget) {
+      const loc = relevantPins.find((p) => p.pinKey === cleanPin && p.path);
+      return {
+        stackedPr: byPinTarget,
+        reason: "target-id",
+        ...(loc?.path ? { anchor: { path: loc.path, line: loc.span?.start ?? 1, inDiffHunk: false } } : {}),
+      };
+    }
+  }
+
+  for (const loc of relevantPins) {
+    const hit = stack.find((pr) => pr.pin_key === loc.pinKey);
+    if (hit) {
+      return {
+        stackedPr: hit,
+        reason: "pin-key",
+        ...(loc.path ? { anchor: { path: loc.path, line: loc.span?.start ?? 1, inDiffHunk: false } } : {}),
+      };
+    }
+  }
+
+  const top = stack[stack.length - 1]!;
+  const loc = relevantPins.find((p) => p.path);
+  return {
+    stackedPr: top,
+    reason: "fallback-top",
+    ...(loc?.path ? { anchor: { path: loc.path, line: loc.span?.start ?? 1, inDiffHunk: false } } : {}),
+  };
 }

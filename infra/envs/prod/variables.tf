@@ -495,6 +495,8 @@ variable "mirror_allowed_repos" {
     "shrincsnet/review-aws-lc",
     "shrincsnet/review-schnorr448",
     "shrincsnet/review-libsecp521r1",
+    "shrincsnet/review-bitcoin-hashstone",
+    "shrincsnet/review-hashstone-bips",
   ]
 }
 
@@ -511,5 +513,7 @@ variable "mirror_key_map" {
     "shrincsnet/review-aws-lc"              = "ext-aws-lc-p521"
     "shrincsnet/review-schnorr448"          = "ext-schnorr448"
     "shrincsnet/review-libsecp521r1"        = "ext-libsecp521r1"
+    "shrincsnet/review-bitcoin-hashstone"   = "ext-bitcoin-hashstone"
+    "shrincsnet/review-hashstone-bips"      = "ext-hashstone-bips"
   }
 }

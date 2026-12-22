@@ -22,6 +22,8 @@ export interface MirrorFeedbackQueueMessage {
   finding_id: string | null;
   /** All constituent `FND-*` IDs declared on the mirror issue/PR body (for multi-finding curated issues/PRs). */
   finding_ids?: string[];
+  /** Optional parent PR review comment ID when replying inside an inline diff review thread (isolates thread feedback on stacked PRs). */
+  in_reply_to_comment_id?: number | null;
   actor_github_id: number;
   actor_login: string;
   labels: string[];
@@ -178,9 +180,20 @@ export async function handleMirrorWebhook(
   const labels = Array.isArray(issueOrPr?.labels)
     ? issueOrPr!.labels.map((l) => (typeof l?.name === "string" ? l.name : "")).filter(Boolean)
     : [];
-  const commentObj = (payload.comment ?? payload.review) as { body?: unknown; state?: unknown } | undefined;
+  const commentObj = (payload.comment ?? payload.review) as {
+    body?: unknown;
+    state?: unknown;
+    in_reply_to_id?: unknown;
+  } | undefined;
   const bodyText = typeof commentObj?.body === "string" ? commentObj.body : "";
   const reviewState = typeof commentObj?.state === "string" ? commentObj.state : null;
+  const inReplyToCommentId =
+    eventName === "pull_request_review_comment" &&
+    typeof commentObj?.in_reply_to_id === "number" &&
+    Number.isSafeInteger(commentObj.in_reply_to_id) &&
+    commentObj.in_reply_to_id > 0
+      ? commentObj.in_reply_to_id
+      : null;
   const findingIds = extractTrustedFindingIds(issueOrPr, repoFull, {
     botLogins,
     // `issue_comment` payloads on a PR carry no head: the author check decides alone, as GitHub lets no one edit it.
@@ -196,6 +209,7 @@ export async function handleMirrorWebhook(
     github_number: githubNumber,
     finding_id: findingId,
     finding_ids: findingIds,
+    ...(inReplyToCommentId !== null ? { in_reply_to_comment_id: inReplyToCommentId } : {}),
     actor_github_id: actorId,
     actor_login: actorLogin,
     labels,

@@ -102,6 +102,28 @@ export async function handler(event: SqsEvent) {
               return [];
             }
           },
+          lookupReviewCommentFindingIds: async (mirrorRepo, githubNumber, commentId) => {
+            try {
+              const num = assertPositiveGithubNumber(githubNumber);
+              const cid = assertPositiveGithubNumber(commentId);
+              const tok = await mintRepoToken(cfg.BROKER_FUNCTION_NAME, mirrorRepo);
+              const gh = new GitHubClient({ tokens: new StaticTokenSource(tok), repo: mirrorRepo, budget: 4, maxWaitMs: 5_000 });
+              // SEC-13: ensure the PR head lives in the clean mirror repository itself (not a foreign fork)
+              // AND the parent inline review comment was authored by the mirror bot.
+              const pull = (await gh.request<MirrorItem>("GET", `/repos/${mirrorRepo}/pulls/${num}`)).data;
+              const headRepo = pull?.head?.repo?.full_name;
+              if (typeof headRepo !== "string" || headRepo.trim().toLowerCase() !== mirrorRepo.toLowerCase()) {
+                return [];
+              }
+              const comment = (await gh.request<MirrorItem>("GET", `/repos/${mirrorRepo}/pulls/comments/${cid}`)).data;
+              return extractTrustedFindingIds(comment, mirrorRepo, {
+                botLogins,
+                pullHeadRequired: false,
+              });
+            } catch {
+              return [];
+            }
+          },
           lookupRepoPermission: async (mirrorRepo, login) => {
             try {
               const tok = await mintRepoToken(cfg.BROKER_FUNCTION_NAME, mirrorRepo);

@@ -25,6 +25,8 @@ export interface TranslatorDeps {
   fetch: typeof fetch;
   lookupFindingId?: (mirrorRepo: string, githubNumber: number) => Promise<string | null>;
   lookupFindingIds?: (mirrorRepo: string, githubNumber: number) => Promise<string[]>;
+  /** Resolve bot-authored `FND-*` markers on a parent PR review comment (`in_reply_to_comment_id`) for thread-isolated stacked-PR reviews. */
+  lookupReviewCommentFindingIds?: (mirrorRepo: string, githubNumber: number, commentId: number) => Promise<string[]>;
   lookupRepoPermission?: (mirrorRepo: string, login: string) => Promise<string | null>;
   postMirrorComment?: (mirrorRepo: string, githubNumber: number, body: string) => Promise<void>;
   now?: () => Date;
@@ -78,6 +80,18 @@ async function resolveTargetFindingIds(
   msg: MirrorFeedbackQueueMessage,
   deps: TranslatorDeps,
 ): Promise<string[]> {
+  if (
+    typeof msg.in_reply_to_comment_id === "number" &&
+    Number.isSafeInteger(msg.in_reply_to_comment_id) &&
+    msg.in_reply_to_comment_id > 0 &&
+    deps.lookupReviewCommentFindingIds
+  ) {
+    const threadIds = normalizeFindingIds(
+      await deps.lookupReviewCommentFindingIds(msg.mirror_repo, msg.github_number, msg.in_reply_to_comment_id),
+    );
+    if (threadIds.length > 0) return threadIds;
+  }
+
   const declared = normalizeFindingIds([...(Array.isArray(msg.finding_ids) ? msg.finding_ids : []), msg.finding_id]);
   if (declared.length > 0) return declared;
 

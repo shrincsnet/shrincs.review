@@ -9,6 +9,8 @@ import {
   loadMirrorsConfig,
   mirrorPinKeys,
   parseMirrorSignals,
+  parseUnifiedZeroDiffIndex,
+  routeFindingToStackedPr,
   validateMirrorsConfig,
 } from "../src/mirrors.ts";
 
@@ -247,5 +249,121 @@ describe("config/mirrors.yaml validation & signal parsing", () => {
         cfg.defaults,
       ),
     ).toBe(false);
+  });
+
+  it("isolates stacked Bitcoin Hashstone and Hashstone BIPs findings per mirror and per stacked PR hunk", () => {
+    const cfg = loadMirrorsConfig(ROOT)!;
+    const hashstoneBitcoin = cfg.mirrors.find((m) => m.key === "ext-bitcoin-hashstone")!;
+    const hashstoneBips = cfg.mirrors.find((m) => m.key === "ext-hashstone-bips")!;
+    expect(hashstoneBitcoin).toBeDefined();
+    expect(hashstoneBips).toBeDefined();
+    expect(hashstoneBitcoin.stacked_prs?.map((p) => p.upstream_pr)).toEqual([6, 7]);
+    expect(hashstoneBips.stacked_prs?.map((p) => p.upstream_pr)).toEqual([4]);
+
+    // 1. Pure Hashstone BIPs PR 4 finding (cross-referencing BIP 363) belongs ONLY to review-hashstone-bips.
+    const bipsSpecFinding = {
+      pinKeys: ["ext-hashstone-bips", "ext-bip363"],
+      targets: ["SPC-hashstone-tapscript-c2"],
+      severity: "medium",
+      findingType: "ambiguity",
+      title: "Tapleaf 0xc2 validation weight assumption ignores OP_DUP key reuse",
+    };
+    expect(findingBelongsToMirror(bipsSpecFinding, hashstoneBips, cfg.defaults)).toBe(true);
+    expect(findingBelongsToMirror(bipsSpecFinding, hashstoneBitcoin, cfg.defaults)).toBe(false);
+
+    // 2. Post-merge C++ finding citing both C++ PR 7 and BIPs PR 4 belongs ONLY to review-bitcoin-hashstone.
+    const postMergeImplFinding = {
+      pinKeys: ["ext-hashstone-rest", "ext-hashstone-bips", "ext-bip363"],
+      targets: ["COD-hashstone-pr7-tapscript-c2", "SPC-hashstone-tapscript-c2"],
+      severity: "high",
+      findingType: "sec",
+      title: "IsWitnessStandard skips script item allowing 6,000-byte inline pushes in 0xc2 leaves",
+    };
+    expect(findingBelongsToMirror(postMergeImplFinding, hashstoneBitcoin, cfg.defaults)).toBe(true);
+    expect(findingBelongsToMirror(postMergeImplFinding, hashstoneBips, cfg.defaults)).toBe(false);
+
+    // 3. Diff-hunk router isolates findings on shared files (touched in both PR 6 and PR 7) to the exact PR hunk.
+    const pr6Diff = parseUnifiedZeroDiffIndex(
+      [
+        "diff --git a/src/crypto/shrincs.cpp b/src/crypto/shrincs.cpp",
+        "+++ b/src/crypto/shrincs.cpp",
+        "@@ -0,0 +1,420 @@",
+        "diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt",
+        "+++ b/src/CMakeLists.txt",
+        "@@ -180,0 +181,6 @@",
+      ].join("\n"),
+    );
+    const pr7Diff = parseUnifiedZeroDiffIndex(
+      [
+        "diff --git a/src/script/interpreter.cpp b/src/script/interpreter.cpp",
+        "+++ b/src/script/interpreter.cpp",
+        "@@ -540,4 +545,80 @@",
+        "diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt",
+        "+++ b/src/CMakeLists.txt",
+        "@@ -410,2 +416,9 @@",
+      ].join("\n"),
+    );
+    const diffByPrId = new Map([
+      ["pr-6", pr6Diff],
+      ["pr-7", pr7Diff],
+    ]);
+
+    // Shared file src/CMakeLists.txt line 183 -> Upstream PR 6
+    const rSharedPr6 = routeFindingToStackedPr(
+      {
+        findingId: "FND-200001",
+        pins: [{ pin: "PIN-EXT-ext-hashstone-rest", path: "src/CMakeLists.txt", lines: "182-185" }],
+      },
+      hashstoneBitcoin,
+      diffByPrId,
+    );
+    expect(rSharedPr6?.stackedPr.upstream_pr).toBe(6);
+    expect(rSharedPr6?.reason).toBe("diff-hunk");
+    expect(rSharedPr6?.anchor).toEqual({ path: "src/CMakeLists.txt", line: 182, inDiffHunk: true });
+
+    // Shared file src/CMakeLists.txt line 420 -> Upstream PR 7
+    const rSharedPr7 = routeFindingToStackedPr(
+      {
+        findingId: "FND-200002",
+        pins: [{ pin: "PIN-EXT-ext-hashstone-rest", path: "src/CMakeLists.txt", lines: "418-422" }],
+      },
+      hashstoneBitcoin,
+      diffByPrId,
+    );
+    expect(rSharedPr7?.stackedPr.upstream_pr).toBe(7);
+    expect(rSharedPr7?.reason).toBe("diff-hunk");
+    expect(rSharedPr7?.anchor).toEqual({ path: "src/CMakeLists.txt", line: 418, inDiffHunk: true });
+
+    // Untouched post-merge file in src/secp521r1 delta targeting COD-hashstone-pr6-p521-subtree -> Upstream PR 6 (issue fallback)
+    const rSubtreePr6 = routeFindingToStackedPr(
+      {
+        findingId: "FND-200003",
+        pins: [
+          {
+            pin: "PIN-EXT-ext-hashstone-crypto",
+            path: "src/secp521r1/src/field_521_64_impl.h",
+            lines: "201-225",
+          },
+        ],
+        targets: ["COD-hashstone-pr6-p521-subtree"],
+      },
+      hashstoneBitcoin,
+      diffByPrId,
+    );
+    expect(rSubtreePr6?.stackedPr.upstream_pr).toBe(6);
+    expect(rSubtreePr6?.anchor?.inDiffHunk).toBe(false);
+
+    // Untouched post-merge Bitcoin Core caller targeting COD-hashstone-postmerge-core-callers -> Upstream PR 7
+    const rCoreCallerPr7 = routeFindingToStackedPr(
+      {
+        findingId: "FND-200004",
+        pins: [{ pin: "PIN-EXT-ext-hashstone-rest", path: "src/policy/truc_policy.cpp", lines: "40-65" }],
+        targets: ["COD-hashstone-postmerge-core-callers"],
+      },
+      hashstoneBitcoin,
+      diffByPrId,
+    );
+    expect(rCoreCallerPr7?.stackedPr.upstream_pr).toBe(7);
+    expect(rCoreCallerPr7?.anchor?.inDiffHunk).toBe(false);
   });
 });

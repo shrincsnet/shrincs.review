@@ -159,3 +159,60 @@ mirrors:
       enabled: true
       test_command: "make -C p521 check -j$(nproc)"
       test_timeout_sec: 180
+
+  - key: ext-bitcoin-hashstone
+    pin_key: ext-hashstone-rest
+    extra_pin_keys:
+      - ext-hashstone-crypto
+      - ext-hashstone-interop
+    source_repo: bitcoin-hashstone/bitcoin
+    mirror_repo: shrincsnet/review-bitcoin-hashstone
+    enabled: false # Disabled until shrincs-mirror-bot installation 193715370 & OpenTofu mirror_allowed_repos grant repo access; re-enable after `bun scripts/ops/mirror-pr-review.ts --only ext-bitcoin-hashstone --onboard`.
+    sync_mode: pin
+    stacked_prs:
+      - id: pr-6
+        upstream_pr: 6
+        pin_key: ext-hashstone-crypto
+        base_branch: main
+        head_branch: upstream/pr-6-hashstone-crypto
+        diff_base: 885e9edab6b0622819b9a270637d1c1c28563543
+        commit: 99618baa373ec6071356d464ae70a91950b965db
+        label: "pr: upstream-6"
+        title: "[Upstream PR 6] (1/n) crypto: SHRINCS and P-521 verification"
+      - id: pr-7
+        upstream_pr: 7
+        pin_key: ext-hashstone-rest
+        base_branch: upstream/pr-6-hashstone-crypto
+        head_branch: upstream/pr-7-hashstone-rest
+        diff_base: 99618baa373ec6071356d464ae70a91950b965db
+        commit: b469e9c9409301429f46a1fbeda005df702e7ca0
+        label: "pr: upstream-7"
+        title: "[Upstream PR 7] (2/n) hashstone: P2MR and tapleaf 0xc2 with SHRINCS and P-521"
+    upstream_maintainers: []
+    trusted_reviewers: []
+    patch_writer:
+      enabled: true
+      test_command: "cmake -B build -G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DBUILD_GUI=OFF -DENABLE_WALLET=OFF -DENABLE_IPC=OFF -DWITH_ZMQ=OFF -DBUILD_BENCH=OFF -DBUILD_TX=OFF -DBUILD_UTIL=OFF -DBUILD_DAEMON=OFF && cmake --build build --target test_bitcoin -j$(nproc) && ./build/bin/test_bitcoin --run_test=shrincs_tests,p521_tests,large_stack_item_tests,pq_script_assets_tests,script_standard_tests"
+      test_timeout_sec: 300
+
+  - key: ext-hashstone-bips
+    pin_key: ext-hashstone-bips
+    scope: spec-only
+    source_repo: bitcoin-hashstone/bips
+    mirror_repo: shrincsnet/review-hashstone-bips
+    enabled: false # Disabled until shrincs-mirror-bot installation 193715370 & OpenTofu mirror_allowed_repos grant repo access; re-enable after `bun scripts/ops/mirror-pr-review.ts --only ext-hashstone-bips --onboard`.
+    sync_mode: pin
+    stacked_prs:
+      - id: pr-4
+        upstream_pr: 4
+        pin_key: ext-hashstone-bips
+        base_branch: main
+        head_branch: upstream/pr-4-hashstone
+        diff_base: c1adae92e056679a24d0849d46a9909e5f3cbf93
+        commit: 621d3bb8e3ccf8643a1313177a997361cb538d52
+        label: "pr: upstream-4"
+        title: "[Upstream PR 4] Tapscript leaf version 0xc2: SHRINCS and P-521 keys"
+    upstream_maintainers: []
+    trusted_reviewers: []
+    patch_writer:
+      enabled: false

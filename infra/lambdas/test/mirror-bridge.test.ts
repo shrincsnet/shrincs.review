@@ -632,4 +632,90 @@ describe("mirror bridge: multi-repo KMS broker, webhook ingest, and feedback tra
     expect(JSON.parse(replay.body)).toEqual({ ok: true, duplicate: true });
     expect(queue.json("https://sqs.us-east-1.amazonaws.com/123/feedback")).toHaveLength(1);
   });
+
+  it("isolates pull_request_review_comment replies on clean umbrella stacked PRs strictly to the parent bot review thread's finding", async () => {
+    const secret = "stacked-pr-secret";
+    const queued: MirrorFeedbackQueueMessage[] = [];
+    const replyPayload = JSON.stringify({
+      action: "created",
+      repository: { full_name: "shrincsnet/review-bitcoin-hashstone" },
+      sender: { id: 777, login: "hashstone-author", type: "User" },
+      pull_request: {
+        number: 2,
+        user: { login: "shrincs-mirror-bot[bot]" },
+        head: { repo: { full_name: "shrincsnet/review-bitcoin-hashstone" } },
+        // Clean umbrella stacked PR body intentionally has ZERO finding markers so threads never cross-contaminate.
+        body: "Clean review mirror of Upstream PR 6 (hashstone-crypto).",
+        labels: [{ name: "pr: upstream-6" }],
+      },
+      comment: {
+        id: 9002,
+        in_reply_to_id: 9001,
+        user: { login: "hashstone-author" },
+        body: "/intended\nThe 32-bit FXMSS leaf index cap matches BIP 363.",
+      },
+    });
+    const sig = `sha256=${createHmac("sha256", secret).update(replyPayload, "utf8").digest("hex")}`;
+
+    const res = await handleMirrorWebhook(
+      {
+        headers: { "x-hub-signature-256": sig, "x-github-event": "pull_request_review_comment" },
+        rawBody: replyPayload,
+      },
+      { webhookSecret: secret, allowedRepos: ["shrincsnet/review-bitcoin-hashstone"] },
+      { enqueue: async (m) => void queued.push(m) },
+    );
+    expect(res.statusCode).toBe(200);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.finding_id).toBeNull();
+    expect(queued[0]!.in_reply_to_comment_id).toBe(9001);
+
+    const postedIds: string[] = [];
+    const tr = await translateMirrorFeedback(
+      queued[0]!,
+      {
+        apiBase: "http://10.42.1.10:8080",
+        internalHmacSecret: "internal-secret",
+        siteOrigin: "https://shrincs.review",
+        mirrorKeyByRepo: new Map([["shrincsnet/review-bitcoin-hashstone", "ext-bitcoin-hashstone"]]),
+      },
+      {
+        fetch: (async (_url, init) => {
+          const parsed = JSON.parse(String(init?.body ?? "{}")) as { finding_id: string };
+          postedIds.push(parsed.finding_id);
+          return new Response(
+            JSON.stringify({ result: { recorded: true, authoritative: true, second_look_task: "TASK-949001" } }),
+            { status: 200 },
+          );
+        }) as typeof fetch,
+        lookupReviewCommentFindingIds: async (_repo, prNum, commentId) => {
+          expect(prNum).toBe(2);
+          expect(commentId).toBe(9001);
+          return ["FND-204001"];
+        },
+        lookupRepoPermission: async () => "maintain",
+      },
+    );
+    expect(tr.forwarded).toBe(true);
+    expect(tr.finding_ids).toEqual(["FND-204001"]);
+    expect(postedIds).toEqual(["FND-204001"]);
+
+    // SEC-13: if the parent comment was NOT authored by shrincs-mirror-bot (returns []), translator drops as unlinked.
+    const unlinked = await translateMirrorFeedback(
+      queued[0]!,
+      {
+        apiBase: "http://10.42.1.10:8080",
+        internalHmacSecret: "internal-secret",
+        siteOrigin: "https://shrincs.review",
+        mirrorKeyByRepo: new Map([["shrincsnet/review-bitcoin-hashstone", "ext-bitcoin-hashstone"]]),
+      },
+      {
+        fetch: (async () => {
+          throw new Error("must not forward spoofed thread reply");
+        }) as typeof fetch,
+        lookupReviewCommentFindingIds: async () => [],
+      },
+    );
+    expect(unlinked).toEqual({ forwarded: false, reason: "unlinked-mirror-thread" });
+  });
 });
