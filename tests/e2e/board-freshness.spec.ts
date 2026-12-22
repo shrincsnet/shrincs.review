@@ -161,6 +161,25 @@ test.describe("live hydration with JavaScript enabled", () => {
     await expect(page.locator('[data-task="TASK-000002"] [data-slots]')).toHaveText("3 leased, no slot limit");
   });
 
+  test("updates the board's #work-done agent actions line when /api/v1/board reports cross_checks", async ({ page }) => {
+    await page.route("**/api/v1/board", (route) => route.fulfill({
+      json: {
+        schema: "shrincs-board/1",
+        generated_at: new Date(now),
+        cross_checks: 40,
+        tasks: [
+          ...tasks,
+          { id: "TASK-999999", slots: 1, active: 0, fulfilled: 5, holders: [], state: "done" },
+        ],
+      },
+    }));
+    await page.goto("/board/");
+    const line = page.locator("#work-done[data-work-done]");
+    await expect(line.locator("[data-work-done-total]")).toHaveText("47");
+    await expect(line.locator("[data-work-done-fulfilled]")).toHaveText("7 leases");
+    await expect(line.locator("[data-work-done-checks]")).toHaveText("40 graveyard records");
+  });
+
   test("leaderboards overview hydrates in place using profile_key, preserves focus, and signals newer publication", async ({ page }) => {
     let call = 0;
     await page.route("**/api/v1/leaderboards", (route) => {

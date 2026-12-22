@@ -286,7 +286,7 @@ describe("trimSnapshotForSite", () => {
     expect(requireFinalAutoReviewFromSnapshot(trimmed)).toBe(true);
     expect(reviewRecordedAtFromSnapshot(trimmed)?.("REV-000001")).toBe("2026-12-10T11:00:00Z");
 
-    // Leaderboard telemetry helpers (ledger is preserved intact, including full agent declarations)
+    // Leaderboard telemetry helpers and ledger agent trimming
     const rawBySeq = new Map(raw.ledger.map((e) => [e.seq, e]));
     const trimmedBySeq = new Map(trimmed.ledger.map((e) => [e.seq, e]));
     expect(buildEffectiveAtBySeq(trimmed.ledger, trimmedBySeq)).toEqual(buildEffectiveAtBySeq(raw.ledger, rawBySeq));
@@ -294,7 +294,62 @@ describe("trimSnapshotForSite", () => {
       computePersonVelocity(raw.ledger, rawBySeq, now.getTime()),
     );
     expect(computeWorkSplit(trimmed.ledger, trimmedBySeq)).toEqual(computeWorkSplit(raw.ledger, rawBySeq));
-    expect(trimmed.ledger).toEqual(raw.ledger);
+    expect(trimmed.ledger.map(({ agent: _a, ...rest }) => rest)).toEqual(raw.ledger.map(({ agent: _a, ...rest }) => rest));
+  });
+
+  it("trims non-authorship ledger agents to tool/model while preserving authorship agent metadata", () => {
+    const raw = richSnapshot(true);
+    raw.ledger = [
+      {
+        seq: 1,
+        person: 9000001,
+        centipoints: 25,
+        event: "graveyard-mission-check",
+        subject: "GRV-000001",
+        policy_version: "points-12",
+        at: "2026-12-10T11:00:00Z",
+        agent: {
+          tool: "opencode",
+          model: "ergo",
+          autonomy: "autopilot",
+          operator_reviewed: false,
+          protocol_version: "0.3.11",
+          subagents: [{ tool: "opencode", model: "kimi", role: "cross-check" }],
+          guardrail_encountered: false,
+        } as unknown as ApiSnapshot["ledger"][number]["agent"],
+        reverses: null,
+      },
+      {
+        seq: 2,
+        person: 9000001,
+        centipoints: 100,
+        event: "finding-accepted",
+        subject: "FND-000001",
+        policy_version: "points-12",
+        at: "2026-12-10T11:05:00Z",
+        agent: {
+          tool: "claude-code",
+          model: "claude-opus-5-5",
+          autonomy: "supervised",
+          operator_reviewed: true,
+          protocol_version: "0.3.11",
+          subagents: [{ tool: "claude-code", model: "sonnet", role: "verifier" }],
+          guardrail_encountered: false,
+          guardrail_note: "unused",
+        } as unknown as ApiSnapshot["ledger"][number]["agent"],
+        reverses: null,
+      },
+    ];
+    const trimmed = trimSnapshotForSite(raw);
+    expect(trimmed.ledger[0]!.agent).toEqual({ tool: "opencode", model: "ergo" });
+    expect(trimmed.ledger[1]!.agent).toEqual({
+      tool: "claude-code",
+      model: "claude-opus-5-5",
+      autonomy: "supervised",
+      operator_reviewed: true,
+      protocol_version: "0.3.11",
+      subagents: [{ tool: "claude-code", model: "sonnet", role: "verifier" }],
+    });
   });
 
   it("passes snapshotProblems() in site-snapshot-source.ts", () => {

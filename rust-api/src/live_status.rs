@@ -127,7 +127,10 @@ fn sitrep(ctx: &Ctx, open_slots: &Value, active_leases: &Value) -> Res<Value> {
     UNION SELECT DISTINCT author AS id FROM implementer_entries", [])?.into_iter().map(|id| key_of(id as f64)));
     let (slots, merged, window) = (all_slot_counts(ctx)?, all_merged_slots(ctx)?, task_window(ctx).enabled);
     let (mut asked, mut answered, mut awaiting, mut open, mut set_aside) = (0, 0, 0, 0, 0);
+    let mut fulfilled_leases: i64 = 0;
     for t in ctx.db.all::<TaskState>("SELECT id, kind, synthetic, base_state, path, backlog, slots FROM tasks", [])? {
+        let counts = slots.get(&t.id).copied().unwrap_or_default();
+        fulfilled_leases += counts.fulfilled;
         if matches!(t.kind.as_str(), "" | "finding-review" | "object-review" | "refute-attempt" | "unknown") {
             continue;
         }
@@ -144,7 +147,6 @@ fn sitrep(ctx: &Ctx, open_slots: &Value, active_leases: &Value) -> Res<Value> {
             continue;
         }
         asked += 1;
-        let counts = slots.get(&t.id).copied().unwrap_or_default();
         let merged = slots.get(&t.id).map_or(0, |_| merged.get(&t.id).copied().unwrap_or(0));
         match live_state(ctx, &t.id, &t.base_state, t.slots.slots(), Some(counts), Some(merged))?.as_str() {
             "done" => answered += 1,
@@ -153,9 +155,12 @@ fn sitrep(ctx: &Ctx, open_slots: &Value, active_leases: &Value) -> Res<Value> {
             _ => set_aside += 1,
         }
     }
+    let cross_checks = crate::ledger_reads::cross_checks_done(ctx)?;
+    let agent_actions = fulfilled_leases + cross_checks;
     let [critical, high, medium, low, informational, unrated] = r.severities;
     Ok(json!({
         "accepted_findings": r.accepted, "findings_under_review": r.under_review, "free_task_slots": open_slots, "active_leases": active_leases, "contributors": people.len(),
+        "leases_fulfilled": fulfilled_leases, "cross_checks": cross_checks, "agent_actions": agent_actions,
         "questions_asked": asked, "questions_answered": answered, "questions_awaiting": awaiting, "questions_open": open, "questions_set_aside": set_aside, "findings_filed": r.filed,
         "findings_duplicate": r.duplicate, "findings_refuted": r.refuted, "nothing_found": r.nothing_found, "reviews_written": r.reviews_written,
         "accepted_severities": { "critical": critical, "high": high, "medium": medium, "low": low, "informational": informational, "unrated": unrated },

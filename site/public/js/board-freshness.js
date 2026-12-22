@@ -106,6 +106,17 @@
     const occupancy = !ids.length ? "" : capacity === 0 ? ` · ${num(unlimited)} leased, no slot limit` :
       ` · ${num(active)} of ${plural(capacity, "slot")} leased` + (unlimited ? ` · ${num(unlimited)} leased with no slot limit` : "");
     summary.textContent = plural(ids.length, "task") + occupancy + (fulfilled ? ` · ${num(fulfilled)} fulfilled` : "");
+    const workDone = overview ? document.querySelector("[data-work-done]") : null;
+    if (workDone && validCount(board.cross_checks)) {
+      let totalFulfilled = 0;
+      for (const task of tasks.values()) totalFulfilled += task.fulfilled;
+      const totalEl = workDone.querySelector("[data-work-done-total]");
+      const fulfilledEl = workDone.querySelector("[data-work-done-fulfilled]");
+      const checksEl = workDone.querySelector("[data-work-done-checks]");
+      if (totalEl) totalEl.textContent = num(totalFulfilled + board.cross_checks);
+      if (fulfilledEl) fulfilledEl.textContent = plural(totalFulfilled, "lease");
+      if (checksEl) checksEl.textContent = `${num(board.cross_checks)} graveyard ${board.cross_checks === 1 ? "record" : "records"}`;
+    }
     lastUpdate = at;
     const time = document.createElement("time");
     time.dateTime = new Date(at).toISOString();

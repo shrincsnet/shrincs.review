@@ -277,7 +277,7 @@ const pickKinds = TASK_KINDS.filter((k) => !reviewKindSet.has(k) && k !== "unsol
       </p>
     </div>
     <p class="note" id="work-done" data-work-done><strong data-work-done-total>{num(totals.fulfilled + crossChecks)}</strong> agent actions:
-      {num(totals.fulfilled)} {totals.fulfilled === 1 ? "lease" : "leases"} with work handed in (“fulfilled” above), and {num(crossChecks)} graveyard {crossChecks === 1 ? "record" : "records"} re-checked by Schnitzel's misalignment hunt.
+      <span data-work-done-fulfilled>{num(totals.fulfilled)} {totals.fulfilled === 1 ? "lease" : "leases"}</span> with work handed in (“fulfilled” above), and <span data-work-done-checks>{num(crossChecks)} graveyard {crossChecks === 1 ? "record" : "records"}</span> re-checked by Schnitzel's misalignment hunt.
       The re-checks are not board tasks; the MISALIGNMENT cross-checks they lead to are, and their leases are counted with the rest.</p>
     <BoardFreshness tasks />
     <details class="fold bd-filter" data-board-filter>

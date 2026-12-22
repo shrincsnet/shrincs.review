@@ -13,8 +13,9 @@ use crate::{
     implementers::snapshot_section, js::{self, Ms}, lease_totals, mirror_feedback::mirror_snapshot_data, people::{PersonRow, public_person}, questions::question_views, research::read_research_board,
     checker::model::RepoContent, settle::ReversalCauseHelper,
     snapshot::{
-        follow_up_items, intake_items, review_recorded_at, status_object, trim_agent_for_site, trim_attestation_for_site,
-        trim_audit_for_site, trim_designation_for_site, trim_mirrors_for_site, trim_person_for_site,
+        follow_up_items, intake_items, is_authorship_ledger_event, review_recorded_at, status_object, trim_agent_for_site,
+        trim_attestation_for_site, trim_audit_for_site, trim_designation_for_site, trim_ledger_agent_for_site,
+        trim_mirrors_for_site, trim_person_for_site,
     },
     task_catalog::write_task_summaries, tasks::{closed_escalations, require_final_auto_review}, throughput::preload_earned_activity,
     util::{DAY, Error, Res, hex, iso, parse_json, parse_json_or},
@@ -204,8 +205,20 @@ impl<'a> Rows<'a> {
         if self.text.len() >= BLOCK_MAX || (self.text.len() >= BLOCK_MIN && id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())).wrapping_mul(0x9e37_79b1) >> 29 == 0) {
             self.cut();
         }
+        self.row_unsplit()
+    }
+    /// Begins a new row without checking block-cut thresholds (caller cuts synchronously with a sibling `Rows`).
+    fn row_unsplit(&mut self) -> &mut String {
         if self.text.is_empty() { self.text.reserve(BLOCK_MIN * 3 / 2) } else { self.text.push(',') }
         &mut self.text
+    }
+    /// Cuts the current block if `row(id)` would cut it; returns true when a block was cut.
+    fn maybe_cut(&mut self, id: &str) -> bool {
+        if self.text.len() >= BLOCK_MAX || (self.text.len() >= BLOCK_MIN && id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())).wrapping_mul(0x9e37_79b1) >> 29 == 0) {
+            self.cut();
+            return true;
+        }
+        false
     }
     fn cut(&mut self) {
         if self.text.is_empty() {
@@ -347,6 +360,7 @@ impl Beside {
 #[derive(Default)]
 struct Ledger {
     blocks: Vec<Arc<Block>>,
+    site_blocks: Vec<Arc<Block>>,
     /// How many entries the blocks hold, the `seq` of the last one and its time.
     count: i64,
     last: i64,
@@ -381,6 +395,7 @@ impl Ledger {
 /// The entries of one job.
 struct Entries {
     blocks: Vec<Arc<Block>>,
+    site_blocks: Vec<Arc<Block>>,
     /// How many of the blocks can be kept, and of these the entries, the last `seq` and its time.
     finished: usize,
     count: i64,
@@ -412,9 +427,10 @@ fn number(n: f64, out: &mut String) {
 }
 
 fn write_ledger(ctx: &Ctx, old: &Old, after: i64, until: i64) -> Res<Entries> {
-    let (mut out, mut agents) = (Rows::new("ledger", old), Json::default());
+    let (mut out, mut site_out, mut agents, mut site_auth_agents, mut site_other_agents) =
+        (Rows::new("ledger", old), Rows::new("site:ledger", old), Json::default(), Json::default(), Json::default());
     let mut causes: Option<ReversalCauseHelper> = None;
-    let mut e = Entries { blocks: vec![], finished: 0, count: 0, last: after, at: String::new(), all: 0, max: None, legacy: false };
+    let mut e = Entries { blocks: vec![], site_blocks: vec![], finished: 0, count: 0, last: after, at: String::new(), all: 0, max: None, legacy: false };
     // An entry that names one that is not there yet would read differently once it is. None does; such a one is not kept.
     let mut open = false;
     let (mut seq, mut at) = (0, String::new());
@@ -423,7 +439,12 @@ fn write_ledger(ctx: &Ctx, old: &Old, after: i64, until: i64) -> Res<Entries> {
         let previous = (seq, std::mem::take(&mut at));
         seq = r.get(0)?;
         let person = r.get::<_, i64>(1)?;
-        let w = out.row(r.text(6)?.get(17..).unwrap_or("")); // Any text of the entry will do as its ID.
+        if out.maybe_cut(r.text(6)?.get(17..).unwrap_or("")) {
+            site_out.cut();
+        }
+        let w = out.row_unsplit();
+        let sw = site_out.row_unsplit();
+        let prefix_start = w.len();
         let _ = write!(w, "{{\"seq\":{seq},\"person\":{person},\"centipoints\":");
         number(r.get(2)?, w);
         let event = r.text(3)?;
@@ -433,7 +454,21 @@ fn write_ledger(ctx: &Ctx, old: &Old, after: i64, until: i64) -> Res<Entries> {
             js::quote(text, w);
         }
         w.push_str(",\"agent\":");
-        match r.maybe_text(7)? { Some(text) => w.push_str(agents.get(&text, |t| parse_json(Some(t)))), None => w.push_str("null") }
+        sw.push_str(&w[prefix_start..]);
+        let agent_raw = r.maybe_text(7)?;
+        match agent_raw.as_deref() {
+            Some(text) => {
+                w.push_str(agents.get(text, |t| parse_json(Some(t))));
+                let authorship = is_authorship_ledger_event(&event);
+                let cache = if authorship { &mut site_auth_agents } else { &mut site_other_agents };
+                sw.push_str(cache.get(text, |t| trim_ledger_agent_for_site(parse_json(Some(t)), authorship)));
+            }
+            None => {
+                w.push_str("null");
+                sw.push_str("null");
+            }
+        }
+        let suffix_start = w.len();
         let reverses = r.get::<_, Option<i64>>(8)?;
         match reverses { Some(n) => { let _ = write!(w, ",\"reverses\":{n}"); } None => w.push_str(",\"reverses\":null") }
         let stored_reason = r.maybe_text(9)?;
@@ -461,6 +496,7 @@ fn write_ledger(ctx: &Ctx, old: &Old, after: i64, until: i64) -> Res<Entries> {
             js::quote(&note, w);
         }
         w.push('}');
+        sw.push_str(&w[suffix_start..]);
         at = r.get(6)?;
         if out.blocks.len() > before && !open {
             // The block ended before this entry.
@@ -471,6 +507,7 @@ fn write_ledger(ctx: &Ctx, old: &Old, after: i64, until: i64) -> Res<Entries> {
         Ok(())
     })?;
     e.blocks = out.finish();
+    e.site_blocks = site_out.finish();
     if !open && e.max.is_some_and(|m| m >= until) && until != i64::MAX {
         // A part that others follow is finished as a whole.
         (e.finished, e.count, e.last, e.at) = (e.blocks.len(), e.all, seq, at);
@@ -657,6 +694,7 @@ impl Job {
         match self {
             Job::Tasks => Some("site:tasks"),
             Job::Leases(..) => Some("site:leases"),
+            Job::Ledger(..) => Some("site:ledger"),
             Job::Audit => Some("site:audit"),
             Job::People(..) => Some("site:people"),
             Job::Designations => Some("site:designations"),
@@ -816,6 +854,7 @@ impl Work<'_> {
                         }
                         Made::Ledger(e) => {
                             s.zip.extend(e.blocks.iter().filter(|b| b.zipped.get().is_none()).cloned());
+                            s.zip.extend(e.site_blocks.iter().filter(|b| b.zipped.get().is_none()).cloned());
                         }
                     }
                     s.made[i] = Some(made);
@@ -996,7 +1035,7 @@ fn assemble(jobs: &[Job], made: Vec<Made>, kept: &mut Kept, now: Ms, final_revie
         let include_in_site = !matches!(job, Job::FollowUps);
         let site_cache = job.site_cache_name();
         if include_in_site && site_sections.last().is_none_or(|s| s.0 != name) {
-            site_sections.push((name, site_cache, if name == "ledger" { kept.ledger.blocks.clone() } else { vec![] }));
+            site_sections.push((name, site_cache, if name == "ledger" { kept.ledger.site_blocks.clone() } else { vec![] }));
         }
         let (full_blocks, site_blocks) = match made {
             Made::Rows { full, site } => (full, site),
@@ -1006,11 +1045,12 @@ fn assemble(jobs: &[Job], made: Vec<Made>, kept: &mut Kept, now: Ms, final_revie
                 l.legacy |= e.legacy;
                 if whole && e.finished > 0 {
                     l.blocks.extend_from_slice(&e.blocks[..e.finished]);
+                    l.site_blocks.extend_from_slice(&e.site_blocks[..e.finished]);
                     (l.count, l.last, l.at) = (l.count + e.count, e.last, e.at);
                 }
                 // What follows an unfinished block is not kept either.
                 whole &= e.finished == e.blocks.len();
-                (e.blocks, None)
+                (e.blocks, Some(e.site_blocks))
             }
         };
         if include_in_site {

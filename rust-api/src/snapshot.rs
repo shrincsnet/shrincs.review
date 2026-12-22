@@ -565,6 +565,51 @@ pub(crate) fn trim_agent_for_site(agent: Value) -> Value {
     Value::Object(out)
 }
 
+pub(crate) fn is_authorship_ledger_event(event: &str) -> bool {
+    matches!(
+        event,
+        "web-digest-accepted"
+            | "web-topic-accepted"
+            | "finding-accepted"
+            | "finding-refuted"
+            | "finding-duplicate-spam"
+            | "explainer-approved"
+            | "proof-accepted"
+            | "proof-recheck-accepted"
+            | "vectors-accepted"
+            | "adapter-accepted"
+            | "null-result-accepted"
+            | "failed-refutation-accepted"
+            | "graph-accepted"
+    )
+}
+
+pub(crate) fn trim_ledger_agent_for_site(agent: Value, authorship: bool) -> Value {
+    let Value::Object(mut obj) = agent else { return agent };
+    let mut out = Object::new();
+    let keys: &[&str] = if authorship {
+        &["tool", "model", "autonomy", "operator_reviewed", "protocol_version", "subagents"]
+    } else {
+        &["tool", "model"]
+    };
+    for k in keys {
+        if let Some(v) = obj.shift_remove(*k) {
+            out.insert((*k).into(), v);
+        }
+    }
+    Value::Object(out)
+}
+
+pub(crate) fn trim_ledger_for_site(mut v: Value) -> Value {
+    let Value::Object(ref mut obj) = v else { return v };
+    let authorship = obj.get("event").and_then(Value::as_str).is_some_and(is_authorship_ledger_event);
+    if let Some(agent) = obj.get_mut("agent") {
+        let taken = std::mem::replace(agent, Value::Null);
+        *agent = trim_ledger_agent_for_site(taken, authorship);
+    }
+    v
+}
+
 pub(crate) fn trim_lease_for_site(mut v: Value) -> Value {
     let Value::Object(ref mut obj) = v else { return v };
     let active = obj.get("state").and_then(Value::as_str) == Some("active");
@@ -679,6 +724,7 @@ pub fn trim_snapshot_for_site(mut snapshot: Value) -> Value {
     };
     map_array(obj, "tasks", trim_task_for_site);
     map_array(obj, "leases", trim_lease_for_site);
+    map_array(obj, "ledger", trim_ledger_for_site);
     map_array(obj, "audit", trim_audit_for_site);
     map_array(obj, "people", trim_person_for_site);
     map_array(obj, "designations", trim_designation_for_site);

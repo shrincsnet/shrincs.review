@@ -1,5 +1,5 @@
 //! Public board occupancy without the full snapshot, per-task queries or lease identifiers.
-use crate::{context::Ctx, js, ledger_reads::read_ledger_watermark, task_catalog::Loose, tasks::{LIVE_LEASE_SQL, MERGED_LEASE_SQL, SlotCounts, live_state}, util::{Error, Res, string_array}};
+use crate::{context::Ctx, js, ledger_reads::{cross_checks_done, read_ledger_watermark}, task_catalog::Loose, tasks::{LIVE_LEASE_SQL, MERGED_LEASE_SQL, SlotCounts, live_state}, util::{Error, Res, string_array}};
 use serde_json::{Value, json};
 
 /// `readPublicBoard`. Only login names identify active holders.
@@ -21,5 +21,6 @@ pub fn public_board(ctx: &Ctx) -> Res<Value> {
         Ok(json!({ "id": id, "state": state, "slots": slots.to_json(), "active": active, "fulfilled": fulfilled, "holders": holders }))
     }).collect::<Res<Vec<Value>>>()?;
     let (count, max_seq) = read_ledger_watermark(ctx)?;
-    Ok(json!({ "schema": "shrincs-board/1", "generated_at": now, "ledger_entry_count": count, "ledger_max_seq": max_seq, "tasks": tasks }))
+    let cross_checks = cross_checks_done(ctx)?;
+    Ok(json!({ "schema": "shrincs-board/1", "generated_at": now, "ledger_entry_count": count, "ledger_max_seq": max_seq, "cross_checks": cross_checks, "tasks": tasks }))
 }

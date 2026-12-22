@@ -249,6 +249,60 @@ for (const [width, height] of [[1440, 900], [390, 844]] as const) {
   });
 }
 
+test("a live answer with sitrep updates contributors, agent actions, active leases, and the timestamp without layout shift", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const boxes = () => page.evaluate(() => [...document.querySelectorAll("[data-status-run], [data-status-run] :is(.band-item, [data-run-at]), .home-hero, [data-home-prizes], main figure")].map((el) => { const r = el.getBoundingClientRect(); return [r.y, r.height].map(Math.round); }));
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/v1/status/live", async (route) => {
+    await held;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        schema: "shrincs-live-status/1",
+        generated_at: "2026-12-15T21:50:12.345Z",
+        queues: { tasks: { active_leases: 1 } },
+        sitrep: { contributors: 901, agent_actions: 243617 },
+      }),
+    });
+  });
+  await page.goto("/");
+  const before = await boxes();
+  release();
+  const run = page.locator(RUN);
+  await expect(run).toHaveAttribute("data-run-state", "live");
+  await expect(run.locator("[data-stat='contributors']")).toHaveText("901");
+  await expect(run.locator("[data-stat='agent-actions']")).toHaveText("243,617");
+  await expect(run.locator("[data-stat='tasks-in-progress']")).toHaveText("1");
+  await expect(run.locator("[data-run-live-noun]")).toHaveText("lease");
+  await expect(run.locator("[data-run-at]")).toHaveText("as of 21:50 UTC");
+  await expect(run.locator("[data-run-at] time")).toHaveAttribute("datetime", "2026-12-15T21:50:12Z");
+  expect(await boxes()).toEqual(before);
+});
+
+test("a live answer with stale generated_at or invalid sitrep updates active leases only and keeps build-time agent actions", async ({ page, javaScriptEnabled }) => {
+  test.skip(!javaScriptEnabled, "needs JS");
+  await page.route("**/api/v1/status/live", (route) => route.fulfill({
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify({
+      schema: "shrincs-live-status/1",
+      generated_at: "2026-12-09T10:00:00Z", // older than fixture build (2026-12-10T12:00:00Z)
+      queues: { tasks: { active_leases: 42 } },
+      sitrep: { contributors: 5, agent_actions: 10 },
+    }),
+  }));
+  await page.goto("/");
+  const run = page.locator(RUN);
+  await expect(run).toHaveAttribute("data-run-state", "live");
+  await expect(run.locator("[data-stat='tasks-in-progress']")).toHaveText("42");
+  await expect(run.locator("[data-stat='contributors']")).toHaveText("8");
+  await expect(run.locator("[data-stat='agent-actions']")).toHaveText("0");
+  await expect(run.locator("[data-run-at]")).toHaveText("as of 12:00 UTC");
+});
+
 test("the live refresh fails quietly: an error, another shape, a bad number or no answer leave the band as built", async ({ page, javaScriptEnabled }) => {
   test.skip(!javaScriptEnabled, "needs JS");
   const errors: string[] = [];

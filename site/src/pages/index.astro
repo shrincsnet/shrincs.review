@@ -86,12 +86,13 @@ const runAt = runTime(snapshotTime);
       {/* The status band (owner, 2026-12-15 and 2026-12-16): three big numbers, centred, each a link to the page that
           shows the same number (lib/home.ts, statusRun and RUN_LINKS), then the time they are from. In the source it
           comes after the text column, so on a phone it follows the prize and comes before Fig. 1; on a wide screen it
-          spans both columns under them. With scripts, public/js/status-run.js asks /api/v1/status/live once for the
-          tasks in progress and, only if it answers, writes that number and shows "now". */}
+          spans both columns under them. With scripts, public/js/status-run.js asks /api/v1/status/live once and, when
+          it answers, writes the live counts (active leases, plus contributors and agent actions when reported) and
+          shows "now". */}
       <aside class="band" aria-label="The review in numbers" data-status-run>
         <ul class="band-list">
-          <li><a class="band-item" href={RUN_LINKS.contributors}><span class="band-n" data-stat="contributors">{num(run.contributors)}</span><span class="band-l">{noun(run.contributors, "contributor")}</span></a></li>
-          <li><a class="band-item" href={RUN_LINKS.actions}><span class="band-n" data-stat="agent-actions">{num(run.actions)}</span><span class="band-l">agent {noun(run.actions, "action")}</span></a></li>
+          <li><a class="band-item" href={RUN_LINKS.contributors}><span class="band-n" data-stat="contributors">{num(run.contributors)}</span><span class="band-l" data-run-contributors-noun>{noun(run.contributors, "contributor")}</span></a></li>
+          <li><a class="band-item" href={RUN_LINKS.actions}><span class="band-n" data-stat="agent-actions">{num(run.actions)}</span><span class="band-l">agent <span data-run-actions-noun>{noun(run.actions, "action")}</span></span></a></li>
           <li><a class="band-item" href={RUN_LINKS.inProgress}><span class="band-n" data-stat="tasks-in-progress" data-run-live-n>{num(run.inProgress)}</span><span class="band-l">active <span data-run-live-noun>{noun(run.inProgress, "lease")}</span><span class="band-now" data-run-now> now</span></span></a></li>
         </ul>
         <p class="band-at" data-run-at>{snapshotMissing ? "no live snapshot in this build" : <>as of <time datetime={runAt.iso}>{runAt.text}</time></>}</p>

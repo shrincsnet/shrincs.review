@@ -1,9 +1,51 @@
 // Trims an API snapshot down to the fields actually consumed by `site/` and `scripts/ops/site-snapshot-source.ts`.
 // Pure helper (no I/O) run once under Bun in `scripts/site/build.ts` so Node 22 Astro worker shards never have to
-// read a >512 MiB JSON string into V8 (ERR_STRING_TOO_LONG).
+// read a >512 MiB JSON string into V8 (ERR_STRING_TOO_LONG) or retain unused subagent trees across 300k+ ledger rows.
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Authorship ledger events whose earliest entry can be rendered via `<Agent>` on a record page
+ * (`site/src/lib/agent-attribution.ts` AUTHORSHIP_EVENTS_BY_TYPE). Non-authorship ledger events
+ * (e.g. `graveyard-mission-check`, `reconcile-adjust`, `review-matched`) only ever display `agent.tool`
+ * and `agent.model` on `/people/[key]/` and in `agentLabel()`, never `subagents` or protocol metadata.
+ */
+const AUTHORSHIP_LEDGER_EVENTS = new Set([
+  "web-digest-accepted",
+  "web-topic-accepted",
+  "finding-accepted",
+  "finding-refuted",
+  "finding-duplicate-spam",
+  "explainer-approved",
+  "proof-accepted",
+  "proof-recheck-accepted",
+  "vectors-accepted",
+  "adapter-accepted",
+  "null-result-accepted",
+  "failed-refutation-accepted",
+  "graph-accepted",
+]);
+
+function trimLedgerAgent(agent: unknown, isAuthorship: boolean): unknown {
+  if (!isRecord(agent)) return agent;
+  const compact: Record<string, unknown> = {};
+  if (agent.tool !== undefined) compact.tool = agent.tool;
+  if (agent.model !== undefined) compact.model = agent.model;
+  if (isAuthorship) {
+    if (agent.autonomy !== undefined) compact.autonomy = agent.autonomy;
+    if (agent.operator_reviewed !== undefined) compact.operator_reviewed = agent.operator_reviewed;
+    if (agent.protocol_version !== undefined) compact.protocol_version = agent.protocol_version;
+    if (agent.subagents !== undefined) compact.subagents = agent.subagents;
+  }
+  return compact;
+}
+
+function trimLedgerEntry(item: unknown): unknown {
+  if (!isRecord(item) || !isRecord(item.agent)) return item;
+  const isAuthorship = typeof item.event === "string" && AUTHORSHIP_LEDGER_EVENTS.has(item.event);
+  return { ...item, agent: trimLedgerAgent(item.agent, isAuthorship) };
+}
 
 function trimLease(item: unknown, hasReviewRecordedAt: boolean): unknown {
   if (!isRecord(item)) return item;
@@ -134,6 +176,9 @@ export function trimSnapshotForSite<T>(raw: T): T {
 
   if (Array.isArray(raw.leases)) {
     out.leases = raw.leases.map((item) => trimLease(item, hasReviewRecordedAt));
+  }
+  if (Array.isArray(raw.ledger)) {
+    out.ledger = raw.ledger.map(trimLedgerEntry);
   }
   if (Array.isArray(raw.execution_attestations)) {
     out.execution_attestations = raw.execution_attestations.map(trimExecutionAttestation);

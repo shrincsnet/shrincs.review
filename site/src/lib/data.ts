@@ -42,12 +42,47 @@ export {
 
 // ---------------------------------------------------------------- raw inputs
 
+function internSnapshotStrings(snap: ApiSnapshot): void {
+  const pool = new Map<string, string>();
+  const intern = <T extends string>(v: T): T => {
+    const hit = pool.get(v);
+    if (hit !== undefined) return hit as T;
+    if (pool.size < 32_768) pool.set(v, v);
+    return v;
+  };
+  for (const e of snap.ledger) {
+    e.event = intern(e.event);
+    e.policy_version = intern(e.policy_version);
+    if (typeof e.reason_code === "string") e.reason_code = intern(e.reason_code);
+    if (e.agent && typeof e.agent === "object") {
+      if (typeof e.agent.tool === "string") e.agent.tool = intern(e.agent.tool);
+      if (typeof e.agent.model === "string") e.agent.model = intern(e.agent.model);
+      if (typeof e.agent.autonomy === "string") e.agent.autonomy = intern(e.agent.autonomy);
+      if (typeof e.agent.protocol_version === "string") e.agent.protocol_version = intern(e.agent.protocol_version);
+    }
+  }
+  for (const l of snap.leases) {
+    l.kind = intern(l.kind);
+    l.state = intern(l.state);
+    if (typeof l.holder_login === "string") l.holder_login = intern(l.holder_login);
+    if (typeof l.release_reason === "string") l.release_reason = intern(l.release_reason);
+  }
+  for (const t of snap.tasks) {
+    t.state = intern(t.state);
+    if (typeof t.kind === "string") t.kind = intern(t.kind);
+    if (typeof t.skill_track === "string") t.skill_track = intern(t.skill_track);
+    if (typeof t.min_tier === "string") t.min_tier = intern(t.min_tier);
+  }
+}
+
 function loadSnapshot(): ApiSnapshot {
   if (!API_SNAPSHOT) return emptySnapshot("1970-01-01T00:00:00Z");
   const parsed = JSON.parse(readFileSync(API_SNAPSHOT, "utf8")) as Partial<ApiSnapshot>;
   if (parsed.schema !== "shrincs-api-snapshot/1") throw new Error(`${API_SNAPSHOT}: unexpected snapshot schema ${String(parsed.schema)}`);
   const base = emptySnapshot(parsed.generated_at ?? "1970-01-01T00:00:00Z");
-  return { ...base, ...parsed, status: { ...base.status, ...parsed.status } } as ApiSnapshot;
+  const merged = { ...base, ...parsed, status: { ...base.status, ...parsed.status } } as ApiSnapshot;
+  internSnapshotStrings(merged);
+  return merged;
 }
 
 export const snapshot: ApiSnapshot = loadSnapshot();
