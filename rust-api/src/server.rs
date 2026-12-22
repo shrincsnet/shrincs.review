@@ -344,7 +344,7 @@ impl Server {
                 let _held = (permit, admitted);
                 // Issue #118161: bound writer acquisition by the request deadline so a background writer stall
                 // never lets a write mutate the DB after the caller/CDN already timed out.
-                let held = Db::try_hold_in_turn(&this.writer, &this.turns, turn, lock_deadline);
+                let held = Db::try_hold_in_turn_class(&this.writer, &this.turns, class, turn, lock_deadline);
                 this.app.note_writer_wait(wait_label, entered.elapsed().as_millis() as u64);
                 let Some(mut db) = held else {
                     return Ok(this.busy(&call));
@@ -702,6 +702,7 @@ fn job(server: &Arc<Server>, name: &'static str, log: &Log, run: impl Fn(&Ctx) -
                 let ctx = server.app.ctx(db);
                 let started = Instant::now();
                 let res = run(&ctx);
+                links::sync_after_write(&ctx);
                 let released = ctx.db.released_duration();
                 drop(ctx);
                 let elapsed_ms = started.elapsed().saturating_sub(released).as_millis() as u64;
@@ -785,6 +786,7 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
             let ctx = app.ctx(Db::hold(&writer));
             let settle = !syncs && !is_superseded_boot_sha(&ctx, s.boot.sha.as_deref()).map_err(shown)?;
             import_repo(&ctx, "startup", "system:import", Some(repo.into()), settle).map_err(shown)?;
+            let _ = links::kept(&ctx);
         }
         let readers = (0..readers).map(|_| reader()).collect::<Result<_, _>>()?;
         // Unless READ_WORKERS=0: snapshots are built beside the requests, over a reader of their own.

@@ -631,11 +631,11 @@ impl App {
     }
 
     pub fn ctx(self: &Arc<App>, db: Db) -> Ctx {
-        let c = if db.is_reader() { self.begin_read(&db) } else { self.content.read().clone() };
+        let (c, reader_links_gen) = if db.is_reader() { self.begin_read(&db) } else { (self.content.read().clone(), None) };
         Ctx {
             db: Rc::new(db), config: self.config.read().clone(), secrets: self.secrets.read().clone(), flags: self.flags.read().clone(),
             policy: c.policy, governance: c.governance, repo: c.repo, repo_root: c.repo_root, app: self.clone(),
-            waits_for: None, waited_out: false, memo: Rc::default(), fixed_now: None, staged: None, deferred: None,
+            waits_for: None, waited_out: false, memo: Rc::default(), fixed_now: None, staged: None, deferred: None, reader_links_gen,
         }
     }
 }
@@ -647,6 +647,7 @@ pub struct Seed {
     secrets: Arc<ApiSecrets>,
     flags: Arc<Flags>,
     content: Content,
+    reader_links_gen: Option<u64>,
 }
 impl App {
     /// A context over `db`, whose snapshot has begun and is that of the context of `seed`.
@@ -654,26 +655,30 @@ impl App {
         let (s, c) = (seed.clone(), seed.content.clone());
         Ctx {
             db: Rc::new(db), config: s.config, secrets: s.secrets, flags: s.flags, policy: c.policy, governance: c.governance, repo: c.repo, repo_root: c.repo_root, app: self.clone(),
-            waits_for: None, waited_out: false, memo: Rc::default(), fixed_now: None, staged: None, deferred: None,
+            waits_for: None, waited_out: false, memo: Rc::default(), fixed_now: None, staged: None, deferred: None, reader_links_gen: s.reader_links_gen,
         }
     }
 }
 
 impl App {
     /// Starts the snapshot of a reader and gives the content that belongs to its rows.
-    fn begin_read(&self, db: &Db) -> Content {
+    fn begin_read(&self, db: &Db) -> (Content, Option<u64>) {
         loop {
             let before = self.publication.lock().generation;
+            let links_before = crate::links::snapshot_gen(self);
             db.begin_snapshot();
+            let links_after = crate::links::snapshot_gen(self);
             let (now, content, next) = { let p = self.publication.lock(); (p.generation, self.content.read().clone(), p.next.clone()) };
             if now != before {
                 db.end_snapshot(); // The content changed around the begin of the snapshot: which side it is on, nobody can tell.
                 continue;
             }
-            return match next {
+            let links_gen = if links_before == links_after { links_before } else { None };
+            let resolved = match next {
                 Some((next, seq)) if db.exists("SELECT 1 FROM audit WHERE seq = ?", [seq]).unwrap_or(false) => next,
                 _ => content,
             };
+            return (resolved, links_gen);
         }
     }
 
@@ -756,6 +761,8 @@ pub struct Ctx {
     staged: Option<Rc<RefCell<Content>>>,
     /// `deferThroughputAudit`: on a read-only connection, people whose throughput audit entry is missing.
     deferred: Option<Rc<RefCell<Vec<i64>>>>,
+    /// `links` published generation observed cleanly around `begin_snapshot()` on a reader.
+    pub(crate) reader_links_gen: Option<u64>,
 }
 
 impl Ctx {
@@ -779,7 +786,7 @@ impl Ctx {
         self.memo.peek::<Together>().map_or_else(Arc::default, |all| all.0.get(T::default))
     }
     pub fn seed(&self) -> Seed {
-        Seed { config: self.config.clone(), secrets: self.secrets.clone(), flags: self.flags.clone(), content: self.content() }
+        Seed { config: self.config.clone(), secrets: self.secrets.clone(), flags: self.flags.clone(), content: self.content(), reader_links_gen: self.reader_links_gen }
     }
     /// The connection, for another context. None while a clone of this one lives.
     pub fn into_db(self) -> Option<Db> {

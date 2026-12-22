@@ -159,6 +159,7 @@ impl App {
             let _current = http::Current::new(&c, route.method, route.path);
             finish(&c, answer(&ctx, &c, route))
         };
+        crate::links::sync_after_write(&ctx);
         let released = ctx.db.released_duration();
         drop(ctx);
         let held = started.elapsed().saturating_sub(released).as_millis() as u64;

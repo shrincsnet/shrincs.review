@@ -29,7 +29,7 @@ pub const PATIENCE: Duration = Duration::from_secs(20);
 pub fn class_of(method: &str, path: &str) -> Class {
     match (method, path) {
         ("POST", "/api/v1/leases/:id/heartbeat" | "/api/v1/leases/:id/extend" | "/api/v1/leases/:id/notes" | "/api/v1/leases/:id/release" | "/api/v1/ids/reserve"
-            | "/api/v1/leases/reservations/:id/cancel" | "/internal/events") => Class::Quick,
+            | "/api/v1/leases/reservations/:id/cancel" | "/api/v1/auth/device/poll" | "/api/v1/auth/refresh" | "/internal/events") => Class::Quick,
         ("POST", "/api/v1/leases/next" | "/api/v1/leases/claim" | "/api/v1/leases/reserve" | "/api/v1/leases/confirm") => Class::Assign,
         _ => Class::Other,
     }
@@ -113,7 +113,12 @@ impl Turns {
 
     /// Waits on this thread, for a request that has begun and gave the writer back.
     pub fn back(self: &Arc<Turns>) -> Turn {
-        match self.enter(Class::Other) {
+        self.back_for(Class::Other)
+    }
+
+    /// Waits on this thread in `class`, for a request that gave the writer back during an outbound call.
+    pub fn back_for(self: &Arc<Turns>, class: Class) -> Turn {
+        match self.enter(class) {
             Place::Now(turn) => turn,
             // The other end lives as long as the queue, which `self` keeps.
             Place::Wait(told) => told.blocking_recv().expect("the queue for the writer"),
@@ -289,5 +294,12 @@ mod tests {
         let p_clear = turns.pressure();
         assert_eq!(p_clear.waiting, 0);
         assert!(!p_clear.saturated);
+    }
+
+    #[test]
+    fn device_poll_and_refresh_are_quick_while_device_start_is_other() {
+        assert_eq!(class_of("POST", "/api/v1/auth/device/poll"), Class::Quick);
+        assert_eq!(class_of("POST", "/api/v1/auth/refresh"), Class::Quick);
+        assert_eq!(class_of("POST", "/api/v1/auth/device/start"), Class::Other);
     }
 }

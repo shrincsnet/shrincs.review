@@ -725,11 +725,8 @@ impl Filing<'_> {
             ($call:expr) => { match $call? { Ok(v) => v, Err(e) => return Ok(Err(e)) } };
         }
         let kind = kind_of(&self.clean);
-        if !answer!(issuefiler::has_issues_write(ctx, deadline)) {
-            return Ok(Err(FilingFailure::LacksIssuesWrite));
-        }
         let label = if kind == "feature" { "enhancement" } else { "bug" };
-        let open = answer!(issuefiler::search_open_issues(ctx, label, deadline));
+        let open = answer!(issuefiler::check_and_search_open_issues(ctx, label, deadline));
         let component = format!("component:{}", self.component());
         let has = |i: &Issue, l: &str| i.labels.iter().any(|x| x == l);
         let Some(issue) = open.into_iter().find(|i| has(i, label) && has(i, &component) && similar(&i.title, &self.title)) else {

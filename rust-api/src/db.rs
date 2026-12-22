@@ -3,7 +3,7 @@
 //! `Db` is one request's hold on a connection. The API has one writer connection; a request that may write holds it from
 //! its first statement to its last, except during outbound calls. That gives what TypeScript has from its single thread:
 //! everything between two `await`s happens at once.
-use crate::{js, migrations::MIGRATIONS, turns::{Turn, Turns}, util::{Error, Res}};
+use crate::{js, migrations::MIGRATIONS, turns::{Class, Turn, Turns}, util::{Error, Res}};
 use parking_lot::{ArcMutexGuard, Mutex, RawMutex};
 pub use rusqlite::{params, types::{FromSql, ToSql, ValueRef}};
 use rusqlite::{Connection, OpenFlags, RowIndex, Statement, types::{ToSqlOutput, Value as Sql}};
@@ -16,7 +16,7 @@ pub struct Db {
     source: Shared,
     held: RefCell<Option<ArcMutexGuard<RawMutex, Connection>>>,
     /// The place at the writer of a request, given back during an outbound call. After `held`: the next one finds the connection free.
-    turn: RefCell<Option<(Arc<Turns>, Option<Turn>)>>,
+    turn: RefCell<Option<(Arc<Turns>, Class, Option<Turn>)>>,
     depth: Cell<u32>,
     /// A read-only connection: the request sees one state of the database from start to end, as TypeScript's one thread does.
     reader: bool,
@@ -41,16 +41,20 @@ impl Db {
     /// The writer, for a request that has its turn.
     pub fn hold_in_turn(source: &Shared, turns: &Arc<Turns>, turn: Turn) -> Db {
         let db = Db::hold(source);
-        *db.turn.borrow_mut() = Some((turns.clone(), Some(turn)));
+        *db.turn.borrow_mut() = Some((turns.clone(), Class::Other, Some(turn)));
         db
     }
     /// The writer, for a request that has its turn, bounded by `deadline`. Returns `None` if the writer lock
     /// is still held past `deadline` (dropping `turn` immediately so waiting requests are not blocked and
     /// preventing late phantom-lease writes after the caller/CDN disconnected, #118161).
     pub fn try_hold_in_turn(source: &Shared, turns: &Arc<Turns>, turn: Turn, deadline: std::time::Instant) -> Option<Db> {
+        Db::try_hold_in_turn_class(source, turns, Class::Other, turn, deadline)
+    }
+    /// Same as [`Db::try_hold_in_turn`], preserving `class` when re-entering the queue after [`Db::released`].
+    pub fn try_hold_in_turn_class(source: &Shared, turns: &Arc<Turns>, class: Class, turn: Turn, deadline: std::time::Instant) -> Option<Db> {
         let guard = source.try_lock_arc_until(deadline)?;
         Some(Db {
-            source: source.clone(), held: RefCell::new(Some(guard)), turn: RefCell::new(Some((turns.clone(), Some(turn)))),
+            source: source.clone(), held: RefCell::new(Some(guard)), turn: RefCell::new(Some((turns.clone(), class, Some(turn)))),
             depth: Cell::new(0), reader: false, suppressed: Cell::new(false), write_wanted: Cell::new(false), later: RefCell::default(),
             released_dur: Cell::new(Duration::ZERO),
         })
@@ -61,10 +65,12 @@ impl Db {
         if self.depth.get() > 0 || self.reader {
             return;
         }
+        let released_at = std::time::Instant::now();
         let guard = self.held.borrow_mut().take();
         drop(guard);
         std::thread::yield_now();
         *self.held.borrow_mut() = Some(self.source.lock_arc());
+        self.released_dur.set(self.released_dur.get().saturating_add(released_at.elapsed()));
     }
     /// Whether this request has to be answered on the writer: it runs on a reader and tried to write.
     pub fn write_wanted(&self) -> bool {
@@ -120,16 +126,16 @@ impl Db {
         }
         self.end_snapshot();
         *self.held.borrow_mut() = None;
-        if let Some((_, turn)) = &mut *self.turn.borrow_mut() {
+        if let Some((_, _, turn)) = &mut *self.turn.borrow_mut() {
             *turn = None;
         }
         let released_at = std::time::Instant::now();
         let out = f();
-        self.released_dur.set(self.released_dur.get().saturating_add(released_at.elapsed()));
-        if let Some((turns, turn)) = &mut *self.turn.borrow_mut() {
-            *turn = Some(turns.back());
+        if let Some((turns, class, turn)) = &mut *self.turn.borrow_mut() {
+            *turn = Some(turns.back_for(*class));
         }
         *self.held.borrow_mut() = Some(self.source.lock_arc());
+        self.released_dur.set(self.released_dur.get().saturating_add(released_at.elapsed()));
         self.begin_snapshot();
         out
     }
@@ -465,7 +471,7 @@ pub fn bind(v: Option<&Value>) -> Res<Sql> {
 }
 
 /// Collects parameters for SQL built in parts. `sql.in([...])` is `IN {list}`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Args(Vec<Sql>);
 
 impl Args {

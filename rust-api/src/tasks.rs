@@ -162,11 +162,11 @@ type Names = IndexMap<String, IndexSet<String>>;
 
 /// Records on `main` that can answer a task, indexed once per loaded repo. A withdrawn finding answers nothing.
 #[derive(Default)]
-struct AnswerIndex {
+pub(crate) struct AnswerIndex {
     /// Task ID → records whose `subject` (graveyard) or `task` (finding, coverage note) names it.
-    by_task: Names,
+    pub(crate) by_task: Names,
     /// Lease ID → records whose `lease` field names it.
-    by_lease: Names,
+    pub(crate) by_lease: Names,
     /// Record ID → its `lease` field.
     lease_of: HashMap<String, String>,
     /// Record ID → its explicit `TASK-...` ID (from `task` or `subject`), when one is named.
@@ -232,7 +232,7 @@ impl AnswerIndex {
     /// that names no task (an unsolicited finding, or an older record) does only when the lease's holder is one of its
     /// authors: `lease` is front matter no gate ties to the pull request author, so without this anyone could name a
     /// lease on any open task and have that task retired as answered.
-    fn lease_record_answers(&self, record: &str, task: &str, holder: i64) -> bool {
+    pub(crate) fn lease_record_answers(&self, record: &str, task: &str, holder: i64) -> bool {
         match self.task_of.get(record) {
             Some(explicit) => explicit == task,
             None => self.authors_of.get(record).is_some_and(|a| a.contains(&holder)),
@@ -258,7 +258,7 @@ pub fn prepare_content_for_import(repo: &RepoContent, policy: &Policy) {
     crate::settle::prepare_settlement_key(repo, policy);
 }
 
-fn answer_index(ctx: &Ctx) -> Option<Arc<AnswerIndex>> {
+pub(crate) fn answer_index(ctx: &Ctx) -> Option<Arc<AnswerIndex>> {
     ctx.repo.as_ref().map(|repo| repo.memo.get(|| AnswerIndex::build(repo)))
 }
 
@@ -623,6 +623,9 @@ struct AnsweredDupCache {
     by_kind: HashMap<String, QuestionMatchIndex>,
     /// For reads only: the content it was made with (weak so stale `RepoContent` drops on swap).
     repo: Option<Weak<RepoContent>>,
+    /// Weak pointer to the last `Arc<IndexSet<String>>` answered set already indexed, giving an O(1) fast path
+    /// instead of scanning 135k+ task IDs under the cache mutex on every request.
+    last_answered: Option<Weak<IndexSet<String>>>,
 }
 
 /// A sourcing or misalignment task: many answers are expected, so it duplicates nothing.
@@ -656,19 +659,20 @@ pub fn digest_task_duplicate_text(t: &TaskRow) -> Option<String> {
 /// so steady-state next-task and claim read no answered rows from the `tasks` table (ADR 0041 O(window) bounds).
 /// Holds a lock: drop it before calling this again.
 pub fn answered_duplicate_index<'a>(
-    ctx: &Ctx, cache: &'a AnsweredDuplicates, strict_kinds: &[String], answered: &IndexSet<String>, active: &[TaskRow],
+    ctx: &Ctx, cache: &'a AnsweredDuplicates, strict_kinds: &[String], answered: &Arc<IndexSet<String>>, active: &[TaskRow],
 ) -> Res<MappedMutexGuard<'a, HashMap<String, QuestionMatchIndex>>> {
     let key = answered_policy_key(ctx, strict_kinds);
     // An import makes the writer's cache anew (`warm_answered_duplicates`). That of the reads starts over with new content, whose tasks
     // can have another baseline, other targets or another title under the same ID.
     let repo = if ctx.db.is_reader() { ctx.repo.as_ref() } else { None };
+    let same_answered = |c: &AnsweredDupCache| c.last_answered.as_ref().and_then(Weak::upgrade).is_some_and(|prev| Arc::ptr_eq(&prev, answered));
     let fits = |c: &AnsweredDupCache| {
         let same = match (&c.repo, repo) {
             (Some(a), Some(b)) => a.upgrade().is_some_and(|a| Arc::ptr_eq(&a, b)),
             (None, None) => true,
             _ => false,
         };
-        same && c.policy_key == key && c.indexed.iter().all(|id| answered.contains(id))
+        same && c.policy_key == key && (same_answered(c) || c.indexed.iter().all(|id| answered.contains(id)))
     };
     let fresh = || AnsweredDupCache { policy_key: key.clone(), repo: repo.map(Arc::downgrade), ..Default::default() };
     // Starting over takes long: one read does it, and the others wait for it outside.
@@ -676,6 +680,7 @@ pub fn answered_duplicate_index<'a>(
         cache.1.get(ctx, "answered questions", || fits(&cache.0.lock()).then_some(()), || {
             let mut new = fresh();
             new.add_answered(ctx, strict_kinds, answered, active)?;
+            new.last_answered = Some(Arc::downgrade(answered));
             let _old = std::mem::replace(&mut *cache.0.lock(), new);
             Ok(())
         })?;
@@ -684,7 +689,10 @@ pub fn answered_duplicate_index<'a>(
     if !fits(&cache) {
         *cache = fresh();
     }
-    cache.add_answered(ctx, strict_kinds, answered, active)?;
+    if !same_answered(&cache) {
+        cache.add_answered(ctx, strict_kinds, answered, active)?;
+        cache.last_answered = Some(Arc::downgrade(answered));
+    }
     Ok(MutexGuard::map(cache, |c| &mut c.by_kind))
 }
 
@@ -1976,6 +1984,24 @@ impl ImportStep {
             ImportStep::Tiers => "tiers",
         }
     }
+}
+
+/// Apply a precomputed graveyard enrollment plan (planned on a reader snapshot off the writer mutex)
+/// and run takeover repair in a short writer transaction.
+pub fn apply_graveyard_step_plan(
+    ctx: &Ctx,
+    upserts: &[crate::graveyard_mission::GraveyardUpsert],
+    request_id: &str,
+    actor: &str,
+) -> Res<i64> {
+    let by = Change { actor, request_id };
+    with_placement(ctx, || {
+        ctx.db.tx(|| {
+            crate::graveyard_mission::apply_graveyard_enrollment(ctx, upserts)?;
+            repair_in_place_takeovers(ctx, &ctx.now_iso(), &by)
+        })
+    })
+    .map(|()| 0)
 }
 
 /// One step after `import_rows`, on the content in force (`ctx.repo`), in a transaction of its own. Returns the tasks synthesized

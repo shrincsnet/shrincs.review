@@ -814,3 +814,56 @@ fn heartbeat_and_next_reuse_authorized_throughput_and_audit_expire_once() {
         1,
     );
 }
+
+#[test]
+fn release_accepts_inline_outcome_note_and_post_release_grace_allows_one_outcome_note() {
+    let api = Api::new();
+    let holder = api.sign_in(9_500_088);
+    assert_eq!(api.ask(&holder, "PUT", "/api/v1/me/profile", profile()).0, 200);
+
+    // 1. Atomic inline outcome note on POST /api/v1/leases/:id/release (plain string).
+    let (code, c1) = api.ask(&holder, "POST", "/api/v1/leases/claim", claim("TASK-000002"));
+    assert_eq!(code, 200, "{c1}");
+    let l1 = c1["lease"]["id"].as_str().unwrap().to_owned();
+    let (code, rel1) = api.ask(
+        &holder,
+        "POST",
+        &format!("/api/v1/leases/{l1}/release"),
+        json!({ "reason": "other", "note": "Stopped after verifying preconditions do not hold." }),
+    );
+    assert_eq!(code, 200, "{rel1}");
+    assert_eq!(rel1["note"]["type"], "outcome");
+    assert_eq!(api.count(&format!("SELECT COUNT(*) FROM notes WHERE lease = '{l1}' AND type = 'outcome'")), 1);
+    // A second outcome note during grace is refused because one already exists.
+    let (code, dup) = api.ask(&holder, "POST", &format!("/api/v1/leases/{l1}/notes"), json!({ "type": "outcome", "text": "Second outcome note." }));
+    assert_eq!((code, dup["reason"].as_str()), (400, Some("lease-released")), "{dup}");
+
+    // 2. Release without inline note, then post one outcome note within the 10-minute grace window.
+    let holder2 = api.sign_in(9_500_089);
+    assert_eq!(api.ask(&holder2, "PUT", "/api/v1/me/profile", profile()).0, 200);
+    let (code, c2) = api.ask(&holder2, "POST", "/api/v1/leases/claim", claim("TASK-000002"));
+    assert_eq!(code, 200, "{c2}");
+    let l2 = c2["lease"]["id"].as_str().unwrap().to_owned();
+    let (code, rel2) = api.ask(&holder2, "POST", &format!("/api/v1/leases/{l2}/release"), json!({ "reason": "other" }));
+    assert_eq!(code, 200, "{rel2}");
+    // Non-outcome notes remain refused after release.
+    let (code, prog) = api.ask(&holder2, "POST", &format!("/api/v1/leases/{l2}/notes"), json!({ "type": "progress", "text": "Late progress note." }));
+    assert_eq!((code, prog["reason"].as_str()), (400, Some("lease-released")), "{prog}");
+    // One outcome note within 10 min succeeds.
+    api.pass(5 * 60 * 1000);
+    let (code, ok_note) = api.ask(&holder2, "POST", &format!("/api/v1/leases/{l2}/notes"), json!({ "type": "outcome", "text": "Delayed outcome note after 503." }));
+    assert_eq!(code, 200, "{ok_note}");
+    assert_eq!(ok_note["type"], "outcome");
+
+    // 3. Past the 10-minute grace window, even an outcome note is refused.
+    let holder3 = api.sign_in(9_500_090);
+    assert_eq!(api.ask(&holder3, "PUT", "/api/v1/me/profile", profile()).0, 200);
+    let (code, c3) = api.ask(&holder3, "POST", "/api/v1/leases/claim", claim("TASK-000002"));
+    assert_eq!(code, 200, "{c3}");
+    let l3 = c3["lease"]["id"].as_str().unwrap().to_owned();
+    let (code, rel3) = api.ask(&holder3, "POST", &format!("/api/v1/leases/{l3}/release"), json!({ "reason": "other" }));
+    assert_eq!(code, 200, "{rel3}");
+    api.pass(11 * 60 * 1000);
+    let (code, late) = api.ask(&holder3, "POST", &format!("/api/v1/leases/{l3}/notes"), json!({ "type": "outcome", "text": "Too late." }));
+    assert_eq!((code, late["reason"].as_str()), (400, Some("lease-released")), "{late}");
+}

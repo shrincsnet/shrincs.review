@@ -3101,60 +3101,114 @@ fn apply_guardrail_disclosure(ctx: &Ctx, l: &LeaseRow, body: &Object) -> Res<Obj
     Ok(out)
 }
 
+/// Grace window after a lease is released during which its holder may still attach a single missing
+/// `type: "outcome"` note (e.g. if `POST /leases/:id/notes` was shed with 503 right before `/release`).
+const POST_RELEASE_OUTCOME_NOTE_GRACE_MS: Ms = 10 * MIN;
+
+/// Core note-recording logic shared by `post_note` and optional inline outcome notes on `release`.
+fn record_note_in_tx(ctx: &Ctx, person: i64, l: &LeaseRow, kind: &str, body: &Object, request_id: &str) -> Res<Value> {
+    let types = ctx.policy.strings(&["leases", "note_types"]);
+    if !types.iter().any(|x| x == kind) {
+        return bad_input(format!("type must be one of {}", types.join(",")));
+    }
+    // protocol.txt 5.6 names the field "text"; "content" is the original name. Both are accepted.
+    let Some(content) = either(body, "content", "text").and_then(Value::as_str).filter(|c| !js::trim(c).is_empty()) else { return bad_input("content".into()) };
+    let max = js::number_of(ctx.policy.at(&["leases", "note_max_chars"]));
+    if js::points(content) as f64 > max {
+        return bad_input(format!("content longer than {} characters", js::number_text(max)));
+    }
+    // `notes_cap_exempt_types` (policy: `progress`) do not count toward `notes_per_lease`, so a long 144 h lease can
+    // keep reporting progress, while still enforcing a generous finite ceiling (`notes_exempt_per_lease`, default 200)
+    // to bound audit and snapshot bloat.
+    let exempt = ctx.policy.strings(&["leases", "notes_cap_exempt_types"]);
+    if !exempt.iter().any(|x| x == kind) {
+        let mut a = Args::default();
+        let sql = format!("SELECT COUNT(*) AS n FROM notes WHERE lease = {} AND type NOT IN {}", a.put(l.id.clone()), a.list(exempt));
+        if ctx.db.count(&sql, a.params())? as f64 >= js::number_of(ctx.policy.at(&["leases", "notes_per_lease"])) {
+            return fail(Category::LimitReached, "notes-per-lease");
+        }
+    } else {
+        let exempt_cap = ctx.policy.number(&["leases", "notes_exempt_per_lease"], 200.0);
+        let mut a = Args::default();
+        let sql = format!("SELECT COUNT(*) AS n FROM notes WHERE lease = {} AND type IN {}", a.put(l.id.clone()), a.list(exempt));
+        if ctx.db.count(&sql, a.params())? as f64 >= exempt_cap {
+            return fail(Category::LimitReached, "notes-per-lease");
+        }
+    }
+    let lint = lint_text(&ctx.policy, content)?;
+    if let Some(why) = lint.reject {
+        return bad_input(why.into());
+    }
+    let guardrail = apply_guardrail_disclosure(ctx, l, body)?;
+    let now = ctx.now_iso();
+    ctx.db.run(
+        "INSERT INTO notes (lease, task, author, type, content, flags, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![l.id, l.task, person, kind, content, js::stringify(&json!(lint.flags)), now],
+    )?;
+    let seq = ctx.db.count("SELECT last_insert_rowid()", [])?;
+    let mut data = json!({ "seq": seq, "task": l.task, "type": kind, "content": content, "flags": lint.flags });
+    data.as_object_mut().unwrap().extend(guardrail.clone());
+    append_audit(ctx, AuditInput {
+        at: now.clone(), actor: actor_of(person), op: "lease.note", object: l.id.clone(), new_state: Some(kind.into()), request_id: request_id.into(),
+        reason: (!lint.flags.is_empty()).then(|| format!("content-flag:{}", lint.flags.join(","))), data, ..Default::default()
+    })?;
+    let boundary = new_boundary(ctx);
+    let content = envelope(ctx, content, &format!("{}#note-{seq}", l.id), Some(person), Some(&boundary));
+    let mut out = json!({ "boundary": boundary, "seq": seq, "type": kind, "at": now, "flags": lint.flags, "content": content });
+    out.as_object_mut().unwrap().extend(guardrail);
+    Ok(out)
+}
+
+/// Optional inline outcome note supplied on `POST /api/v1/leases/:id/release` via `note` or `outcome_note`
+/// (either a plain string or an object `{ "type"?: "outcome", "text"|"content": ... }`).
+fn inline_release_note_body(body: &Object) -> Res<Option<Object>> {
+    let raw = match body.get("note").or_else(|| body.get("outcome_note")) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v,
+    };
+    let mut note_obj = match raw {
+        Value::String(s) => {
+            let mut m = Object::new();
+            m.insert("type".into(), "outcome".into());
+            m.insert("text".into(), s.clone().into());
+            m
+        }
+        Value::Object(m) => {
+            let mut m = m.clone();
+            if let Some(kind) = m.get("type").and_then(Value::as_str) {
+                if kind != "outcome" {
+                    return bad_input("release note type must be outcome".into());
+                }
+            } else {
+                m.insert("type".into(), "outcome".into());
+            }
+            m
+        }
+        _ => return bad_input("note must be a string or object".into()),
+    };
+    if let Some(agent) = body.get("agent") && !note_obj.contains_key("agent") {
+        note_obj.insert("agent".into(), agent.clone());
+    }
+    crate::lease_note_validation::validate_note_text(&note_obj)?;
+    Ok(Some(note_obj))
+}
+
 pub fn post_note(ctx: &Ctx, person: i64, id: &str, body: &Object, request_id: &str) -> Res<Value> {
     ctx.db.tx(|| {
         let l = holder_lease(ctx, person, id)?;
-        if l.state != "active" {
-            return lease_state_error(&l);
-        }
         let types = ctx.policy.strings(&["leases", "note_types"]);
-        let Some(kind) = body.get("type").and_then(Value::as_str).filter(|t| types.iter().any(|x| x == t)) else { return bad_input(format!("type must be one of {}", types.join(","))) };
-        // protocol.txt 5.6 names the field "text"; "content" is the original name. Both are accepted.
-        let Some(content) = either(body, "content", "text").and_then(Value::as_str).filter(|c| !js::trim(c).is_empty()) else { return bad_input("content".into()) };
-        let max = js::number_of(ctx.policy.at(&["leases", "note_max_chars"]));
-        if js::points(content) as f64 > max {
-            return bad_input(format!("content longer than {} characters", js::number_text(max)));
-        }
-        // `notes_cap_exempt_types` (policy: `progress`) do not count toward `notes_per_lease`, so a long 144 h lease can
-        // keep reporting progress, while still enforcing a generous finite ceiling (`notes_exempt_per_lease`, default 200)
-        // to bound audit and snapshot bloat.
-        let exempt = ctx.policy.strings(&["leases", "notes_cap_exempt_types"]);
-        if !exempt.iter().any(|x| x == kind) {
-            let mut a = Args::default();
-            let sql = format!("SELECT COUNT(*) AS n FROM notes WHERE lease = {} AND type NOT IN {}", a.put(l.id.clone()), a.list(exempt));
-            if ctx.db.count(&sql, a.params())? as f64 >= js::number_of(ctx.policy.at(&["leases", "notes_per_lease"])) {
-                return fail(Category::LimitReached, "notes-per-lease");
-            }
-        } else {
-            let exempt_cap = ctx.policy.number(&["leases", "notes_exempt_per_lease"], 200.0);
-            let mut a = Args::default();
-            let sql = format!("SELECT COUNT(*) AS n FROM notes WHERE lease = {} AND type IN {}", a.put(l.id.clone()), a.list(exempt));
-            if ctx.db.count(&sql, a.params())? as f64 >= exempt_cap {
-                return fail(Category::LimitReached, "notes-per-lease");
+        let kind_raw = body.get("type").and_then(Value::as_str);
+        if l.state != "active" {
+            let in_grace = l.state == "released"
+                && kind_raw == Some("outcome")
+                && l.ended_at.as_deref().and_then(js::parse_date).is_some_and(|at| (0..=POST_RELEASE_OUTCOME_NOTE_GRACE_MS).contains(&(ctx.now() - at)))
+                && !ctx.db.exists("SELECT 1 FROM notes WHERE lease = ? AND type = 'outcome' LIMIT 1", [&l.id])?;
+            if !in_grace {
+                return lease_state_error(&l);
             }
         }
-        let lint = lint_text(&ctx.policy, content)?;
-        if let Some(why) = lint.reject {
-            return bad_input(why.into());
-        }
-        let guardrail = apply_guardrail_disclosure(ctx, &l, body)?;
-        let now = ctx.now_iso();
-        ctx.db.run(
-            "INSERT INTO notes (lease, task, author, type, content, flags, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            params![l.id, l.task, person, kind, content, js::stringify(&json!(lint.flags)), now],
-        )?;
-        let seq = ctx.db.count("SELECT last_insert_rowid()", [])?;
-        let mut data = json!({ "seq": seq, "task": l.task, "type": kind, "content": content, "flags": lint.flags });
-        data.as_object_mut().unwrap().extend(guardrail.clone());
-        append_audit(ctx, AuditInput {
-            at: now.clone(), actor: actor_of(person), op: "lease.note", object: l.id.clone(), new_state: Some(kind.into()), request_id: request_id.into(),
-            reason: (!lint.flags.is_empty()).then(|| format!("content-flag:{}", lint.flags.join(","))), data, ..Default::default()
-        })?;
-        let boundary = new_boundary(ctx);
-        let content = envelope(ctx, content, &format!("{}#note-{seq}", l.id), Some(person), Some(&boundary));
-        let mut out = json!({ "boundary": boundary, "seq": seq, "type": kind, "at": now, "flags": lint.flags, "content": content });
-        out.as_object_mut().unwrap().extend(guardrail);
-        Ok(out)
+        let Some(kind) = kind_raw.filter(|t| types.iter().any(|x| x == t)) else { return bad_input(format!("type must be one of {}", types.join(","))) };
+        record_note_in_tx(ctx, person, &l, kind, body, request_id)
     })
 }
 
@@ -3185,6 +3239,10 @@ pub fn release(ctx: &Ctx, person: i64, id: &str, body: &Object, request_id: &str
         )? {
             return bad_input("submitted-without-pr".into());
         }
+        let inline_note = match inline_release_note_body(body)? {
+            Some(note_body) => Some(record_note_in_tx(ctx, person, &l, "outcome", &note_body, request_id)?),
+            None => None,
+        };
         let now = ctx.now();
         let now_iso = iso(now);
         ctx.db.run("UPDATE leases SET state = 'released', release_reason = ?, ended_at = ? WHERE id = ?", [reason, &now_iso, &l.id])?;
@@ -3193,6 +3251,9 @@ pub fn release(ctx: &Ctx, person: i64, id: &str, body: &Object, request_id: &str
             reason: Some(reason.into()), request_id: request_id.into(), data: json!({ "ended_at": now_iso, "release_reason": reason }),
         })?;
         let mut out = Object::new();
+        if let Some(note) = inline_note {
+            out.insert("note".into(), note);
+        }
         // Issue #109107: releasing as `cannot-assess` after the task's source record was removed must not
         // penalize the holder with a review cooldown or falsely claim `already-reported`.
         let source_removed = reason == "cannot-assess"

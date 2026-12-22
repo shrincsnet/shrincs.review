@@ -900,6 +900,14 @@ impl ContentSync {
                 done.failed = Some("stopped");
                 return done;
             }
+            // Graveyard enrollment diff is planned on a reader off the writer lock so 98k+ records never stall writers.
+            let graveyard_plan = (step == ImportStep::Graveyard).then_some(self.opts.reader.as_ref()).flatten().and_then(|reader| {
+                let ctx = self.app.ctx(Db::hold_reader(reader));
+                let repo = ctx.repo.clone()?;
+                let plan = crate::graveyard_mission::plan_graveyard_enrollment(&ctx, &repo);
+                ctx.db.end_snapshot();
+                plan.ok().map(|p| (repo, p))
+            });
             // Settlement is worked out on a snapshot before the writer is taken (#132717); only its posting holds the writer.
             let plan = (step == ImportStep::Ledger).then_some(self.opts.reader.as_ref()).flatten().and_then(|reader| {
                 let ctx = self.app.ctx(Db::hold_reader(reader));
@@ -917,11 +925,23 @@ impl ContentSync {
             // A plan is posted in parts, each in a hold of its own: a sync after an outage can post thousands of entries.
             let mut longest = 0;
             let mut out = None;
+            if let Some((repo, plan)) = graveyard_plan {
+                let (db, held) = (Db::hold(&self.writer), Instant::now());
+                let ctx = self.app.ctx(db);
+                if ctx.repo.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &repo)) {
+                    let applied = crate::tasks::apply_graveyard_step_plan(&ctx, &plan, "content-sync", "system:content-sync");
+                    crate::links::sync_after_write(&ctx);
+                    out = Some(applied);
+                }
+                drop(ctx);
+                longest = longest.max(held.elapsed().as_millis() as u64);
+            }
             if let Some((repo, mut plan)) = plan {
                 loop {
                     let (db, held) = (Db::hold(&self.writer), Instant::now());
                     let ctx = self.app.ctx(db);
                     let part = post_settlement_part(&ctx, &repo, &mut plan, SETTLEMENT_PART, "content-sync");
+                    crate::links::sync_after_write(&ctx);
                     drop(ctx);
                     longest = longest.max(held.elapsed().as_millis() as u64);
                     match part {
@@ -944,6 +964,7 @@ impl ContentSync {
                         // As after a failed publication: what the rolled-back step had cached is forgotten.
                         forget_answered_duplicates(&ctx);
                     }
+                    crate::links::sync_after_write(&ctx);
                     drop(ctx);
                     longest = longest.max(held.elapsed().as_millis() as u64);
                     out

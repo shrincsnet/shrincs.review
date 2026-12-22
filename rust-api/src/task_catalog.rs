@@ -153,6 +153,44 @@ fn read_occupancy(ctx: &Ctx, now: &str, id: Option<&str>) -> Res<HashMap<String,
     add_holders(ctx, now, id, &mut out)?;
     Ok(out)
 }
+
+/// Bounded occupancy lookup for a small set of task IDs, using `leases_task` instead of scanning all fulfilled leases.
+const SCOPED_OCCUPANCY_MAX: usize = 2_000;
+
+fn read_occupancy_for(ctx: &Ctx, now: &str, ids: &[&str]) -> Res<HashMap<String, Occupancy>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids_json = js::stringify(&json!(ids));
+    let counts = ctx.db.all::<(String, i64, i64, i64)>(&format!(
+        "SELECT l.task AS task,
+    SUM(CASE WHEN {LIVE_LEASE_SQL} THEN 1 ELSE 0 END) AS a,
+    SUM(CASE WHEN l.state = 'fulfilled' THEN 1 ELSE 0 END) AS f,
+    SUM(CASE WHEN {MERGED_LEASE_SQL} THEN 1 ELSE 0 END) AS m
+    FROM leases l, (SELECT ?1 AS now) clock
+    WHERE l.task IN (SELECT value FROM json_each(?2))
+      AND l.state IN ('active', 'fulfilled')
+    GROUP BY l.task"), params![now, ids_json])?;
+    let mut out: HashMap<String, Occupancy> =
+        counts.into_iter().map(|(task, active, fulfilled, merged)| (task, Occupancy { counts: SlotCounts { active, fulfilled }, merged, ..Default::default() })).collect();
+    let holders = ctx.db.all::<Holder>(&format!(
+        "SELECT l.task, l.holder, l.id, p.login FROM leases l
+    JOIN (SELECT ?1 AS now) clock LEFT JOIN people p ON p.id = l.holder
+    WHERE l.task IN (SELECT value FROM json_each(?2)) AND {LIVE_LEASE_SQL}
+    ORDER BY l.task, l.slot"), params![now, ids_json])?;
+    for (task, holder, lease, login) in holders {
+        out.entry(task).or_default().holders.push(public_holder(holder, login, &lease));
+    }
+    Ok(out)
+}
+
+fn read_occupancy_for_tasks(ctx: &Ctx, tasks: &[CatalogRow]) -> Res<Arc<AllOccupancy>> {
+    if !ctx.is_together() && tasks.len() <= SCOPED_OCCUPANCY_MAX {
+        let ids: Vec<&str> = tasks.iter().map(|t| t.task.id.as_str()).collect();
+        return Ok(Arc::new(AllOccupancy(read_occupancy_for(ctx, &ctx.now_iso(), &ids)?, false)));
+    }
+    read_all_occupancy(ctx)
+}
 fn add_holders(ctx: &Ctx, now: &str, id: Option<&str>, all: &mut HashMap<String, Occupancy>) -> Res {
     for (task, holder, lease, login) in read_holders(ctx, now, id)? {
         all.entry(task).or_default().holders.push(public_holder(holder, login, &lease));
@@ -375,6 +413,15 @@ fn read_strict(ctx: &Ctx, kinds: Vec<String>) -> Res<Strict> {
         s.leases = Some(all);
         return Ok(s);
     }
+    // Reuse the cached `links::kept` answered/pending sets when available instead of rescanning all 143k submissions + 135k prs.
+    if let Some(kept) = crate::links::kept(ctx)? {
+        let now = ctx.now_iso();
+        s.answered.extend(kept.answered.iter().cloned());
+        s.in_review.extend(kept.pending.iter().cloned());
+        s.held.extend(ctx.db.all::<String>(&format!("SELECT l.task FROM leases l, (SELECT ?1 AS now) clock WHERE {LIVE_LEASE_SQL}"), [&now])?);
+        s.reserved.extend(ctx.db.all::<String>("SELECT task FROM lease_reservations WHERE state = 'pending' AND expires_at > ?1", [&now])?);
+        return Ok(s);
+    }
     for (tag, task) in read_strict_tasks(ctx)? {
         match tag.as_str() {
             "held" => &mut s.held,
@@ -443,7 +490,7 @@ fn read_question_embargoed(ctx: &Ctx, tasks: &[CatalogRow]) -> Res<HashSet<Strin
 fn list_preload(ctx: &Ctx, window: bool, tasks: &[CatalogRow]) -> Res<Preload> {
     let kinds = single_answer_kinds(ctx);
     Ok(Preload {
-        window, paused: Some(paused_scopes(ctx)?), occupancy: Some(read_all_occupancy(ctx)?), strict: Some(read_strict(ctx, kinds)?),
+        window, paused: Some(paused_scopes(ctx)?), occupancy: Some(read_occupancy_for_tasks(ctx, tasks)?), strict: Some(read_strict(ctx, kinds)?),
         guardrail_held: Some(read_guardrail_held(ctx, &guardrail_policy(ctx), tasks)?),
         question_embargoed: Some(read_question_embargoed(ctx, tasks)?),
     })
@@ -527,15 +574,66 @@ pub fn read_task_catalog_page(ctx: &Ctx, query: &TaskCatalogQuery) -> Res<(usize
         }
     }
     let where_sql = if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
+    // Fast SQL pagination path when no live-state or claimability filter is active: count and fetch only the
+    // requested page instead of materializing all 160k+ tasks and scanning all 147k+ fulfilled leases.
+    if wanted.is_none() && !query.claimable {
+        if query.min_priority.is_none() {
+            let total = ctx.db.count(&format!("SELECT COUNT(*) FROM tasks {where_sql}"), args.clone().params())? as usize;
+            if total == 0 || query.offset >= total {
+                return Ok((total, vec![]));
+            }
+            let page_rows = match query.limit {
+                Some(limit) => {
+                    let lim_p = args.put(limit as i64);
+                    let off_p = args.put(query.offset as i64);
+                    ctx.db.all::<CatalogRow>(
+                        &format!("SELECT {CATALOG_COLUMNS} FROM tasks {where_sql} ORDER BY id LIMIT {lim_p} OFFSET {off_p}"),
+                        args.params(),
+                    )?
+                }
+                None => {
+                    let off_p = args.put(query.offset as i64);
+                    ctx.db.all::<CatalogRow>(
+                        &format!("SELECT {CATALOG_COLUMNS} FROM tasks {where_sql} ORDER BY id LIMIT -1 OFFSET {off_p}"),
+                        args.params(),
+                    )?
+                }
+            };
+            if page_rows.is_empty() {
+                return Ok((total, vec![]));
+            }
+            let pre = if query.compact {
+                Preload { window, occupancy: Some(read_occupancy_for_tasks(ctx, &page_rows)?), ..Default::default() }
+            } else {
+                list_preload(ctx, window, &page_rows)?
+            };
+            let page = page_rows.iter().map(|t| if query.compact { Ok(compact_public(t, &pre)) } else { public(ctx, t, &pre) }).collect::<Res<_>>()?;
+            return Ok((total, page));
+        }
+        let tasks = ctx.db.all::<CatalogRow>(&format!("SELECT {CATALOG_COLUMNS} FROM tasks {where_sql} ORDER BY id"), args.params())?;
+        let min = query.min_priority.unwrap();
+        let filtered: Vec<CatalogRow> = tasks.into_iter().filter(|t| {
+            let priority = match &t.priority { Loose::Number(n) => *n, Loose::Text(s) => js::to_number(s) };
+            priority.is_finite() && priority >= min
+        }).collect();
+        let total = filtered.len();
+        let page_rows: Vec<CatalogRow> = filtered.into_iter().skip(query.offset).take(query.limit.unwrap_or(usize::MAX)).collect();
+        if page_rows.is_empty() {
+            return Ok((total, vec![]));
+        }
+        let pre = if query.compact {
+            Preload { window, occupancy: Some(read_occupancy_for_tasks(ctx, &page_rows)?), ..Default::default() }
+        } else {
+            list_preload(ctx, window, &page_rows)?
+        };
+        let page = page_rows.iter().map(|t| if query.compact { Ok(compact_public(t, &pre)) } else { public(ctx, t, &pre) }).collect::<Res<_>>()?;
+        return Ok((total, page));
+    }
     let tasks = ctx.db.all::<CatalogRow>(&format!("SELECT {CATALOG_COLUMNS} FROM tasks {where_sql} ORDER BY id"), args.params())?;
     if tasks.is_empty() {
         return Ok((0, vec![]));
     }
-    let pre = if wanted.is_none() && !query.claimable && query.compact {
-        Preload { window, occupancy: Some(read_all_occupancy(ctx)?), ..Default::default() }
-    } else {
-        list_preload(ctx, window, &tasks)?
-    };
+    let pre = list_preload(ctx, window, &tasks)?;
     let nobody = Occupancy::default();
     let passes = |t: &CatalogRow| -> Res<bool> {
         if let Some(min) = query.min_priority {

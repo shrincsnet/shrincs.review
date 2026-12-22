@@ -437,15 +437,64 @@ fn repo_graveyard_map(ctx: &Ctx) -> GraveyardById<'_> {
 
 /// Enroll merged `graveyard/GRV-*.md` records in ascending ID order. Records authored by Schnitzel are stored as
 /// `excluded_own` so they are never leased to him. Existing leased and decided states are preserved across imports;
-/// `excluded_scope` is judged again on each import, so a record returns to `pending` when its pin or the policy changes.
-/// Returns how many records it wrote, the known ones included. Pass `ctx.repo.as_deref()`, the default of TypeScript.
-pub fn enroll_graveyard_mission(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<i64> {
-    let Some(repo) = repo else { return Ok(0) };
-    let now = ctx.now_iso();
+/// Precomputed graveyard mission upsert planned on a read-only snapshot off the writer mutex.
+pub struct GraveyardUpsert {
+    pub id: String,
+    pub num: i64,
+    pub kind: String,
+    pub subject: Option<String>,
+    pub authors_json: String,
+    pub model: Option<String>,
+    pub new_state: &'static str,
+}
+
+/// Read-only diff for `enroll_graveyard_mission`: scans all repo graveyard records and existing
+/// `graveyard_mission_items` rows on a reader snapshot and returns only the rows that need upserting.
+pub fn plan_graveyard_enrollment(ctx: &Ctx, repo: &RepoContent) -> Res<Vec<GraveyardUpsert>> {
     let mut sorted: Vec<(i64, &Arc<RecordFile>)> = repo.graveyard.iter().map(|g| (parse_id_number(g.id()).unwrap_or(0), g)).collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| locale_cmp(a.1.id(), b.1.id())));
-    // Bring already-open `#misalignment` verification tasks down to MISALIGNMENT_PRIORITY (55) so existing tasks no longer jump
-    // ahead of replenish (96), implementer focus (95), or user questions (92).
+    let excluded = excluded_pin_keys(ctx);
+    let receipts = if misalignment_policy(ctx).exclude_verification_receipts {
+        Some(load_misalignment_receipts(ctx)?)
+    } else {
+        None
+    };
+    type Enrolled = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+    let mut enrolled: HashMap<String, Enrolled> = ctx.db.all::<(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)>(
+        "SELECT grv_id, kind, subject, authors, original_model, state FROM graveyard_mission_items", [],
+    )?.into_iter().map(|(id, kind, subject, authors, model, state)| (id, (kind, subject, authors, model, state))).collect();
+    let mut upserts = Vec::new();
+    for (num, g) in sorted {
+        let Some(id) = g.str("id") else { continue };
+        let authors: Vec<&Value> = g.get("authors").and_then(Value::as_array).into_iter().flatten().filter(|a| a.is_number()).collect();
+        let own = authors.iter().any(|a| js::integer(Some(a)) == Some(SCHNITZEL_ID));
+        let model = g.get("agent").and_then(|a| a.get("model")).and_then(Value::as_str);
+        let (kind, authors_json) = (g.str("kind").unwrap_or("null-result"), js::stringify(&json!(authors)));
+        let new_state = if own { "excluded_own" } else { open_state(g, &excluded, receipts.as_ref()) };
+        let unchanged = enrolled.get(id).is_some_and(|(k, s, a, m, state)| {
+            k.as_deref() == Some(kind) && s.as_deref() == g.str("subject") && a.as_deref() == Some(authors_json.as_str()) && m.as_deref() == model
+                && state.as_deref().is_some_and(|state| state == new_state || !matches!(state, "pending" | "excluded_scope"))
+        });
+        if unchanged {
+            continue;
+        }
+        enrolled.remove(id);
+        upserts.push(GraveyardUpsert {
+            id: id.to_owned(),
+            num,
+            kind: kind.to_owned(),
+            subject: g.str("subject").map(str::to_owned),
+            authors_json,
+            model: model.map(str::to_owned),
+            new_state,
+        });
+    }
+    Ok(upserts)
+}
+
+/// Apply precomputed graveyard enrollment upserts inside a short writer transaction.
+pub fn apply_graveyard_enrollment(ctx: &Ctx, upserts: &[GraveyardUpsert]) -> Res<i64> {
+    let now = ctx.now_iso();
     ctx.db.run(
         "UPDATE tasks
         SET priority = ?1
@@ -455,39 +504,9 @@ pub fn enroll_graveyard_mission(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<i6
           AND base_state = 'open'
           AND priority > ?1", params![number(MISALIGNMENT_PRIORITY), format!("%{MISALIGNMENT_SUFFIX}")],
     )?;
-    let excluded = excluded_pin_keys(ctx);
-    let receipts = if misalignment_policy(ctx).exclude_verification_receipts {
-        Some(load_misalignment_receipts(ctx)?)
-    } else {
-        None
-    };
-    // The enrolled items as they are, so that a record whose item would be written back unchanged costs no statement: an
-    // import wrote one row per graveyard record, tens of thousands, while it held the writer.
-    type Enrolled = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
-    let mut enrolled: HashMap<String, Enrolled> = ctx.db.all::<(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)>(
-        "SELECT grv_id, kind, subject, authors, original_model, state FROM graveyard_mission_items", [],
-    )?.into_iter().map(|(id, kind, subject, authors, model, state)| (id, (kind, subject, authors, model, state))).collect();
-    let mut added = 0;
-    for (num, g) in sorted {
-        let Some(id) = g.str("id") else { continue };
-        let authors: Vec<&Value> = g.get("authors").and_then(Value::as_array).into_iter().flatten().filter(|a| a.is_number()).collect();
-        let own = authors.iter().any(|a| js::integer(Some(a)) == Some(SCHNITZEL_ID));
-        let model = g.get("agent").and_then(|a| a.get("model")).and_then(Value::as_str);
-        let (kind, authors_json) = (g.str("kind").unwrap_or("null-result"), js::stringify(&json!(authors)));
-        let new_state = if own { "excluded_own" } else { open_state(g, &excluded, receipts.as_ref()) };
-        // Unchanged: the same four values, and a state that the statement below would leave as it is. It keeps every state
-        // but `pending` and `excluded_scope`, and gives those two the new one.
-        let unchanged = enrolled.get(id).is_some_and(|(k, s, a, m, state)| {
-            k.as_deref() == Some(kind) && s.as_deref() == g.str("subject") && a.as_deref() == Some(authors_json.as_str()) && m.as_deref() == model
-                && state.as_deref().is_some_and(|state| state == new_state || !matches!(state, "pending" | "excluded_scope"))
-        });
-        if unchanged {
-            added += 1;
-            continue;
-        }
-        // Written now: another record of this ID is compared with nothing.
-        enrolled.remove(id);
-        added += i64::from(ctx.db.run(
+    let mut written = 0;
+    for u in upserts {
+        written += i64::from(ctx.db.run(
             "INSERT INTO graveyard_mission_items (grv_id, grv_num, kind, subject, authors, original_model, state, enrolled_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(grv_id) DO UPDATE SET
@@ -500,11 +519,21 @@ pub fn enroll_graveyard_mission(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<i6
                  ELSE graveyard_mission_items.state
                END",
             params![
-                id, num, kind, g.str("subject"), authors_json, model, new_state, now,
+                u.id, u.num, u.kind, u.subject, u.authors_json, u.model, u.new_state, now,
             ],
         )? > 0);
     }
-    Ok(added)
+    Ok(written)
+}
+
+/// `excluded_scope` is judged again on each import, so a record returns to `pending` when its pin or the policy changes.
+/// Returns how many records it wrote, the known ones included. Pass `ctx.repo.as_deref()`, the default of TypeScript.
+pub fn enroll_graveyard_mission(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<i64> {
+    let Some(repo) = repo else { return Ok(0) };
+    let upserts = plan_graveyard_enrollment(ctx, repo)?;
+    let unchanged = repo.graveyard.iter().filter(|g| g.str("id").is_some()).count() as i64 - upserts.len() as i64;
+    let written = apply_graveyard_enrollment(ctx, &upserts)?;
+    Ok(unchanged + written)
 }
 
 /// Expire overdue mission leases and return their `GRV-*` items to `pending`, or `excluded_scope` (no penalty, no cooldown).

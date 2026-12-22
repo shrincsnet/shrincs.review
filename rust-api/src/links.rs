@@ -3,10 +3,11 @@
 //!
 //! SQLite reports every row that the writer's connection changes. Only the tasks behind changed submissions, pull requests and new
 //! leases are looked at again. `answered_or_pending_task_ids` gives the same from the tables alone: debug builds compare the two.
-use crate::{checker::model::RepoContent, context::{App, Ctx}, db::Shared, tasks::{AnsweredOrPending, read_answered_or_pending, repo_answers}, util::Res};
+use crate::{checker::model::RepoContent, context::{App, Ctx}, db::Shared, tasks::{AnsweredOrPending, answer_index, read_answered_or_pending, repo_answers}, util::Res};
+use indexmap::IndexSet;
 use parking_lot::Mutex;
 use rusqlite::hooks::Action;
-use std::{collections::{HashMap, HashSet}, sync::{Arc, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Row {
@@ -29,13 +30,27 @@ struct Kept {
     /// `PRAGMA data_version`: another process has written when it changes.
     version: i64,
     sets: AnsweredOrPending,
+    /// Tasks answered by SQLite rows (`prs`/`submissions`), independent of `ctx.repo` swaps.
+    db_answered: IndexSet<String>,
+    /// Tasks answered by `ctx.repo` (`answer_index`), recomputed in memory on content-sync swaps.
+    repo_answered: IndexSet<String>,
     /// Pull request -> the task of the lease it names.
     pr_task: HashMap<i64, String>,
     /// Rowid of a submission -> its task.
     submission_task: HashMap<i64, String>,
     /// Rowid of a lease -> link-relevant fields; skips heartbeat/extend/grace noise that cannot change `sets`.
     lease_state: HashMap<i64, LeaseLinkState>,
+    /// Lease ID -> `(task, holder)` for zero-SQL `repo_answered` updates on `content-sync` repo swaps.
+    lease_by_id: HashMap<String, (String, i64)>,
 }
+
+struct Published {
+    seq: u64,
+    repo: Option<Weak<RepoContent>>,
+    sets: AnsweredOrPending,
+}
+
+const MAX_PUBLISHED: usize = 4;
 
 #[derive(Default)]
 pub struct Links {
@@ -45,6 +60,10 @@ pub struct Links {
     /// Counts the transactions that ended.
     ended: Arc<AtomicU64>,
     kept: Mutex<Option<Kept>>,
+    /// Monotonic generation bumped when `published` advances.
+    sets_gen: AtomicU64,
+    /// Recent clean committed snapshots shared with readers whose `begin_snapshot()` observed the same `gen`.
+    published: Mutex<VecDeque<Published>>,
 }
 
 /// From here on `writer` reports what it changes, to `also` too: a connection has one hook. Without this nothing is kept.
@@ -70,58 +89,186 @@ pub fn watch(app: &App, writer: &Shared, also: impl Fn(&str) + Send + 'static) {
 
 /// After a change that the rows do not tell.
 pub fn forget(app: &App) {
-    let _old = app.state.get(Links::default).kept.lock().take();
+    let links = app.state.get(Links::default);
+    let _old = links.kept.lock().take();
+    links.published.lock().clear();
+    links.sets_gen.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Current clean published generation for a reader starting `begin_snapshot()`, or `None` when
+/// writer-hook changes are pending or no snapshot has been published yet.
+pub fn snapshot_gen(app: &App) -> Option<u64> {
+    let links = app.state.peek::<Links>()?;
+    if !links.watched.load(Ordering::Acquire) || !links.changed.lock().is_empty() {
+        return None;
+    }
+    links.published.lock().back().map(|p| p.seq)
+}
+
+fn same_repo(a: &Option<Weak<RepoContent>>, b: &Option<Arc<RepoContent>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.upgrade().is_some_and(|a| Arc::ptr_eq(&a, b)),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn compute_repo_answered(ctx: &Ctx, lease_by_id: &HashMap<String, (String, i64)>) -> IndexSet<String> {
+    let mut out = IndexSet::new();
+    let Some(idx) = answer_index(ctx) else { return out };
+    out.extend(idx.by_task.keys().cloned());
+    if !idx.by_lease.is_empty() {
+        let mut by_lease: Vec<(&str, &str)> = idx
+            .by_lease
+            .iter()
+            .filter_map(|(lease, records)| {
+                let (task, holder) = lease_by_id.get(lease)?;
+                records.iter().any(|r| idx.lease_record_answers(r, task, *holder)).then_some((lease.as_str(), task.as_str()))
+            })
+            .collect();
+        by_lease.sort_unstable_by_key(|(lease, _)| *lease);
+        for (_, task) in by_lease {
+            out.insert(task.to_owned());
+        }
+    }
+    out
+}
+
+fn read_db_answered_and_pending(ctx: &Ctx) -> Res<(IndexSet<String>, IndexSet<String>)> {
+    let (mut answered, mut pending) = (IndexSet::new(), IndexSet::new());
+    let submitted = ctx.db.all::<(String, String)>(
+        "SELECT l.task, COALESCE(p.state, 'open') AS pstate
+         FROM submissions s NOT INDEXED
+         JOIN leases l ON l.id = s.lease
+         LEFT JOIN prs p ON p.pr = s.pr
+         WHERE (s.closing = 1 OR s.finding_id IS NOT NULL)
+           AND (p.state IN ('open', 'merged')
+                OR (p.pr IS NULL AND (l.state IN ('active', 'fulfilled') OR (l.state = 'released' AND COALESCE(l.release_reason, 'submitted') = 'submitted'))))", [],
+    )?;
+    let linked = ctx.db.all::<(String, String)>("SELECT DISTINCT l.task, p.state FROM prs p JOIN leases l ON l.id = p.lease WHERE p.state IN ('open', 'merged')", [])?;
+    for (task, state) in submitted.into_iter().chain(linked) {
+        if state == "merged" { answered.insert(task); } else { pending.insert(task); }
+    }
+    Ok((answered, pending))
+}
+
+/// Drain pending writer-hook changes into `Kept` and refresh the reader-visible `published` snapshot.
+/// Called at the end of writer requests/jobs while still holding the writer mutex so readers get O(1) hits.
+pub fn sync_after_write(ctx: &Ctx) {
+    if ctx.db.is_reader() || ctx.db.in_transaction() || ctx.db.suppressed.get() || ctx.is_staged() {
+        return;
+    }
+    let links = ctx.app.state.get(Links::default);
+    if !links.watched.load(Ordering::Acquire) {
+        return;
+    }
+    let needs_sync = !links.changed.lock().is_empty()
+        || links.published.lock().back().is_none_or(|p| !same_repo(&p.repo, &ctx.repo));
+    if needs_sync && links.kept.lock().is_some() {
+        let _ = kept(ctx);
+    }
 }
 
 /// The sets for the caller's view of the database. None when they have to be read.
 pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
     // An import works on content that may never come into force, and a rebuild on its own order of events.
-    if ctx.db.is_reader() || ctx.db.suppressed.get() || ctx.is_staged() {
+    if ctx.db.suppressed.get() || ctx.is_staged() {
         return Ok(None);
     }
     let links = ctx.app.state.get(Links::default);
     if !links.watched.load(Ordering::Acquire) {
         return Ok(None);
     }
+    if ctx.db.is_reader() {
+        let Some(seq) = ctx.reader_links_gen else { return Ok(None) };
+        let pub_guard = links.published.lock();
+        if let Some(p) = pub_guard.iter().rev().find(|p| p.seq == seq && same_repo(&p.repo, &ctx.repo)) {
+            return Ok(Some(p.sets.clone()));
+        }
+        return Ok(None);
+    }
     let mut slot = links.kept.lock();
     let version = ctx.db.count("PRAGMA data_version", [])?;
-    let same = |k: &Kept| {
-        k.version == version && match (&k.repo, &ctx.repo) {
-            (Some(a), Some(b)) => a.upgrade().is_some_and(|a| Arc::ptr_eq(&a, b)),
-            (None, None) => true,
-            _ => false,
-        }
-    };
     let changed: Vec<Row> = links.changed.lock().keys().copied().collect();
     // Taken out while it changes: after an error it is gone.
-    let next = match slot.take().filter(same) {
-        Some(mut k) => { k.update(ctx, &changed)?; k }
-        None => Kept {
-            repo: ctx.repo.as_ref().map(Arc::downgrade), version, sets: read_answered_or_pending(ctx)?,
-            pr_task: ctx.db.all::<(i64, String)>("SELECT p.pr, l.task FROM prs p JOIN leases l ON l.id = p.lease", [])?.into_iter().collect(),
-            submission_task: ctx.db.all::<(i64, String)>("SELECT s.rowid, l.task FROM submissions s JOIN leases l ON l.id = s.lease", [])?.into_iter().collect(),
-            lease_state: ctx.db.all::<(i64, String, String, i64, bool)>(
+    // On a `content-sync` repo swap (`k.version == version` but `k.repo != ctx.repo`), keep all 500k+ SQLite
+    // row maps intact and recompute only `repo_answered` in memory instead of rescanning the full database.
+    let next = match slot.take().filter(|k| k.version == version) {
+        Some(mut k) => {
+            k.update(ctx, &changed)?;
+            if !same_repo(&k.repo, &ctx.repo) {
+                k.refresh_repo(ctx);
+            }
+            k
+        }
+        None => {
+            let (db_answered, db_pending) = read_db_answered_and_pending(ctx)?;
+            let pr_task: HashMap<i64, String> = ctx.db.all::<(i64, String)>("SELECT p.pr, l.task FROM prs p JOIN leases l ON l.id = p.lease", [])?.into_iter().collect();
+            let submission_task: HashMap<i64, String> = ctx.db.all::<(i64, String)>("SELECT s.rowid, l.task FROM submissions s JOIN leases l ON l.id = s.lease", [])?.into_iter().collect();
+            let mut lease_state = HashMap::new();
+            let mut lease_by_id = HashMap::new();
+            for (rowid, id, task, holder, orphan_open) in ctx.db.all::<(i64, String, String, i64, bool)>(
                 "SELECT rowid, id, task, holder,
                    (state IN ('active', 'fulfilled') OR (state = 'released' AND COALESCE(release_reason, 'submitted') = 'submitted'))
                  FROM leases",
                 [],
-            )?.into_iter().map(|(rowid, id, task, holder, orphan_open)| (rowid, LeaseLinkState { id, task, holder, orphan_open })).collect(),
-        },
+            )? {
+                lease_by_id.insert(id.clone(), (task.clone(), holder));
+                lease_state.insert(rowid, LeaseLinkState { id, task, holder, orphan_open });
+            }
+            let repo_answered = compute_repo_answered(ctx, &lease_by_id);
+            let mut all_answered = repo_answered.clone();
+            all_answered.extend(db_answered.iter().cloned());
+            let sets = AnsweredOrPending { answered: all_answered.into(), pending: db_pending.into() };
+            Kept {
+                repo: ctx.repo.as_ref().map(Arc::downgrade), version, sets, db_answered, repo_answered, pr_task, submission_task, lease_state, lease_by_id,
+            }
+        }
     };
     // A rollback, also one of a savepoint, reports nothing: a row stays here until it was looked at after the end of the transaction
     // that changed it.
     let ended = links.ended.load(Ordering::Relaxed);
-    links.changed.lock().retain(|_, at| *at >= ended);
+    let clean = {
+        let mut ch = links.changed.lock();
+        ch.retain(|_, at| *at >= ended);
+        ch.is_empty()
+    };
     let sets = next.sets.clone();
     if cfg!(debug_assertions) {
         let read = read_answered_or_pending(ctx)?;
         assert!(*sets.answered == *read.answered && *sets.pending == *read.pending, "the kept answers differ from the tables");
+    }
+    if clean && !ctx.db.in_transaction() {
+        let mut pub_guard = links.published.lock();
+        let unchanged = pub_guard.back().is_some_and(|p| {
+            same_repo(&p.repo, &ctx.repo)
+                && Arc::ptr_eq(&p.sets.answered, &sets.answered)
+                && Arc::ptr_eq(&p.sets.pending, &sets.pending)
+        });
+        if !unchanged {
+            let seq = links.sets_gen.fetch_add(1, Ordering::AcqRel) + 1;
+            if pub_guard.len() >= MAX_PUBLISHED {
+                pub_guard.pop_front();
+            }
+            pub_guard.push_back(Published { seq, repo: ctx.repo.as_ref().map(Arc::downgrade), sets: sets.clone() });
+        }
     }
     *slot = Some(next);
     Ok(Some(sets))
 }
 
 impl Kept {
+    fn refresh_repo(&mut self, ctx: &Ctx) {
+        let next_repo = compute_repo_answered(ctx, &self.lease_by_id);
+        if next_repo != self.repo_answered {
+            let mut all = next_repo.clone();
+            all.extend(self.db_answered.iter().cloned());
+            self.sets.answered = all.into();
+            self.repo_answered = next_repo;
+        }
+        self.repo = ctx.repo.as_ref().map(Arc::downgrade);
+    }
+
     fn update(&mut self, ctx: &Ctx, changed: &[Row]) -> Res {
         let mut tasks: HashSet<String> = HashSet::new();
         let (mut prs, mut submissions) = (vec![], vec![]);
@@ -141,6 +288,7 @@ impl Kept {
                     )?;
                     let Some((lease, task, holder, orphan_open)) = row else {
                         if let Some(prev) = self.lease_state.remove(&rowid) {
+                            self.lease_by_id.remove(&prev.id);
                             tasks.insert(prev.task);
                             prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [&prev.id])?);
                             submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [&prev.id])?);
@@ -152,14 +300,16 @@ impl Kept {
                         continue;
                     }
                     if let Some(prev) = self.lease_state.insert(rowid, next) {
-                        if prev.task != task {
-                            tasks.insert(prev.task);
-                        }
                         if prev.id != lease {
+                            self.lease_by_id.remove(&prev.id);
                             prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [&prev.id])?);
                             submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [&prev.id])?);
                         }
+                        if prev.task != task {
+                            tasks.insert(prev.task);
+                        }
                     }
+                    self.lease_by_id.insert(lease.clone(), (task.clone(), holder));
                     tasks.insert(task);
                     prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [&lease])?);
                     submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [&lease])?);
@@ -187,7 +337,11 @@ impl Kept {
                  UNION SELECT p.state FROM leases l JOIN prs p ON p.lease = l.id WHERE l.task = ?1", [&task],
             )?;
             let has = |state: &str| states.iter().any(|s| s == state);
-            for (set, now) in [(&mut self.sets.answered, has("merged") || repo_answers(ctx, &task)?), (&mut self.sets.pending, has("open"))] {
+            let db_ans = has("merged");
+            if db_ans { self.db_answered.insert(task.clone()); } else { self.db_answered.shift_remove(&task); }
+            let repo_ans = repo_answers(ctx, &task)?;
+            if repo_ans { self.repo_answered.insert(task.clone()); } else { self.repo_answered.shift_remove(&task); }
+            for (set, now) in [(&mut self.sets.answered, db_ans || repo_ans), (&mut self.sets.pending, has("open"))] {
                 if now != set.contains(&task) {
                     let set = Arc::make_mut(set);
                     if now { set.insert(task.clone()); } else { set.shift_remove(&task); }
@@ -309,5 +463,78 @@ mod tests {
         // Delete lease clears pending.
         ctx.db.run("DELETE FROM leases WHERE id = 'LSE-1'", []).unwrap();
         assert!(!kept(&ctx).unwrap().unwrap().pending.contains("TASK-1"));
+    }
+
+    #[test]
+    fn published_snapshot_shares_arc_with_readers_and_invalidates_on_unflushed_writes() {
+        let dir = std::env::temp_dir().join(format!("shrincs-links-reader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.sqlite");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let content = Content {
+            policy: loader::load_policy(root).unwrap().into(),
+            governance: loader::load_governance(root).unwrap().into(),
+            repo: None,
+            repo_root: "".into(),
+        };
+        let app = Arc::new(App::new(
+            Box::new(Dummy),
+            Box::new(Dummy),
+            Box::new(DiskLoader),
+            ApiConfig::default(),
+            ApiSecrets::default(),
+            Flags::default(),
+            content,
+        ));
+        let writer = open_db(Some(&db_path)).unwrap();
+        let reader = crate::db::open_reader(&db_path).unwrap();
+        watch(&app, &writer, |_| {});
+
+        {
+            let wctx = app.ctx(Db::hold(&writer));
+            wctx.db.run(
+                "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+                 VALUES ('LSE-R1', 'TASK-R1', 1, 100, 'lead-research', '{}', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z', '2026-12-10T01:00:00Z', '2026-12-10T02:00:00Z', 'active', '2026-12-10T00:00:00Z')",
+                [],
+            ).unwrap();
+            wctx.db.run(
+                "INSERT INTO submissions (lease, pr, pr_url, claim_hash, receipt_time, closing, at)
+                 VALUES ('LSE-R1', 201, 'https://github.com/shrincsnet/shrincs.review/pull/201', 'h', '2026-12-10T00:05:00Z', 1, '2026-12-10T00:05:00Z')",
+                [],
+            ).unwrap();
+            let w1 = kept(&wctx).unwrap().unwrap();
+            assert!(w1.pending.contains("TASK-R1"));
+            sync_after_write(&wctx);
+            drop(wctx);
+
+            // Reader starting after sync gets the exact same Arc with zero full-table scan.
+            let rctx = app.ctx(Db::hold_reader(&reader));
+            assert!(rctx.reader_links_gen.is_some());
+            let r1 = kept(&rctx).unwrap().expect("reader hits published snapshot");
+            assert!(Arc::ptr_eq(&w1.answered, &r1.answered));
+            assert!(Arc::ptr_eq(&w1.pending, &r1.pending));
+            drop(rctx);
+
+            // An unflushed write marks changed non-empty so readers cleanly fall back until synced.
+            let wctx2 = app.ctx(Db::hold(&writer));
+            wctx2.db.run(
+                "INSERT INTO prs (pr, author, state, lease, updated_at) VALUES (201, 100, 'merged', 'LSE-R1', '2026-12-10T00:06:00Z')",
+                [],
+            ).unwrap();
+            let rctx2 = app.ctx(Db::hold_reader(&reader));
+            assert!(rctx2.reader_links_gen.is_none());
+            assert!(kept(&rctx2).unwrap().is_none());
+            drop(rctx2);
+
+            sync_after_write(&wctx2);
+            drop(wctx2);
+
+            let rctx3 = app.ctx(Db::hold_reader(&reader));
+            let r3 = kept(&rctx3).unwrap().expect("reader hits refreshed snapshot");
+            assert!(r3.answered.contains("TASK-R1"));
+            assert!(!r3.pending.contains("TASK-R1"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

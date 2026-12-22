@@ -61,12 +61,67 @@ fn call<T: DeserializeOwned>(ctx: &Ctx, function: &str, args: &[Value], deadline
     if Instant::now() >= deadline {
         return Ok(Err(FilingFailure::Unavailable));
     }
-    Ok(match ctx.try_call_until("issueFiler", function, args, deadline)? {
-        Err(CallError::NotPorted(what)) => return Err(Error::NotPorted(what)),
-        Err(_) => Err(FilingFailure::Unavailable),
-        Ok(_) if Instant::now() >= deadline => Err(FilingFailure::Unavailable),
-        Ok(v) => serde_json::from_value(v).map_err(|_| FilingFailure::Unavailable),
+    let out = ctx.db.released(|| {
+        let res = ctx.app.outbound.call_until("issueFiler", function, args, deadline);
+        let timed_out = Instant::now() >= deadline;
+        Ok((res, timed_out))
+    })?;
+    Ok(match out {
+        (Err(CallError::NotPorted(what)), _) => return Err(Error::NotPorted(what)),
+        (Err(_), _) => Err(FilingFailure::Unavailable),
+        (Ok(_), true) => Err(FilingFailure::Unavailable),
+        (Ok(v), false) => serde_json::from_value(v).map_err(|_| FilingFailure::Unavailable),
     })
+}
+
+/// Check `hasIssuesWrite` and (if granted) fetch open issues in a single off-writer `Db::released` window so
+/// writer contention between the two read-only broker calls cannot burn the 8 s `FILING_BUDGET` or add an extra
+/// writer-queue round-trip.
+pub fn check_and_search_open_issues(ctx: &Ctx, label: &str, deadline: Instant) -> Res<Result<Vec<Issue>, FilingFailure>> {
+    if Instant::now() >= deadline {
+        return Ok(Err(FilingFailure::Unavailable));
+    }
+    let (search_fn, search_args): (&str, Vec<Value>) = if label != "bug" && ctx.flags.issue_filer_searches_labels {
+        ("searchOpenIssues", vec![label.into()])
+    } else {
+        ("searchOpenBugs", vec![])
+    };
+    enum Step {
+        NotPorted(&'static str),
+        Failure(FilingFailure),
+        Ok(Value),
+    }
+    let step = ctx.db.released(|| {
+        let cap = ctx.app.outbound.call_until("issueFiler", "hasIssuesWrite", &[], deadline);
+        if Instant::now() >= deadline {
+            return Ok(Step::Failure(FilingFailure::Unavailable));
+        }
+        let has_write = match cap {
+            Err(CallError::NotPorted(what)) => return Ok(Step::NotPorted(what)),
+            Err(_) => return Ok(Step::Failure(FilingFailure::Unavailable)),
+            Ok(v) => match serde_json::from_value::<bool>(v) {
+                Ok(b) => b,
+                Err(_) => return Ok(Step::Failure(FilingFailure::Unavailable)),
+            },
+        };
+        if !has_write {
+            return Ok(Step::Failure(FilingFailure::LacksIssuesWrite));
+        }
+        let open = ctx.app.outbound.call_until("issueFiler", search_fn, &search_args, deadline);
+        if Instant::now() >= deadline {
+            return Ok(Step::Failure(FilingFailure::Unavailable));
+        }
+        Ok(match open {
+            Err(CallError::NotPorted(what)) => Step::NotPorted(what),
+            Err(_) => Step::Failure(FilingFailure::Unavailable),
+            Ok(v) => Step::Ok(v),
+        })
+    })?;
+    match step {
+        Step::NotPorted(what) => Err(Error::NotPorted(what)),
+        Step::Failure(f) => Ok(Err(f)),
+        Step::Ok(v) => Ok(serde_json::from_value(v).map_err(|_| FilingFailure::Unavailable)),
+    }
 }
 
 /// Whether the installation token grants `issues: write`.
