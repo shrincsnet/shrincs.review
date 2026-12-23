@@ -11,7 +11,7 @@ use crate::mirror_feedback::mirror_learning_index;
 use crate::{
     audit::{AuditInput, append_audit},
     checker::{
-        follow_ups::{follow_up_leads, follow_up_policy, similar},
+        follow_ups::{PreparedSimilarity, follow_up_leads, follow_up_policy},
         knowledge_web::{DigestShardPlan, KnowledgeAtlas, WebRecordInput, compute_inputs_merkle_root, plan_digest_shards, record_content_sha256},
         locus::classify_target_id_stratum,
         model::{RecordFile, RepoContent, Stratum},
@@ -1405,19 +1405,28 @@ pub fn sourced_duplicate_among_new_entries(ctx: &Ctx, title: &str, question: &st
 
 fn sourced_duplicate(ctx: &Ctx, title: &str, question: &str, after_rowid: Option<i64>) -> Res<Option<String>> {
     let p = follow_up_policy(&ctx.policy);
-    let hit = |t: Option<&str>| t.is_some_and(|t| !t.is_empty() && (similar(t, title, &p) || similar(t, question, &p)));
-    let rejected: HashSet<String> = ctx.db.all::<String>("SELECT question FROM question_reviews WHERE decision = 'rejected'", [])?.into_iter().collect();
     let entries = match after_rowid {
-        Some(rowid) => ctx.db.all::<(String, String)>("SELECT id, body FROM implementer_entries WHERE kind IN ('question', 'focus') AND rowid > ? ORDER BY at, id", [rowid])?,
-        None => ctx.db.all::<(String, String)>("SELECT id, body FROM implementer_entries WHERE kind IN ('question', 'focus') ORDER BY at, id", [])?,
+        Some(rowid) => ctx.db.all::<(String, String)>(
+            "SELECT e.id, e.body FROM implementer_entries e
+             WHERE e.kind IN ('question', 'focus') AND e.rowid > ?
+               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
+             ORDER BY e.at, e.id",
+            [rowid],
+        )?,
+        None => ctx.db.all::<(String, String)>(
+            "SELECT e.id, e.body FROM implementer_entries e
+             WHERE e.kind IN ('question', 'focus')
+               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
+             ORDER BY e.at, e.id",
+            [],
+        )?,
     };
     // Comparing with every entry, task, finding, graveyard record and lead takes seconds and needs no connection: the writer is free
     // meanwhile.
     ctx.db.compute_released(|| {
+        let (pt, pq) = (PreparedSimilarity::new(title), PreparedSimilarity::new(question));
+        let hit = |t: Option<&str>| t.is_some_and(|t| !t.is_empty() && (pt.matches(t, &p) || pq.matches(t, &p)));
         for (id, body) in entries {
-            if rejected.contains(&id) {
-                continue;
-            }
             let same = match body.split_once("\n\n") { Some((first, rest)) => hit(Some(first)) || hit(Some(rest)), None => hit(Some(&body)) };
             if same {
                 return Some(id);

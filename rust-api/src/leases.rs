@@ -24,7 +24,7 @@ use crate::{
     people::{PersonRow, effective_tier, exception_needs_sync, is_badge, is_conflicted, limits, new_account_allowance, on_probation, person_row, require_person, sync_exception},
     replenish::{is_sourcing, replenish_with_reader, sourcing_progress, sourcing_refusal},
     tasks::{
-        FOLLOW_UP_REMOVED, LIVE_LEASE_SQL, SUBJECT_DECIDED, SUBJECT_REMOVED, SlotCounts, TaskRow, UNBOUNDED, UNSOLICITED, Withheld, WithheldSets, all_slot_counts, answer_of, answer_record_authors,
+        FOLLOW_UP_REMOVED, LIVE_LEASE_SQL, SUBJECT_DECIDED, SUBJECT_REMOVED, SlotCounts, TaskRow, UNBOUNDED, UNSOLICITED, Withheld, WithheldSets, all_slot_counts, already_reported_retire_after, answer_of, answer_record_authors,
         answer_record_lease, answered_duplicate_index, answered_duplicates, answered_or_pending_task_ids, has_pending_answer, is_answerable_kind, live_state, next_id, question_pick_embargo, record_review_history,
         settle_answered, single_answer_kinds, task_display_title, task_duplicate_texts, task_row, unique_pin_ids, withheld, withheld_sets,
     },
@@ -436,6 +436,84 @@ fn compiled_stuck_pattern(pattern: &str) -> Res<Arc<js::Regex>> {
     Ok(re)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IgnoredProgressReason {
+    DuplicateConsecutive,
+    RepeatedWaiting,
+}
+
+struct ProgressEvaluation {
+    progress_note_times: Vec<String>,
+    last_note_ignored: Option<IgnoredProgressReason>,
+}
+
+/// Evaluate lease notes in `seq` order under the `#61385` anti-squatting progress rules:
+/// identical consecutive `progress` notes and consecutive waiting/blocked/stuck `progress` notes do not
+/// advance the no-progress timer.
+fn evaluate_progress_notes(notes: &[(String, String, String)], pattern: &js::Regex) -> ProgressEvaluation {
+    let mut prev_norm: Option<String> = None;
+    let mut prev_progress_waiting = false;
+    let mut progress_note_times = Vec::with_capacity(notes.len());
+    let mut last_note_ignored = None;
+    for (kind, content, at) in notes {
+        let norm = normalise_text(content);
+        if kind == "progress" {
+            let waiting = pattern.find(content).is_some() && !says_unblocked(content);
+            let duplicate_consecutive = prev_norm.as_deref() == Some(norm.as_str());
+            let repeated_waiting = waiting && prev_progress_waiting;
+            prev_norm = Some(norm);
+            prev_progress_waiting = waiting;
+            if duplicate_consecutive {
+                last_note_ignored = Some(IgnoredProgressReason::DuplicateConsecutive);
+                continue;
+            }
+            if repeated_waiting {
+                last_note_ignored = Some(IgnoredProgressReason::RepeatedWaiting);
+                continue;
+            }
+            last_note_ignored = None;
+        } else {
+            prev_norm = Some(norm);
+            prev_progress_waiting = false;
+            last_note_ignored = None;
+        }
+        progress_note_times.push(at.clone());
+    }
+    ProgressEvaluation { progress_note_times, last_note_ignored }
+}
+
+/// Warning metadata for `POST /leases/:id/notes` when a `progress` note on an active lease was stored
+/// but ignored for the no-progress timer under `#61385` (`duplicate_consecutive` or `repeated_waiting`).
+fn progress_note_warning(ctx: &Ctx, l: &LeaseRow) -> Res<Option<Value>> {
+    let Some(rule) = ctx.policy.at(&["leases", "stuck"]).filter(|r| js::truthy(Some(r)) && l.state == "active") else { return Ok(None) };
+    if ctx.db.exists(
+        "SELECT 1 AS x FROM submissions s LEFT JOIN prs p ON p.pr = s.pr WHERE s.lease = ? AND COALESCE(p.state, 'open') IN ('open', 'merged') LIMIT 1",
+        [&l.id],
+    )? {
+        return Ok(None);
+    }
+    let notes = ctx.db.all::<(String, String, String)>("SELECT type, content, at FROM notes WHERE lease = ? ORDER BY seq", [&l.id])?;
+    let pattern = rule.get("blocked_note_pattern").map_or_else(String::new, |p| js::string_of(Some(p)));
+    let pattern = compiled_stuck_pattern(&pattern)?;
+    let eval = evaluate_progress_notes(&notes, &pattern);
+    let Some(why) = eval.last_note_ignored else { return Ok(None) };
+    let minutes = |k: &str| (js::number_of(rule.get(k)) * MIN as f64) as i64;
+    let grace = lease_outage_grace_at(ctx, &l.id)?.filter(|g| !g.is_empty());
+    let last = std::iter::once(l.issued_at.clone()).chain(grace).chain(eval.progress_note_times).chain(sourcing_progress(ctx, &l.id)?).max();
+    let release_at = last.and_then(|at| js::parse_date(&at)).map(|at| iso(at + minutes("no_progress_minutes") + minutes("release_after_minutes")));
+    let (reason, detail) = match why {
+        IgnoredProgressReason::DuplicateConsecutive => (
+            "duplicate-progress-note",
+            "Consecutive progress notes with identical normalized text do not reset the no-progress timer; post distinct substantive progress or link a PR submission before release_at.",
+        ),
+        IgnoredProgressReason::RepeatedWaiting => (
+            "repeated-waiting-progress-note",
+            "Consecutive progress notes matching blocked/waiting/stuck (without unblocked wording) do not reset the no-progress timer; link the PR submission or post substantive unblocked progress before release_at.",
+        ),
+    };
+    Ok(Some(json!({ "reason": reason, "release_at": release_at, "detail": detail })))
+}
+
 /// Whether an active lease is stuck (policy leases.stuck). Progress is a note that does not say blocked/waiting, or an
 /// open/merged linked submission; heartbeats are not progress. A note says blocked only when its type is in
 /// `blocked_note_types` (policy: `obstacle`; absent = every type) and its text matches `blocked_note_pattern`, so a
@@ -465,27 +543,8 @@ pub fn stuck_state(ctx: &Ctx, l: &LeaseRow, now: Ms) -> Res<Option<StuckState>> 
             // Consecutive progress notes with identical normalized text and repeated waiting/stuck progress notes do
             // not advance the no-progress clock (#61385).
             let grace = lease_outage_grace_at(ctx, &l.id)?.filter(|g| !g.is_empty());
-            let mut prev_norm: Option<String> = None;
-            let mut prev_progress_waiting = false;
-            let mut progress_note_times = Vec::with_capacity(notes.len());
-            for (kind, content, at) in &notes {
-                let norm = normalise_text(content);
-                if kind == "progress" {
-                    let waiting = pattern.find(content).is_some() && !says_unblocked(content);
-                    let duplicate_consecutive = prev_norm.as_deref() == Some(norm.as_str());
-                    let repeated_waiting = waiting && prev_progress_waiting;
-                    prev_norm = Some(norm);
-                    prev_progress_waiting = waiting;
-                    if duplicate_consecutive || repeated_waiting {
-                        continue;
-                    }
-                } else {
-                    prev_norm = Some(norm);
-                    prev_progress_waiting = false;
-                }
-                progress_note_times.push(at.clone());
-            }
-            let last = std::iter::once(l.issued_at.clone()).chain(grace).chain(progress_note_times).chain(sourcing_progress(ctx, &l.id)?).max();
+            let eval = evaluate_progress_notes(&notes, &pattern);
+            let last = std::iter::once(l.issued_at.clone()).chain(grace).chain(eval.progress_note_times).chain(sourcing_progress(ctx, &l.id)?).max();
             last.and_then(|at| js::parse_date(&at)).map(|at| at + minutes("no_progress_minutes"))
         }
     };
@@ -1137,6 +1196,8 @@ fn is_deprioritized_review_task(ctx: &Ctx, t: &TaskRow) -> bool {
 #[derive(Default)]
 struct OnTask {
     counts: SlotCounts,
+    /// Releases with `release_reason = 'already-reported'` on this task.
+    already_reported: i64,
     /// The last end (or start) of a review of an object.
     last_review: Option<String>,
     /// The declarations on its active and fulfilled leases.
@@ -1150,15 +1211,17 @@ fn leases_of_offered(ctx: &Ctx, agents: bool) -> Res<HashMap<String, OnTask>> {
     let backlog = if task_window(ctx).enabled { "AND t.backlog = 0" } else { "" };
     let agent = if agents { "l.agent" } else { "NULL" };
     let mut out: HashMap<String, OnTask> = HashMap::new();
-    let rows = ctx.db.all::<(String, i64, i64, String, Option<String>)>(&format!(
-        "SELECT l.task, l.state = 'active', l.state = 'fulfilled', CASE WHEN l.kind IN ('object-review', 'statement-check') THEN COALESCE(l.ended_at, l.issued_at) ELSE '' END,
+    let rows = ctx.db.all::<(String, i64, i64, i64, String, Option<String>)>(&format!(
+        "SELECT l.task, l.state = 'active', l.state = 'fulfilled', (l.state = 'released' AND l.release_reason = 'already-reported'),
+          CASE WHEN l.kind IN ('object-review', 'statement-check') THEN COALESCE(l.ended_at, l.issued_at) ELSE '' END,
           CASE WHEN l.state IN ('active', 'fulfilled') THEN {agent} END
          FROM {offered} CROSS JOIN leases l ON l.task = t.id WHERE t.base_state = 'open' {backlog} AND t.available_at <= ? AND t.id != ?"
     ), params![ctx.now_iso(), UNSOLICITED])?;
-    for (task, active, fulfilled, reviewed, agent) in rows {
+    for (task, active, fulfilled, already_reported, reviewed, agent) in rows {
         let on = out.entry(task).or_default();
         on.counts.active += active;
         on.counts.fulfilled += fulfilled;
+        on.already_reported += already_reported;
         on.last_review = on.last_review.take().max(Some(reviewed).filter(|r| !r.is_empty()));
         on.agents.extend(agent);
     }
@@ -1170,7 +1233,8 @@ pub struct Candidate {
     /// 0 high/critical finding review, 1 other finding review (priority 60),
     /// 2 starved other review (statement-check/object-review idle with 0 active holders >= review_starvation_hours),
     /// 3 directed question (>= 50), 4 other review, 5 newcomer track, 6 the rest (incl. bulk lead-research capped < 50),
-    /// 7 deprioritized finding review.
+    /// 7 non-sourcing lead-research previously released as `already-reported` (when `dispatch.deprioritize_already_reported`),
+    /// 8 deprioritized finding review.
     pub class: u8,
     ratio: f64,
     same_family: u8,
@@ -1281,6 +1345,7 @@ fn rank_candidates_in(
     let strict_kinds = single_answer_kinds(ctx);
     let strict = withheld_sets(ctx, answered_or_pending_task_ids(ctx)?)?;
     let (directed_min, directed_kinds) = (directed_min(ctx), directed_kinds(ctx));
+    let deprioritize_ar = ctx.policy.on(&["dispatch", "deprioritize_already_reported"]);
     let mut leases = leases_of_offered(ctx, !fams.is_empty())?;
 
     // Duplicates are looked up only when a task that could be offered has a title long enough to compare.
@@ -1323,7 +1388,7 @@ fn rank_candidates_in(
             exclude("guardrail-held");
             continue;
         }
-        let OnTask { counts, last_review, agents } = leases.remove(&t.id).unwrap_or_default();
+        let OnTask { counts, already_reported, last_review, agents } = leases.remove(&t.id).unwrap_or_default();
         if t.slots != UNBOUNDED && (counts.active + counts.fulfilled) as f64 >= t.slots {
             out.tracks.exclude(&track, "slots-full");
             continue;
@@ -1365,13 +1430,14 @@ fn rank_candidates_in(
             continue;
         }
         let deprioritized_review = review && is_deprioritized_review_task(ctx, &t);
+        let already_reported_demoted = deprioritize_ar && !review && t.kind == "lead-research" && !is_sourcing(&t) && already_reported > 0;
         let finding_review = review && !deprioritized_review && t.kind == "finding-review";
         let high = finding_review && sev_rank(t.subject_severity.as_deref().unwrap_or("")) >= 3;
         let last = last_review.and_then(|at| js::parse_date(&at)).into_iter().chain(js::parse_date(&t.available_at)).max().unwrap_or(0);
         let starved = review && !deprioritized_review && t.kind != "finding-review" && counts.active == 0 && starvation.is_some_and(|s| (now - last) as f64 >= s);
-        let directed = directed_min.is_some_and(|min| t.priority >= min) && directed_kinds.as_ref().is_none_or(|k| k.contains(&t.kind))
+        let directed = !already_reported_demoted && directed_min.is_some_and(|min| t.priority >= min) && directed_kinds.as_ref().is_none_or(|k| k.contains(&t.kind))
             && (is_focus_lab_task(&t) || (!strict.answered.contains(&t.id) && !strict.in_review.contains(&t.id)));
-        let class = if deprioritized_review { 7 } else if high { 0 } else if finding_review { 1 } else if starved { 2 } else if directed { 3 } else if review { 4 }
+        let class = if deprioritized_review { 8 } else if already_reported_demoted { 7 } else if high { 0 } else if finding_review { 1 } else if starved { 2 } else if directed { 3 } else if review { 4 }
             else if newcomer && t.skill_track == newcomer_track { 5 } else { 6 };
         let share = |n: i64| if t.slots == 0.0 { 0.0 } else { n as f64 / t.slots };
         out.eligible.push(Candidate {
@@ -1646,6 +1712,22 @@ fn lease_public_with_reserved(ctx: &Ctx, l: &LeaseRow, reserved: &[String], boun
 pub fn in_grace(ctx: &Ctx, l: &LeaseRow, now: Ms) -> bool {
     let grace = js::number_of(ctx.policy.at(&["leases", "grace_minutes"])) * MIN as f64;
     l.ended_at.as_deref().and_then(js::parse_date).is_some_and(|ended| now as f64 <= ended as f64 + grace)
+}
+
+/// True when `l` was released by the stuck-lease sweeper (`no-progress`, with `$.stuck` in its
+/// `lease.release` audit entry) and is still within `leases.grace_minutes`. Releases caused by a
+/// closed-unmerged PR or PR-author mismatch also use `release_reason = 'no-progress'` without
+/// `$.stuck` and deliberately do NOT receive a linking grace window.
+pub fn in_no_progress_grace(ctx: &Ctx, l: &LeaseRow, now: Ms) -> Res<bool> {
+    if l.state != "released" || l.release_reason.as_deref() != Some("no-progress") || !in_grace(ctx, l, now) {
+        return Ok(false);
+    }
+    Ok(ctx.db.get::<Option<String>>(
+        "SELECT json_extract(data, '$.stuck') FROM audit
+         WHERE object = ? AND op = 'lease.release'
+         ORDER BY seq DESC LIMIT 1",
+        [&l.id],
+    )?.flatten().is_some())
 }
 
 /// Whether `holder` may hold one more active lease: the claim-time limit, for a lease that is put back to active.
@@ -2471,6 +2553,49 @@ fn notes_for(ctx: &Ctx, task: &str, after: f64, boundary: &str) -> Res<Vec<(Stri
     }).collect())
 }
 
+/// Prior `already-reported` releases and open `prior-work` reports on a task (or its leases), surfaced prominently
+/// in `work_packet` so a subsequent holder checks cited records first instead of duplicating prior analysis.
+fn prior_duplicate_reports(ctx: &Ctx, t: &TaskRow, boundary: &str) -> Res<Option<Value>> {
+    if !ctx.policy.on(&["dispatch", "deprioritize_already_reported"]) || is_sourcing(t) {
+        return Ok(None);
+    }
+    let reopened = ctx.db.get::<String>(
+        "SELECT at FROM audit WHERE object = ? AND op = 'task.state' AND reason = 'answer-reverted' ORDER BY seq DESC LIMIT 1",
+        [&t.id],
+    )?.unwrap_or_default();
+    let (ar_leases, ar_holders) = ctx.db.get::<(i64, i64)>(
+        "SELECT COUNT(*), COUNT(DISTINCT holder) FROM leases
+         WHERE task = ? AND state = 'released' AND release_reason = 'already-reported' AND COALESCE(ended_at, '') > ?",
+        [&t.id, &reopened],
+    )?.unwrap_or((0, 0));
+    let reports = ctx.db.all::<(String, String, i64, Option<String>, Option<String>, String)>(
+        "SELECT r.id, r.object, r.reporter, r.url, r.note, r.at FROM reports r
+         WHERE r.kind = 'prior-work' AND r.state = 'open'
+           AND (r.object = ?1 OR r.object IN (SELECT id FROM leases WHERE task = ?1))
+           AND r.at > ?2
+         ORDER BY r.at DESC, r.id DESC LIMIT 5",
+        [&t.id, &reopened],
+    )?;
+    if ar_leases == 0 && reports.is_empty() {
+        return Ok(None);
+    }
+    let items: Vec<Value> = reports.into_iter().map(|(id, object, reporter, url, note, at)| {
+        let mut row = json!({ "id": id, "object": object, "url": url, "at": at });
+        if let Some(note) = note.filter(|n| !n.is_empty()) {
+            row["note"] = envelope(ctx, &note, &id, Some(reporter), Some(boundary));
+        }
+        row
+    }).collect();
+    let threshold = already_reported_retire_after(ctx);
+    Ok(Some(json!({
+        "already_reported_leases": ar_leases,
+        "distinct_reporters": ar_holders,
+        "retire_threshold": threshold,
+        "prior_work_reports": items,
+        "guidance": "Prior contributor(s) flagged this task as already-reported or filed a prior-work report. Verify the cited record(s) and knowledge_context.prior_holds against the pinned code first; if the question is already answered on the same target and pin, file POST /api/v1/reports/prior-work and release with reason 'already-reported' (with an outcome note).",
+    })))
+}
+
 /// Newest outcome per closed attempt, even when the task's notes extend beyond the first page.
 fn recent_outcomes(ctx: &Ctx, t: &TaskRow, boundary: &str) -> Res<Value> {
     let rows = ctx.db.all::<(i64, String, String, i64, String, String, String, i64)>(
@@ -2912,6 +3037,9 @@ pub fn work_packet(ctx: &Ctx, l: &LeaseRow) -> Res<Value> {
     }
     if !independent {
         out["recent_outcomes"] = recent_outcomes(ctx, &t, &boundary)?;
+        if let Some(dups) = prior_duplicate_reports(ctx, &t, &boundary)? {
+            out["prior_duplicate_reports"] = dups;
+        }
     }
     out["reserved_ids"] = json!(reserved);
     out["heartbeat"] = heartbeat.into();
@@ -3208,7 +3336,12 @@ pub fn post_note(ctx: &Ctx, person: i64, id: &str, body: &Object, request_id: &s
             }
         }
         let Some(kind) = kind_raw.filter(|t| types.iter().any(|x| x == t)) else { return bad_input(format!("type must be one of {}", types.join(","))) };
-        record_note_in_tx(ctx, person, &l, kind, body, request_id)
+        let mut out = record_note_in_tx(ctx, person, &l, kind, body, request_id)?;
+        if l.state == "active" && kind == "progress" && let Some(warning) = progress_note_warning(ctx, &l)? {
+            out["resets_no_progress"] = false.into();
+            out["no_progress_warning"] = warning;
+        }
+        Ok(out)
     })
 }
 
@@ -3687,10 +3820,11 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
             return fail(Category::NotEligible, "misalignment-verify-api-only");
         }
         let now = ctx.now();
+        let no_progress_grace = in_no_progress_grace(ctx, &fresh, now)?;
         let linkable = match fresh.state.as_str() {
             "active" | "fulfilled" => true,
             "expired" => in_grace(ctx, &fresh, now),
-            "released" => fresh.release_reason.as_deref() == Some("submitted") && in_grace(ctx, &fresh, now),
+            "released" => (fresh.release_reason.as_deref() == Some("submitted") && in_grace(ctx, &fresh, now)) || no_progress_grace,
             _ => false,
         };
         if !linkable {
@@ -3744,7 +3878,7 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
             None if prev_closing && fresh.state == "fulfilled" => true,
             None => is_closing(&fresh, body),
         };
-        let ends = closing && matches!(fresh.state.as_str(), "active" | "expired");
+        let ends = closing && (matches!(fresh.state.as_str(), "active" | "expired") || no_progress_grace);
         if ends && known.is_none() && unverified_fulfilled(ctx, &fresh)? >= UNVERIFIED_SUBMISSIONS_CAP {
             return Err(unverified().into());
         }
@@ -3775,7 +3909,7 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
         }
         let mut reopened = false;
         if ends {
-            ctx.db.run("UPDATE leases SET state = 'fulfilled', ended_at = COALESCE(ended_at, ?) WHERE id = ?", [&now_iso, &l.id])?;
+            ctx.db.run("UPDATE leases SET state = 'fulfilled', release_reason = NULL, ended_at = COALESCE(ended_at, ?) WHERE id = ?", [&now_iso, &l.id])?;
             append_audit(ctx, AuditInput {
                 at: now_iso.clone(), actor: actor.into(), op: "lease.fulfill", object: l.id.clone(), prior_state: Some(fresh.state.clone()), new_state: Some("fulfilled".into()),
                 request_id: request_id.into(), data: json!({ "pr": pr }), ..Default::default()

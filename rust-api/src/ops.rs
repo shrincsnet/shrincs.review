@@ -6,7 +6,7 @@ use crate::{
     audit::{AuditInput, append_audit}, autoreview::apply_result, checker::{internal_hmac::{HmacHeaders, InternalTier, RequestBinding, verify_internal_tiered}, replenish::replenish_policy}, context::Ctx,
     controls::{delete_control, get_control, set_control}, db::{bind, number},
     implementers::{offer_for, operator_audit, operator_audit_entries, pending_roster, reservations, reserve, verify_fixed}, internal::release_on_close, js, ledger_reads::{read_ledger_entries, read_ledger_watermark},
-    leases::{in_grace, lease_is_api_only_misalignment, lease_public, lease_row, link_submission, void_foreign_submissions}, onboarding::standing,
+    leases::{in_grace, in_no_progress_grace, lease_is_api_only_misalignment, lease_public, lease_row, link_submission, void_foreign_submissions}, onboarding::standing,
     people::{
         REVERSAL_EVENT, effective_tier, is_badge, is_maintainer, limits, limits_key, on_probation, person_row, public_exception, public_implementer, refresh_tier, require_person, sync_exception,
     },
@@ -894,13 +894,17 @@ fn review_result(ctx: &Ctx, ev: &Object, reviewer: i64, subject: &str, request_i
 pub fn verify_lease(ctx: &Ctx, lease: Option<&str>, holder: Option<&str>, finding: Option<&str>) -> Res<Value> {
     let Some(lease) = lease.filter(|l| !l.is_empty()) else { return invalid("lease") };
     let Some(l) = lease_row(ctx, lease)? else { return Ok(json!({ "lease": lease, "valid": false, "reason": "unknown-lease" })) };
-    let submitted = l.state == "expired" || (l.state == "released" && l.release_reason.as_deref() == Some("submitted"));
-    let grace = submitted && (in_grace(ctx, &l, ctx.now()) || ctx.db.exists(
-        "SELECT 1 AS x FROM prs WHERE lease = ?1 AND author = ?2 AND state IN ('open', 'closed')
-          UNION
-          SELECT 1 AS x FROM submissions WHERE lease = ?1
-          LIMIT 1", params![l.id, l.holder],
-    )?);
+    let now = ctx.now();
+    let grace = match (l.state.as_str(), l.release_reason.as_deref()) {
+        ("expired", _) | ("released", Some("submitted")) => in_grace(ctx, &l, now) || ctx.db.exists(
+            "SELECT 1 AS x FROM prs WHERE lease = ?1 AND author = ?2 AND state IN ('open', 'closed')
+              UNION
+              SELECT 1 AS x FROM submissions WHERE lease = ?1
+              LIMIT 1", params![l.id, l.holder],
+        )?,
+        ("released", Some("no-progress")) => in_no_progress_grace(ctx, &l, now)?,
+        _ => false,
+    };
     let reserved = ctx.db.all::<String>("SELECT id FROM lease_ids WHERE lease = ?", [&l.id])?;
     let person = ctx.db.get::<(String, Option<String>)>("SELECT tier, suspended_reason FROM people WHERE id = ?", [l.holder])?;
     let suspended = person.as_ref().is_some_and(|p| p.1.as_ref().is_some_and(|r| !r.is_empty()));

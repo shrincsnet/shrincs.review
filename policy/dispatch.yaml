@@ -74,6 +74,11 @@ no_reoffer_release_reasons: [already-reported, premise-doubtful, out-of-scope]
 # releases count. 0 or absent turns the rule off.
 # SEC-15: Require 3 distinct people before retiring an unanswered question under already-reported-unlinked.
 already_reported_retire_after: 3
+# Deprioritize open non-sourcing lead-research tasks that one or more contributors have already released as
+# already-reported so fresh untouched questions are offered first instead of cycling known duplicates back-to-back
+# across contributors. Such tasks remain eligible (behind untouched questions) so they can still reach the SEC-15
+# 3-person retirement quorum, and their work packet surfaces prior already-reported counts and prior-work reports.
+deprioritize_already_reported: true
 # Refilling the question pool (ADR 0040, owner direction 2026-12-13, dispatch-5). This block replaces
 # seed_autospawn_when_general_slots_below, which no code ever read. The pool is the question tasks the API could issue
 # now: open lead-research tasks with a free slot, no active holder, no merged answer and no answer waiting in an open

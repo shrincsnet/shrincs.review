@@ -7,7 +7,7 @@
 //! someone else's finding from the task is accepted.
 use crate::{
     audit::{AuditInput, append_audit},
-    checker::{envelope::{envelope, new_boundary}, follow_ups::{follow_up_leads, follow_up_policy, similar}},
+    checker::{envelope::{envelope, new_boundary}, follow_ups::{PreparedSimilarity, follow_up_leads, follow_up_policy}},
     context::Ctx,
     db::Args,
     implementers::{AskInput, AskKind, EntryRow, ask_policy, asks_today, contributor_text, is_implementer, open_ask_task, store_ask},
@@ -21,7 +21,7 @@ use crate::{
 use indexmap::IndexSet;
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const TITLE_MAX: usize = 200;
 pub const QUESTION_MAX: usize = 1000;
@@ -192,19 +192,31 @@ pub fn check_net_node_question_paths(ctx: &Ctx, title: &str, question: &str, tar
 
 fn duplicate_in_entries(ctx: &Ctx, title: &str, question: &str, except: Option<&str>, after_rowid: Option<i64>) -> Res<Option<String>> {
     let p = follow_up_policy(&ctx.policy);
-    let hit = |texts: [&str; 2]| texts.iter().any(|t| similar(t, title, &p) || similar(t, question, &p));
-    let rejected: HashSet<String> = ctx.db.all::<String>("SELECT question FROM question_reviews WHERE decision = 'rejected'", [])?.into_iter().collect();
     // (id, body, round task), in the order they are compared.
     type Candidate = (String, String, Option<String>);
     let entries = match after_rowid {
-        Some(rowid) => ctx.db.all::<Candidate>("SELECT id, body, round_task FROM implementer_entries WHERE kind IN ('question', 'focus') AND rowid > ? ORDER BY at, id", [rowid])?,
-        None => ctx.db.all::<Candidate>("SELECT id, body, round_task FROM implementer_entries WHERE kind IN ('question', 'focus') ORDER BY at, id", [])?,
+        Some(rowid) => ctx.db.all::<Candidate>(
+            "SELECT e.id, e.body, e.round_task FROM implementer_entries e
+             WHERE e.kind IN ('question', 'focus') AND e.rowid > ?
+               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
+             ORDER BY e.at, e.id",
+            [rowid],
+        )?,
+        None => ctx.db.all::<Candidate>(
+            "SELECT e.id, e.body, e.round_task FROM implementer_entries e
+             WHERE e.kind IN ('question', 'focus')
+               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
+             ORDER BY e.at, e.id",
+            [],
+        )?,
     };
     // The comparison with every entry is the slow part, and needs no connection: the writer is free meanwhile.
     let similar_entries: Vec<(String, Option<String>)> = ctx.db.compute_released(|| {
+        let (pt, pq) = (PreparedSimilarity::new(title), PreparedSimilarity::new(question));
+        let hit = |texts: [&str; 2]| texts.iter().any(|t| pt.matches(t, &p) || pq.matches(t, &p));
         entries
             .into_iter()
-            .filter(|(id, body, _)| Some(id.as_str()) != except && !rejected.contains(id) && { let (t, q) = split(body); hit([t, q]) })
+            .filter(|(id, body, _)| Some(id.as_str()) != except && { let (t, q) = split(body); hit([t, q]) })
             .map(|(id, _, round_task)| (id, round_task))
             .collect()
     })?;
@@ -220,7 +232,8 @@ fn duplicate_in_entries(ctx: &Ctx, title: &str, question: &str, except: Option<&
 fn duplicate_in_follow_ups(ctx: &Ctx, title: &str, question: &str) -> Option<String> {
     let repo = ctx.repo.as_deref()?;
     let p = follow_up_policy(&ctx.policy);
-    let hit = |texts: [&str; 2]| texts.iter().any(|t| similar(t, title, &p) || similar(t, question, &p));
+    let (pt, pq) = (PreparedSimilarity::new(title), PreparedSimilarity::new(question));
+    let hit = |texts: [&str; 2]| texts.iter().any(|t| pt.matches(t, &p) || pq.matches(t, &p));
     follow_up_leads(repo).0.iter().find(|d| d.state == "proposed" && hit([&d.title, &d.question])).map(|d| d.id.clone())
 }
 

@@ -174,6 +174,42 @@ pub fn jaccard(a: &[String], b: &[String]) -> f64 {
     shared as f64 / (a.len() + b.len() - shared) as f64
 }
 
+/// Pre-normalised & pre-tokenized needle for repeated `similar` comparisons against a large corpus.
+pub struct PreparedSimilarity {
+    norm: String,
+    tokens: Vec<String>,
+}
+
+impl PreparedSimilarity {
+    pub fn new(text: &str) -> Self {
+        let norm = normalise_text(text);
+        let toks = if norm.is_empty() { vec![] } else { tokens(text) };
+        Self { norm, tokens: toks }
+    }
+
+    /// Mathematically equivalent to `similar(other, original, p)` without re-normalising/re-tokenizing `original`.
+    pub fn matches(&self, other: &str, p: &FollowUpPolicy) -> bool {
+        if self.norm.is_empty() {
+            return false;
+        }
+        let nb = normalise_text(other);
+        if nb.is_empty() {
+            return false;
+        }
+        if self.norm == nb {
+            return true;
+        }
+        if (self.tokens.len() as f64) < p.min_tokens {
+            return false;
+        }
+        let tb = tokens(other);
+        if (tb.len() as f64) < p.min_tokens {
+            return false;
+        }
+        jaccard(&self.tokens, &tb) >= p.similarity
+    }
+}
+
 /// Two texts are duplicates when equal after normalisation, or (both long enough) token-Jaccard ≥ the threshold.
 pub fn similar(a: &str, b: &str, p: &FollowUpPolicy) -> bool {
     let (na, nb) = (normalise_text(a), normalise_text(b));
