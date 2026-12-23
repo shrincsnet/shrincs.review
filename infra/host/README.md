@@ -27,7 +27,7 @@ Outputs:
 | Path | Meaning |
 |---|---|
 | `dist/rust-api/shrincs-api` | the Task API for arm64, the same file from every machine (`scripts/package/rust-api.Dockerfile`) |
-| `dist/lambda/<name>.zip` | one per `infra/lambdas/<name>/main.ts`; single `index.mjs`, handler `index.handler`, Node 22 ESM |
+| `dist/lambda/<name>.zip` | one per `infra/lambdas/<name>/main.ts`; `index.mjs` plus `worker.mjs` when `infra/lambdas/<name>/worker.ts` exists, handler `index.handler`, Node 22 ESM |
 | `dist/lambda/manifest.json` | name, zip, sha256, `base64_sha256` (OpenTofu `source_code_hash`), `REQUIRED_ENV` |
 | `dist/api-host/api-host-<version>.tar.gz` | the release (reproducible: sorted entries, mtime 0, uid/gid 0) |
 | `dist/api-host/api-host-<version>.tar.gz.sha256` | `sha256sum -c` format |

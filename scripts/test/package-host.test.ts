@@ -196,7 +196,11 @@ describe("host release", () => {
     for (const rel of ["baseline", "governance", "tasks", "findings", "reviews", "decisions", "leads", "graveyard", "graph", "people", "notices"]) {
       if (existsSync(join(fixtureContent, rel))) cpSync(join(fixtureContent, rel), join(fixtureRepo, rel), { recursive: true });
     }
+    // A tracked regular file replaced by a FIFO in the worktree must be skipped, not block the packager.
+    writeFileSync(join(fixtureRepo, "config/fifo-test.json"), "{}\n");
     expect(spawnSync("git", ["add", "."], { cwd: fixtureRepo }).status).toBe(0);
+    rmSync(join(fixtureRepo, "config/fifo-test.json"));
+    expect(spawnSync("mkfifo", [join(fixtureRepo, "config/fifo-test.json")]).status).toBe(0);
 
     const bunTgz = join(tmp, "bun.tgz");
     const ls = join(tmp, "ls.tgz");
@@ -226,6 +230,7 @@ describe("host release", () => {
       "content/protocol/protocol.txt", "host/install.sh", "host/pins.json", "host/litestream.yml.tmpl", "host/systemd/shrincs-api.service", "release.json", "SHA256SUMS"]) {
       expect(existsSync(join(rel, p)), p).toBe(true);
     }
+    expect(existsSync(join(rel, "content/config/fifo-test.json"))).toBe(false);
     expect(existsSync(join(rel, "host/src"))).toBe(false);
     expect(readdirSync(join(rel, "app"))).toEqual(["hostctl.js"]);
     // Match install.sh: per-file success lines can exceed spawnSync's output buffer.

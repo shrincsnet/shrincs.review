@@ -6,7 +6,7 @@
 //   content/                           the git-tracked files the API reads at run time, all mode 0644 (CONTENT_ROOT; ADR 5010)
 //   host/                              install.sh, operator commands, systemd units, litestream template, README, pins, api.env.sample
 //   release.json, SHA256SUMS
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { readTar, createTarGz, type TarEntry } from "./tar.ts";
@@ -218,12 +218,37 @@ export async function packageHost(o: HostBuildOptions): Promise<HostManifest> {
     if (/^crosstest\/vectors\/TVS-[^/]+\.md$/.test(rel) || /^crosstest\/adapters\/ADP-[^/]+\/ADP-[^/]+\.md$/.test(rel)) return true;
     return false;
   };
-  const tracked = run("git", ["ls-files", "-z"], o.repoRoot).split("\0").filter(Boolean).sort();
+  // Index modes select regular files only (skip symlinks 120000 and submodules 160000) without three stat calls per path.
+  // A tracked symlink (120000) whose worktree copy is a regular file (core.symlinks=false checkout) is now excluded;
+  // the old lstat check excluded it only when the worktree entry itself was a symlink.
+  const tracked = run("git", ["ls-files", "-s", "-z"], o.repoRoot)
+    .split("\0")
+    .filter(Boolean)
+    .flatMap((entry) => {
+      const tab = entry.indexOf("\t");
+      const mode = tab > 0 ? entry.slice(0, entry.indexOf(" ")) : "";
+      return (mode === "100644" || mode === "100755") && tab > 0 ? [entry.slice(tab + 1)] : [];
+    })
+    .sort();
   for (const rel of tracked) {
     if (!isRuntimeContent(rel)) continue;
     const abs = join(o.repoRoot, rel);
-    if (!existsSync(abs) || lstatSync(abs).isSymbolicLink() || !statSync(abs).isFile()) continue; // deleted, symlink, or submodule
-    add(`content/${rel}`, readFileSync(abs), 0o644);
+    let data: Buffer | undefined;
+    let fd: number | undefined;
+    try {
+      // O_NOFOLLOW keeps a symlink in the working tree from standing in for a tracked regular file, and O_NONBLOCK
+      // keeps a FIFO from blocking open; fstatSync restores the old regular-files-only rule (skip sockets, devices).
+      fd = openSync(abs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      if (!fstatSync(fd).isFile()) continue; // not a regular file (FIFO, socket, device, directory)
+      data = readFileSync(fd);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR" || code === "EISDIR" || code === "ELOOP") continue; // deleted (or a parent replaced by a file), directory, or symlink in this checkout
+      throw e;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    add(`content/${rel}`, data!, 0o644);
   }
 
   const hostDir = join(o.repoRoot, "infra", "host");
