@@ -140,6 +140,58 @@ fn links_do_not_lead_out_of_the_checkout() {
     assert_eq!(loader::load_policy(&tree).err().unwrap(), "policy/rates.yaml: .nan and .inf are not supported");
 }
 
+/// The content loader walks and reads records without a per-file realpath; a link must still not lead out of the checkout.
+#[test]
+fn walked_records_do_not_lead_out_of_the_checkout() {
+    let t = Temp::new();
+    let (tree, outside) = (t.join("tree"), t.join("outside"));
+    content_tree(&tree, None);
+    fs::create_dir_all(&outside).unwrap();
+    let record = |id: &str| format!("---\nid: {id}\ntype: task\ntitle: {id}\n---\nbody\n");
+    // (a) A task link to an outside file is no task.
+    let outside_task = outside.join("TASK-000009.md");
+    fs::write(&outside_task, record("TASK-000009")).unwrap();
+    symlink(&outside_task, tree.join("tasks/TASK-000009.md")).unwrap();
+    // (b) A finding dir link to an outside dir whose finding.md links back inside: its other dirs stay outside.
+    let d = outside.join("fnd");
+    fs::create_dir_all(d.join("reviews")).unwrap();
+    fs::create_dir_all(d.join("decisions")).unwrap();
+    fs::create_dir_all(d.join("evidence")).unwrap();
+    symlink(tree.join("findings/FND-000001/finding.md"), d.join("finding.md")).unwrap();
+    fs::write(d.join("reviews/REV-1.md"), record("REV-1")).unwrap();
+    fs::write(d.join("decisions/DEC-1.md"), record("DEC-1")).unwrap();
+    fs::write(d.join("evidence/poc.txt"), "outside").unwrap();
+    symlink(&d, tree.join("findings/FND-000002")).unwrap();
+    // (c) A real finding dir whose reviews link leads outside reads no reviews.
+    let c = tree.join("findings/FND-000003");
+    fs::create_dir_all(&c).unwrap();
+    fs::write(c.join("finding.md"), record("FND-000003")).unwrap();
+    let outside_reviews = outside.join("reviews");
+    fs::create_dir_all(&outside_reviews).unwrap();
+    fs::write(outside_reviews.join("REV-000001.md"), record("REV-000001")).unwrap();
+    symlink(&outside_reviews, c.join("reviews")).unwrap();
+    // (d) Links within the checkout are followed, and keep the link path as their display path.
+    let inside = tree.join("store/fnd");
+    fs::create_dir_all(inside.join("reviews")).unwrap();
+    fs::write(inside.join("finding.md"), record("FND-000004")).unwrap();
+    fs::write(inside.join("reviews/REV-000002.md"), record("REV-000002")).unwrap();
+    symlink(&inside, tree.join("findings/FND-000004")).unwrap();
+    symlink(tree.join("tasks/TASK-000001.md"), tree.join("tasks/TASK-000010.md")).unwrap();
+
+    let repo = loader::load_repo(&tree).unwrap();
+    let tasks: Vec<&str> = repo.tasks.iter().map(|r| r.path.as_str()).collect();
+    assert!(!tasks.contains(&"tasks/TASK-000009.md"), "{tasks:?}");
+    assert!(tasks.contains(&"tasks/TASK-000010.md"), "{tasks:?}");
+    let finding = |dir: &str| repo.findings.iter().find(|f| f.dir == dir).unwrap_or_else(|| panic!("{dir}"));
+    let b = finding("findings/FND-000002");
+    assert_eq!(b.dir, "findings/FND-000002");
+    assert!(b.reviews.is_empty() && b.decisions.is_empty() && b.evidence.is_empty(), "{b:?}");
+    let c = finding("findings/FND-000003");
+    assert!(c.reviews.is_empty(), "{:?}", c.reviews.iter().map(|r| &r.path).collect::<Vec<_>>());
+    let d = finding("findings/FND-000004");
+    assert_eq!(d.reviews.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["findings/FND-000004/reviews/REV-000002.md"]);
+}
+
 #[test]
 fn missing_secrets_are_named() {
     for name in SECRETS {
