@@ -189,11 +189,17 @@ pub fn to_number(s: &str) -> f64 {
     if t.is_empty() {
         return 0.0;
     }
-    let radix = |p: &str, r| t.strip_prefix(p).or_else(|| t.strip_prefix(&p.to_uppercase())).map(|d| {
-        if d.is_empty() || !d.chars().all(|c| c.is_digit(r)) { return f64::NAN }
-        d.chars().fold(0.0, |n, c| n * f64::from(r) + f64::from(c.to_digit(r).unwrap()))
-    });
-    if let Some(n) = radix("0x", 16).or_else(|| radix("0o", 8)).or_else(|| radix("0b", 2)) {
+    // Every radix prefix starts with `0`; the letter may be either case, as in `Number("0X10")`.
+    let radix = |lower: u8, r: u32| -> Option<f64> {
+        let b = t.as_bytes();
+        if b.len() < 2 || b[0] != b'0' || !b[1].eq_ignore_ascii_case(&lower) { return None; }
+        let d = &t[2..];
+        if d.is_empty() || !d.chars().all(|c| c.is_digit(r)) { return Some(f64::NAN) }
+        Some(d.chars().fold(0.0, |n, c| n * f64::from(r) + f64::from(c.to_digit(r).unwrap())))
+    };
+    if t.as_bytes().first() == Some(&b'0')
+        && let Some(n) = radix(b'x', 16).or_else(|| radix(b'o', 8)).or_else(|| radix(b'b', 2))
+    {
         return n;
     }
     match t {
@@ -979,7 +985,8 @@ mod tests {
     #[test]
     fn numbers() {
         assert_eq!(["", " 12 ", "0x10", "1e3", ".5"].map(to_number), [0.0, 12.0, 16.0, 1000.0, 0.5]);
-        assert!(["abc", "1_0", "inf", "nan", "1 2", "--1"].iter().all(|s| to_number(s).is_nan()));
+        assert_eq!(["0X10", "0o17", "0O17", "0b11", "0B11", " 0x1f "].map(to_number), [16.0, 15.0, 15.0, 3.0, 3.0, 31.0]);
+        assert!(["abc", "1_0", "inf", "nan", "1 2", "--1", "0x", "0X", "0b2", "0o8", "0xz"].iter().all(|s| to_number(s).is_nan()));
         assert_eq!((round(2.5), round(-2.5), round(0.49999999999999994), round(4503599627370497.0)), (3.0, -2.0, 0.0, 4503599627370497.0));
         assert!(min(1.0, f64::NAN).is_nan() && max(f64::NAN, 1.0).is_nan() && (min(1.0, 2.0), max(1.0, 2.0)) == (1.0, 2.0));
     }
