@@ -106,22 +106,22 @@ describe("loadMainArchiveEffect (acquireRelease / scoped)", () => {
 
     const loaded = await Effect.runPromise(loadMainArchiveEffect(gh, SHA, scratchDir));
     expect(loaded.sha).toBe(SHA);
-    expect(loaded.repo.findings).toEqual([]);
+    expect(loaded.findings).toEqual([]);
     expect(loaded.policy.paths.platform).toEqual(["infra/**"]);
     expect(readdirSync(scratchDir)).toEqual([]);
   });
 
-  it("filters out tasks/ and non-record directories while loading findings and policy", async () => {
+  it("filters out everything but findings, policy and governance while loading", async () => {
     expect(shouldKeepSweeperPath("findings/FND-000001/finding.md")).toBe(true);
-    expect(shouldKeepSweeperPath("reviews/REV-000001.md")).toBe(true);
-    expect(shouldKeepSweeperPath("graveyard/GRV-000001.md")).toBe(true);
     expect(shouldKeepSweeperPath("policy/quorum.yaml")).toBe(true);
     expect(shouldKeepSweeperPath("governance/maintainers.yaml")).toBe(true);
-    expect(shouldKeepSweeperPath("baseline/CURRENT")).toBe(true);
-    expect(shouldKeepSweeperPath("decisions/DEC-000001.md")).toBe(true);
-    expect(shouldKeepSweeperPath("leads/LEAD-000001.md")).toBe(true);
-    expect(shouldKeepSweeperPath("graph/concepts/CON-a.md")).toBe(true);
-    expect(shouldKeepSweeperPath("config/repo.yaml")).toBe(true);
+    expect(shouldKeepSweeperPath("reviews/REV-000001.md")).toBe(false);
+    expect(shouldKeepSweeperPath("graveyard/GRV-000001.md")).toBe(false);
+    expect(shouldKeepSweeperPath("baseline/CURRENT")).toBe(false);
+    expect(shouldKeepSweeperPath("decisions/DEC-000001.md")).toBe(false);
+    expect(shouldKeepSweeperPath("leads/LEAD-000001.md")).toBe(false);
+    expect(shouldKeepSweeperPath("graph/concepts/CON-a.md")).toBe(false);
+    expect(shouldKeepSweeperPath("config/repo.yaml")).toBe(false);
     expect(shouldKeepSweeperPath("tasks/TASK-000001.md")).toBe(false);
     expect(shouldKeepSweeperPath("site/src/pages/index.astro")).toBe(false);
     expect(shouldKeepSweeperPath("rust-api/src/main.rs")).toBe(false);
@@ -168,9 +168,12 @@ describe("loadMainArchiveEffect (acquireRelease / scoped)", () => {
     });
 
     const loaded = await Effect.runPromise(loadMainArchiveEffect(makeGh(f), SHA, scratchDir, fs));
-    expect(loaded.repo.findings.map((b) => b.finding.data.id)).toEqual(["FND-000001"]);
-    expect(loaded.repo.tasks).toEqual([]);
-    expect(extractedEntries).toEqual(["baseline", "findings", "policy"]);
+    expect(loaded.findings.map((b) => b.finding.data.id)).toEqual(["FND-000001"]);
+    expect(loaded.governance).toEqual({
+      maintainers: [], badges: [], exceptions: [], conflicts: [], throughput: [],
+      implementers: [], org_admins: [], bug_credits: [], trusted_reporters: [], unranked: [],
+    });
+    expect(extractedEntries).toEqual(["findings", "policy"]);
     expect(readdirSync(scratchDir)).toEqual([]);
   });
 

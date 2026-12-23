@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bundle, emptyRepo, findingData, policy } from "../../../checker/test/fixtures.ts";
+import { bundle, findingData, policy } from "../../../checker/test/fixtures.ts";
 import { LOAD_MAIN_RESERVE_MS, MAX_CHECK_RUN_PAGES, MIN_REMAINING_MS, PR_READ_CONCURRENCY, Sweeper, diffLabels, isTrustedMaintainerPull, makeHandler, protectedLabel, type SweepPullMetadata } from "../sweeper/handler.ts";
 import { REQUIRED_ENV, configFromEnv } from "../sweeper/main.ts";
 import type { SweepCheckRun, SweepDiscussion, SweepPull, SweeperDeps } from "../sweeper/ports.ts";
@@ -22,10 +22,8 @@ function setup(w: World, over: Partial<SweeperDeps["config"]> = {}) {
   const clock = new Clock();
   let state: string | undefined;
   const calls = { events: [] as Record<string, unknown>[], loads: 0 };
-  const repo = emptyRepo({
-    findings: [bundle(findingData("FND-000001", { claimed_severity: "high" }))],
-    governance: { maintainers: w.maintainers ?? [], badges: [], exceptions: [], conflicts: [] },
-  });
+  const findings = [bundle(findingData("FND-000001", { claimed_severity: "high" }))];
+  const governance = { maintainers: w.maintainers ?? [], badges: [], exceptions: [], conflicts: [] };
   const open = () => w.pulls.filter((p) => !p.closed);
   const deps: SweeperDeps = {
     config: { gateCheckName: "shrincs-gate", gateAppSlug: "shrincs-review-bot", findingsCategory: "findings", staleWarnDays: 3, staleCloseDays: 7, conflictCloseDays: 3, pageSize: 2, maxApiCalls: 500, ...over },
@@ -60,7 +58,7 @@ function setup(w: World, over: Partial<SweeperDeps["config"]> = {}) {
     },
     loadMain: async () => {
       calls.loads++;
-      return { sha: sha(999), repo, policy };
+      return { sha: sha(999), findings, governance, policy };
     },
     state: { getObject: async () => state, putObject: async (b) => void (state = b) },
     postEvent: async (e) => void calls.events.push(e),

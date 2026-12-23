@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { loadRepo } from "../../../checker/src/loader.ts";
+import { loadFindings, loadGovernance } from "../../../checker/src/loader.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
 import type { Issue } from "../../../checker/src/issues.ts";
 import { LambdaInvoker } from "../lib/aws/lambda.ts";
@@ -38,21 +38,14 @@ export const GITHUB_BUDGET_HEADROOM = 60;
 
 const SWEEPER_ARCHIVE_PREFIXES = [
   "findings/",
-  "reviews/",
-  "graveyard/",
   "policy/",
   "governance/",
-  "baseline/",
-  "decisions/",
-  "leads/",
-  "graph/",
-  "config/",
 ] as const;
 
 /**
- * Repository paths `sweeper` needs to derive finding outcomes (`deriveAll` + `loadPolicy`).
- * Skips `tasks/` (~65k files, ~333 MiB on 2026-12-17) and non-record directories (`site/`, `rust-api/`,
- * `infra/`, `docs/`, `tests/`, `scripts/`, etc.) so extraction stays well within `sweeper`'s `/tmp` disk.
+ * Repository paths `sweeper` needs to derive finding outcomes (`loadFindings` + `loadGovernance` + `loadPolicy`).
+ * Skips `graveyard/` (~100k files, ~1 GB), `tasks/` (~65k files, ~333 MiB) and every directory the discussions
+ * sweep never reads, so extraction stays well within `sweeper`'s `/tmp` disk.
  */
 export function shouldKeepSweeperPath(relPath: string): boolean {
   return SWEEPER_ARCHIVE_PREFIXES.some((prefix) => relPath.startsWith(prefix));
@@ -349,7 +342,12 @@ export const loadMainArchiveEffect = Effect.fn("sweeper.loadMainArchive")(
             yield* extractTarGzEffect(archive.body, acquiredDir, undefined, shouldKeepSweeperPath);
             const issues: Issue[] = []; // malformed records are skipped, not fatal (CI rejects them at PR time)
             return yield* Effect.try({
-              try: () => ({ sha, repo: loadRepo(acquiredDir, issues), policy: loadPolicy(acquiredDir) }),
+              try: () => ({
+                sha,
+                findings: loadFindings(acquiredDir, issues),
+                governance: loadGovernance(acquiredDir, issues),
+                policy: loadPolicy(acquiredDir),
+              }),
               catch: (error) => error,
             });
           }),

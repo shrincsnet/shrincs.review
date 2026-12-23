@@ -1,13 +1,14 @@
 // sweeper (01 REQ-741, REQ-732, §7.4, §7.5; ADR 5036). Daily; idempotent; resumable from an S3 checkpoint;
 // bounded per invocation by a GitHub call budget and the Lambda deadline.
 //   Phase 1 (Discussions of findings): `state:` and `sev:` labels from the derived outcome of the records at main
-//            (checker `deriveAll`), the mirror after merge (§7.4).
+//            (checker `deriveFinding`), the mirror after merge (§7.4).
 //   Phase 2 (open PRs): the `kind:` label from the branch; §7.5 MVP staleness (failing `shrincs-gate`, no push
 //            for 3 days → `hygiene:stale-warning`, 7 days → close `stale`) and merge conflicts (`hygiene:conflict`,
 //            close `conflict-unresolved` after 3 days).
 // Never adds or removes `triage:*` or `gate:*` labels (§7.4: orchestrator / maintainers own them).
 import * as Effect from "effect/Effect";
-import { defaultContext, deriveAll, type FindingOutcome } from "../../../checker/src/derive.ts";
+import { defaultContext, deriveFinding, type FindingOutcome } from "../../../checker/src/derive.ts";
+import type { RepoContent } from "../../../checker/src/model.ts";
 import { parseBranch, type BranchKind } from "../../../checker/src/pr.ts";
 import { waitsOnOthers } from "../hygiene/gate.ts";
 import type { SweepCheckRun, SweepDiscussion, SweepPull, SweeperDeps, SweeperState } from "./ports.ts";
@@ -189,11 +190,11 @@ export class Sweeper {
         yield* this.assertBudget(MIN_REMAINING_MS + LOAD_MAIN_RESERVE_MS);
         const main = yield* Effect.tryPromise(() => this.d.loadMain());
         st.main_sha = main.sha;
-        const roster = main.repo.governance?.maintainers ?? [];
+        const roster = main.governance?.maintainers ?? [];
         st.maintainer_ids = roster.map((m) => m.id).filter((id) => Number.isSafeInteger(id) && id > 0);
         st.maintainer_logins = roster.map((m) => m.login.trim().toLowerCase()).filter(Boolean);
-        const derived = deriveAll(main.repo, defaultContext(main.policy, main.repo, now));
-        const byId = new Map(derived.findings.map((f) => [f.id, f]));
+        const ctx = defaultContext(main.policy, { governance: main.governance } as RepoContent, now);
+        const byId = new Map(main.findings.map((b) => deriveFinding(b, ctx)).map((f) => [f.id, f]));
         for (;;) {
           const page = yield* this.gh(() => this.d.github.listDiscussions({ category: this.d.config.findingsCategory, first: this.d.config.pageSize, ...(st.cursor ? { after: st.cursor } : {}) }));
           for (const disc of page.nodes) res.relabelled += yield* this.discussion(disc, byId);
