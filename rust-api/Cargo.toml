@@ -63,7 +63,8 @@ regress = "0.11"
 # JavaScript number formatting.
 ryu-js = "1"
 parking_lot = { version = "0.12", features = ["arc_lock"] }
-flate2 = "1"
+# zlib-rs does the gzip of content-sync validation and snapshots: about 30% faster than miniz_oxide in a strobe A/B.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 base64 = "0.22"
 getrandom = "0.3"
 hmac = "0.12"

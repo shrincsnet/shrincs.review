@@ -44,9 +44,10 @@ struct Zipped {
 }
 
 /// Compresses `raw` into a byte-aligned raw DEFLATE stream terminated by a sync-flush marker
-/// (`00 00 ff ff`). Uses two phases because `miniz_oxide` (flate2's default backend) can return
+/// (`00 00 ff ff`). Written for `miniz_oxide`, which can return
 /// `Status::Ok` with spare output capacity after only draining pending output from a previously
-/// filled buffer, before actually flushing the lookahead and sync-flush marker.
+/// filled buffer, before actually flushing the lookahead and sync-flush marker; the two-phase
+/// loop also holds for the `zlib-rs` backend, whose sync flush emits the same marker.
 fn compress_sync_block(raw: &[u8]) -> Vec<u8> {
     let mut z = Compress::new(Compression::new(4), false);
     let mut data = Vec::with_capacity(raw.len() / 6 + 1024);
@@ -66,8 +67,9 @@ fn compress_sync_block(raw: &[u8]) -> Vec<u8> {
             break;
         }
     }
-    // 256 KiB exceeds miniz_oxide's internal output buffer (~85 KiB) plus remaining lookahead, so
-    // the sync flush completes in one call without filling the buffer mid-flush.
+    // 256 KiB exceeds miniz_oxide's internal output buffer (~85 KiB) plus remaining lookahead
+    // (and holds for zlib-rs, whose sync flush emits the same 00 00 ff ff marker), so the sync
+    // flush completes in one call without filling the buffer mid-flush.
     loop {
         if data.capacity() - data.len() < (256 << 10) {
             data.reserve(256 << 10);
