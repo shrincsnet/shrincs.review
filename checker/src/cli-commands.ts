@@ -14,7 +14,7 @@ import { lintNotifications } from "./lint-notify.ts";
 import { loadRepo } from "./loader.ts";
 import { loadPolicy } from "./policy.ts";
 import { NOT_CHECKED, PresubmitUsageError, presubmitFromGit } from "./presubmit.ts";
-import { loadValidatedRepoAsync } from "./validate-cache.ts";
+import { loadValidatedRepoAsync, resolveValidationWorkers } from "./validate-cache.ts";
 import { type ValidateOptions, validateContent, validateContentInParallel } from "./validate.ts";
 import {
   changedRepoPaths,
@@ -88,7 +88,7 @@ async function runValidate(root: string, args: string[], flags: Set<string>, sha
       pinIssuesByPath,
       onProgress: (phase) => progress.phase(phase, true),
     };
-    const parallel = process.versions.bun && process.env.SHRINCS_VALIDATE_WORKERS === "4" && repo.tasks.length > 1000;
+    const parallel = process.versions.bun && resolveValidationWorkers(process.env) >= 2 && repo.tasks.length > 1000;
     issues.push(...(parallel
       ? await validateContentInParallel(repo, policy, options, searchDuplicates)
       : validateContent(repo, policy, options)));

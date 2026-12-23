@@ -355,14 +355,15 @@ function lintRecordContent(rec: RecordFile<unknown>, contentLint: Policy["conten
   return out;
 }
 
-export function streamChecksWhileLoading(pins: PinFrontMatter[], policy: Policy) {
+export function streamChecksWhileLoading(pins: PinFrontMatter[], policy: Policy, opts?: { neededShaIds?: ReadonlySet<string> }) {
   const results = new WeakMap<RecordFile<unknown>, PrecheckedRecord>();
   const pinIssuesByPath = new Map<string, Issue[]>();
   const pinMap = buildPinMap(pins);
   const quotes = policy.quotes as unknown as QuotesPolicy;
+  const neededShaIds = opts?.neededShaIds;
   const onRecord = (rec: RecordFile<unknown>, kind: RecordKind | undefined) => {
     if (!kind) return;
-    const d = rec.data as { created?: unknown; title?: unknown; baseline?: unknown; pins?: unknown } | undefined;
+    const d = rec.data as { id?: unknown; created?: unknown; title?: unknown; baseline?: unknown; pins?: unknown } | undefined;
     const schema = validateRecord(kind, rec);
     const content = lintRecordContent(rec, policy.contentLint);
     const quoteIss = lintQuotes(rec.body, rec.path, pins, quotes);
@@ -377,7 +378,7 @@ export function streamChecksWhileLoading(pins: PinFrontMatter[], policy: Policy)
       pinCitations = checkNodePinCitations(rec.path, typeof d.baseline === "string" ? d.baseline : undefined, refs, pinMap);
       if (pinCitations.length > 0) pinIssuesByPath.set(rec.path, pinCitations);
     }
-    const recSha = recordContentSha256(rec);
+    const recSha = !neededShaIds || neededShaIds.has(String(d?.id ?? "")) ? recordContentSha256(rec) : undefined;
     const webBody = kind === "web-digest" || kind === "web-topic" ? rec.body : undefined;
     const rawData = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : undefined;
     const agObj = rawData?.agent && typeof rawData.agent === "object" && !Array.isArray(rawData.agent) ? (rawData.agent as { protocol_version?: unknown }) : undefined;
@@ -398,7 +399,7 @@ export function streamChecksWhileLoading(pins: PinFrontMatter[], policy: Policy)
         mentionedPriorIds,
       });
     } else {
-      results.set(rec, { ...EMPTY_PRECHECKED, sha256: recSha });
+      results.set(rec, recSha !== undefined ? { ...EMPTY_PRECHECKED, sha256: recSha } : EMPTY_PRECHECKED);
     }
     rec.body = "";
     rec.data = compactFrontMatter(kind, rec.data);
