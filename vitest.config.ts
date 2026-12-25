@@ -1,6 +1,20 @@
 import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 
+// With core.fsmonitor=true in ~/.gitconfig, every temp repo a test runs git in starts a detached
+// fsmonitor daemon that outlives the test and its deleted repo. Workers and their children inherit this.
+{
+  const n = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "", 10);
+  const count = Number.isInteger(n) && n > 0 ? n : 0;
+  const keys = Array.from({ length: count }, (_, i) => process.env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase());
+  const last = keys.lastIndexOf("core.fsmonitor");
+  if (last < 0 || process.env[`GIT_CONFIG_VALUE_${last}`] !== "false") {
+    process.env[`GIT_CONFIG_KEY_${count}`] = "core.fsmonitor";
+    process.env[`GIT_CONFIG_VALUE_${count}`] = "false";
+    process.env.GIT_CONFIG_COUNT = String(count + 1);
+  }
+}
+
 const ALL_INCLUDES = [
   "checker/test/**/*.test.ts",
   "site/test/**/*.test.ts",
