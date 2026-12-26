@@ -1,0 +1,114 @@
+# src/validation.cpp at d8b78453 (blob eba27649)
+## L2628-2648 (ConnectBlock: Tripwire scan and marker insertion)
+        if (p2mr_active && !tripwire_tripped && !trips_tripwire && !tx.IsCoinBase()) {
+            for (const CTxIn& txin : tx.vin) {
+                if (view.AccessCoin(txin.prevout).out.scriptPubKey == tripwire_script) {
+                    trips_tripwire = true;
+                    break;
+                }
+            }
+        }
+
+        CTxUndo undoDummy;
+        if (i > 0) {
+            blockundo.vtxundo.emplace_back();
+        }
+        UpdateCoins(tx, view, i == 0 ? undoDummy : blockundo.vtxundo.back(), pindex->nHeight);
+    }
+    if (trips_tripwire && state.IsValid()) {
+        view.AddCoin(GetP2MRTripwireMarker(), Coin{CTxOut{0, CScript{} << OP_FALSE}, pindex->nHeight, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/false);
+        if (!fJustCheck) {
+            LogInfo("The P2MR Tripwire is tripped by block %s at height %d: the ECC leaf version of P2MR is disabled in later blocks", block_hash.ToString(), pindex->nHeight);
+        }
+    }
+## L2253-2256 (DisconnectBlock: marker removal)
+    // If this block tripped the P2MR Tripwire, undo that.
+    if (const Coin& marker{view.AccessCoin(GetP2MRTripwireMarker())}; !marker.IsSpent() && marker.nHeight == static_cast<uint32_t>(pindex->nHeight)) {
+        view.SpendCoin(GetP2MRTripwireMarker());
+    }
+## L2264-2267 (IsP2MRTripwireTripped)
+bool IsP2MRTripwireTripped(const CCoinsViewCache& view)
+{
+    return view.HaveCoin(GetP2MRTripwireMarker());
+}
+## L4829-4849 (RollforwardBlock)
+/** Apply the effects of a block on the utxo cache, ignoring that it may already have been applied. */
+bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& inputs)
+{
+    AssertLockHeld(cs_main);
+    // TODO: merge with ConnectBlock
+    CBlock block;
+    if (!m_blockman.ReadBlock(block, *pindex)) {
+        LogError("ReplayBlock(): ReadBlock failed at %d, hash=%s\n", pindex->nHeight, pindex->GetBlockHash().ToString());
+        return false;
+    }
+
+    for (const CTransactionRef& tx : block.vtx) {
+        if (!tx->IsCoinBase()) {
+            for (const CTxIn &txin : tx->vin) {
+                inputs.SpendCoin(txin.prevout);
+            }
+        }
+        // Pass check = true as every addition may be an overwrite.
+        AddCoins(inputs, *tx, pindex->nHeight, true);
+    }
+    return true;
+## L4917-4936 (ReplayBlocks roll forward)
+
+    // Roll forward from the forking point to the new tip.
+    if (nForkHeight < pindexNew->nHeight) {
+        LogInfo("Rolling forward to %s (%i to %i)", pindexNew->GetBlockHash().ToString(), nForkHeight, pindexNew->nHeight);
+        for (int nHeight = nForkHeight + 1; nHeight <= pindexNew->nHeight; ++nHeight) {
+            const CBlockIndex& pindex{*Assert(pindexNew->GetAncestor(nHeight))};
+
+            if (nHeight % 10'000 == 0) {
+                LogInfo("Rolling forward %s (%i)", pindex.GetBlockHash().ToString(), nHeight);
+            }
+            m_chainman.GetNotifications().progress(_("Replaying blocks…"), (int)((nHeight - nForkHeight) * 100.0 / (pindexNew->nHeight - nForkHeight)), false);
+            if (!RollforwardBlock(&pindex, cache)) return false;
+        }
+        LogInfo("Rolled forward to %s", pindexNew->GetBlockHash().ToString());
+    }
+
+    cache.SetBestBlock(pindexNew->GetBlockHash());
+    cache.Flush(/*reallocate_cache=*/false); // local CCoinsViewCache goes out of scope
+    m_chainman.GetNotifications().progress(bilingual_str{}, 100, false);
+    return true;
+# src/txdb.cpp at d8b78453 (blob 978b5297, not in the pin): L159-195 partial batches
+    // In the first batch, mark the database as being in the middle of a
+    // transition from old_tip to block_hash.
+    // A vector is used for future extensibility, as we may want to support
+    // interrupting after partial writes from multiple independent reorgs.
+    batch.Erase(DB_BEST_BLOCK);
+    batch.Write(DB_HEAD_BLOCKS, Vector(block_hash, old_tip));
+
+    for (auto it{cursor.Begin()}; it != cursor.End();) {
+        if (it->second.IsDirty()) {
+            CoinEntry entry(&it->first);
+            if (it->second.coin.IsSpent()) {
+                batch.Erase(entry);
+            } else {
+                batch.Write(entry, it->second.coin);
+            }
+        }
+        count++;
+        it = cursor.NextAndMaybeErase(*it);
+        if (batch.ApproximateSize() > m_options.batch_write_bytes) {
+            LogDebug(BCLog::COINDB, "Writing partial batch of %.2f MiB\n", batch.ApproximateSize() / double(1_MiB));
+
+            m_db->WriteBatch(batch);
+            batch.Clear();
+            if (m_options.simulate_crash_ratio) {
+                static FastRandomContext rng;
+                if (rng.randrange(m_options.simulate_crash_ratio) == 0) {
+                    LogError("Simulating a crash. Goodbye.");
+                    _Exit(0);
+                }
+            }
+        }
+    }
+
+    // In the last batch, mark the database as consistent with block_hash again.
+    batch.Erase(DB_HEAD_BLOCKS);
+    batch.Write(DB_BEST_BLOCK, block_hash);
+

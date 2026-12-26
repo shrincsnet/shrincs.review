@@ -1,0 +1,4 @@
+crash points modelled: 480
+crash points after which replay leaves the Tripwire untripped: 240
+fraction: 0.500
+ConnectBlock-style replay tripped: True
