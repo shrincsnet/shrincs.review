@@ -1,0 +1,10 @@
+Evidence for the SHA-256 length-field check (own code, run only inside a --network none gcc:latest container on aarch64, gcc 16.2.0).
+Source under test: SHRINCS/libshrincs at e33b4a62a686330f68b043e1c75ff70deeb8db71, src/sha256.c blob ae65cbd7 (blob re-hashed with git hash-object).
+drv.c       own driver: "zero N" hashes N bytes of an untouched read-only anonymous mapping (all zero bytes); "sweep M" hashes a fixed pattern at every length 0..M.
+run.sh      sweep 0..2200 against python hashlib, then 15 large zero-byte lengths (2^29-1 .. 2^32+56) against coreutils sha256sum. Output: run.out.
+            NOTE: the first sanitizer line block in run.out ("san.txt 2180 lines", "cmp: EOF") is an artefact of my driver (a leak report cut its buffered stdout); run2.out repeats that sweep with leak detection off and shows all 2201 lines identical.
+run2.sh     sanitizer sweep repeated, then five altered copies of sha256.c checked against the zero-byte driver and the sweep. Output: run2.out.
+run3.sh     lengths around the 16-bit, 24-bit and 32-bit bit-count boundaries for the original and four altered copies (diff of each alteration is printed at the end). Output: run3.out.
+runmut.sh   the repository's own test files (test/common.c, test/sha256/sha256.c, test/wots/wots.c, test/runner.c, src/thash.c, src/util.c, altered or original src/sha256.c) built as test/dune builds them (gcc -std=c99 -Wall -Wextra -Wpedantic -O2) and run. Output: runmut.out.
+digests.txt SHA-256 of the all-zero message at each of the 15 large lengths (match between the library and sha256sum).
+env.out     compiler and kernel; digests of 8192 and 2097152 zero bytes.

@@ -1,0 +1,25 @@
+L=6400 bits=51200 orig: ok m1:ok m2:ok m3:ok m4:ok
+L=6401 bits=51208 orig: ok m1:ok m2:ok m3:ok m4:ok
+L=8191 bits=65528 orig: ok m1:ok m2:ok m3:ok m4:ok
+L=8192 bits=65536 orig: ok m1:ok m2:ok m3:DIFF m4:ok
+L=65536 bits=524288 orig: ok m1:ok m2:ok m3:DIFF m4:ok
+L=2097151 bits=16777208 orig: ok m1:ok m2:ok m3:DIFF m4:ok
+L=2097152 bits=16777216 orig: ok m1:ok m2:ok m3:DIFF m4:DIFF
+L=536870911 bits=4294967288 orig: ok m1:ok m2:DIFF m3:DIFF m4:DIFF
+L=536870912 bits=4294967296 orig: ok m1:DIFF m2:DIFF m3:ok m4:ok
+390c390
+<     store_be32(tail + tlen - 4, (uint32_t)inlen << 3);
+---
+>     store_be32(tail + tlen - 4, ((uint32_t)inlen << 3) & 0xFFFFu);
+390c390
+<     store_be32(tail + tlen - 4, (uint32_t)inlen << 3);
+---
+>     store_be32(tail + tlen - 4, ((uint32_t)inlen << 3) & 0xFFFFFFu);
+389c389
+<     store_be32(tail + tlen - 8, (uint32_t)(inlen >> 29));
+---
+>     store_be32(tail + tlen - 8, (uint32_t)0);
+389c389
+<     store_be32(tail + tlen - 8, (uint32_t)(inlen >> 29));
+---
+>     store_be32(tail + tlen - 8, (uint32_t)(inlen >> 28));
