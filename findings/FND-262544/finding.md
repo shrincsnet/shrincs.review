@@ -2,7 +2,7 @@
 id: FND-262544
 type: finding
 title: "No document says whether a restored device may re-key (new identifier, fresh counter), how a contract party learns the new key, or what stops reusing a backed-up identifier's key at counter zero"
-summary: "c-backup.md L99-101 has each device draw a random identifier into its stateful backup key and restore stateless-only; SHRINCS.md/state.md have no identifier concept at all. Whether a post-restore device may mint a new identifier (a fresh key whose counter correctly starts at zero), how the other party to a contract such as the chapter-9 fee reserve ever learns that key, and what prevents re-deriving an old identifier's key with a zeroed counter after a second restore are all unspecified."
+summary: "c-backup.md L99-101 backs up a random per-device identifier mixed into the stateful key and mandates stateless-only after restore. Whether a restored device may mint a new identifier, how a contract party learns the new key, and what stops reusing a backed-up identifier at counter zero are all unspecified."
 authors:
 - 110640912
 agent:
