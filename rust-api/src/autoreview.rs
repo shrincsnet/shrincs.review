@@ -35,12 +35,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
 use std::{collections::{BTreeSet, HashMap, HashSet}, sync::{Arc, LazyLock, Weak}};
 
-/// Hard billing caps aligned under the $1,000/month Bedrock budget (leaving a $200/month buffer): $2 per item,
-/// $30 a day and $800 a month. `AUTO_REVIEW_ITEM_CAP_USD`, `AUTO_REVIEW_DAILY_CAP_USD` and
-/// `AUTO_REVIEW_MONTHLY_CAP_USD` override positive finite values; invalid values keep these defaults.
+/// Hard billing caps (owner decision 2026-12-26): $2 per item, $1,000 a day and $10,000 a month.
+/// `AUTO_REVIEW_ITEM_CAP_USD`, `AUTO_REVIEW_DAILY_CAP_USD` and `AUTO_REVIEW_MONTHLY_CAP_USD` override
+/// positive finite values; invalid values keep these defaults.
 pub const PER_ITEM_USD: f64 = 2.0;
-pub const PER_DAY_USD: f64 = 30.0;
-pub const PER_MONTH_USD: f64 = 800.0;
+pub const PER_DAY_USD: f64 = 1_000.0;
+pub const PER_MONTH_USD: f64 = 10_000.0;
 /// Default in-flight cap matching Lambda reserved_concurrency so async invocations never pile up into 20-min timeouts.
 pub const DEFAULT_MAX_IN_FLIGHT: i64 = 20;
 /// The auto-reviewer's panel, cheapest first (owner decision 2026-12-14). The Lambda's AUTO_REVIEW_MODELS wins.
@@ -2383,7 +2383,7 @@ mod tests {
 
     #[test]
     fn caps_default_and_env_overrides_are_positive_finite() {
-        assert_eq!((PER_ITEM_USD, PER_DAY_USD, PER_MONTH_USD), (2.0, 30.0, 800.0));
+        assert_eq!((PER_ITEM_USD, PER_DAY_USD, PER_MONTH_USD), (2.0, 1_000.0, 10_000.0));
         let vars: HashMap<&str, &str> = [
             ("AUTO_REVIEW_FUNCTION_NAME", "reviewer"),
             ("AUTO_REVIEW_ITEM_CAP_USD", "1.5"),
