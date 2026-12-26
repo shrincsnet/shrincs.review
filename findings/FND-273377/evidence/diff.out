@@ -1,0 +1,6 @@
+== -O0 -fsanitize=address,undefined -fno-sanitize-recover=all
+cases 479 lines 479 accepted 241 accepted_counter>=0x8000 142 bad 0
+== -O2
+cases 479 lines 479 accepted 241 accepted_counter>=0x8000 142 bad 0
+== -O3
+cases 479 lines 479 accepted 241 accepted_counter>=0x8000 142 bad 0
