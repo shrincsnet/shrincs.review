@@ -5,7 +5,7 @@ use crate::{
     checker::{
         campaigns::{bypass_window_campaign_ids, campaign_by_id},
         derive::{ById, CountedReview, DeriveContext, FindingOutcome, ReviewerInfo, classify_reviews, derive_finding, derive_node_status, is_amnesty_promoted_graveyard},
-        knowledge_web::record_content_sha256, follow_ups::{FOLLOW_UP_SUBJECT_PREFIX, DerivedLead, FollowUpPolicy, follow_up_leads, follow_up_policy, normalise_text}, ids::{CONTRIBUTOR_TASK_ID_FLOOR, GENERATED_TASK_ID_FLOOR}, model::{GovernanceRoster, RecordFile, RepoContent},
+        knowledge_web::record_content_sha256, follow_ups::{FOLLOW_UP_SUBJECT_PREFIX, DerivedLead, FollowUpPolicy, follow_up_leads, follow_up_policy, select_follow_up_indices}, ids::{CONTRIBUTOR_TASK_ID_FLOOR, GENERATED_TASK_ID_FLOOR}, model::{GovernanceRoster, RecordFile, RepoContent},
         policy::Policy,
         schema::is_lead_auto_id, text::tokens,
     },
@@ -1461,7 +1461,12 @@ fn insert_synthetic(ctx: &Ctx, spec: &SynthSpec, request_id: &str, actor: &str) 
     let backlog = place_new_task(ctx, &Windowable { kind, synthetic: true, subject: Some(subject), slots: spec.slots, unwindowed: spec.unwindowed, campaign: spec.campaign.as_deref() })?;
     let deliverable = spec.deliverable.as_deref().unwrap_or(if kind == "finding-review" { "One review file: findings/<FND>/reviews/<REV>.md" } else { "One review file: reviews/<REV>.md" });
     let imported_at = iso(now);
-    let pins_json = json_text(&unique_pin_ids(spec.pins.as_deref().unwrap_or_default()));
+    let raw_pins = spec.pins.as_deref().unwrap_or_default();
+    let pins_vec = match ctx.repo.as_deref().filter(|_| spec.restore.is_none()) {
+        Some(repo) => normalize_pins_for_baseline(repo, &spec.baseline, raw_pins),
+        None => unique_pin_ids(raw_pins),
+    };
+    let pins_json = json_text(&pins_vec);
     let authors_json = json_text(&spec.authors);
     ctx.db.run(
         "INSERT INTO tasks (id, kind, title, scope, scope_by_maintainer, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority,
@@ -1515,7 +1520,18 @@ fn update_synthetic(ctx: &Ctx, spec: &SynthSpec, t: &ExistingTask, request_id: &
     }
     // The subject moves to a new baseline or new pins after its task was made (a baseline-update PR, issue 948): an
     // open task follows it, so a lease names what the reviewer must check now. A done task keeps what it was reviewed at.
-    let pins = spec.pins.as_ref().map_or_else(|| t.pins.clone(), |p| json_text(&unique_pin_ids(p)));
+    // Also normalize synthetic pins to `spec.baseline` (even when `spec.pins` is `None`) so existing open R4 tasks
+    // carrying stale `PIN-R1-*` citations are repaired on import (#183271, #164867, #186045, #173005).
+    let pins = match (&spec.pins, ctx.repo.as_deref()) {
+        (Some(p), Some(repo)) if spec.restore.is_none() => json_text(&normalize_pins_for_baseline(repo, &spec.baseline, p)),
+        (Some(p), _) => json_text(&unique_pin_ids(p)),
+        (None, Some(repo)) if spec.restore.is_none() => {
+            let existing = strings(Some(&parse_json(Some(&t.pins))));
+            let normalized = normalize_pins_for_baseline(repo, &spec.baseline, &existing);
+            if normalized == existing { t.pins.clone() } else { json_text(&normalized) }
+        }
+        (None, _) => t.pins.clone(),
+    };
     if t.baseline != spec.baseline || t.pins != pins {
         ctx.db.run("UPDATE tasks SET baseline = ?, pins = ? WHERE id = ?", params![spec.baseline, &pins, t.id])?;
         let list = |text: &str| parse_json_or(text, json!([]));
@@ -2278,6 +2294,86 @@ pub fn unique_pin_ids(pins: &[String]) -> Vec<String> {
     pins.iter().collect::<IndexSet<_>>().into_iter().cloned().collect()
 }
 
+#[derive(Default)]
+struct PinBaselineMap {
+    /// `(baseline, key) -> canonical pin ID` for every baseline pin in `repo.pins`.
+    by_baseline_key: FxHashMap<(String, String), String>,
+    /// Numbered baselines that actually define at least one pin in `repo.pins`.
+    known_baselines: FxHashSet<String>,
+    /// `pin_id -> (baseline, key)` from pin front matter or parsed ID.
+    meta_by_id: FxHashMap<String, (String, String)>,
+}
+
+fn parse_pin_id(id: &str) -> Option<(&str, &str)> {
+    static PIN_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^PIN-(R[0-9]+|EXT)-([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)$").unwrap());
+    let m = PIN_ID.captures(id)?;
+    Some((m.get(1)?.as_str(), m.get(2)?.as_str()))
+}
+
+fn baseline_num(b: &str) -> Option<u32> {
+    b.strip_prefix('R')?.parse::<u32>().ok()
+}
+
+fn pin_baseline_map(repo: &RepoContent) -> Arc<PinBaselineMap> {
+    repo.memo.get(|| {
+        let mut by_baseline_key: FxHashMap<(String, String), String> = FxHashMap::default();
+        let mut known_baselines: FxHashSet<String> = FxHashSet::default();
+        let mut meta_by_id: FxHashMap<String, (String, String)> = FxHashMap::default();
+        for p in &repo.pins {
+            let id = p.id();
+            let parsed = parse_pin_id(id);
+            let bl = p.str("baseline").or_else(|| parsed.map(|(b, _)| b));
+            let key = p.str("key").or_else(|| parsed.map(|(_, k)| k));
+            if let (Some(bl), Some(key)) = (bl, key) {
+                meta_by_id.insert(id.to_owned(), (bl.to_owned(), key.to_owned()));
+                known_baselines.insert(bl.to_owned());
+                by_baseline_key.entry((bl.to_owned(), key.to_owned())).or_insert_with(|| id.to_owned());
+            }
+        }
+        PinBaselineMap { by_baseline_key, known_baselines, meta_by_id }
+    })
+}
+
+/// Normalize pin IDs for a task targeting `baseline` (#183271, #164867, #186045, #173005):
+/// - Preserves additive `PIN-EXT-*` external campaign pins unchanged.
+/// - Preserves pins already belonging to `baseline` (or newer baselines) unchanged.
+/// - Remaps older numbered-baseline pins `PIN-R<old>-<key>` (`old < target`) to `PIN-<baseline>-<key>` when that
+///   active-baseline pin exists in `repo.pins`.
+/// - Drops unmappable older-baseline pins rather than emitting invalid `pin.baseline-mismatch` citations.
+/// - When `repo.pins` defines no pins for `baseline` at all, leaves pins unchanged (deduplicated).
+/// - Preserves deduplication and stable first-seen order.
+pub fn normalize_pins_for_baseline(repo: &RepoContent, baseline: &str, pins: &[String]) -> Vec<String> {
+    if pins.is_empty() || baseline.is_empty() {
+        return unique_pin_ids(pins);
+    }
+    let Some(target_num) = baseline_num(baseline) else {
+        return unique_pin_ids(pins);
+    };
+    let map = pin_baseline_map(repo);
+    if !map.known_baselines.contains(baseline) {
+        return unique_pin_ids(pins);
+    }
+    let mut out = Vec::with_capacity(pins.len());
+    for pin in pins {
+        let meta = map
+            .meta_by_id
+            .get(pin)
+            .map(|(b, k)| (b.as_str(), k.as_str()))
+            .or_else(|| parse_pin_id(pin));
+        match meta {
+            Some(("EXT", _)) => out.push(pin.clone()),
+            Some((bl, _)) if bl == baseline => out.push(pin.clone()),
+            Some((bl, key)) if baseline_num(bl).is_some_and(|n| n < target_num) => {
+                if let Some(remapped) = map.by_baseline_key.get(&(baseline.to_owned(), key.to_owned())) {
+                    out.push(remapped.clone());
+                }
+            }
+            _ => out.push(pin.clone()),
+        }
+    }
+    unique_pin_ids(&out)
+}
+
 /// The pin IDs a record cites in its `pins` front matter, deduplicated.
 fn pin_ids_of(r: &RecordFile) -> Vec<String> {
     let pins: Vec<String> = r.get("pins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect();
@@ -2290,8 +2386,8 @@ fn index_target_record_pins(by_id: &mut FxHashMap<String, Vec<String>>, wanted: 
     }
 }
 
-/// The first record for each wanted ID in repo scan order: baseline pins, nodes, findings, then the other records.
-/// One pass over the corpus serves every follow-up task in an import.
+/// The first record for each wanted ID in repo scan order: baseline pins, nodes, findings, then the other records,
+/// normalized to `repo.baseline_current`. One pass over the corpus serves every follow-up task in an import.
 fn target_pin_index(repo: &RepoContent, wanted: &HashSet<&str>) -> FxHashMap<String, Vec<String>> {
     let mut by_id: FxHashMap<String, Vec<String>> = FxHashMap::default();
     if wanted.is_empty() {
@@ -2311,18 +2407,21 @@ fn target_pin_index(repo: &RepoContent, wanted: &HashSet<&str>) -> FxHashMap<Str
     for r in repo.graveyard.iter().chain(&repo.leads).chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage) {
         index_target_record_pins(&mut by_id, wanted, r);
     }
+    for pins in by_id.values_mut() {
+        *pins = normalize_pins_for_baseline(repo, &repo.baseline_current, pins);
+    }
     by_id
 }
 
-/// Pin IDs cited by one task's targets from the shared index, deduplicated in target order.
-fn target_pin_ids(index: &FxHashMap<String, Vec<String>>, targets: &[String]) -> Vec<String> {
+/// Pin IDs cited by one task's targets from the shared index, normalized to `baseline` and deduplicated in target order.
+fn target_pin_ids(repo: &RepoContent, index: &FxHashMap<String, Vec<String>>, baseline: &str, targets: &[String]) -> Vec<String> {
     let mut pins = vec![];
     for t in targets {
         if let Some(found) = index.get(t) {
             pins.extend(found.iter().cloned());
         }
     }
-    unique_pin_ids(&pins)
+    normalize_pins_for_baseline(repo, baseline, &pins)
 }
 
 /// The synthetic review kinds whose subject is a graph node, a deliverable or a graveyard record (round 1, subject = its ID).
@@ -2749,7 +2848,39 @@ fn synthesize(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64> {
         }
     }
     let f = synthesize_follow_ups(ctx, repo, by)?;
+    repair_open_synthetic_pins(ctx, repo, by)?;
     Ok(n + f)
+}
+
+/// Repair any remaining open synthetic tasks (e.g., `ASK-*#question`, `IMN-*#focus`, `<area>#sourcing`) whose
+/// stored `pins` still cite an older numbered baseline than their own `baseline` (#183271, #164867, #186045, #173005).
+fn repair_open_synthetic_pins(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res {
+    let rows = ctx.db.all::<(String, String, String)>(
+        "SELECT id, baseline, pins FROM tasks WHERE synthetic = 1 AND base_state = 'open' AND pins LIKE '%PIN-R%' ORDER BY id",
+        [],
+    )?;
+    for (id, baseline, raw_pins) in rows {
+        if baseline.is_empty() {
+            continue;
+        }
+        let existing = strings(Some(&parse_json(Some(&raw_pins))));
+        let normalized = normalize_pins_for_baseline(repo, &baseline, &existing);
+        if normalized != existing {
+            let next_pins = json_text(&normalized);
+            ctx.db.run("UPDATE tasks SET pins = ? WHERE id = ?", params![&next_pins, &id])?;
+            append_audit(ctx, AuditInput {
+                at: ctx.now_iso(), actor: by.actor.into(), op: "task.rebaseline", object: id,
+                prior_state: Some("open".into()), new_state: Some("open".into()), request_id: by.request_id.into(),
+                reason: Some("normalized synthetic pins to task baseline".into()),
+                data: json!({
+                    "baseline": baseline,
+                    "pins": normalized,
+                    "prior": { "baseline": baseline, "pins": existing },
+                }),
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Retire the open `finding-review` and escalation tasks of a finding whose round is before `current` (issue 1563).
@@ -2825,29 +2956,16 @@ struct FollowUpMeta<'a> {
     pins: Vec<String>,
 }
 
-/// `auto_task_follow_ups` over borrowed leads: same selection, without cloning every selected lead.
-fn selected_follow_ups<'a>(leads: &'a [DerivedLead], p: &FollowUpPolicy, bypass_daily_cap: &HashSet<String>, exclude: &HashSet<String>) -> Vec<&'a DerivedLead> {
-    if !p.auto_task {
-        return Vec::new();
-    }
-    let mut seen = HashSet::new();
-    let mut per_day: HashMap<(Option<i64>, String), i64> = HashMap::new();
-    let mut out = Vec::new();
-    for d in leads.iter().filter(|d| d.state == "proposed" && !exclude.contains(&d.id)) {
-        let key = Some(normalise_text(&d.question)).filter(|k| !k.is_empty()).unwrap_or_else(|| normalise_text(&d.title));
-        if key.is_empty() || !seen.insert(key) {
-            continue;
-        }
-        if !bypass_daily_cap.contains(&d.id) {
-            let n = per_day.entry((d.credited.first().copied(), js::slice(&d.created, 0, 10).into_owned())).or_default();
-            if *n as f64 >= p.auto_tasks_per_person_per_day {
-                continue;
-            }
-            *n += 1;
-        }
-        out.push(d);
-    }
-    out
+/// `auto_task_follow_ups_in_repo` over borrowed leads: same selection with `PreparedSimilarity` dedup against
+/// earlier proposed follow-ups and merged findings/graveyard/tasks on overlapping targets (#150029).
+fn selected_follow_ups<'a>(
+    leads: &'a [DerivedLead],
+    repo: &RepoContent,
+    p: &FollowUpPolicy,
+    bypass_daily_cap: &HashSet<String>,
+    exclude: &HashSet<String>,
+) -> Vec<&'a DerivedLead> {
+    select_follow_up_indices(leads, Some(repo), p, bypass_daily_cap, exclude).into_iter().map(|i| &leads[i]).collect()
 }
 
 /// ADR 0033: every open follow-up (proposed, not promoted, deduped, rate-limited by `auto_task_follow_ups`) becomes a
@@ -2932,16 +3050,17 @@ fn synthesize_follow_ups(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64>
         }
         let parent_pins = parent.map(|p| unique_pin_ids(&strings(Some(&parse_json(Some(&p.pins)))))).unwrap_or_default();
         let inherited_pins = if parent_pins.is_empty() { origins.get(d.source.as_str()).map(|o| o.pins.clone()).unwrap_or_default() } else { parent_pins };
-        // Target pins name the source under review; inherited parent pins stay as context after them.
-        let mut pins = target_pin_ids(target_pins, &d.targets);
+        // Target pins name the source under review; inherited parent pins stay as context after them,
+        // normalized to `repo.baseline_current` (#183271, #164867, #186045, #173005).
+        let mut pins = target_pin_ids(repo, target_pins, &repo.baseline_current, &d.targets);
         pins.extend(inherited_pins);
-        let pins = unique_pin_ids(&pins);
+        let pins = normalize_pins_for_baseline(repo, &repo.baseline_current, &pins);
         metas.insert(&d.id, FollowUpMeta { campaign, parent, child_depth: parent_depth + 1, max_depth, pins });
     }
 
     let mut keep: FxHashSet<&str> = FxHashSet::default();
     let mut n = 0;
-    for d in selected_follow_ups(all, &pol, &bypass_daily_cap, &exclude) {
+    for d in selected_follow_ups(all, repo, &pol, &bypass_daily_cap, &exclude) {
         // Every lead that is not excluded has an entry.
         let meta = &metas[d.id.as_str()];
         let camp = meta.campaign;

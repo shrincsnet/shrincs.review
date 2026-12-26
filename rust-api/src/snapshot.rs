@@ -157,11 +157,16 @@ pub(crate) fn service_states(mode: &str, overloaded: bool) -> (&'static str, &'s
     }
 }
 
-fn status_incidents(ctx: &Ctx, now: Ms, now_iso: &str, stats: &crate::context::WriteOverloadStats) -> Res<Vec<Value>> {
+fn status_incidents(
+    ctx: &Ctx,
+    now: Ms,
+    now_iso: &str,
+    stats: &crate::context::WriteOverloadStats,
+    write_errors: &crate::context::WriteErrorStats,
+    mcp_health: &crate::context::McpHealthStats,
+) -> Res<Vec<Value>> {
     let mut incidents = Vec::new();
-    if let Some(since) = stats.since
-        && (stats.refusals >= 2 || stats.refusals_5m >= 3 || stats.saturated)
-    {
+    if stats.is_degraded() && let Some(since) = stats.since {
         incidents.push(json!({
             "at": js::iso(since),
             "summary": format!(
@@ -169,6 +174,35 @@ fn status_incidents(ctx: &Ctx, now: Ms, now_iso: &str, stats: &crate::context::W
                 stats.refusals_5m.max(stats.refusals),
                 js::number_text(stats.retry_after),
             ),
+        }));
+    }
+    if write_errors.is_degraded() && let Some(since) = write_errors.since {
+        incidents.push(json!({
+            "at": js::iso(since),
+            "summary": format!(
+                "Task API write failures: {} internal error(s) in the last 5 minutes",
+                write_errors.errors_5m.max(write_errors.errors),
+            ),
+        }));
+    }
+    if mcp_health.is_degraded() {
+        let at = mcp_health.still_building_since.or(mcp_health.rebuild_since).unwrap_or(now);
+        let summary = if mcp_health.rebuilding && mcp_health.still_building_since.is_some() {
+            format!(
+                "MCP corpus rebuilding: {} still-building refusal(s) in the last 5 minutes",
+                mcp_health.still_building_5m.max(mcp_health.still_building),
+            )
+        } else if mcp_health.rebuilding {
+            "MCP corpus rebuild in progress".to_owned()
+        } else {
+            format!(
+                "MCP corpus unavailable: {} still-building refusal(s) in the last 5 minutes",
+                mcp_health.still_building_5m.max(mcp_health.still_building),
+            )
+        };
+        incidents.push(json!({
+            "at": js::iso(at),
+            "summary": summary,
         }));
     }
     if let Some(reason) = crate::autoreview::active_budget_cap(ctx, now)? {
@@ -197,9 +231,13 @@ pub fn status_object(ctx: &Ctx) -> Res<Value> {
     let now = iso(now_ms);
     let m = mode(ctx)?;
     let stats = ctx.app.write_overload_stats();
-    let (api, leasing) = service_states(&m, stats.since.is_some());
+    let write_errors = ctx.app.write_error_stats();
+    let mcp_health = ctx.app.mcp_health_stats();
+    let write_degraded = stats.is_degraded() || write_errors.is_degraded();
+    let (api, leasing) = service_states(&m, write_degraded);
+    let mcp_state = if m == "paused" { "paused" } else if mcp_health.is_degraded() { "degraded" } else { "ok" };
     let proto = protocol_info(ctx, "latest")?;
-    let incidents = status_incidents(ctx, now_ms, &now, &stats)?;
+    let incidents = status_incidents(ctx, now_ms, &now, &stats, &write_errors, &mcp_health)?;
     let mut out = Object::new();
     // Active task window (ADR 0041): how many windowed tasks are on offer, active and waiting. No key while it is off.
     if let Some(window) = window_status(ctx)? {
@@ -217,6 +255,7 @@ pub fn status_object(ctx: &Ctx) -> Res<Value> {
         "components": [
             { "name": "task-api", "state": api },
             { "name": "leasing", "state": leasing },
+            { "name": "mcp", "state": mcp_state },
         ],
         "mode": m,
         "pauses": pauses(ctx)?,
@@ -244,6 +283,30 @@ pub fn status_object(ctx: &Ctx) -> Res<Value> {
                 "retry_after": js::num(stats.retry_after),
                 "waiting": stats.waiting,
                 "saturated": stats.saturated,
+            }),
+        );
+    }
+    if let (Some(since), Some(until)) = (write_errors.since, write_errors.until) {
+        out.insert(
+            "write_errors".into(),
+            json!({
+                "since": js::iso(since),
+                "until": js::iso(until),
+                "errors_1m": write_errors.errors_1m,
+                "errors_5m": write_errors.errors_5m,
+            }),
+        );
+    }
+    if mcp_health.is_degraded() {
+        out.insert(
+            "mcp".into(),
+            json!({
+                "rebuilding": mcp_health.rebuilding,
+                "rebuild_since": mcp_health.rebuild_since.map(js::iso),
+                "still_building_since": mcp_health.still_building_since.map(js::iso),
+                "still_building_until": mcp_health.still_building_until.map(js::iso),
+                "still_building_1m": mcp_health.still_building_1m,
+                "still_building_5m": mcp_health.still_building_5m,
             }),
         );
     }

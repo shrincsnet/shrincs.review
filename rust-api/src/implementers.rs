@@ -11,7 +11,7 @@ use crate::{
         model::{RecordFile, SEVERITIES}, text::{locale_cmp, neutralize},
     },
     context::Ctx, js, lint::lint_text, people::{is_maintainer, person_row, public_implementer, require_person},
-    tasks::{Restore, SynthSpec, TaskRow, derive_ctx, ensure_synthetic, live_state, memoized_reads, next_id, unique_pin_ids},
+    tasks::{Restore, SynthSpec, TaskRow, derive_ctx, ensure_synthetic, live_state, memoized_reads, next_id, normalize_pins_for_baseline, unique_pin_ids},
     util::{Category, Error, Object, Res, base64url, fail, invalid, not_found, parse_json_or, sev_rank, string_array, strings},
 };
 use indexmap::{IndexMap, IndexSet};
@@ -555,8 +555,14 @@ fn collect_target_pins(by_id: &mut HashMap<String, Vec<String>>, wanted: &HashSe
     }
 }
 
-/// Pin IDs cited by the targets' own records (graph nodes, findings, baseline pins, ...), deduplicated in target order.
+/// Pin IDs cited by the targets' own records (graph nodes, findings, baseline pins, ...), normalized to
+/// `repo.baseline_current` and deduplicated in target order (#183271, #164867, #186045, #173005).
 pub fn ask_target_pins(ctx: &Ctx, targets: &[String]) -> Vec<String> {
+    ask_target_pins_for_baseline(ctx, targets, None)
+}
+
+/// Same as [`ask_target_pins`], normalizing derived pins against `baseline` (or `repo.baseline_current` when `None`).
+pub fn ask_target_pins_for_baseline(ctx: &Ctx, targets: &[String], baseline: Option<&str>) -> Vec<String> {
     let Some(repo) = ctx.repo.as_ref().filter(|_| !targets.is_empty()) else { return vec![] };
     let wanted: HashSet<&str> = targets.iter().map(String::as_str).collect();
     let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
@@ -580,7 +586,8 @@ pub fn ask_target_pins(ctx: &Ctx, targets: &[String]) -> Vec<String> {
             pins.extend(found.iter().cloned());
         }
     }
-    unique_pin_ids(&pins)
+    let target_baseline = baseline.filter(|b| !b.is_empty()).unwrap_or(&repo.baseline_current);
+    normalize_pins_for_baseline(repo, target_baseline, &pins)
 }
 
 fn ask_spec(ctx: &Ctx, k: AskKind, e: &EntryRow, restore: Option<Restore>, recorded: Option<&Object>) -> SynthSpec {
@@ -590,7 +597,7 @@ fn ask_spec(ctx: &Ctx, k: AskKind, e: &EntryRow, restore: Option<Restore>, recor
     let baseline = recorded.and_then(|d| d.get("baseline")).and_then(Value::as_str)
         .map_or_else(|| ctx.repo.as_ref().map_or("R1", |r| r.baseline_current.as_str()).to_owned(), str::to_owned);
     let pins = recorded.and_then(|d| d.get("pins")).filter(|v| v.is_array())
-        .map_or_else(|| ask_target_pins(ctx, &targets), |v| unique_pin_ids(&strings(Some(v))));
+        .map_or_else(|| ask_target_pins_for_baseline(ctx, &targets, Some(&baseline)), |v| unique_pin_ids(&strings(Some(v))));
     let audit = match json!({ "pins": pins, "baseline": baseline }) {
         Value::Object(o) => o,
         _ => Object::new(),

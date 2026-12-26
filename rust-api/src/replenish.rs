@@ -21,7 +21,7 @@ use crate::{
     context::Ctx, controls::paused_scopes, db::{Args, Db}, js, ops::{LedgerInput, post_ledger},
     tasks::{
         ANSWERABLE_KINDS, DIGEST_IMPORTED, SlotCounts, SynthSpec, Restore, TaskRow, all_slot_counts, answered_or_pending_task_ids, digest_arrived, digest_fingerprint,
-        digest_task_input_root, ensure_synthetic, live_state, published_digests, task_row, withheld_sets,
+        digest_task_input_root, ensure_synthetic, live_state, normalize_pins_for_baseline, published_digests, task_row, unique_pin_ids, withheld_sets,
     },
     util::{ApiError, Category, Ms, Object, Res, fail, invalid, not_found, parse_json, strings}, window::{backlog_count, task_window, with_placement},
 };
@@ -313,6 +313,10 @@ fn baseline_of(ctx: &Ctx) -> String {
 /// A sourcing task: plain words for the reader, project identifiers in brackets.
 fn sourcing_spec(ctx: &Ctx, pol: &ReplenishPolicy, a: &Area, round: i64) -> SynthSpec {
     let baseline = baseline_of(ctx);
+    let pins = match ctx.repo.as_deref() {
+        Some(repo) => normalize_pins_for_baseline(repo, &baseline, &a.pins),
+        None => unique_pin_ids(&a.pins),
+    };
     let per_task = js::number_text(pol.questions_per_task);
     let name = a.label.as_ref().map_or_else(|| a.place.clone(), |l| format!("\"{l}\" ({})", a.place));
     let shown = &a.existing[..a.existing.len().min(EXISTING_SHOWN)];
@@ -335,9 +339,9 @@ fn sourcing_spec(ctx: &Ctx, pol: &ReplenishPolicy, a: &Area, round: i64) -> Synt
         kind: "lead-research".into(), subject: format!("{}{SOURCING_SUFFIX}", a.id), round, slots: 1.0, min_tier: "T1".into(), track: "general".into(), targets: vec![a.id.clone()],
         // The text names what existed when the task was made; a rebuild restores it from here, not from today's tree.
         audit: object(json!({
-            "title": title, "scope": scope, "deliverable": deliverable, "targets": [a.id], "pins": a.pins, "baseline": baseline, "priority": js::num(pol.priority),
+            "title": title, "scope": scope, "deliverable": deliverable, "targets": [a.id], "pins": pins, "baseline": baseline, "priority": js::num(pol.priority),
         })),
-        pins: Some(a.pins.clone()), priority: Some(pol.priority), title, scope: Some(scope), deliverable: Some(deliverable), baseline, ..Default::default()
+        pins: Some(pins), priority: Some(pol.priority), title, scope: Some(scope), deliverable: Some(deliverable), baseline, ..Default::default()
     }
 }
 
@@ -1444,13 +1448,21 @@ fn sourced_duplicate(ctx: &Ctx, title: &str, question: &str, after_rowid: Option
             return None;
         }
         let repo = ctx.repo.as_ref()?;
-        let groups: [(Vec<&Arc<RecordFile>>, &[&str]); 4] = [
-            (repo.tasks.iter().collect(), &["title"]), (repo.findings.iter().map(|b| &b.finding).collect(), &["title", "claim"]), (repo.graveyard.iter().collect(), &["title"]),
+        let groups: [(Vec<&Arc<RecordFile>>, &[&str]); 3] = [
+            (repo.tasks.iter().collect(), &["title"]),
+            (repo.findings.iter().map(|b| &b.finding).collect(), &["title", "claim"]),
             (repo.leads.iter().collect(), &["title", "hypothesis"]),
         ];
         let record = groups.iter().find_map(|(records, keys)| records.iter().find(|r| keys.iter().any(|k| hit(r.str(k)))));
         if let Some(r) = record {
             return Some(r.id().to_owned());
+        }
+        // Screen graveyard `summary` / `what_was_tried` on the active baseline in addition to `title` (#150029).
+        if let Some(g) = repo.graveyard.iter().find(|r| {
+            let active_baseline = r.str("baseline").is_none_or(|b| b.is_empty() || b == repo.baseline_current);
+            hit(r.str("title")) || (active_baseline && (hit(r.str("summary")) || hit(r.str("what_was_tried"))))
+        }) {
+            return Some(g.id().to_owned());
         }
         follow_up_leads(repo).0.iter().find(|d| hit(Some(&d.title)) || hit(Some(&d.question))).map(|d| d.id.clone())
     })

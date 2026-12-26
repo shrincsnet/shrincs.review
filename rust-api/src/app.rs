@@ -155,11 +155,21 @@ impl App {
     pub fn answer_timed(self: &Arc<App>, Call { c, route, .. }: Call, db: Db) -> Reply {
         let started = std::time::Instant::now();
         let ctx = self.ctx(db);
-        let reply = {
+        let out = {
             let _current = http::Current::new(&c, route.method, route.path);
-            finish(&c, answer(&ctx, &c, route))
+            answer(&ctx, &c, route)
         };
-        crate::links::sync_after_write(&ctx);
+        let reply = if ctx.db.reacquire_timed_out() {
+            let (_, retry) = self.record_write_refusal_now();
+            refusal(&c, crate::turns::busy_with(retry).into())
+        } else {
+            let reply = finish(&c, out);
+            if is_internal_error_reply(&reply) {
+                self.record_write_internal_error();
+            }
+            crate::links::sync_after_write(&ctx);
+            reply
+        };
         let released = ctx.db.released_duration();
         drop(ctx);
         let held = started.elapsed().saturating_sub(released).as_millis() as u64;
@@ -317,12 +327,39 @@ pub fn refusal(c: &TaskRequest, e: Error) -> Reply {
     }
 }
 
+/// Whether a mutation route never calls an outbound service (safe to wrap in an outer SQLite transaction).
+/// `POST /api/v1/leases/:id/submissions` runs in `Class::Quick` for scheduling priority (#144676) but can call
+/// `pullReader` via `Db::released`, so it must not be wrapped in an outer transaction.
+fn calls_nobody(method: &str, path: &str) -> bool {
+    class_of(method, path) != Class::Other && !(method == "POST" && path == "/api/v1/leases/:id/submissions")
+}
+
+fn is_internal_error_reply(reply: &Reply) -> bool {
+    reply.status == 503
+        && serde_json::from_slice::<serde_json::Value>(&reply.body)
+            .ok()
+            .and_then(|v| v.get("reason")?.as_str().map(|r| r == "internal-error"))
+            .unwrap_or(false)
+}
+
+thread_local! {
+    static SAW_STILL_BUILDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn answer(ctx: &Ctx, c: &TaskRequest, route: &'static Route) -> Res<Reply> {
-    match route.kind {
+    let mcp = is_mcp(route);
+    if mcp {
+        SAW_STILL_BUILDING.set(false);
+    }
+    let out = match route.kind {
         Kind::Plain(handler) => handler(ctx, c),
         Kind::Cached(handler) => snapshot_cache(ctx, c, handler),
-        Kind::Mutation(access, command) => mutation_boundary::mutate(ctx, c, access, command, class_of(route.method, route.path) != Class::Other),
+        Kind::Mutation(access, command) => mutation_boundary::mutate(ctx, c, access, command, calls_nobody(route.method, route.path)),
+    };
+    if mcp && SAW_STILL_BUILDING.replace(false) {
+        ctx.app.record_mcp_still_building();
     }
+    out
 }
 
 fn finish(c: &TaskRequest, out: Res<Reply>) -> Reply {
@@ -508,11 +545,22 @@ pub fn cache_key(c: &TaskRequest) -> String {
     if parts.is_empty() { c.path.clone() } else { format!("{}?{}", c.path, parts.join("&")) }
 }
 
-// Keep the bounded public cache and its single-flight behaviour during a refusal burst.
-// An already cached green response must not mask the first `writes-overloaded`.
+// Keep the bounded public cache and its single-flight behaviour during degradation bursts.
+// An already cached green response must not mask write-overload, write internal-error, or MCP degradation
+// (#128844, #130237, #169297).
 fn public_cache_key(app: &App, c: &TaskRequest) -> String {
-    if c.path == "/api/v1/status" && let Some(since) = app.write_overload_since() {
-        return format!("/api/v1/status#overloaded-{since}");
+    if c.path == "/api/v1/status" {
+        let overload = app.write_overload_cache_tag();
+        let write_err = app.write_error_cache_tag();
+        let mcp = app.mcp_status_tag();
+        if overload.is_some() || write_err.is_some() || mcp.is_some() {
+            return format!(
+                "/api/v1/status#o={}&e={}&m={}",
+                overload.unwrap_or_default(),
+                write_err.unwrap_or_default(),
+                mcp.unwrap_or_default(),
+            );
+        }
     }
     cache_key(c)
 }
@@ -612,6 +660,7 @@ impl Drop for Landing<'_> {
 
 /// For a request that has waited long enough for an answer that others make.
 pub(crate) fn still_building() -> ApiError {
+    SAW_STILL_BUILDING.set(true);
     ApiError::new(Category::Unavailable, "still-building").retry(5.0)
 }
 

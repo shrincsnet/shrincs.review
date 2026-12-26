@@ -1866,7 +1866,8 @@ pub fn check_task_claimability(ctx: &Ctx, task: &str, input: &CallerFilterInput,
     // Evaluated once, independently of the other claimability blockers below.
     let embargo = question_pick_embargo(ctx, &row, live.now)?;
     let state = live_state(ctx, &row.id, &row.base_state, row.slots, Some(SlotCounts { active: holders.len() as i64, fulfilled }), None)?;
-    if listed(ctx, "review_kinds", &row.kind) {
+    let is_review_kind = listed(ctx, "review_kinds", &row.kind);
+    if is_review_kind {
         reasons.push("review-tasks-are-assigned-only".into());
     }
     let mut because = |state: &'static str, why: &str| {
@@ -2022,7 +2023,9 @@ pub fn check_task_claimability(ctx: &Ctx, task: &str, input: &CallerFilterInput,
         "sublayer_title": indexed.map(IndexedOpenTask::sublayer_title), "topics": serialize_topics(ctx, indexed.map_or(&[], |i| &i.topics), boundary), "targets": targets, "pins": pins,
     });
     out["preview"] = json!({ "trusted": trusted, "title": wrap(&title, ""), "excerpt": wrap(&excerpt, "#excerpt") });
-    out["claim_command"] = claim_command(ctx, &row.id).into();
+    if !is_review_kind {
+        out["claim_command"] = claim_command(ctx, &row.id).into();
+    }
     if !alternatives.is_empty() {
         out["alternatives"] = alternatives.into();
     }

@@ -2,7 +2,7 @@
 //! Memoized for 2 seconds so rapid browser polling (every 3-5 s across tabs) stays cheap, while remaining strictly public
 //! (never reads sessions, operator_audit, implementer_reservations, report notes, or raw errors).
 use crate::{
-    autoreview::{DEFAULT_MAX_IN_FLIGHT, active_budget_cap, limits_resolved, runtime}, bugreport::BUGS_PER_DAY, checker::{derive::derive_all, follow_ups::follow_up_leads, model::{RecordFile, RepoContent}}, context::{Ctx, WriteOverloadStats},
+    autoreview::{DEFAULT_MAX_IN_FLIGHT, active_budget_cap, limits_resolved, runtime}, bugreport::BUGS_PER_DAY, checker::{derive::derive_all, follow_ups::follow_up_leads, model::{RecordFile, RepoContent}}, context::{Ctx, McpHealthStats, WriteErrorStats, WriteOverloadStats},
     controls::{mode, pauses}, db::{Args, FromRow}, internal::queue_snapshot, js, latch::OneMaker, leases::{LeaseRow, effective_last_heartbeat_at, stuck_state}, questions::queue_policy, release::release_version, snapshot::protocol_info,
     task_catalog::Loose, tasks::{all_merged_slots, all_slot_counts, derive_ctx, live_state, memoized_reads}, util::{DAY, HOUR, MIN, Ms, Res, iso}, window::{task_window, window_status},
 };
@@ -405,11 +405,11 @@ fn stale_leases(ctx: &Ctx, now: Ms) -> Res<(Vec<Value>, i64)> {
 // ---- the whole status --------------------------------------------------------------------------------------------------------
 
 pub fn live_status_object(ctx: &Ctx) -> Res<Value> {
-    build_live_status(ctx, ctx.app.write_overload_stats())
+    build_live_status(ctx, ctx.app.write_overload_stats(), ctx.app.write_error_stats(), ctx.app.mcp_health_stats())
 }
 
-fn build_live_status(ctx: &Ctx, overload: WriteOverloadStats) -> Res<Value> {
-    let overloaded = overload.since.is_some();
+fn build_live_status(ctx: &Ctx, overload: WriteOverloadStats, write_errors: WriteErrorStats, mcp_health: McpHealthStats) -> Res<Value> {
+    let write_degraded = overload.is_degraded() || write_errors.is_degraded();
     let now = ctx.now();
     let now_iso = iso(now);
     let (day, month) = (&now_iso[..10], &now_iso[..7]);
@@ -541,10 +541,12 @@ fn build_live_status(ctx: &Ctx, overload: WriteOverloadStats) -> Res<Value> {
     // waited past the stall window. Open failing PRs and aging intake are contributor/workflow queues with no gate or
     // merge-queue heartbeat in this database, so they do not imply a platform component is down.
     let trouble = failed_jobs + stalled_jobs > 0 || oldest_queued.is_some_and(|age| age >= STALLED_QUEUE / MIN);
-    let (api, leasing) = crate::snapshot::service_states(&m, overloaded);
+    let (api, leasing) = crate::snapshot::service_states(&m, write_degraded);
+    let mcp_state = if m == "paused" { "paused" } else if mcp_health.is_degraded() { "degraded" } else { "ok" };
     let components = json!([
         { "name": "task-api", "state": api },
         { "name": "leasing", "state": leasing },
+        { "name": "mcp", "state": mcp_state },
         { "name": "content-sync", "state": if sync_failed { "degraded" } else { "ok" } },
         { "name": "auto-review", "state": if auto_review.is_none() { "paused" } else if trouble { "degraded" } else { "ok" } },
     ]);
@@ -578,6 +580,24 @@ fn build_live_status(ctx: &Ctx, overload: WriteOverloadStats) -> Res<Value> {
             "retry_after": js::num(overload.retry_after),
             "waiting": overload.waiting,
             "saturated": overload.saturated,
+        });
+    }
+    if let (Some(since), Some(until)) = (write_errors.since, write_errors.until) {
+        service["write_errors"] = json!({
+            "since": js::iso(since),
+            "until": js::iso(until),
+            "errors_1m": write_errors.errors_1m,
+            "errors_5m": write_errors.errors_5m,
+        });
+    }
+    if mcp_health.is_degraded() {
+        service["mcp"] = json!({
+            "rebuilding": mcp_health.rebuilding,
+            "rebuild_since": mcp_health.rebuild_since.map(js::iso),
+            "still_building_since": mcp_health.still_building_since.map(js::iso),
+            "still_building_until": mcp_health.still_building_until.map(js::iso),
+            "still_building_1m": mcp_health.still_building_1m,
+            "still_building_5m": mcp_health.still_building_5m,
         });
     }
     // Only the server records holds, so replay and the in-process tests never see this field.
@@ -666,6 +686,12 @@ struct CachedStatus {
     at: Ms,
     overload_since: Option<Ms>,
     overload_refusals: u64,
+    write_error_since: Option<Ms>,
+    write_error_count: u64,
+    mcp_rebuilding: bool,
+    mcp_rebuild_gen: u64,
+    mcp_still_building_since: Option<Ms>,
+    mcp_still_building: u64,
     body: Arc<[u8]>,
 }
 
@@ -682,15 +708,38 @@ pub fn live_status_bytes(ctx: &Ctx) -> Res<Arc<[u8]>> {
     let kept = || {
         let now = ctx.now();
         let stats = ctx.app.write_overload_stats();
-        memo.cached.lock().as_ref().filter(|s| s.overload_since == stats.since && s.overload_refusals == stats.refusals && (0..TTL).contains(&(now - s.at))).map(|s| s.body.clone())
+        let errs = ctx.app.write_error_stats();
+        let mcp = ctx.app.mcp_health_stats();
+        memo.cached.lock().as_ref().filter(|s| {
+            s.overload_since == stats.since
+                && s.overload_refusals == stats.refusals
+                && s.write_error_since == errs.since
+                && s.write_error_count == errs.errors
+                && s.mcp_rebuilding == mcp.rebuilding
+                && s.mcp_rebuild_gen == mcp.rebuild_gen
+                && s.mcp_still_building_since == mcp.still_building_since
+                && s.mcp_still_building == mcp.still_building
+                && (0..TTL).contains(&(now - s.at))
+        }).map(|s| s.body.clone())
     };
     memo.maker.get(ctx, "live status", kept, || {
         let now = ctx.now();
         let stats = ctx.app.write_overload_stats();
-        let overload_since = stats.since;
-        let overload_refusals = stats.refusals;
-        let body: Arc<[u8]> = js::Utf8::into_utf8(js::stringify(&build_live_status(ctx, stats)?)).into();
-        let _old = memo.cached.lock().replace(CachedStatus { at: now, overload_since, overload_refusals, body: body.clone() });
+        let errs = ctx.app.write_error_stats();
+        let mcp = ctx.app.mcp_health_stats();
+        let body: Arc<[u8]> = js::Utf8::into_utf8(js::stringify(&build_live_status(ctx, stats, errs, mcp)?)).into();
+        let _old = memo.cached.lock().replace(CachedStatus {
+            at: now,
+            overload_since: stats.since,
+            overload_refusals: stats.refusals,
+            write_error_since: errs.since,
+            write_error_count: errs.errors,
+            mcp_rebuilding: mcp.rebuilding,
+            mcp_rebuild_gen: mcp.rebuild_gen,
+            mcp_still_building_since: mcp.still_building_since,
+            mcp_still_building: mcp.still_building,
+            body: body.clone(),
+        });
         Ok(body)
     })
 }

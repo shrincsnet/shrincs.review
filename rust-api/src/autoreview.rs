@@ -612,12 +612,29 @@ pub fn enqueue_from_import(ctx: &Ctx, repo: &RepoContent, request_id: &str) -> R
     ctx.db.tx(|| {
         // One read of the existing (object, content_hash) pairs instead of one point query per finding and node.
         let mut existing: FxHashMap<Box<str>, FxHashSet<Box<str>>> = FxHashMap::default();
-        for (object, hash) in ctx.db.all::<(String, String)>("SELECT object, content_hash FROM auto_review_jobs", [])? {
+        let mut queued: FxHashSet<Box<str>> = FxHashSet::default();
+        for (object, hash, state) in ctx.db.all::<(String, String, String)>("SELECT object, content_hash, state FROM auto_review_jobs", [])? {
+            if state == "queued" {
+                queued.insert(object.as_str().into());
+            }
             existing.entry(object.into_boxed_str()).or_default().insert(hash.into_boxed_str());
         }
         let first = existing.is_empty();
         for c in list {
             if existing.get(c.object.as_str()).is_some_and(|hashes| hashes.contains(c.hash.as_str())) {
+                if !c.open && queued.remove(c.object.as_str()) {
+                    // A previously queued object reached a decided state (e.g. peer-accepted via reviews/REV-*.md)
+                    // without changing its own content hash: clear stale queued rows so they cannot withhold
+                    // ledger settlement or waste dispatch attempts (#140000).
+                    ctx.db.run(
+                        "DELETE FROM auto_review_jobs WHERE kind = ? AND object = ? AND state = 'queued' AND attempts = 0 AND actual_micros = 0",
+                        params![c.kind, c.object],
+                    )?;
+                    ctx.db.run(
+                        "UPDATE auto_review_jobs SET state = 'skipped', updated_at = ? WHERE kind = ? AND object = ? AND state = 'queued'",
+                        params![now, c.kind, c.object],
+                    )?;
+                }
                 continue;
             }
             let state = if !c.open { "skipped" } else if first { "backlog" } else { "queued" };
@@ -633,6 +650,7 @@ pub fn enqueue_from_import(ctx: &Ctx, repo: &RepoContent, request_id: &str) -> R
                     "UPDATE auto_review_jobs SET state = 'skipped', updated_at = ? WHERE kind = ? AND object = ? AND state = 'queued'",
                     params![now, c.kind, c.object],
                 )?;
+                queued.remove(c.object.as_str());
             }
             let id = format!("ARJ-{}", ctx.random_uuid());
             ctx.db.run(INSERT_JOB, params![id, c.kind, c.object, c.hash, state, now, now])?;

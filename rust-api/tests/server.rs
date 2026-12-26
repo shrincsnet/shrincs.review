@@ -797,8 +797,8 @@ async fn write_refusal_reaches_both_status_pages_even_when_cached() {
     }
     for (class, paths) in [
         (Class::Assign, vec!["leases/next".to_owned(), "leases/claim".to_owned()]),
-        (Class::Quick, vec![format!("leases/{lease}/heartbeat"), format!("leases/{lease}/notes"), format!("leases/{lease}/release"), "ids/reserve".into()]),
-        (Class::Other, vec![format!("leases/{lease}/submissions"), "reports/prior-work".into(), "reports/bug".into(), "auth/device/start".into()]),
+        (Class::Quick, vec![format!("leases/{lease}/heartbeat"), format!("leases/{lease}/notes"), format!("leases/{lease}/release"), format!("leases/{lease}/submissions"), "ids/reserve".into()]),
+        (Class::Other, vec!["reports/prior-work".into(), "reports/bug".into(), "auth/device/start".into()]),
     ] {
         let _slots: Vec<_> = std::iter::from_fn(|| server.turns.admit(class)).collect();
         for path in paths {

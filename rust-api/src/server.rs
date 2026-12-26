@@ -296,8 +296,29 @@ impl Server {
             let (this, permit) = (self.clone(), Permit(self.clone(), |s| &s.reads));
             let read = spawn_blocking(move || {
                 // From here on it runs to its end, whatever the client does, and the shutdown waits for it.
-                let _held = permit;
-                (this.app.read(call, waited_out, this.reader()), active)
+                // Release the `reads` pool permit whenever a reader-lane handler runs an outbound call in `Db::released`
+                // (e.g., `POST /api/v1/auth/device/poll`) so concurrent outbound polls never starve other reads (#131707).
+                let slot = std::rc::Rc::new(std::cell::RefCell::new(Some(permit)));
+                let slot_rel = slot.clone();
+                let slot_acq = slot.clone();
+                let srv = this.clone();
+                let rt = Handle::current();
+                let db = this.reader().with_permit_hooks(
+                    move || {
+                        let _ = slot_rel.borrow_mut().take();
+                    },
+                    move || {
+                        if rt.block_on(srv.reads.acquire()).map(|p| p.forget()).is_ok() {
+                            *slot_acq.borrow_mut() = Some(Permit(srv.clone(), |s| &s.reads));
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                );
+                let out = (this.app.read(call, waited_out, db), active);
+                drop(slot);
+                out
             });
             let latch = match read.await {
                 Ok((Ok(reply), _)) => return reply,
@@ -311,6 +332,40 @@ impl Server {
                 w = timeout_at(until, latch.wait()) => w.is_err(),
             };
         }
+    }
+
+    /// Runs `github::startDeviceFlow` off-writer before entering `Class::Other` for the fast local insert (#131707).
+    async fn device_start(self: &Arc<Self>, call: Call, active: Active, until: tokio::time::Instant) -> Reply {
+        // Fail fast before calling GitHub when `Class::Other` admission is already saturated.
+        let Some(probe) = self.turns.admit(Class::Other) else { return self.busy(&call) };
+        drop(probe);
+        let permit = tokio::select! {
+            biased;
+            () = self.stop.wait() => return self.aborted(&call, "request-aborted"),
+            p = timeout_at(until, WritePermit::get(self)) => match p {
+                Ok(Some(p)) => p,
+                _ => return self.busy(&call),
+            },
+        };
+        let (app, request_id) = (self.app.clone(), call.c.request_id.clone());
+        let prefetched = spawn_blocking(move || {
+            let _held = permit;
+            crate::auth::prefetch_device_start(&app, &request_id)
+        });
+        match prefetched.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return refusal(&call.c, e),
+            Err(_) => return failed(),
+        }
+        struct ClearStart<'a>(&'a App, &'a str);
+        impl Drop for ClearStart<'_> {
+            fn drop(&mut self) {
+                crate::auth::clear_prefetched_device_start(self.0, self.1);
+            }
+        }
+        let req_id = call.c.request_id.clone();
+        let _cleanup = ClearStart(&self.app, &req_id);
+        self.write(Class::Other, call, active, until).await
     }
 
     /// Answers a request on the writer when its turn comes, sharing one pre-execution `until` deadline across all
@@ -368,7 +423,7 @@ impl Server {
                         this.app.note_writer_hold("http-sweep", held);
                     }
                 }
-                if std::time::Instant::now() >= lock_deadline {
+                if db.reacquire_timed_out() || std::time::Instant::now() >= lock_deadline {
                     drop(db);
                     return Ok(this.busy(&call));
                 }
@@ -379,7 +434,10 @@ impl Server {
             match out.await {
                 Ok(Ok(reply)) => return reply,
                 Ok(Err(unprepared)) => (call, active) = unprepared,
-                Err(_) => return failed(),
+                Err(_) => {
+                    self.app.record_write_internal_error();
+                    return failed();
+                }
             }
             // It needs a reader. When the public reads have them all for that long, the client can come again.
             if timeout_at(until, self.prepare()).await.is_err() {
@@ -491,7 +549,11 @@ impl Server {
             };
         }
         sent(if app::lane(&self.app, &call) == Lane::Write {
-            self.write(class_of(call.route.method, call.route.path), call, active, until).await
+            if call.route.method == "POST" && call.route.path == "/api/v1/auth/device/start" {
+                self.device_start(call, active, until).await
+            } else {
+                self.write(class_of(call.route.method, call.route.path), call, active, until).await
+            }
         } else {
             self.read(call, active, until).await
         })

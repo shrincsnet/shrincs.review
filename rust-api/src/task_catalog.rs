@@ -1,8 +1,8 @@
 //! The public catalog: `taskPublic`, `readTaskCatalog`, `readTaskSummaries`, `allTasksPublic` and the
 //! queries they share. The rest is in tasks.rs.
 use crate::{
-    context::Ctx, controls::{PausedScopes, is_paused, paused_scopes}, db::{Args, FromRow, number}, snapshot_build::Rows, graveyard_mission::is_misalignment_task, guardrail::{GuardrailPolicy, guardrail_policy, held_by_releases, is_guardrail_held}, implementers::{ask_target_pins, is_focus_lab_task}, js,
-    tasks::{LIVE_LEASE_SQL, MERGED_LEASE_SQL, SlotCounts, TaskRow, answered_in_catalog, live_state, question_pick_embargo, single_answer_kinds, task_display_title, unique_pin_ids, withheld},
+    context::Ctx, controls::{PausedScopes, is_paused, paused_scopes}, db::{Args, FromRow, number}, snapshot_build::Rows, graveyard_mission::is_misalignment_task, guardrail::{GuardrailPolicy, guardrail_policy, held_by_releases, is_guardrail_held}, implementers::{ask_target_pins_for_baseline, is_focus_lab_task}, js,
+    tasks::{LIVE_LEASE_SQL, MERGED_LEASE_SQL, SlotCounts, TaskRow, answered_in_catalog, live_state, normalize_pins_for_baseline, question_pick_embargo, single_answer_kinds, task_display_title, unique_pin_ids, withheld},
     util::{MIN, Ms, Object, Res, parse_json, parse_json_or, strings}, window::task_window,
 };
 use rusqlite::{params, types::{FromSql, FromSqlError, FromSqlResult, ValueRef}};
@@ -689,10 +689,13 @@ pub fn one_task_public(ctx: &Ctx, id: &str) -> Res<Option<Object>> {
     let mut out = public(ctx, &t, &pre)?;
     let raw_pins = ctx.db.get::<String>("SELECT pins FROM tasks WHERE id = ?", [id])?.unwrap_or_default();
     let mut pins = unique_pin_ids(&strings(Some(&parse_json(Some(&raw_pins)))));
+    if t.task.synthetic == 1 && let Some(repo) = ctx.repo.as_deref() {
+        pins = normalize_pins_for_baseline(repo, &t.task.baseline, &pins);
+    }
     if pins.is_empty() {
         let targets = strings(Some(&parse_json(Some(&t.task.targets))));
         if !targets.is_empty() {
-            pins = ask_target_pins(ctx, &targets);
+            pins = ask_target_pins_for_baseline(ctx, &targets, Some(&t.task.baseline));
         }
     }
     out.insert("pins".into(), json!(pins));

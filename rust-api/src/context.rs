@@ -109,11 +109,30 @@ fn drop_later(old: Content) {
     }
 }
 
+/// Guard for a heavy background job (`App::heavy_job`), recording memory watch metrics and MCP corpus rebuild state.
+#[must_use = "the job ends when it is dropped"]
+pub struct HeavyJob {
+    _inner: crate::memory_watch::HeavyJob,
+    mcp: Option<Arc<Mutex<McpHealthState>>>,
+}
+
+impl Drop for HeavyJob {
+    fn drop(&mut self) {
+        if let Some(mcp) = &self.mcp {
+            let mut state = mcp.lock();
+            state.active_rebuilds = state.active_rebuilds.saturating_sub(1);
+            if state.active_rebuilds == 0 {
+                state.rebuild_since = None;
+            }
+        }
+    }
+}
+
 /// A heavy background job's turn (`App::heavy_turn`), until dropped.
 #[must_use = "the turn ends when it is dropped"]
 pub struct HeavyTurn {
     // Dropped first: the job's end is recorded before the next job can start.
-    _job: crate::memory_watch::HeavyJob,
+    _job: HeavyJob,
     _permit: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
@@ -346,6 +365,8 @@ pub struct App {
     pub mcp_work: Mutex<WorkBudgets>,
     pub cache: Mutex<SnapshotCache>,
     write_overload: Mutex<WriteOverloadState>,
+    write_errors: Mutex<WriteErrorState>,
+    mcp_health: Arc<Mutex<McpHealthState>>,
     turns: OnceLock<Weak<crate::turns::Turns>>,
     /// How long each kind of work held the writer, and how long HTTP writes waited for it, over the last five minutes.
     writer_holds: Mutex<WriterHolds>,
@@ -373,6 +394,48 @@ pub(crate) struct WriteOverloadStats {
     pub saturated: bool,
 }
 
+impl WriteOverloadStats {
+    /// True when an active refusal burst meets the incident threshold so component state and `incidents` agree (#128844).
+    pub(crate) fn is_degraded(&self) -> bool {
+        self.since.is_some() && (self.refusals >= 2 || self.refusals_5m >= 3 || self.saturated)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WriteErrorStats {
+    pub since: Option<Ms>,
+    pub until: Option<Ms>,
+    pub errors: u64,
+    pub errors_1m: u64,
+    pub errors_5m: u64,
+}
+
+impl WriteErrorStats {
+    /// True when a sustained burst of write-path HTTP 503 `internal-error` responses is active (#130237).
+    pub(crate) fn is_degraded(&self) -> bool {
+        self.since.is_some() && (self.errors >= 2 || self.errors_5m >= 3)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct McpHealthStats {
+    pub rebuilding: bool,
+    pub rebuild_since: Option<Ms>,
+    pub rebuild_gen: u64,
+    pub still_building_since: Option<Ms>,
+    pub still_building_until: Option<Ms>,
+    pub still_building: u64,
+    pub still_building_1m: u64,
+    pub still_building_5m: u64,
+}
+
+impl McpHealthStats {
+    /// True while an MCP corpus rebuild is active or recent `still-building` refusals are ongoing (#169297).
+    pub(crate) fn is_degraded(&self) -> bool {
+        self.rebuilding || self.still_building_since.is_some()
+    }
+}
+
 struct WriteBurst {
     since: Ms,
     until: Ms,
@@ -380,25 +443,25 @@ struct WriteBurst {
     retry_after: f64,
 }
 
-struct WriteOverloadState {
-    active: Option<WriteBurst>,
+struct TimedBurst {
+    since: Ms,
+    until: Ms,
+    count: u64,
+}
+
+struct RingCounter {
     buckets: [u32; OVERLOAD_RING_SECS],
     last_sec: i64,
     initialized: bool,
 }
 
-impl Default for WriteOverloadState {
+impl Default for RingCounter {
     fn default() -> Self {
-        Self {
-            active: None,
-            buckets: [0; OVERLOAD_RING_SECS],
-            last_sec: 0,
-            initialized: false,
-        }
+        Self { buckets: [0; OVERLOAD_RING_SECS], last_sec: 0, initialized: false }
     }
 }
 
-impl WriteOverloadState {
+impl RingCounter {
     fn advance(&mut self, sec: i64) {
         if !self.initialized {
             self.last_sec = sec;
@@ -422,6 +485,12 @@ impl WriteOverloadState {
         self.last_sec = sec;
     }
 
+    fn record(&mut self, sec: i64) {
+        self.advance(sec);
+        let idx = sec.rem_euclid(OVERLOAD_RING_SECS as i64) as usize;
+        self.buckets[idx] = self.buckets[idx].saturating_add(1);
+    }
+
     fn sum_window(&self, sec: i64, window_secs: usize) -> u64 {
         if !self.initialized || sec < self.last_sec {
             return 0;
@@ -438,6 +507,27 @@ impl WriteOverloadState {
         }
         total
     }
+}
+
+#[derive(Default)]
+struct WriteOverloadState {
+    active: Option<WriteBurst>,
+    ring: RingCounter,
+}
+
+#[derive(Default)]
+struct WriteErrorState {
+    active: Option<TimedBurst>,
+    ring: RingCounter,
+}
+
+#[derive(Default)]
+struct McpHealthState {
+    active_rebuilds: usize,
+    rebuild_since: Option<Ms>,
+    rebuild_gen: u64,
+    still_building: Option<TimedBurst>,
+    ring: RingCounter,
 }
 
 const HOLD_RING_SECS: usize = 300;
@@ -527,7 +617,7 @@ impl App {
         App {
             host, outbound, loader, config: RwLock::new(config.into()), secrets: RwLock::new(secrets.into()), flags: RwLock::new(flags.into()), content: RwLock::new(content), publication: Mutex::default(),
             limiter: Default::default(), ip_limiter: Default::default(), mcp_work: Default::default(), cache: Default::default(), snapshots: OnceLock::new(), state: Memo::default(),
-            write_overload: Mutex::default(), turns: OnceLock::new(), writer_holds: Mutex::default(), memory_watch: OnceLock::new(),
+            write_overload: Mutex::default(), write_errors: Mutex::default(), mcp_health: Arc::new(Mutex::default()), turns: OnceLock::new(), writer_holds: Mutex::default(), memory_watch: OnceLock::new(),
             heavy: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
@@ -536,9 +626,30 @@ impl App {
         let _ = self.turns.set(Arc::downgrade(turns));
     }
 
+    /// Runs an outbound call without holding any SQLite connection (used for pre-writer GitHub device-flow starts, #131707).
+    pub fn call_outbound(&self, dep: &str, function: &str, args: &[Value]) -> Res<Value> {
+        self.outbound.call(dep, function, args).map_err(|e| match e {
+            CallError::Api(e) => e.into(),
+            CallError::Other(_) | CallError::Pending => ApiError::new(Category::Unavailable, "internal-error").into(),
+            CallError::NotPorted(what) => Error::NotPorted(what),
+        })
+    }
+
     /// Records `job` in the memory watch until the guard drops: when it ran, and how high the resident memory went meanwhile.
-    pub fn heavy_job(&self, job: &'static str) -> crate::memory_watch::HeavyJob {
-        crate::memory_watch::HeavyJob::start(self.memory_watch.get(), job)
+    /// Also tracks active MCP corpus rebuilds (`mcp-corpus` / `mcp-corpus-beside`) for `/api/v1/status` observability (#169297).
+    pub fn heavy_job(&self, job: &'static str) -> HeavyJob {
+        let inner = crate::memory_watch::HeavyJob::start(self.memory_watch.get(), job);
+        let mcp = if matches!(job, "mcp-corpus" | "mcp-corpus-beside") {
+            let now = self.host.now();
+            let mut state = self.mcp_health.lock();
+            state.active_rebuilds = state.active_rebuilds.saturating_add(1);
+            state.rebuild_since.get_or_insert(now);
+            state.rebuild_gen = state.rebuild_gen.saturating_add(1);
+            Some(self.mcp_health.clone())
+        } else {
+            None
+        };
+        HeavyJob { _inner: inner, mcp }
     }
 
     /// Waits for the turn of a heavy background job: content sync, export and snapshot builds each add several GB of
@@ -609,13 +720,11 @@ impl App {
         }))
     }
 
-    pub(crate) fn record_write_refusal(&self, saturated: bool, waiting: usize) -> (u64, f64) {
+    pub fn record_write_refusal(&self, saturated: bool, waiting: usize) -> (u64, f64) {
         let now = self.host.now();
         let sec = now.div_euclid(1_000);
         let mut overload = self.write_overload.lock();
-        overload.advance(sec);
-        let idx = sec.rem_euclid(OVERLOAD_RING_SECS as i64) as usize;
-        overload.buckets[idx] = overload.buckets[idx].saturating_add(1);
+        overload.ring.record(sec);
         let until = now + 2 * crate::app::CACHE_MS;
         let refusals = match overload.active.as_mut() {
             Some(active) if (active.since..active.until).contains(&now) => {
@@ -635,12 +744,16 @@ impl App {
         (refusals, retry_after)
     }
 
-    /// Keep one cache key per burst until two public cache periods after its last refusal.
-    /// A new burst must not revive an old status generated just before recovery.
-    pub(crate) fn write_overload_since(&self) -> Option<Ms> {
-        let overload = self.write_overload.lock();
-        let active = overload.active.as_ref()?;
-        (active.since..active.until).contains(&self.host.now()).then_some(active.since)
+    /// Record a write refusal using live write-queue pressure from attached `Turns`, if present.
+    pub(crate) fn record_write_refusal_now(&self) -> (u64, f64) {
+        let p = self.turns.get().and_then(Weak::upgrade).map(|t| t.pressure()).unwrap_or_default();
+        self.record_write_refusal(p.saturated, p.waiting)
+    }
+
+    /// Cache-key tag for `/api/v1/status` covering both active write-overload telemetry and degraded transition (#128844).
+    pub(crate) fn write_overload_cache_tag(&self) -> Option<String> {
+        let stats = self.write_overload_stats();
+        stats.since.map(|since| format!("{since}:{}", u8::from(stats.is_degraded())))
     }
 
     /// Snapshot active write-overload burst, rolling 1m/5m refusal counts, and live write-queue pressure.
@@ -650,8 +763,8 @@ impl App {
         let now = self.host.now();
         let sec = now.div_euclid(1_000);
         let overload = self.write_overload.lock();
-        let refusals_1m = overload.sum_window(sec, 60);
-        let refusals_5m = overload.sum_window(sec, OVERLOAD_RING_SECS);
+        let refusals_1m = overload.ring.sum_window(sec, 60);
+        let refusals_5m = overload.ring.sum_window(sec, OVERLOAD_RING_SECS);
         match overload.active.as_ref().filter(|active| (active.since..active.until).contains(&now)) {
             Some(active) => WriteOverloadStats {
                 since: Some(active.since),
@@ -674,6 +787,110 @@ impl App {
                 saturated: pressure.saturated,
             },
         }
+    }
+
+    /// Record a write-path HTTP 503 `internal-error` failure in the rolling 5-minute window (#130237).
+    pub fn record_write_internal_error(&self) -> u64 {
+        let now = self.host.now();
+        let sec = now.div_euclid(1_000);
+        let mut errors = self.write_errors.lock();
+        errors.ring.record(sec);
+        let until = now + 2 * crate::app::CACHE_MS;
+        match errors.active.as_mut() {
+            Some(active) if (active.since..active.until).contains(&now) => {
+                active.until = until;
+                active.count = active.count.saturating_add(1);
+                active.count
+            }
+            _ => {
+                errors.active = Some(TimedBurst { since: now, until, count: 1 });
+                1
+            }
+        }
+    }
+
+    /// Cache-key tag for `/api/v1/status` covering both active write-error telemetry and degraded transition (#130237).
+    pub(crate) fn write_error_cache_tag(&self) -> Option<String> {
+        let stats = self.write_error_stats();
+        stats.since.map(|since| format!("{since}:{}", u8::from(stats.is_degraded())))
+    }
+
+    /// Snapshot active write-path HTTP 503 `internal-error` burst and rolling 1m/5m counts (#130237).
+    pub(crate) fn write_error_stats(&self) -> WriteErrorStats {
+        let now = self.host.now();
+        let sec = now.div_euclid(1_000);
+        let errors = self.write_errors.lock();
+        let errors_1m = errors.ring.sum_window(sec, 60);
+        let errors_5m = errors.ring.sum_window(sec, OVERLOAD_RING_SECS);
+        match errors.active.as_ref().filter(|active| (active.since..active.until).contains(&now)) {
+            Some(active) => WriteErrorStats {
+                since: Some(active.since),
+                until: Some(active.until),
+                errors: active.count,
+                errors_1m,
+                errors_5m,
+            },
+            None => WriteErrorStats {
+                since: None,
+                until: None,
+                errors: 0,
+                errors_1m,
+                errors_5m,
+            },
+        }
+    }
+
+    /// Record an MCP `still-building` refusal in the rolling 5-minute window (#169297).
+    pub fn record_mcp_still_building(&self) -> u64 {
+        let now = self.host.now();
+        let sec = now.div_euclid(1_000);
+        let mut mcp = self.mcp_health.lock();
+        mcp.ring.record(sec);
+        let until = now + 2 * crate::app::CACHE_MS;
+        match mcp.still_building.as_mut() {
+            Some(active) if (active.since..active.until).contains(&now) => {
+                active.until = until;
+                active.count = active.count.saturating_add(1);
+                active.count
+            }
+            _ => {
+                mcp.still_building = Some(TimedBurst { since: now, until, count: 1 });
+                1
+            }
+        }
+    }
+
+    /// Snapshot active MCP corpus rebuild state and recent `still-building` refusal burst (#169297).
+    pub(crate) fn mcp_health_stats(&self) -> McpHealthStats {
+        let now = self.host.now();
+        let sec = now.div_euclid(1_000);
+        let mcp = self.mcp_health.lock();
+        let still_building_1m = mcp.ring.sum_window(sec, 60);
+        let still_building_5m = mcp.ring.sum_window(sec, OVERLOAD_RING_SECS);
+        let active = mcp.still_building.as_ref().filter(|active| (active.since..active.until).contains(&now));
+        McpHealthStats {
+            rebuilding: mcp.active_rebuilds > 0,
+            rebuild_since: mcp.rebuild_since,
+            rebuild_gen: mcp.rebuild_gen,
+            still_building_since: active.map(|a| a.since),
+            still_building_until: active.map(|a| a.until),
+            still_building: active.map_or(0, |a| a.count),
+            still_building_1m,
+            still_building_5m,
+        }
+    }
+
+    /// Cache-key tag for `/api/v1/status` when MCP corpus rebuild or `still-building` degradation is active (#169297).
+    pub(crate) fn mcp_status_tag(&self) -> Option<String> {
+        let stats = self.mcp_health_stats();
+        stats.is_degraded().then(|| {
+            format!(
+                "r{}-{}-{}",
+                u8::from(stats.rebuilding),
+                stats.rebuild_gen,
+                stats.still_building_since.unwrap_or(0),
+            )
+        })
     }
 
     pub fn ctx(self: &Arc<App>, db: Db) -> Ctx {

@@ -646,21 +646,23 @@ fn write_overload_counters_and_incidents_are_additive() {
         assert_eq!((code, body["reason"].as_str()), (503, Some("writes-overloaded")), "{body}");
     };
 
-    // 1st refusal: components degraded, write_overload present with refusals_1m == 1, no sustained incident yet.
+    // 1st isolated refusal: write_overload telemetry records refusals_1m == 1, while components stay ok and incidents stays empty (#128844).
     refuse();
     let (_, st1) = api.get(&Who::Nobody, "/api/v1/status");
-    assert_eq!(st1["components"][0]["state"], "degraded");
-    assert_eq!(st1["components"][1]["state"], "degraded");
+    assert_eq!(st1["components"][0]["state"], "ok");
+    assert_eq!(st1["components"][1]["state"], "ok");
     assert_eq!(st1["write_overload"]["refusals_1m"], json!(1));
     assert_eq!(st1["write_overload"]["refusals_5m"], json!(1));
     assert_eq!(st1["incidents"], json!([]));
     let (_, live1) = api.get(&Who::Nobody, "/api/v1/status/live");
     assert_eq!(live1["service"]["write_overload"]["refusals_1m"], json!(1));
 
-    // Advance past 15 s public status cache (still inside 30 s burst window), trigger 2nd refusal -> sustained incident.
+    // Advance past 15 s public status cache (still inside 30 s burst window), trigger 2nd refusal -> components degraded & sustained incident.
     api.pass(15_001);
     refuse();
     let (_, st2) = api.get(&Who::Nobody, "/api/v1/status");
+    assert_eq!(st2["components"][0]["state"], "degraded");
+    assert_eq!(st2["components"][1]["state"], "degraded");
     assert_eq!(st2["write_overload"]["refusals_5m"], json!(2));
     let incidents = st2["incidents"].as_array().unwrap();
     assert_eq!(incidents.len(), 1, "{st2}");
