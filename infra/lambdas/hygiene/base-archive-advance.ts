@@ -216,7 +216,11 @@ function graphqlAdvanceEntries(
       const query = `query($owner: String!, $name: String!, $oid: GitObjectID!, ${vars}) { repository(owner: $owner, name: $name) { object(oid: $oid) { ... on Commit { ${fields} } } } }`;
       const variables: Record<string, unknown> = { owner, name, oid: sha };
       batch.forEach((p, i) => { variables[`p${i}`] = p; });
-      const data = yield* gh.graphqlEffect<{ repository?: { object?: Record<string, GqlFileEntry> | null } | null }>(query, variables);
+      const data = yield* gh.graphqlEffect<{ repository?: { object?: Record<string, GqlFileEntry> | null } | null }>(
+        query,
+        variables,
+        { allowNotFoundNulls: true },
+      );
       const commit = data?.repository?.object;
       if (!commit) return undefined;
       for (let i = 0; i < batch.length; i++) {

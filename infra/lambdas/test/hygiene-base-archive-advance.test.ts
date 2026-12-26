@@ -15,7 +15,9 @@ import {
   type AdvanceBaseResult,
 } from "../hygiene/base-archive-advance.ts";
 import { isGitHubRateLimitError, shouldKeepValidationPath } from "../hygiene/adapters.ts";
-import { BudgetExhaustedError, GitHubError, RateLimitedError, type GitHubClient } from "../lib/github.ts";
+import { StaticTokenSource } from "../lib/broker-client.ts";
+import { fakeFetch, jsonResponse } from "../lib/fakes.ts";
+import { BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError } from "../lib/github.ts";
 import { DEFAULT_TAR_LIMITS } from "../lib/tar.ts";
 
 const REPO = "shrincsnet/shrincs.review";
@@ -1438,5 +1440,142 @@ describe("advanceBaseCheckoutEffect against GitHub's compare ordering (newest 25
     expect(await runAdvance(gh, base.checkout, main.mergeSha(0), main.mergeSha(1995), reasons)).toBeUndefined();
     expect(reasons).toEqual(["call-budget"]);
     expect(graphqlCalls).toHaveLength(0);
+  });
+
+  it("handles real GitHub GraphQL NOT_FOUND errors for absent Commit.file paths on behind and multi-hop ahead removals", async () => {
+    const makeRealClient = (
+      compareFor: (base: string, head: string) => unknown,
+      entriesFor: (oid: string, path: string) => Entry,
+    ) => {
+      const f = fakeFetch((r) => {
+        const m = /^\/repos\/shrincsnet\/shrincs\.review\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(r.url.pathname);
+        if (m) return jsonResponse(compareFor(m[1]!, m[2]!));
+        if (r.url.pathname !== "/graphql") return undefined;
+        const body = JSON.parse(r.body) as { variables: Record<string, unknown> };
+        const oid = String(body.variables.oid);
+        const object: Record<string, Entry> = {};
+        const errors: { type: string; path: (string | number)[]; message: string }[] = [];
+        for (let i = 0; ; i++) {
+          const p = body.variables[`p${i}`];
+          if (typeof p !== "string") break;
+          const entry = entriesFor(oid, p);
+          object[`f${i}`] = entry;
+          if (entry === null) {
+            errors.push({
+              type: "NOT_FOUND",
+              path: ["repository", "object", `f${i}`],
+              message: `Could not resolve file for path '${p}'.`,
+            });
+          }
+        }
+        return jsonResponse({
+          data: { repository: { object } },
+          ...(errors.length ? { errors } : {}),
+        });
+      });
+      return new GitHubClient({
+        tokens: new StaticTokenSource("ghs_test"),
+        repo: REPO,
+        baseUrl: "https://api.github.test",
+        fetch: f,
+      });
+    };
+
+    // 1. Behind base: files added after targetBaseSha return null + NOT_FOUND from Commit.file(path).
+    const behindBase = buildCheckout("real-gh-behind", {
+      "tasks/TASK-000001.md": "task1-new",
+      "findings/FND-000001/finding.md": "finding-new",
+    });
+    behindBase.checkout.seal();
+    const behindGh = makeRealClient(
+      (b, h) => b === CACHED && h === TARGET
+        ? { status: "behind", ahead_by: 0, behind_by: 2, commits: [] }
+        : {
+            status: "ahead",
+            ahead_by: 2,
+            behind_by: 0,
+            truncated: false,
+            commits: [],
+            files: [
+              { filename: "tasks/TASK-000001.md", status: "added" },
+              { filename: "findings/FND-000001/finding.md", status: "modified" },
+            ],
+          },
+      (_oid, path) => (path === "findings/FND-000001/finding.md" ? blob("finding-old") : null),
+    );
+    const behindReasons: string[] = [];
+    const behindRes = await Effect.runPromise(advanceBaseCheckoutEffect(behindGh, CACHED, behindBase.checkout, TARGET, {
+      shouldKeepPath: shouldKeepValidationPath,
+      isRateLimitError: isGitHubRateLimitError,
+      onFallback: (r) => behindReasons.push(r),
+    }));
+    expect(behindReasons).toEqual([]);
+    expect(behindRes).toBeDefined();
+    expect(behindRes!.commitAsBase).toBe(false);
+    expect(behindRes!.checkout.exists(join(behindBase.root, "tasks/TASK-000001.md"))).toBe(false);
+    expect(behindRes!.checkout.read(join(behindBase.root, "findings/FND-000001/finding.md"))).toBe("finding-old");
+
+    // 2. Multi-hop ahead with a removed file: absent paths verified at targetBaseSha also return null + NOT_FOUND.
+    const MID = "c".repeat(40);
+    const aheadBase = buildCheckout("real-gh-multihop-remove", {
+      "tasks/TASK-000001.md": "task1-old",
+      "tasks/TASK-000002.md": "task2-keep",
+    });
+    aheadBase.checkout.seal();
+    const filler = Array.from({ length: GITHUB_COMPARE_FILES_CAP }, (_, i) => ({
+      filename: `site/page-${i}.html`,
+      status: "added",
+    }));
+    const aheadGh = makeRealClient(
+      (b, h) => {
+        if (b === CACHED && h === TARGET) {
+          return {
+            status: "ahead",
+            ahead_by: 2,
+            behind_by: 0,
+            truncated: false,
+            commits: [
+              { sha: MID, parents: [{ sha: CACHED }] },
+              { sha: TARGET, parents: [{ sha: MID }] },
+            ],
+            files: filler,
+          };
+        }
+        if (b === MID && h === TARGET) {
+          return {
+            status: "ahead",
+            ahead_by: 1,
+            behind_by: 0,
+            truncated: false,
+            commits: [{ sha: TARGET, parents: [{ sha: MID }] }],
+            files: [{ filename: "tasks/TASK-000001.md", status: "removed" }],
+          };
+        }
+        if (b === CACHED && h === MID) {
+          return {
+            status: "ahead",
+            ahead_by: 1,
+            behind_by: 0,
+            truncated: false,
+            commits: [{ sha: MID, parents: [{ sha: CACHED }] }],
+            files: [{ filename: "tasks/TASK-000003.md", status: "added" }],
+          };
+        }
+        throw new Error(`unexpected compare ${b}..${h}`);
+      },
+      (_oid, path) => (path === "tasks/TASK-000003.md" ? blob("task3-new") : null),
+    );
+    const aheadReasons: string[] = [];
+    const aheadRes = await Effect.runPromise(advanceBaseCheckoutEffect(aheadGh, CACHED, aheadBase.checkout, TARGET, {
+      shouldKeepPath: shouldKeepValidationPath,
+      isRateLimitError: isGitHubRateLimitError,
+      onFallback: (r) => aheadReasons.push(r),
+    }));
+    expect(aheadReasons).toEqual([]);
+    expect(aheadRes).toBeDefined();
+    expect(aheadRes!.commitAsBase).toBe(true);
+    expect(aheadRes!.hops).toBe(2);
+    expect(aheadRes!.checkout.exists(join(aheadBase.root, "tasks/TASK-000001.md"))).toBe(false);
+    expect(aheadRes!.checkout.read(join(aheadBase.root, "tasks/TASK-000003.md"))).toBe("task3-new");
   });
 });

@@ -28,7 +28,7 @@ import {
 import { makeHygieneHandler, transientHygieneSkipReason, type HygieneConfig } from "../hygiene/main.ts";
 import { StaticTokenSource } from "../lib/broker-client.ts";
 import { FakeInvoker, StaticSecrets, fakeFetch, jsonResponse, type FakeRequest } from "../lib/fakes.ts";
-import { GitHubError, RateLimitedError, type GitHubClient } from "../lib/github.ts";
+import { GitHubClient, GitHubError, RateLimitedError } from "../lib/github.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 
 const ROOT = new URL("../../..", import.meta.url).pathname;
@@ -304,6 +304,41 @@ describe("GraphQL file batching and merge files", () => {
       } as unknown as Pick<GitHubClient, "graphqlEffect" | "repo">;
       const err2 = yield* Effect.flip(graphqlMergeFiles(gh2, MERGE1, ["a.md"]));
       expect(err2).toBe(gqlRl);
+    }));
+
+  effectIt.effect("graphqlMergeFiles tolerates GitHub NOT_FOUND errors for deleted paths while graphqlHeadFiles still fails closed", () =>
+    Effect.gen(function* () {
+      const f = fakeFetch((r) => {
+        if (r.url.pathname !== "/graphql") return undefined;
+        return jsonResponse({
+          data: {
+            repository: {
+              object: {
+                f0: blob("kept\n"),
+                f1: null,
+              },
+            },
+          },
+          errors: [{
+            type: "NOT_FOUND",
+            path: ["repository", "object", "f1"],
+            message: "Could not resolve file for path 'deleted.md'.",
+          }],
+        });
+      });
+      const gh = new GitHubClient({
+        tokens: new StaticTokenSource("ghs_test"),
+        repo: REPO,
+        baseUrl: GH,
+        fetch: f,
+      });
+      const merged = yield* graphqlMergeFiles(gh, MERGE1, ["kept.md", "deleted.md"]);
+      expect(merged).toBeDefined();
+      expect(merged!.addedOrModified.get("kept.md")?.toString("utf8")).toBe("kept\n");
+      expect(merged!.deleted).toEqual(new Set(["deleted.md"]));
+
+      const head = yield* graphqlHeadFiles(gh, HEAD, ["kept.md", "deleted.md"]);
+      expect(head).toBeUndefined();
     }));
 });
 
