@@ -1,0 +1,19 @@
+== pristine
+  test_wots_kat_reference      ... ok (33 cases, 4 more outside what the C implements)
+  test_wots_self_roundtrip     ... ok
+  test_wots_msg_all_zero       ... ok
+  test_wots_msg_all_ff         ... ok
+  test_wots_sign_twice         ... ok
+  test_wots_tamper_msg         ... ok
+  test_wots_tamper_sig         ... ok
+  test_wots_tamper_counter     ... ok
+  test_wots_tamper_pk_seed     ... ok
+  test_wots_wrong_index        ... ok
+  test_wots_wrong_height       ... ok
+all tests passed
+exit 0
+mutant 1 [s/(uint32_t)(inlen >> 29)/(uint32_t)0/]: suite exit=0, FAIL lines=0
+mutant 2 [s/(uint32_t)(inlen >> 29)/(uint32_t)(inlen >> 28)/]: suite exit=0, FAIL lines=0
+mutant 3 [s/(uint32_t)inlen << 3/((uint32_t)inlen << 3) \& 0xFFFFu/]: suite exit=0, FAIL lines=0
+mutant 4 [s/(uint32_t)inlen << 3/((uint32_t)inlen << 3) \& 0xFFFFFFu/]: suite exit=0, FAIL lines=0
+mutant 5 [s/rem < 56/rem < 55/]: suite exit=1, FAIL lines=3

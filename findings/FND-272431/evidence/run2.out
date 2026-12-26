@@ -1,0 +1,9 @@
+san exit 0
+2201 san.txt
+0 san.err
+O0+ASan+UBSan sweep identical (2201 lengths 0..2200)
+mutant [s/(uint32_t)(inlen >> 29)/(uint32_t)0/]: SWEEP-SAME ZERO2^29-DIFF
+mutant [s/(uint32_t)(inlen >> 29)/(uint32_t)(inlen >> 28)/]: SWEEP-SAME ZERO2^29-DIFF
+mutant [s/(uint32_t)inlen << 3/(uint32_t)(inlen << 3)/]: SWEEP-SAME ZERO2^29-SAME
+mutant [s/rem < 56/rem < 55/]: SWEEP-DIFF ZERO2^29-SAME
+mutant [s/rem < 56/rem < 57/]: SWEEP-DIFF ZERO2^29-SAME
