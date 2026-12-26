@@ -1,0 +1,9 @@
+ctrl_mask9_verify | exit=0 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; all tests passed
+ctrl_mask15_verify | exit=0 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; all tests passed
+signext_verify | exit=0 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; all tests passed
+hgrind_hi_mask1 | exit=1 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; 1 test(s) FAILED
+hgrind_hi_mask7 | exit=1 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; 1 test(s) FAILED
+sign_store_hi_mask1 | exit=0 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; all tests passed
+sign_store_hi_mask7 | exit=0 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; all tests passed
+verify_plus_to_or_swap | exit=1 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; 4 test(s) FAILED
+baseline | exit=0 ;   test_wots_wrong_index        ... ok ;   test_wots_wrong_height       ... ok ; all tests passed

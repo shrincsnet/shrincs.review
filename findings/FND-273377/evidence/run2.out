@@ -1,0 +1,6 @@
+verify counters ['0x23b', '0x1037', '0x8026', '0xff05'] sign counter 533 digest index 503
+pristine               verify@['0x23b', '0x1037', '0x8026', '0xff05'] -> ['ok', 'ok', 'ok', 'ok']  sign@533 -> ok
+verify_mask9           verify@['0x23b', '0x1037', '0x8026', '0xff05'] -> ['DIFF', 'DIFF', 'DIFF', 'DIFF']  sign@533 -> ok
+verify_mask15          verify@['0x23b', '0x1037', '0x8026', '0xff05'] -> ['ok', 'ok', 'DIFF', 'DIFF']  sign@533 -> ok
+verify_signext         verify@['0x23b', '0x1037', '0x8026', '0xff05'] -> ['ok', 'ok', 'ok', 'ok']  sign@533 -> ok
+sign_store_hi_mask1    verify@['0x23b', '0x1037', '0x8026', '0xff05'] -> ['ok', 'ok', 'ok', 'ok']  sign@533 -> DIFF
