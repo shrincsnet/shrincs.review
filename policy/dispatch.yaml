@@ -148,8 +148,10 @@ replenish:
 # The active task window (ADR 0041: docs/adr/0041-active-task-window.md, owner direction 2026-12-13, dispatch-7). Only a bounded number of question tasks is
 # on offer at a time; the rest wait in a backlog that issuing work never reads, so the cost of a next-task call no
 # longer grows with the number of waiting tasks. An open task of a kinds kind is either active (issued as before) or in
-# the backlog (open, not offered by next-task; a claim by name is refused with "task-not-open: backlog; it is offered
-# when the active set has room"). On offer means open, active and with no active or fulfilled lease. When fewer than
+# the backlog (open, not offered by next-task; claiming a backlog task by ID is refused with "task-not-open: backlog;
+# it is offered when the active set has room" only when `allow_backlog_claim` is `false` — when `allow_backlog_claim:
+# true` (`dispatch-13`, below), claiming or confirming by ID atomically promotes that task with reason `claim-by-id`).
+# On offer means open, active and with no active or fulfilled lease. When fewer than
 # refill_below tasks are on offer, backlog tasks are promoted until size are: highest priority first, then oldest,
 # spread over different areas (a task's first target), one audit entry (window.promote) per batch. A new task is active
 # while fewer than size are on offer and enters the backlog otherwise. A task with an active or fulfilled lease or a

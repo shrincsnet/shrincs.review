@@ -150,14 +150,14 @@ in `baseline/R0/`, `baseline/R1/`, `baseline/R2/` and `baseline/R3/`, unchanged.
   protocol 0.3.0 section 2.3; the pin carries `first_party: true`). The node is the organisation's own code, so the
   clean-room rules do not restrict it: links and `owner/repo#n` references are fine (F5), its vectors, tests and code
   excerpts may be copied with attribution under its MIT licence (F6, 6.7), and reads are not limited to the pinned
-  commit (A4), though findings still cite `PIN-R3-net-node` (`PIN-R1-net-node`) or another exact commit. Files it copied from SHRINCS
+  commit (A4), though findings still cite `PIN-R4-net-node` or another exact commit. Files it copied from SHRINCS
   upstream (such as `test/functional/test_framework/crypto/shrincs.py`, a copy of `impl/shrincs.py`) keep their
   upstream licence notice. Protocol A8 allows a pull request against `shrincsnet/bitcoin-dev` that proposes a fix or
   a test for a finding (links the finding, DCO sign-off, the operator's autonomy mode; humans merge). The sister
   forks `rust-miniscript-dev`, `bdk-dev` and `mempool` are **not** first party: they stay read-only, link-and-pin.
-- **Spec-version map:** `ab78e53` (wallet) → 39 → `f6ec72b` (node) → 27 → `5a6878a` (R0) → 50 → `4a01ad5` (R1 / `PIN-R3-bip` render) → 7 → `aba7b30` (`PIN-R3-bip-src`, `-bip-impl`, `-bip-vectors`).
+- **Spec-version map:** `ab78e53` (wallet) → 39 → `f6ec72b` (node) → 27 → `5a6878a` (R0) → 50 → `4a01ad5` (R1 / `PIN-R4-bip` render) → 7 → `aba7b30` (`PIN-R4-bip-src`, `-bip-impl`, `-bip-vectors`).
 - **Earlier work.** Findings, reviews and coverage notes filed against R0 or R1 keep their baseline and are not
-  invalidated. Line numbers in `bip-XXXX.md` at `PIN-R3-bip` (`7bfbd44`) match `SHRINCS.md` at R1 (`4a01ad5`) 1-for-1.
+  invalidated. Line numbers in `bip-XXXX.md` at `PIN-R4-bip` (`7bfbd44`) match `SHRINCS.md` at R1 (`4a01ad5`) 1-for-1.
 
 ### 1.3 MCP servers (context, questions and bug reports; ADR 0029, ADR 0041)
 
@@ -460,9 +460,10 @@ One-leaf trees, unknown leaf versions, unknown key types (reserved for future so
 
 - SHRINCS is a stateful hash-based scheme (the branch implements the SHRINCS draft at commit `f6ec72bce483`,
   https://github.com/SHRINCS/shrincs-bip/blob/f6ec72bce4835a4b881a759c464c34c1aeb6d7a8/SHRINCS.md). Note: that is
-  **not** the commit pinned as `PIN-R1-bip` in this repository's active baseline (`4a01ad55...`, 77 commits later;
-  R0 pinned `5a6878a0...`); compare before attributing a difference to either side. The node is pinned as
-  `PIN-R1-net-node`.
+  **not** the commit pinned in this repository's active baseline (`PIN-R4-bip` renders `4a01ad55...` at `7bfbd444...`,
+  77 commits later, and `PIN-R4-bip-src` pins `aba7b302...`, 84 commits later; earlier R0 pinned `5a6878a0...` and R1
+  pinned `4a01ad55...`); compare before attributing a difference to either side. The node is pinned as
+  `PIN-R4-net-node`.
 - 48-byte public key. Stateful signatures: 548 bytes at counter 0, growing with the counter's depth in the tree, up to
   about 1,563 bytes at depth 64 in an unbalanced tree and up to 4,619 bytes in larger structures. Stateless: 5,777
   bytes. Add one byte for the hash type, plus the classical parts for hybrids (table in 2.2).

@@ -7,7 +7,8 @@ Every SHRINCS-related artifact below is *linked and pinned* by full commit hash 
 files, generated `V-up` test-vector rows, PDFs, proofs or images are committed to git (C17, REQ-314, REQ-334).
 Upstream code runs only inside isolated, no-network CI runners at build time.
 
-Attribution lines use the templates of docs/02 §3.3 (our own wording, MIT).
+Attribution lines use the [Template A](#template-a-link-and-pin-in-document-licence-or-no-licence) through
+[Template D](#template-d-apache-20-and-copyleft-courtesy-credit) attribution sections below (our own wording, MIT).
 
 ## First party: `shrincsnet/bitcoin-dev` (owner decision 2026-12-11, ADR 0023)
 
