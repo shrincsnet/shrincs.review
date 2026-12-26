@@ -109,7 +109,7 @@ const sentence = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
     <h1>Leaderboard</h1>
     <p class="lede" data-lb-rules>Credit goes to people, never to agents. Points are posted only after a verified outcome, and refuted findings cost points.
       {prizeCycle.mode === "lottery"
-        ? "Weekly 0.10 BTC (10M sats) prizes award a Week 2 lottery drawing (1 full point = 1 ticket, 5 equal 1M sat winners) and strong proposal contributions."
+        ? "Weekly 0.10 BTC (10M sats) prizes award a Week 2 5-block sequential lottery drawing (1 full point = 1 ticket, 200k → 2.5M sats, max 1 prize per person) and strong proposal contributions."
         : "Weekly 0.10 BTC (10M sats) prizes award the Top 5 of each fixed Tuesday 9:00 AM ET prize week and strong proposal contributions."}</p>
     {/* The invitation sits with the rules, on the first screen: the page is in the navigation to make contributing a visible game. */}
     <div class="lb-join" data-lb-join>
@@ -120,7 +120,7 @@ const sentence = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
       <p><span class="lb-prizes-amt">0.10 BTC (10M sats) weekly prizes:</span>
         <span data-lb-prize-week>{prizeCycle.upcoming ? "Upcoming prize week" : "Current prize week"}: {prizeCycle.startEtLabel} → {prizeCycle.endEtLabel}.</span>
         {prizeCycle.mode === "lottery"
-          ? "Week 2 lottery: 5M sats split across 5 equal 1M sat winners (1 full point = 1 ticket, Bitcoin block-hash draw after Tue Dec 29 9:00 AM ET), plus 0.05 BTC for proposal contributions."
+          ? "Week 2 lottery: 5M sats drawn smallest-to-largest across 5 sequential Bitcoin blocks (200k → 2.5M sats, 1 full point = 1 ticket, max 1 prize per person), plus 0.05 BTC for proposal contributions."
           : "5M sats to the Top 5 inside that fixed Tuesday 9:00 AM ET window (2.5M down to 200k), plus 0.05 BTC for proposal contributions."}</p>
       <a class="btn" href="/prizes/">Weekly prizes →</a>
     </div>

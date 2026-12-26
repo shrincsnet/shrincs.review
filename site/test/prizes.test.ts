@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import { writePreloadedRepo } from "../src/lib/preload.ts";
 import {
   INAUGURAL_CYCLE_START_MS,
   LEADERBOARD_POOL_SATS,
-  LOTTERY_PRIZE_PER_WINNER_SATS,
+  LOTTERY_DRAW_ORDER,
   LOTTERY_WINNERS_COUNT,
   PROPOSAL_POOL_SATS,
   SATS_PER_BTC,
@@ -22,7 +23,9 @@ import {
   lotteryTicketsForCentipoints,
   prizeCycleFor,
   prizeCycleModeForStart,
+  resolveSequentialBlockLottery,
   rolloverProposalPool,
+  selectLotteryTicketIndex,
 } from "../src/lib/prizes.ts";
 
 describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET reset", () => {
@@ -117,10 +120,16 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(summerAfter.endIso).toBe("2027-07-20T13:00:00.000Z");
   });
 
-  it("computes Week 2 lottery pool (5 x 1M sats), whole-point tickets, and ticket share labels", () => {
+  it("computes Week 2 5-block sequential lottery (smallest -> largest, max 1 prize/person), whole-point tickets, and ticket share labels", () => {
     expect(LOTTERY_WINNERS_COUNT).toBe(5);
-    expect(LOTTERY_PRIZE_PER_WINNER_SATS).toBe(1_000_000);
-    expect(LOTTERY_WINNERS_COUNT * LOTTERY_PRIZE_PER_WINNER_SATS).toBe(LEADERBOARD_POOL_SATS);
+    expect(LOTTERY_DRAW_ORDER.map((s) => ({ draw: s.draw, offset: s.blockOffset, rank: s.rank, sats: s.sats }))).toEqual([
+      { draw: 1, offset: 0, rank: 5, sats: 200_000 },
+      { draw: 2, offset: 1, rank: 4, sats: 300_000 },
+      { draw: 3, offset: 2, rank: 3, sats: 750_000 },
+      { draw: 4, offset: 3, rank: 2, sats: 1_250_000 },
+      { draw: 5, offset: 4, rank: 1, sats: 2_500_000 },
+    ]);
+    expect(LOTTERY_DRAW_ORDER.reduce((sum, s) => sum + s.sats, 0)).toBe(LEADERBOARD_POOL_SATS);
     expect(new Date(WEEK_2_CYCLE_START_MS).toISOString()).toBe("2026-12-22T14:00:00.000Z");
     expect(new Date(WEEK_2_CYCLE_END_MS).toISOString()).toBe("2026-12-29T14:00:00.000Z");
 
@@ -143,6 +152,62 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(formatTicketShare(500, 1000)).toBe("50.0%");
     expect(formatTicketShare(173, 10_000)).toBe("1.73%");
     expect(formatTicketShare(1, 15_000)).toBe("<0.1%");
+
+    // Deterministic 5-block sequential draw: 5th -> 1st, max 1 prize per contributor, whale removed once drawn
+    const mkBlock = (height: number, hexDigit: string) => {
+      const blockHash = hexDigit.repeat(64);
+      const digestHex = createHash("sha256").update(blockHash, "utf8").digest("hex");
+      return { height, blockHash, digestHex };
+    };
+    const blocks = [
+      mkBlock(930_000, "0"),
+      mkBlock(930_001, "1"),
+      mkBlock(930_002, "2"),
+      mkBlock(930_003, "3"),
+      mkBlock(930_004, "4"),
+    ];
+    const entrants = [
+      { id: 300, login: "carol", centipoints: 500 }, // 5 tickets
+      { id: 100, login: "whale", centipoints: 1_000_000 }, // 10,000 tickets (id asc -> range [0, 10000))
+      { id: 200, login: "bob", centipoints: 400 }, // 4 tickets
+      { id: 400, login: "dave", centipoints: 300 }, // 3 tickets
+      { id: 500, login: "erin", centipoints: 200 }, // 2 tickets
+      { id: 600, login: "frank", centipoints: 100 }, // 1 ticket
+      { id: 700, login: "sub-one", centipoints: 99 }, // 0 tickets -> excluded
+    ];
+    const results = resolveSequentialBlockLottery(entrants, blocks);
+    expect(results).toHaveLength(5);
+    expect(results.map((r) => r.slot.rank)).toEqual([5, 4, 3, 2, 1]);
+    expect(results.map((r) => r.slot.sats)).toEqual([200_000, 300_000, 750_000, 1_250_000, 2_500_000]);
+    expect(results.map((r) => r.blockHeight)).toEqual([930_000, 930_001, 930_002, 930_003, 930_004]);
+
+    // Every winner is unique (strict max 1 prize per individual) and sub-one (<1 pt) never enters
+    const winnerIds = results.map((r) => r.winner.id);
+    expect(new Set(winnerIds).size).toBe(5);
+    expect(winnerIds).not.toContain(700);
+
+    // Whale (10,000 / 10,015 tickets) wins Draw #1 (5th place, 200k sats) and is removed from Draws #2..#5
+    expect(results[0]!.winner.id).toBe(100);
+    expect(results[0]!.remainingTickets).toBe(10_015);
+    expect(results[1]!.remainingTickets).toBe(15);
+    expect(results.slice(1).map((r) => r.winner.id)).not.toContain(100);
+
+    // Independently verify each draw's ticket index formula
+    for (const r of results) {
+      expect(r.winningTicket).toBe(selectLotteryTicketIndex(r.digestHex, r.remainingTickets));
+      expect(r.winningTicket).toBeGreaterThanOrEqual(r.winner.rangeStart);
+      expect(r.winningTicket).toBeLessThan(r.winner.rangeEnd);
+    }
+
+    // Fewer than 5 eligible entrants: strictly max 1 prize per person (stops after 2 draws)
+    const twoEntrants = [
+      { id: 10, login: "a", centipoints: 500 },
+      { id: 20, login: "b", centipoints: 500 },
+    ];
+    const shortResults = resolveSequentialBlockLottery(twoEntrants, blocks);
+    expect(shortResults).toHaveLength(2);
+    expect(new Set(shortResults.map((r) => r.winner.id)).size).toBe(2);
+    expect(shortResults.map((r) => r.slot.rank)).toEqual([5, 4]);
   });
 });
 

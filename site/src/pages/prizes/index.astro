@@ -1,7 +1,9 @@
 ---
 // Weekly 0.10 BTC (10M sats) prize dashboard (/prizes/):
 // - 0.05 BTC (5M sats) weekly pool (Tuesday 9:00 AM ET -> Tuesday 9:00 AM ET):
-//   - Week 2 (Dec 22 -> Dec 29, 2026): provably fair lottery drawing (1 full point = 1 ticket, 5 equal 1M sat winners).
+//   - Week 2 (Dec 22 -> Dec 29, 2026): provably fair 5-block sequential lottery drawing
+//     (1 full point = 1 ticket; drawn smallest-to-largest 200k -> 300k -> 750k -> 1.25M -> 2.5M sats across
+//     5 sequential Bitcoin mainnet blocks; max 1 prize per individual per week).
 //   - Other weeks: Top 5 weekly leaderboard (2.5M / 1.25M / 750k / 300k / 200k sats).
 // - 0.05 BTC (5M sats) awarded at maintainer discretion for strong contributions to the ongoing proposal efforts;
 //   any unallocated sats from this pool roll over to the following week.
@@ -23,8 +25,9 @@ import { plural } from "../../lib/format.ts";
 import {
   INAUGURAL_CYCLE_START_MS,
   LEADERBOARD_POOL_SATS,
-  LOTTERY_PRIZE_PER_WINNER_SATS,
+  LOTTERY_DRAW_ORDER,
   LOTTERY_WINNERS_COUNT,
+  PRIZE_PLACE_LABELS,
   PROPOSAL_POOL_SATS,
   TOP_FIVE_PRIZES_SATS,
   WEEKLY_PRIZE_POOL_SATS,
@@ -57,12 +60,16 @@ const prevFindings = hasCompletedPrizeCycle && activeFindings.length === 0 ? pri
 const shownFindings = (activeFindings.length > 0 ? activeFindings : prevFindings).slice(0, FINDINGS_LIMIT);
 const showingPrevFindings = activeFindings.length === 0 && prevFindings.length > 0;
 
-const placeLabels = ["1st place", "2nd place", "3rd place", "4th place", "5th place"] as const;
 const ladderRows = TOP_FIVE_PRIZES_SATS.map((sats, idx) => ({
   rank: idx + 1,
-  place: placeLabels[idx]!,
+  place: PRIZE_PLACE_LABELS[idx]!,
   sats,
   btc: formatBtc(sats),
+}));
+const lotteryDrawRows = LOTTERY_DRAW_ORDER.map((slot) => ({
+  ...slot,
+  blockLabel: slot.blockOffset === 0 ? "Block H" : `Block H+${slot.blockOffset}`,
+  btc: formatBtc(slot.sats),
 }));
 
 const fixLabels = new Map(FIX_STEPS.map((s) => [s.key, s.label]));
@@ -107,7 +114,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
   scripts={["/js/board-freshness.js", "/js/prize-timer.js"]}
   description={
     isLottery
-      ? "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Week 2 lottery drawing (1 point = 1 ticket, 5 equal 1M sat winners) plus 0.05 BTC (5M sats) discretionary proposal awards."
+      ? "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Week 2 5-block sequential lottery drawing (1 point = 1 ticket, 200k to 2.5M sats, max 1 prize per person) plus 0.05 BTC (5M sats) discretionary proposal awards."
       : "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Top 5 weekly leaderboard plus 0.05 BTC (5M sats) discretionary proposal awards."
   }
 >
@@ -117,7 +124,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
       {formatBtc(WEEKLY_PRIZE_POOL_SATS)} ({formatSats(WEEKLY_PRIZE_POOL_SATS)}) per week for verified work on shrincs.review:
       {isLottery ? (
         <>
-          {" "}for Week 2, {formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) is awarded by a lottery drawing where 1 full point = 1 lottery ticket ({LOTTERY_WINNERS_COUNT} equal winners of {formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)} / {formatBtc(LOTTERY_PRIZE_PER_WINNER_SATS)} each),
+          {" "}for Week 2, {formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) is awarded by a 5-block sequential Bitcoin lottery drawing where 1 full point = 1 lottery ticket — drawn smallest-to-largest from 5th place ({formatSats(TOP_FIVE_PRIZES_SATS[4])}) up to 1st place ({formatSats(TOP_FIVE_PRIZES_SATS[0])}), maximum 1 prize per individual per week —
         </>
       ) : (
         <>
@@ -156,28 +163,33 @@ function fmtConfirmed(r: PrizeStandingRow): string {
             <span class="pz-card-pool">{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) / week</span>
           </div>
           <p class="pz-card-desc">
-            For Week 2 ({cycle.startEtLabel} → {cycle.endEtLabel}), the {formatBtc(LEADERBOARD_POOL_SATS)} pool is awarded via a provably fair lottery drawing instead of a Top 5 ladder. Every full net settled point earned inside the window equals 1 lottery ticket (floored to whole points; minimum 1 full point to enter).
+            For Week 2 ({cycle.startEtLabel} → {cycle.endEtLabel}), the {formatBtc(LEADERBOARD_POOL_SATS)} pool is awarded via an auditable 5-block sequential Bitcoin lottery instead of a fixed Top 5 ladder. Every full net settled point equals 1 ticket (floored; minimum 1 full point). Prizes are drawn smallest-to-largest across 5 consecutive mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>) starting with the first block at or after Tue, Dec 29, 9:00 AM ET: once an individual wins a block, all of their tickets are removed from the remaining higher prizes (max 1 prize per person per week).
           </p>
+          <ol class="pz-ladder" data-lottery-ladder>
+            {lotteryDrawRows.map((r) => (
+              <li class:list={["pz-ladder-row", r.rank === 1 && "pz-ladder-row--top"]} data-lottery-draw={r.draw} data-prize-tier={r.rank}>
+                <span class="pz-ladder-place"><span class="mono">{r.blockLabel}</span> · {r.place}</span>
+                <span class="pz-ladder-btc">{r.btc}</span>
+                <span class="pz-ladder-sats">{formatSats(r.sats)}</span>
+              </li>
+            ))}
+          </ol>
           <ul class="pz-slots" data-lottery-summary>
-            <li class="pz-slot" data-lottery-slot="winners">
-              <span class="pz-slot-k">Winners drawn</span>
-              <span class="pz-slot-v">{LOTTERY_WINNERS_COUNT} equal winners</span>
-            </li>
-            <li class="pz-slot" data-lottery-slot="prize">
-              <span class="pz-slot-k">Prize per winner</span>
-              <span class="pz-slot-v">{formatBtc(LOTTERY_PRIZE_PER_WINNER_SATS)} · {formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)}</span>
-            </li>
             <li class="pz-slot" data-lottery-slot="tickets">
               <span class="pz-slot-k">Ticket rule</span>
               <span class="pz-slot-v">1 full point = 1 ticket</span>
             </li>
-            <li class="pz-slot" data-lottery-slot="seed">
-              <span class="pz-slot-k">Randomness source</span>
-              <span class="pz-slot-v">1st BTC block ≥ Dec 29</span>
+            <li class="pz-slot" data-lottery-slot="cap">
+              <span class="pz-slot-k">Per-person limit</span>
+              <span class="pz-slot-v">Max 1 prize / week</span>
+            </li>
+            <li class="pz-slot" data-lottery-slot="order">
+              <span class="pz-slot-k">Draw order</span>
+              <span class="pz-slot-v">5th → 1st (5 blocks)</span>
             </li>
           </ul>
           <p class="pz-card-desc">
-            <strong>Provably fair draw:</strong> Seeded deterministically from the first Bitcoin mainnet block hash with a timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (14:00 UTC). Maximum 1 lottery prize per contributor (drawn without replacement by contributor).
+            <strong>Transparent &amp; auditable:</strong> Each block <span class="mono">H..H+4</span> picks ticket <span class="mono">SHA-256(block_hash) mod remaining_tickets</span> over remaining eligible entrants sorted by numeric GitHub ID ascending. Independently verifiable with <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.
           </p>
         </>
       ) : (
@@ -337,7 +349,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
         <h2 id="pz-prev-h">{isPrevLottery ? "Prior completed cycle (Week 2 lottery)" : "Prior completed cycle (Top 5)"}</h2>
         <p>
           {cycle.prevStartEtLabel} → {cycle.prevEndEtLabel}
-          {isPrevLottery ? ` · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} × ${formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)})` : ""}
+          {isPrevLottery ? ` · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} sequential blocks, ${formatSats(TOP_FIVE_PRIZES_SATS[4])} → ${formatSats(TOP_FIVE_PRIZES_SATS[0])})` : ""}
         </p>
       </div>
       <div class="table-scroll" tabindex="0" role="region" aria-label={isPrevLottery ? "Prior Week 2 lottery ticket standings" : "Prior 7-day cycle Top 5 standings"}>
@@ -452,7 +464,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
     <ul class="pz-rules">
       <li><strong>Tuesday 9:00 AM ET cutoff:</strong> Weekly prize cycles run Tuesday 9:00 AM ET to Tuesday 9:00 AM ET (<span class="mono">America/New_York</span>), beginning Tuesday, December 15, 2026 at 9:00 AM ET. Standings count net settled ledger entries attributed to the cycle window (adjustments, reversals, and re-posts attribute to the original award’s first-paid timestamp so mid-week repricing of prior work does not penalize the current week).</li>
       {isLottery ? (
-        <li><strong>Week 2 lottery drawing ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), {LOTTERY_WINNERS_COUNT} equal winners each earn {formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)} ({formatBtc(LOTTERY_PRIZE_PER_WINNER_SATS)}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). Winners are drawn sequentially without replacement by contributor (max 1 lottery prize per contributor; falling back to remaining tickets only if fewer than {LOTTERY_WINNERS_COUNT} eligible contributors enter), seeded deterministically from the first Bitcoin mainnet block hash with a timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<span class="mono">2026-12-29T14:00:00Z</span>) using <span class="mono">SHA-256(&quot;&lt;block_hash&gt;:draw:&lt;1..5&gt;&quot;)</span> modulo the remaining ticket pool (tickets ordered by contributor account ID ascending).</li>
+        <li><strong>Week 2 sequential 5-block lottery ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), prizes are drawn automatically from smallest to largest across 5 sequential Bitcoin mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>), where <span class="mono">H</span> is the first mainnet block with header timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<span class="mono">2026-12-29T14:00:00Z</span>): Block <span class="mono">H</span> draws 5th place ({formatSats(TOP_FIVE_PRIZES_SATS[4])}), <span class="mono">H+1</span> draws 4th ({formatSats(TOP_FIVE_PRIZES_SATS[3])}), <span class="mono">H+2</span> draws 3rd ({formatSats(TOP_FIVE_PRIZES_SATS[2])}), <span class="mono">H+3</span> draws 2nd ({formatSats(TOP_FIVE_PRIZES_SATS[1])}), and <span class="mono">H+4</span> draws 1st ({formatSats(TOP_FIVE_PRIZES_SATS[0])}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). <strong>Maximum 1 prize per individual per week:</strong> once a contributor wins a block, all of their tickets are removed before the next block is drawn, making them ineligible for subsequent higher prizes. At each block, remaining eligible entrants are ordered by numeric GitHub account ID ascending and the winning ticket index is <span class="mono">BigInt(&quot;0x&quot; + SHA-256(block_hash_lowercase_hex)) % remaining_total_tickets</span>. Anyone can audit the draw independently using <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.</li>
       ) : (
         <li><strong>Top 5 leaderboard awards ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> Ranks 1 through 5 earn {TOP_FIVE_PRIZES_SATS.map(formatSats).join(" / ")}. Ties break by substantive points (findings, reviews, and deliverables excluding null results), then points-per-day velocity, then earlier account ID.</li>
       )}

@@ -5,8 +5,32 @@ export const SATS_PER_BTC = 100_000_000;
 export const WEEKLY_PRIZE_POOL_SATS = 10_000_000; // 0.10 BTC
 export const LEADERBOARD_POOL_SATS = 5_000_000; // 0.05 BTC
 export const TOP_FIVE_PRIZES_SATS = [2_500_000, 1_250_000, 750_000, 300_000, 200_000] as const;
-export const LOTTERY_WINNERS_COUNT = 5;
-export const LOTTERY_PRIZE_PER_WINNER_SATS = 1_000_000; // 0.01 BTC each (5 x 1M sats = 5M sats / 0.05 BTC)
+export const LOTTERY_WINNERS_COUNT = TOP_FIVE_PRIZES_SATS.length;
+export const PRIZE_PLACE_LABELS = ["1st place", "2nd place", "3rd place", "4th place", "5th place"] as const;
+
+export interface LotteryDrawSlot {
+  /** 1-based draw sequence (1 = first sequential block after cutoff, 5 = fifth sequential block). */
+  draw: number;
+  /** Offset from the first qualifying Bitcoin mainnet block H (0 = H, 4 = H+4). */
+  blockOffset: number;
+  /** Final leaderboard placement tier (5th -> 1st). */
+  rank: number;
+  place: string;
+  sats: number;
+}
+
+/**
+ * Week 2 sequential 5-block lottery draw order: smallest prize to largest prize (5th -> 1st).
+ * Each sequential Bitcoin mainnet block H..H+4 determines one winner; max 1 prize per contributor per week.
+ */
+export const LOTTERY_DRAW_ORDER: readonly LotteryDrawSlot[] = [
+  { draw: 1, blockOffset: 0, rank: 5, place: "5th place", sats: TOP_FIVE_PRIZES_SATS[4] },
+  { draw: 2, blockOffset: 1, rank: 4, place: "4th place", sats: TOP_FIVE_PRIZES_SATS[3] },
+  { draw: 3, blockOffset: 2, rank: 3, place: "3rd place", sats: TOP_FIVE_PRIZES_SATS[2] },
+  { draw: 4, blockOffset: 3, rank: 2, place: "2nd place", sats: TOP_FIVE_PRIZES_SATS[1] },
+  { draw: 5, blockOffset: 4, rank: 1, place: "1st place", sats: TOP_FIVE_PRIZES_SATS[0] },
+] as const;
+
 export const PROPOSAL_POOL_SATS = 5_000_000; // 0.05 BTC
 export const PRIZE_RESET_TIMEZONE = "America/New_York";
 export const PRIZE_RESET_HOUR_ET = 9; // 9:00 AM ET (Tuesdays)
@@ -150,6 +174,118 @@ export function formatTicketShare(tickets: number, totalTickets: number): string
   if (pct >= 10) return `${pct.toFixed(1)}%`;
   if (pct >= 0.1) return `${pct.toFixed(2)}%`;
   return "<0.1%";
+}
+
+export interface LotteryEntrant {
+  id: number;
+  login: string;
+  centipoints: number;
+}
+
+export interface LotteryBlockSeed {
+  height: number;
+  /** 64-char lowercase hex Bitcoin mainnet block hash. */
+  blockHash: string;
+  /** 64-char lowercase hex SHA-256 of `blockHash` (ASCII lowercase hex string). */
+  digestHex: string;
+}
+
+export interface LotteryDrawResult {
+  slot: LotteryDrawSlot;
+  blockHeight: number;
+  blockHash: string;
+  digestHex: string;
+  remainingEntrants: number;
+  remainingTickets: number;
+  winningTicket: number;
+  winner: {
+    id: number;
+    login: string;
+    tickets: number;
+    rangeStart: number;
+    rangeEnd: number;
+  };
+}
+
+/**
+ * Deterministically map a 64-char hex SHA-256 digest to a 0-based ticket index in [0, totalTickets).
+ */
+export function selectLotteryTicketIndex(digestHex: string, totalTickets: number): number {
+  const clean = digestHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) {
+    throw new Error(`Invalid 64-char hex digest: ${digestHex}`);
+  }
+  if (!Number.isInteger(totalTickets) || totalTickets <= 0) {
+    throw new Error(`totalTickets must be a positive integer (got ${totalTickets})`);
+  }
+  return Number(BigInt(`0x${clean}`) % BigInt(totalTickets));
+}
+
+/**
+ * Resolve the sequential 5-block lottery draw (smallest prize to largest: 5th -> 1st).
+ *
+ * Rules:
+ * - Each contributor receives `floor(centipoints / 100)` tickets (1 full point = 1 ticket, min 1 full point).
+ * - Remaining eligible entrants are ordered by numeric GitHub account ID ascending and assigned contiguous
+ *   half-open ranges `[rangeStart, rangeEnd)` over `[0, remainingTickets)`.
+ * - Block `H + k` (`k = 0..4`) selects `BigInt("0x" + sha256(blockHash)) % BigInt(remainingTickets)`.
+ * - Strict max 1 prize per individual per week: once a contributor wins a block, ALL of their tickets are
+ *   removed before the next sequential block is drawn (if fewer than 5 eligible contributors exist, remaining
+ *   higher slots remain unawarded rather than double-awarding any individual).
+ */
+export function resolveSequentialBlockLottery(
+  entrants: readonly LotteryEntrant[],
+  blocks: readonly LotteryBlockSeed[],
+): LotteryDrawResult[] {
+  if (blocks.length < LOTTERY_DRAW_ORDER.length) {
+    throw new Error(`Expected ${LOTTERY_DRAW_ORDER.length} sequential blocks (got ${blocks.length})`);
+  }
+  let pool = entrants
+    .map((e) => ({
+      id: e.id,
+      login: e.login,
+      tickets: lotteryTicketsForCentipoints(e.centipoints),
+    }))
+    .filter((e) => e.tickets >= 1)
+    .sort((a, b) => a.id - b.id);
+
+  const results: LotteryDrawResult[] = [];
+  for (let i = 0; i < LOTTERY_DRAW_ORDER.length; i++) {
+    if (pool.length === 0) break;
+    const slot = LOTTERY_DRAW_ORDER[i]!;
+    const block = blocks[i]!;
+    const remainingTickets = pool.reduce((sum, e) => sum + e.tickets, 0);
+    if (remainingTickets <= 0) break;
+
+    const winningTicket = selectLotteryTicketIndex(block.digestHex, remainingTickets);
+    let cursor = 0;
+    let picked: { id: number; login: string; tickets: number; rangeStart: number; rangeEnd: number } | null = null;
+    for (const entry of pool) {
+      const rangeStart = cursor;
+      const rangeEnd = cursor + entry.tickets;
+      if (winningTicket >= rangeStart && winningTicket < rangeEnd) {
+        picked = { ...entry, rangeStart, rangeEnd };
+        break;
+      }
+      cursor = rangeEnd;
+    }
+    if (!picked) {
+      throw new Error(`Unreachable: winningTicket ${winningTicket} out of [0, ${remainingTickets})`);
+    }
+    results.push({
+      slot,
+      blockHeight: block.height,
+      blockHash: block.blockHash.trim().toLowerCase(),
+      digestHex: block.digestHex.trim().toLowerCase(),
+      remainingEntrants: pool.length,
+      remainingTickets,
+      winningTicket,
+      winner: picked,
+    });
+    // Strict max 1 prize per contributor: remove all tickets of the winning contributor before the next block.
+    pool = pool.filter((e) => e.id !== picked!.id);
+  }
+  return results;
 }
 
 export function formatEtTimestamp(ms: number): string {
