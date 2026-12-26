@@ -273,6 +273,8 @@
   .pz-cycle-main { min-width: 0; }
   .pz-cycle-main > p { margin: 0; max-width: none; font-size: 15px; line-height: 1.5; }
   .pz-cycle-sub { margin-top: 3px; font-size: 13.5px; color: var(--color-muted); }
+  .pz-cycle-stale { margin-top: 6px; font-size: 13.5px; color: var(--color-accent-text); }
+  .pz-cycle-stale[hidden] { display: none; }
   .pz-cycle-side { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; }
   .pz-remaining { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--color-accent-text); white-space: nowrap; }
   .pz-progress-svg { display: block; width: 168px; height: 8px; border: 1px solid var(--color-line-strong); background: var(--color-paper); }

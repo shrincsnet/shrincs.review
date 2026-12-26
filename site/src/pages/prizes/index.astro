@@ -136,7 +136,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
     </p>
   </div>
 
-  <div class="pz-cycle" data-prize-cycle data-prize-mode={cycle.mode} data-cycle-start={cycle.startMs} data-cycle-end={cycle.endMs}>
+  <div class="pz-cycle" data-prize-cycle data-prize-snapshot-locked data-prize-mode={cycle.mode} data-cycle-start={cycle.startMs} data-cycle-end={cycle.endMs}>
     <div class="pz-cycle-main">
       <p>
         <strong data-prize-cycle-label>{cycle.upcoming ? "Upcoming prize week:" : "Current prize week:"}</strong> {cycle.startEtLabel} (<time datetime={cycle.startIsoSec}>{cycle.startUtcLabel}</time>)
@@ -144,6 +144,9 @@ function fmtConfirmed(r: PrizeStandingRow): string {
       </p>
       <p class="pz-cycle-sub">
         Resets every Tuesday at 9:00 AM ET{isLottery ? " · Week 2 lottery drawing (1 point = 1 ticket)" : ""} · Settled under <span class="mono">{policy.points.version}</span>
+      </p>
+      <p class="pz-cycle-stale" data-prize-stale-notice role="status" hidden>
+        This prize week has ended. Standings shown below are from the last build snapshot; reload after the Tuesday 9:00 AM ET rebuild for the next cycle and final standings.
       </p>
     </div>
     <div class="pz-cycle-side">
@@ -349,7 +352,9 @@ function fmtConfirmed(r: PrizeStandingRow): string {
         <h2 id="pz-prev-h">{isPrevLottery ? "Prior completed cycle (Week 2 lottery)" : "Prior completed cycle (Top 5)"}</h2>
         <p>
           {cycle.prevStartEtLabel} → {cycle.prevEndEtLabel}
-          {isPrevLottery ? ` · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} sequential blocks, ${formatSats(TOP_FIVE_PRIZES_SATS[4])} → ${formatSats(TOP_FIVE_PRIZES_SATS[0])})` : ""}
+          {isPrevLottery
+            ? ` · Final standings · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} sequential blocks, ${formatSats(TOP_FIVE_PRIZES_SATS[4])} → ${formatSats(TOP_FIVE_PRIZES_SATS[0])})`
+            : " · Final Top 5 standings"}
         </p>
       </div>
       <div class="table-scroll" tabindex="0" role="region" aria-label={isPrevLottery ? "Prior Week 2 lottery ticket standings" : "Prior 7-day cycle Top 5 standings"}>

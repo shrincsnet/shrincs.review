@@ -363,7 +363,13 @@ describe("workflow files", () => {
       "scripts/ops/check-site-archive-limits.ts",
       ".github/workflows/site.yml",
     ]);
-    expect(wf.on).toMatchObject({ schedule: [{ cron: "23 */4 * * *" }] });
+    expect(wf.on).toMatchObject({
+      schedule: [
+        { cron: "23 */4 * * *" },
+        { cron: "05 13 * * 2" },
+        { cron: "05 14 * * 2" },
+      ],
+    });
     // Manual dispatch can target any branch, so both jobs refuse non-main refs.
     for (const id of ["build", "site-publish"]) {
       expect(wf.jobs![id]!.if, id).toBe("github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.SITE_SCHEDULE_ENABLED == 'true')");

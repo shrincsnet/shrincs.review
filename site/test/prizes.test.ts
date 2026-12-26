@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { emptySnapshot, type SnapshotLedgerEntry } from "@shrincs/checker";
 import { emptyRepo } from "../../checker/test/fixtures.ts";
@@ -312,5 +313,161 @@ describe("prizeStandings() first-paid attribution across reconcile-adjust, rever
       vi.resetModules();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("prize-timer.js snapshot-locked /prizes/ vs rolling / countdown", () => {
+  const timerSource = readFileSync(join(__dirname, "../public/js/prize-timer.js"), "utf8");
+  const prizesPage = readFileSync(join(__dirname, "../src/pages/prizes/index.astro"), "utf8");
+  const homePage = readFileSync(join(__dirname, "../src/pages/index.astro"), "utf8");
+
+  interface FakeNode {
+    attrs: Map<string, string>;
+    textContent: string;
+    hidden: boolean;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, value: string) => void;
+    removeAttribute: (name: string) => void;
+    hasAttribute: (name: string) => boolean;
+    querySelector?: (sel: string) => FakeNode | null;
+  }
+
+  function makeNode(attrs: Record<string, string> = {}, hidden = false): FakeNode {
+    const map = new Map(Object.entries(attrs));
+    return {
+      attrs: map,
+      textContent: "",
+      hidden,
+      getAttribute: (n) => (map.has(n) ? map.get(n)! : null),
+      setAttribute: (n, v) => { map.set(n, v); },
+      removeAttribute: (n) => { map.delete(n); },
+      hasAttribute: (n) => map.has(n),
+    };
+  }
+
+  function runTimer(opts: {
+    nowMs: number;
+    startMs: number;
+    endMs: number;
+    snapshotLocked: boolean;
+    suffix?: string;
+    disableIntl?: boolean;
+  }) {
+    let currentNow = opts.nowMs;
+    const remEl = makeNode(opts.suffix ? { "data-prize-suffix": opts.suffix } : {});
+    const barEl = makeNode({ width: "2" });
+    const stateEl = makeNode();
+    const staleEl = makeNode({}, true);
+    const progressSvg = makeNode();
+    const rootAttrs: Record<string, string> = {
+      "data-cycle-start": String(opts.startMs),
+      "data-cycle-end": String(opts.endMs),
+    };
+    if (opts.snapshotLocked) rootAttrs["data-prize-snapshot-locked"] = "";
+    const root = makeNode(rootAttrs);
+    const map: Record<string, FakeNode | null> = {
+      "[data-prize-remaining]": remEl,
+      "[data-prize-progress]": opts.snapshotLocked ? barEl : null,
+      "[data-prize-cycle-label]": opts.snapshotLocked ? stateEl : null,
+      "[data-prize-stale-notice]": opts.snapshotLocked ? staleEl : null,
+      "svg.pz-progress-svg": opts.snapshotLocked ? progressSvg : null,
+    };
+    root.querySelector = (sel: string) => map[sel] ?? null;
+
+    let tickFn: (() => void) | null = null;
+    const MockDate = Object.assign(
+      function MockDate(...args: unknown[]) {
+        return args.length === 0 ? new Date(currentNow) : new Date(...(args as [number]));
+      },
+      {
+        now: () => currentNow,
+        UTC: Date.UTC,
+        parse: Date.parse,
+      },
+    );
+
+    const sandbox: Record<string, unknown> = {
+      document: { querySelector: (sel: string) => (sel === "[data-prize-cycle]" ? root : null) },
+      Date: MockDate,
+      Intl: opts.disableIntl
+        ? { DateTimeFormat() { throw new Error("no tz data"); } }
+        : Intl,
+      setInterval: (fn: () => void) => { tickFn = fn; return 1; },
+    };
+    runInNewContext(timerSource, sandbox);
+    return {
+      root,
+      remEl,
+      barEl,
+      stateEl,
+      staleEl,
+      progressSvg,
+      advanceTo(nextMs: number) {
+        currentNow = nextMs;
+        tickFn?.();
+      },
+    };
+  }
+
+  it("marks /prizes/ cycle banner as snapshot-locked with stale notice and final prior-cycle subtitle, while leaving / rolling", () => {
+    expect(prizesPage).toContain("data-prize-snapshot-locked");
+    expect(prizesPage).toContain("data-prize-stale-notice");
+    expect(prizesPage).toContain("Final Top 5 standings");
+    expect(homePage).toContain("data-home-prizes data-prize-cycle");
+    expect(homePage).not.toContain("data-prize-snapshot-locked");
+  });
+
+  it("stops advancing past cutoff on snapshot-locked /prizes/, pins progress bar at 168, and reveals stale notice", () => {
+    const startMs = Date.parse("2026-12-22T14:00:00Z"); // Tue Dec 22 9:00 AM EST
+    const endMs = Date.parse("2026-12-29T14:00:00Z"); // Tue Dec 29 9:00 AM EST
+
+    // Pre-cutoff: 3.5 days in (50% elapsed)
+    const run = runTimer({
+      nowMs: Date.parse("2026-12-26T02:00:00Z"),
+      startMs,
+      endMs,
+      snapshotLocked: true,
+    });
+    expect(run.stateEl.textContent).toBe("Current prize week:");
+    expect(run.remEl.textContent).toBe("3d 12h remaining");
+    expect(run.barEl.getAttribute("width")).toBe("84");
+    expect(run.staleEl.hidden).toBe(true);
+    expect(run.root.getAttribute("data-prize-stale")).toBeNull();
+
+    // Post-cutoff (+10 minutes after Tue Dec 29 9:00 AM EST): does NOT roll to Jan 5!
+    run.advanceTo(Date.parse("2026-12-29T14:10:00Z"));
+    expect(run.stateEl.textContent).toBe("Ended prize week:");
+    expect(run.remEl.textContent).toBe("Cycle ended · reload for next week");
+    expect(run.barEl.getAttribute("width")).toBe("168");
+    expect(run.progressSvg.getAttribute("aria-label")).toContain("100%");
+    expect(run.staleEl.hidden).toBe(false);
+    expect(run.root.getAttribute("data-prize-stale")).toBe("true");
+  });
+
+  it("keeps rolling America/New_York weekly countdown (including DST and 168h fallback) on / without data-prize-snapshot-locked", () => {
+    // Across US spring-forward DST (Sun Mar 14, 2027): Tue Mar 9 9:00 AM EST (14:00Z) -> Tue Mar 16 9:00 AM EDT (13:00Z)
+    const startMs = Date.parse("2027-03-02T14:00:00Z");
+    const endMs = Date.parse("2027-03-09T14:00:00Z");
+
+    // 1 hour after Tue Mar 9 9:00 AM EST -> rolled into Mar 9..Mar 16 (167h DST week, 166h = 6d 22h left)
+    const ny = runTimer({
+      nowMs: Date.parse("2027-03-09T15:00:00Z"),
+      startMs,
+      endMs,
+      snapshotLocked: false,
+      suffix: "left in this round",
+    });
+    expect(ny.remEl.textContent).toBe("6d 22h left in this round");
+
+    // Without Intl time zone data, falls back cleanly to fixed 168h weeks (167h = 6d 23h left)
+    const fallback = runTimer({
+      nowMs: Date.parse("2027-03-09T15:00:00Z"),
+      startMs,
+      endMs,
+      snapshotLocked: false,
+      suffix: "left in this round",
+      disableIntl: true,
+    });
+    expect(fallback.remEl.textContent).toBe("6d 23h left in this round");
   });
 });

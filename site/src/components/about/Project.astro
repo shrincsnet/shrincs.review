@@ -57,7 +57,7 @@ const provenance = [
     text, styling or assets were taken from other projects' sites, and nothing was forked. Before launch, a mechanical similarity check runs on
     the protocol, templates and site copy.</p>
   <div class="table-scroll" tabindex="0" role="region" aria-label="Clean-room provenance: who saw what, and who may write the implementation">
-    <table data-provenance>
+    <table data-provenance aria-label="Clean-room provenance">
       <thead><tr><th scope="col">Date</th><th scope="col">Role</th><th scope="col">Side</th><th scope="col">Materials accessed</th><th scope="col">Allowed to write the implementation?</th></tr></thead>
       <tbody>{provenance.map((r) => <tr><td class="pi-keep">{r.date}</td><th scope="row">{r.role}</th><td>{r.side}</td><td class="pi-wide">{r.accessed}</td><td class="pi-wide">{r.allowed}</td></tr>)}</tbody>
     </table>

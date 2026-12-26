@@ -57,6 +57,9 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "23 */4 * * *"
+    # Post-cutoff rebuilds shortly after Tuesday 9:00 AM America/New_York (EDT=13:00Z, EST=14:00Z).
+    - cron: "05 13 * * 2"
+    - cron: "05 14 * * 2"
 
 permissions:
   contents: read
