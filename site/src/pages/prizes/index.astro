@@ -1,7 +1,8 @@
 ---
 // Weekly 0.10 BTC (10M sats) prize dashboard (/prizes/):
-// - 0.05 BTC (5M sats) Top 5 on the Tuesday 9:00 AM ET -> Tuesday 9:00 AM ET weekly leaderboard
-//   (2.5M / 1.25M / 750k / 300k / 200k sats).
+// - 0.05 BTC (5M sats) weekly pool (Tuesday 9:00 AM ET -> Tuesday 9:00 AM ET):
+//   - Week 2 (Dec 22 -> Dec 29, 2026): provably fair lottery drawing (1 full point = 1 ticket, 5 equal 1M sat winners).
+//   - Other weeks: Top 5 weekly leaderboard (2.5M / 1.25M / 750k / 300k / 200k sats).
 // - 0.05 BTC (5M sats) awarded at maintainer discretion for strong contributions to the ongoing proposal efforts;
 //   any unallocated sats from this pool roll over to the following week.
 import "../../styles/pages-board.css";
@@ -22,20 +23,35 @@ import { plural } from "../../lib/format.ts";
 import {
   INAUGURAL_CYCLE_START_MS,
   LEADERBOARD_POOL_SATS,
+  LOTTERY_PRIZE_PER_WINNER_SATS,
+  LOTTERY_WINNERS_COUNT,
   PROPOSAL_POOL_SATS,
   TOP_FIVE_PRIZES_SATS,
   WEEKLY_PRIZE_POOL_SATS,
   formatBtc,
   formatSats,
+  formatTicketShare,
+  lotteryTicketsForCentipoints,
   prizeCycleFor,
 } from "../../lib/prizes.ts";
 
-const STANDINGS_LIMIT = 25;
 const FINDINGS_LIMIT = 15;
 const cycle = prizeCycleFor(buildNow.getTime());
+const isLottery = cycle.mode === "lottery";
+const isPrevLottery = cycle.prevMode === "lottery";
+const STANDINGS_LIMIT = isLottery ? 50 : 25;
 const hasCompletedPrizeCycle = cycle.prevStartMs >= INAUGURAL_CYCLE_START_MS;
 const standings = cycle.upcoming ? [] : prizeStandings(cycle.startMs, cycle.endMs);
 const prevStandings = hasCompletedPrizeCycle ? prizeStandings(cycle.prevStartMs, cycle.prevEndMs) : [];
+const totalTickets = isLottery
+  ? standings.reduce((sum, r) => sum + lotteryTicketsForCentipoints(r.centipoints), 0)
+  : 0;
+const eligibleEntrants = isLottery
+  ? standings.filter((r) => lotteryTicketsForCentipoints(r.centipoints) >= 1).length
+  : 0;
+const prevTotalTickets = isPrevLottery
+  ? prevStandings.reduce((sum, r) => sum + lotteryTicketsForCentipoints(r.centipoints), 0)
+  : 0;
 const activeFindings = cycle.upcoming ? [] : prizeFindingCandidates(cycle.startMs, cycle.endMs);
 const prevFindings = hasCompletedPrizeCycle && activeFindings.length === 0 ? prizeFindingCandidates(cycle.prevStartMs, cycle.prevEndMs) : [];
 const shownFindings = (activeFindings.length > 0 ? activeFindings : prevFindings).slice(0, FINDINGS_LIMIT);
@@ -89,24 +105,39 @@ function fmtConfirmed(r: PrizeStandingRow): string {
 <Base
   title="Weekly prizes"
   scripts={["/js/board-freshness.js", "/js/prize-timer.js"]}
-  description="0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Top 5 weekly leaderboard plus 0.05 BTC (5M sats) discretionary proposal awards."
+  description={
+    isLottery
+      ? "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Week 2 lottery drawing (1 point = 1 ticket, 5 equal 1M sat winners) plus 0.05 BTC (5M sats) discretionary proposal awards."
+      : "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Top 5 weekly leaderboard plus 0.05 BTC (5M sats) discretionary proposal awards."
+  }
 >
   <div class="page-head">
     <h1>Weekly prizes</h1>
     <p class="lede" data-prize-lede>
       {formatBtc(WEEKLY_PRIZE_POOL_SATS)} ({formatSats(WEEKLY_PRIZE_POOL_SATS)}) per week for verified work on shrincs.review:
-      {" "}{formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) awarded to the Top 5 on the fixed Tuesday 9:00 AM ET prize-week leaderboard, plus {formatBtc(PROPOSAL_POOL_SATS)} ({formatSats(PROPOSAL_POOL_SATS)}) awarded at maintainer discretion for strong contributions to the ongoing proposal efforts.
+      {isLottery ? (
+        <>
+          {" "}for Week 2, {formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) is awarded by a lottery drawing where 1 full point = 1 lottery ticket ({LOTTERY_WINNERS_COUNT} equal winners of {formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)} / {formatBtc(LOTTERY_PRIZE_PER_WINNER_SATS)} each),
+        </>
+      ) : (
+        <>
+          {" "}{formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) awarded to the Top 5 on the fixed Tuesday 9:00 AM ET prize-week leaderboard,
+        </>
+      )}
+      {" "}plus {formatBtc(PROPOSAL_POOL_SATS)} ({formatSats(PROPOSAL_POOL_SATS)}) awarded at maintainer discretion for strong contributions to the ongoing proposal efforts.
       {" "}The project maintainers, at their sole discretion, reserve the right to withhold any and all prizes.
     </p>
   </div>
 
-  <div class="pz-cycle" data-prize-cycle data-cycle-start={cycle.startMs} data-cycle-end={cycle.endMs}>
+  <div class="pz-cycle" data-prize-cycle data-prize-mode={cycle.mode} data-cycle-start={cycle.startMs} data-cycle-end={cycle.endMs}>
     <div class="pz-cycle-main">
       <p>
         <strong data-prize-cycle-label>{cycle.upcoming ? "Upcoming prize week:" : "Current prize week:"}</strong> {cycle.startEtLabel} (<time datetime={cycle.startIsoSec}>{cycle.startUtcLabel}</time>)
         {" "}→ {cycle.endEtLabel} (<time datetime={cycle.endIsoSec}>{cycle.endUtcLabel}</time>)
       </p>
-      <p class="pz-cycle-sub">Resets every Tuesday at 9:00 AM ET · Settled under <span class="mono">{policy.points.version}</span></p>
+      <p class="pz-cycle-sub">
+        Resets every Tuesday at 9:00 AM ET{isLottery ? " · Week 2 lottery drawing (1 point = 1 ticket)" : ""} · Settled under <span class="mono">{policy.points.version}</span>
+      </p>
     </div>
     <div class="pz-cycle-side">
       <span class="pz-remaining" data-prize-remaining>{cycle.upcoming ? `Starts ${cycle.startEtLabel}` : `Ends ${cycle.endEtLabel}`}</span>
@@ -117,23 +148,58 @@ function fmtConfirmed(r: PrizeStandingRow): string {
   </div>
 
   <div class="pz-buckets" data-prize-buckets>
-    <section class="pz-card" aria-labelledby="pz-top5-h" data-prize-bucket="leaderboard">
-      <div class="pz-card-head">
-        <h2 id="pz-top5-h">1. Weekly 7-day leaderboard (Top 5)</h2>
-        <span class="pz-card-pool">{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) / week</span>
-      </div>
-      <p class="pz-card-desc">
-        Awarded to the top 5 ranked community contributors by net settled points earned inside the Tuesday 9:00 AM ET weekly window (first cutoff: 9:00 AM ET on Tuesday, December 22), subject to eligibility and maintainer discretion.
-      </p>
-      <ol class="pz-ladder">
-        {ladderRows.map((r) => (
-          <li class:list={["pz-ladder-row", r.rank === 1 && "pz-ladder-row--top"]} data-prize-tier={r.rank}>
-            <span class="pz-ladder-place">{r.place}</span>
-            <span class="pz-ladder-btc">{r.btc}</span>
-            <span class="pz-ladder-sats">{formatSats(r.sats)}</span>
-          </li>
-        ))}
-      </ol>
+    <section class="pz-card" aria-labelledby="pz-top5-h" data-prize-bucket="leaderboard" data-prize-format={cycle.mode}>
+      {isLottery ? (
+        <>
+          <div class="pz-card-head">
+            <h2 id="pz-top5-h">1. Week 2 lottery drawing (1 point = 1 ticket)</h2>
+            <span class="pz-card-pool">{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) / week</span>
+          </div>
+          <p class="pz-card-desc">
+            For Week 2 ({cycle.startEtLabel} → {cycle.endEtLabel}), the {formatBtc(LEADERBOARD_POOL_SATS)} pool is awarded via a provably fair lottery drawing instead of a Top 5 ladder. Every full net settled point earned inside the window equals 1 lottery ticket (floored to whole points; minimum 1 full point to enter).
+          </p>
+          <ul class="pz-slots" data-lottery-summary>
+            <li class="pz-slot" data-lottery-slot="winners">
+              <span class="pz-slot-k">Winners drawn</span>
+              <span class="pz-slot-v">{LOTTERY_WINNERS_COUNT} equal winners</span>
+            </li>
+            <li class="pz-slot" data-lottery-slot="prize">
+              <span class="pz-slot-k">Prize per winner</span>
+              <span class="pz-slot-v">{formatBtc(LOTTERY_PRIZE_PER_WINNER_SATS)} · {formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)}</span>
+            </li>
+            <li class="pz-slot" data-lottery-slot="tickets">
+              <span class="pz-slot-k">Ticket rule</span>
+              <span class="pz-slot-v">1 full point = 1 ticket</span>
+            </li>
+            <li class="pz-slot" data-lottery-slot="seed">
+              <span class="pz-slot-k">Randomness source</span>
+              <span class="pz-slot-v">1st BTC block ≥ Dec 29</span>
+            </li>
+          </ul>
+          <p class="pz-card-desc">
+            <strong>Provably fair draw:</strong> Seeded deterministically from the first Bitcoin mainnet block hash with a timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (14:00 UTC). Maximum 1 lottery prize per contributor (drawn without replacement by contributor).
+          </p>
+        </>
+      ) : (
+        <>
+          <div class="pz-card-head">
+            <h2 id="pz-top5-h">1. Weekly 7-day leaderboard (Top 5)</h2>
+            <span class="pz-card-pool">{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) / week</span>
+          </div>
+          <p class="pz-card-desc">
+            Awarded to the top 5 ranked community contributors by net settled points earned inside the Tuesday 9:00 AM ET weekly window (first cutoff: 9:00 AM ET on Tuesday, December 22), subject to eligibility and maintainer discretion.
+          </p>
+          <ol class="pz-ladder">
+            {ladderRows.map((r) => (
+              <li class:list={["pz-ladder-row", r.rank === 1 && "pz-ladder-row--top"]} data-prize-tier={r.rank}>
+                <span class="pz-ladder-place">{r.place}</span>
+                <span class="pz-ladder-btc">{r.btc}</span>
+                <span class="pz-ladder-sats">{formatSats(r.sats)}</span>
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
     </section>
 
     <section class="pz-card" aria-labelledby="pz-bip-h" data-prize-bucket="proposal">
@@ -166,23 +232,42 @@ function fmtConfirmed(r: PrizeStandingRow): string {
 
   <section aria-labelledby="pz-live-h" class="section" data-prize-standings>
     <div class="section-head">
-      <h2 id="pz-live-h">{cycle.upcoming ? "Week 1 standings (opens Tuesday 9:00 AM ET)" : "Current prize week standings"}</h2>
-      <p>Top 5 prize zone · {plural(standings.length, "contender", "contenders")} with positive net points</p>
+      <h2 id="pz-live-h">
+        {cycle.upcoming
+          ? "Week 1 standings (opens Tuesday 9:00 AM ET)"
+          : isLottery
+            ? "Week 2 lottery tickets & standings"
+            : "Current prize week standings"}
+      </h2>
+      <p>
+        {isLottery
+          ? `${totalTickets.toLocaleString("en-US")} ${totalTickets === 1 ? "ticket" : "tickets"} across ${plural(eligibleEntrants, "eligible entrant", "eligible entrants")} (1 full point = 1 ticket, min 1 pt)${standings.length > eligibleEntrants ? ` · ${standings.length} total with positive net points` : ""}`
+          : `Top 5 prize zone · ${plural(standings.length, "contender", "contenders")} with positive net points`}
+      </p>
     </div>
     <BoardFreshness />
     {standings.length === 0 ? (
       <p class="empty" data-prize-empty>
         {cycle.upcoming
           ? <>Scoring for the {cycle.startEtLabel} → {cycle.endEtLabel} prize week begins at 9:00 AM ET. Prepare your setup or claim an open task now: <a href="/join/">how to join</a>.</>
-          : <>No settled points have posted since the Tuesday 9:00 AM ET reset yet. Claim an open task to take the early Top 5 lead: <a href="/join/">how to join</a>.</>}
+          : isLottery
+            ? <>No settled points have posted since the Tuesday 9:00 AM ET reset yet. Earn at least 1 full point to enter the Week 2 lottery: <a href="/join/">how to join</a>.</>
+            : <>No settled points have posted since the Tuesday 9:00 AM ET reset yet. Claim an open task to take the early Top 5 lead: <a href="/join/">how to join</a>.</>}
       </p>
     ) : (
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Current prize week standings">
+      <div class="table-scroll" tabindex="0" role="region" aria-label={isLottery ? "Week 2 lottery ticket standings" : "Current prize week standings"}>
         <table class="bd-table lb-table lb-main" data-leaderboard="prizes/current">
           <thead>
             <tr>
               <th scope="col">Rank</th>
-              <th scope="col" class="num">Projected prize</th>
+              {isLottery ? (
+                <>
+                  <th scope="col" class="num">Tickets</th>
+                  <th scope="col" class="num">Ticket share</th>
+                </>
+              ) : (
+                <th scope="col" class="num">Projected prize</th>
+              )}
               <th scope="col">Person</th>
               <th scope="col" class="num">Week points</th>
               <th scope="col">Joined · span</th>
@@ -193,17 +278,27 @@ function fmtConfirmed(r: PrizeStandingRow): string {
           </thead>
           <tbody>
             {standings.slice(0, STANDINGS_LIMIT).map((r, i) => {
-              const prize = TOP_FIVE_PRIZES_SATS[i] ?? null;
+              const prize = !isLottery ? (TOP_FIVE_PRIZES_SATS[i] ?? null) : null;
+              const tickets = isLottery ? lotteryTicketsForCentipoints(r.centipoints) : 0;
               const segs = splitSegments(r);
               return (
                 <tr
                   data-lb-row={r.id}
-                  class:list={[prize !== null && "pz-in-money", i === 4 && standings.length > 5 && "pz-cutoff"]}
+                  class:list={[!isLottery && prize !== null && "pz-in-money", !isLottery && i === 4 && standings.length > 5 && "pz-cutoff"]}
                 >
                   <td class="lb-rank">{i + 1}</td>
-                  <td class:list={["pz-prize-cell", prize === null && "pz-prize-out"]} data-prize-sats>
-                    {prize !== null ? formatSats(prize) : "—"}
-                  </td>
+                  {isLottery ? (
+                    <>
+                      <td class:list={["pz-prize-cell", tickets === 0 && "pz-prize-out"]} data-lottery-tickets>
+                        {tickets > 0 ? tickets.toLocaleString("en-US") : "0 (<1 pt)"}
+                      </td>
+                      <td class="num mono" data-lottery-share>{formatTicketShare(tickets, totalTickets)}</td>
+                    </>
+                  ) : (
+                    <td class:list={["pz-prize-cell", prize === null && "pz-prize-out"]} data-prize-sats>
+                      {prize !== null ? formatSats(prize) : "—"}
+                    </td>
+                  )}
                   <td class="lb-person"><Person id={r.id} /></td>
                   <td class="num lb-points" data-lb-points>+{formatPoints(r.centipoints)}</td>
                   <td class="lb-joined">{r.joinedDate ?? "—"} · {r.activeSpanLabel}</td>
@@ -237,17 +332,27 @@ function fmtConfirmed(r: PrizeStandingRow): string {
   </section>
 
   {prevStandings.length > 0 && (
-    <section aria-labelledby="pz-prev-h" class="section" data-prize-previous>
+    <section aria-labelledby="pz-prev-h" class="section" data-prize-previous data-prize-prev-format={cycle.prevMode}>
       <div class="section-head">
-        <h2 id="pz-prev-h">Prior completed cycle (Top 5)</h2>
-        <p>{cycle.prevStartEtLabel} → {cycle.prevEndEtLabel}</p>
+        <h2 id="pz-prev-h">{isPrevLottery ? "Prior completed cycle (Week 2 lottery)" : "Prior completed cycle (Top 5)"}</h2>
+        <p>
+          {cycle.prevStartEtLabel} → {cycle.prevEndEtLabel}
+          {isPrevLottery ? ` · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} × ${formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)})` : ""}
+        </p>
       </div>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Prior 7-day cycle Top 5 standings">
+      <div class="table-scroll" tabindex="0" role="region" aria-label={isPrevLottery ? "Prior Week 2 lottery ticket standings" : "Prior 7-day cycle Top 5 standings"}>
         <table class="bd-table lb-table" data-leaderboard="prizes/previous">
           <thead>
             <tr>
               <th scope="col">Rank</th>
-              <th scope="col" class="num">Top 5 tier</th>
+              {isPrevLottery ? (
+                <>
+                  <th scope="col" class="num">Tickets</th>
+                  <th scope="col" class="num">Ticket share</th>
+                </>
+              ) : (
+                <th scope="col" class="num">Top 5 tier</th>
+              )}
               <th scope="col">Person</th>
               <th scope="col" class="num">Window points</th>
               <th scope="col" class="num">Entries</th>
@@ -255,19 +360,31 @@ function fmtConfirmed(r: PrizeStandingRow): string {
             </tr>
           </thead>
           <tbody>
-            {prevStandings.slice(0, 5).map((r, i) => (
-              <tr data-prev-row={r.id}>
-                <td class="lb-rank">{i + 1}</td>
-                <td class="pz-prize-cell" data-prize-sats>{formatSats(TOP_FIVE_PRIZES_SATS[i] ?? 0)}</td>
-                <td class="lb-person"><Person id={r.id} /></td>
-                <td class="num lb-points">+{formatPoints(r.centipoints)}</td>
-                <td class="num">{r.entries}</td>
-                <td class="mono">
-                  F {fmtShort(r.split.findingsCp)} · R {fmtShort(r.split.reviewsCp)} · N {fmtShort(r.split.nullsCp)}
-                  {r.split.otherCp !== 0 && ` · O ${fmtShort(r.split.otherCp)}`}
-                </td>
-              </tr>
-            ))}
+            {prevStandings.slice(0, isPrevLottery ? 25 : 5).map((r, i) => {
+              const prevTickets = isPrevLottery ? lotteryTicketsForCentipoints(r.centipoints) : 0;
+              return (
+                <tr data-prev-row={r.id}>
+                  <td class="lb-rank">{i + 1}</td>
+                  {isPrevLottery ? (
+                    <>
+                      <td class:list={["pz-prize-cell", prevTickets === 0 && "pz-prize-out"]} data-lottery-tickets>
+                        {prevTickets > 0 ? prevTickets.toLocaleString("en-US") : "0 (<1 pt)"}
+                      </td>
+                      <td class="num mono" data-lottery-share>{formatTicketShare(prevTickets, prevTotalTickets)}</td>
+                    </>
+                  ) : (
+                    <td class="pz-prize-cell" data-prize-sats>{formatSats(TOP_FIVE_PRIZES_SATS[i] ?? 0)}</td>
+                  )}
+                  <td class="lb-person"><Person id={r.id} /></td>
+                  <td class="num lb-points">+{formatPoints(r.centipoints)}</td>
+                  <td class="num">{r.entries}</td>
+                  <td class="mono">
+                    F {fmtShort(r.split.findingsCp)} · R {fmtShort(r.split.reviewsCp)} · N {fmtShort(r.split.nullsCp)}
+                    {r.split.otherCp !== 0 && ` · O ${fmtShort(r.split.otherCp)}`}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -333,8 +450,12 @@ function fmtConfirmed(r: PrizeStandingRow): string {
       <p>Bitcoin-denominated weekly schedule</p>
     </div>
     <ul class="pz-rules">
-      <li><strong>Tuesday 9:00 AM ET cutoff:</strong> Weekly leaderboard cycles run Tuesday 9:00 AM ET to Tuesday 9:00 AM ET (<span class="mono">America/New_York</span>), starting Tuesday, December 15, 2026 at 9:00 AM ET through Tuesday, December 22, 2026 at 9:00 AM ET. Standings count net settled ledger entries attributed to the cycle window (adjustments, reversals, and re-posts attribute to the original award’s first-paid timestamp so mid-week repricing of prior work does not penalize the current week).</li>
-      <li><strong>Top 5 leaderboard awards ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> Ranks 1 through 5 earn {TOP_FIVE_PRIZES_SATS.map(formatSats).join(" / ")}. Ties break by substantive points (findings, reviews, and deliverables excluding null results), then points-per-day velocity, then earlier account ID.</li>
+      <li><strong>Tuesday 9:00 AM ET cutoff:</strong> Weekly prize cycles run Tuesday 9:00 AM ET to Tuesday 9:00 AM ET (<span class="mono">America/New_York</span>), beginning Tuesday, December 15, 2026 at 9:00 AM ET. Standings count net settled ledger entries attributed to the cycle window (adjustments, reversals, and re-posts attribute to the original award’s first-paid timestamp so mid-week repricing of prior work does not penalize the current week).</li>
+      {isLottery ? (
+        <li><strong>Week 2 lottery drawing ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), {LOTTERY_WINNERS_COUNT} equal winners each earn {formatSats(LOTTERY_PRIZE_PER_WINNER_SATS)} ({formatBtc(LOTTERY_PRIZE_PER_WINNER_SATS)}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). Winners are drawn sequentially without replacement by contributor (max 1 lottery prize per contributor; falling back to remaining tickets only if fewer than {LOTTERY_WINNERS_COUNT} eligible contributors enter), seeded deterministically from the first Bitcoin mainnet block hash with a timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<span class="mono">2026-12-29T14:00:00Z</span>) using <span class="mono">SHA-256(&quot;&lt;block_hash&gt;:draw:&lt;1..5&gt;&quot;)</span> modulo the remaining ticket pool (tickets ordered by contributor account ID ascending).</li>
+      ) : (
+        <li><strong>Top 5 leaderboard awards ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> Ranks 1 through 5 earn {TOP_FIVE_PRIZES_SATS.map(formatSats).join(" / ")}. Ties break by substantive points (findings, reviews, and deliverables excluding null results), then points-per-day velocity, then earlier account ID.</li>
+      )}
       <li><strong>Proposal contribution pool ({formatBtc(PROPOSAL_POOL_SATS)} / {formatSats(PROPOSAL_POOL_SATS)}):</strong> Awarded at the project maintainer’s discretion to contributors who make strong contributions to the ongoing proposal efforts. Any amount not awarded from this pool rolls over to the following week.</li>
       <li><strong>Team exclusion &amp; anti-gaming:</strong> Project team accounts listed in <a href={blobUrl("governance/unranked.yaml")}><span class="mono">governance/unranked.yaml</span></a> are excluded from all prize rankings. Multi-account rings, rubber-stamp voting, or fabricated evidence forfeit prize eligibility under <a href={blobUrl("policy/points.yaml")}><span class="mono">policy/points.yaml</span></a> (<span class="mono">{policy.points.version}</span>).</li>
       <li data-prize-exclusion><strong>General exclusion:</strong> The project maintainers, at their sole discretion, reserve the right to withhold any and all prizes.</li>

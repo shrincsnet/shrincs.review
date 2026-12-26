@@ -8,13 +8,20 @@ import { writePreloadedRepo } from "../src/lib/preload.ts";
 import {
   INAUGURAL_CYCLE_START_MS,
   LEADERBOARD_POOL_SATS,
+  LOTTERY_PRIZE_PER_WINNER_SATS,
+  LOTTERY_WINNERS_COUNT,
   PROPOSAL_POOL_SATS,
   SATS_PER_BTC,
   TOP_FIVE_PRIZES_SATS,
+  WEEK_2_CYCLE_END_MS,
+  WEEK_2_CYCLE_START_MS,
   WEEKLY_PRIZE_POOL_SATS,
   formatBtc,
   formatSats,
+  formatTicketShare,
+  lotteryTicketsForCentipoints,
   prizeCycleFor,
+  prizeCycleModeForStart,
   rolloverProposalPool,
 } from "../src/lib/prizes.ts";
 
@@ -81,12 +88,24 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(beforeWeek2.endIso).toBe("2026-12-22T14:00:00.000Z");
     expect(beforeWeek2.remainingLabel).toBe("1m remaining");
 
-    // Exact Tue Dec 22, 2026 9:00 AM EST (2026-12-22T14:00:00Z): rolls cleanly to Dec 22 -> Dec 29
+    // Exact Tue Dec 22, 2026 9:00 AM EST (2026-12-22T14:00:00Z): rolls cleanly to Dec 22 -> Dec 29 (Week 2 lottery)
     const week2Start = prizeCycleFor(Date.parse("2026-12-22T14:00:00.000Z"));
     expect(week2Start.startIso).toBe("2026-12-22T14:00:00.000Z");
     expect(week2Start.endIso).toBe("2026-12-29T14:00:00.000Z");
     expect(week2Start.prevStartIso).toBe("2026-12-15T14:00:00.000Z");
     expect(week2Start.prevEndIso).toBe("2026-12-22T14:00:00.000Z");
+    expect(week2Start.mode).toBe("lottery");
+    expect(week2Start.prevMode).toBe("top5");
+
+    // Week 1 & pre-launch are top5; Week 3 reverts to top5 with prevMode="lottery"; Week 4 is top5/top5
+    expect(preLaunch.mode).toBe("top5");
+    expect(week1Start.mode).toBe("top5");
+    const week3Start = prizeCycleFor(Date.parse("2026-12-29T14:00:00.000Z"));
+    expect(week3Start.mode).toBe("top5");
+    expect(week3Start.prevMode).toBe("lottery");
+    const week4Start = prizeCycleFor(Date.parse("2027-01-05T14:00:00.000Z"));
+    expect(week4Start.mode).toBe("top5");
+    expect(week4Start.prevMode).toBe("top5");
 
     // Summer EDT (UTC-4): Tuesday Jul 13, 2027 9:00 AM EDT = 2027-07-13T13:00:00Z
     const summerBefore = prizeCycleFor(Date.parse("2027-07-13T12:45:00.000Z"));
@@ -96,6 +115,34 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     const summerAfter = prizeCycleFor(Date.parse("2027-07-13T13:00:00.000Z"));
     expect(summerAfter.startIso).toBe("2027-07-13T13:00:00.000Z");
     expect(summerAfter.endIso).toBe("2027-07-20T13:00:00.000Z");
+  });
+
+  it("computes Week 2 lottery pool (5 x 1M sats), whole-point tickets, and ticket share labels", () => {
+    expect(LOTTERY_WINNERS_COUNT).toBe(5);
+    expect(LOTTERY_PRIZE_PER_WINNER_SATS).toBe(1_000_000);
+    expect(LOTTERY_WINNERS_COUNT * LOTTERY_PRIZE_PER_WINNER_SATS).toBe(LEADERBOARD_POOL_SATS);
+    expect(new Date(WEEK_2_CYCLE_START_MS).toISOString()).toBe("2026-12-22T14:00:00.000Z");
+    expect(new Date(WEEK_2_CYCLE_END_MS).toISOString()).toBe("2026-12-29T14:00:00.000Z");
+
+    expect(prizeCycleModeForStart(INAUGURAL_CYCLE_START_MS)).toBe("top5");
+    expect(prizeCycleModeForStart(WEEK_2_CYCLE_START_MS)).toBe("lottery");
+    expect(prizeCycleModeForStart(WEEK_2_CYCLE_END_MS)).toBe("top5");
+
+    // 1 full point (100 centipoints) = 1 ticket, floored, minimum 1 full point
+    expect(lotteryTicketsForCentipoints(-500)).toBe(0);
+    expect(lotteryTicketsForCentipoints(0)).toBe(0);
+    expect(lotteryTicketsForCentipoints(99)).toBe(0);
+    expect(lotteryTicketsForCentipoints(100)).toBe(1);
+    expect(lotteryTicketsForCentipoints(199)).toBe(1);
+    expect(lotteryTicketsForCentipoints(26025)).toBe(260);
+    expect(lotteryTicketsForCentipoints(Number.NaN)).toBe(0);
+
+    // Ticket share formatting
+    expect(formatTicketShare(0, 0)).toBe("—");
+    expect(formatTicketShare(0, 1000)).toBe("—");
+    expect(formatTicketShare(500, 1000)).toBe("50.0%");
+    expect(formatTicketShare(173, 10_000)).toBe("1.73%");
+    expect(formatTicketShare(1, 15_000)).toBe("<0.1%");
   });
 });
 

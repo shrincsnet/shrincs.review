@@ -5,12 +5,18 @@ export const SATS_PER_BTC = 100_000_000;
 export const WEEKLY_PRIZE_POOL_SATS = 10_000_000; // 0.10 BTC
 export const LEADERBOARD_POOL_SATS = 5_000_000; // 0.05 BTC
 export const TOP_FIVE_PRIZES_SATS = [2_500_000, 1_250_000, 750_000, 300_000, 200_000] as const;
+export const LOTTERY_WINNERS_COUNT = 5;
+export const LOTTERY_PRIZE_PER_WINNER_SATS = 1_000_000; // 0.01 BTC each (5 x 1M sats = 5M sats / 0.05 BTC)
 export const PROPOSAL_POOL_SATS = 5_000_000; // 0.05 BTC
 export const PRIZE_RESET_TIMEZONE = "America/New_York";
 export const PRIZE_RESET_HOUR_ET = 9; // 9:00 AM ET (Tuesdays)
 
+export type PrizeCycleMode = "top5" | "lottery";
+
 export interface PrizeCycle {
   upcoming: boolean;
+  mode: PrizeCycleMode;
+  prevMode: PrizeCycleMode;
   startMs: number;
   endMs: number;
   startIso: string;
@@ -122,6 +128,30 @@ export function nyWallToUtcMs(year: number, month: number, day: number, hour = P
 /** Inaugural Bitcoin prize week opens Tuesday, December 15, 2026 at 9:00 AM ET (2026-12-15T14:00:00Z). */
 export const INAUGURAL_CYCLE_START_MS = nyWallToUtcMs(2026, 12, 15, PRIZE_RESET_HOUR_ET, 0, 0);
 
+/** Week 2 lottery cycle: Tuesday, December 22, 2026 at 9:00 AM ET -> Tuesday, December 29, 2026 at 9:00 AM ET. */
+export const WEEK_2_CYCLE_START_MS = nyWallToUtcMs(2026, 12, 22, PRIZE_RESET_HOUR_ET, 0, 0);
+export const WEEK_2_CYCLE_END_MS = nyWallToUtcMs(2026, 12, 29, PRIZE_RESET_HOUR_ET, 0, 0);
+
+/** Prize format for a cycle starting at `startMs`: Week 2 runs as a lottery drawing; all other weeks use the Top 5 ladder. */
+export function prizeCycleModeForStart(startMs: number): PrizeCycleMode {
+  return startMs === WEEK_2_CYCLE_START_MS ? "lottery" : "top5";
+}
+
+/** Whole lottery tickets for net settled centipoints (1 full point = 100 centipoints = 1 ticket; floored, minimum 1 full point). */
+export function lotteryTicketsForCentipoints(centipoints: number): number {
+  if (!Number.isFinite(centipoints) || centipoints < 100) return 0;
+  return Math.floor(centipoints / 100);
+}
+
+/** Format a contributor's share of total lottery tickets (e.g. "42.3%", "1.73%", "<0.1%", or "—"). */
+export function formatTicketShare(tickets: number, totalTickets: number): string {
+  if (tickets <= 0 || totalTickets <= 0) return "—";
+  const pct = (tickets / totalTickets) * 100;
+  if (pct >= 10) return `${pct.toFixed(1)}%`;
+  if (pct >= 0.1) return `${pct.toFixed(2)}%`;
+  return "<0.1%";
+}
+
 export function formatEtTimestamp(ms: number): string {
   return NY_LABEL_FMT.format(new Date(ms));
 }
@@ -165,6 +195,8 @@ export function prizeCycleFor(nowMs: number): PrizeCycle {
     const untilStartMs = Math.max(0, startMs - nowMs);
     return {
       upcoming: true,
+      mode: prizeCycleModeForStart(startMs),
+      prevMode: prizeCycleModeForStart(prevStartMs),
       startMs,
       endMs,
       startIso: new Date(startMs).toISOString(),
@@ -213,6 +245,8 @@ export function prizeCycleFor(nowMs: number): PrizeCycle {
 
   return {
     upcoming: false,
+    mode: prizeCycleModeForStart(startMs),
+    prevMode: prizeCycleModeForStart(prevStartMs),
     startMs,
     endMs,
     startIso: new Date(startMs).toISOString(),

@@ -561,6 +561,73 @@ test.describe("leaderboard", () => {
     expect(await page.locator("main").innerText()).not.toContain("$");
     expect(await page.locator("main").innerText()).not.toMatch(/[\p{Extended_Pictographic}★☆]/u);
   });
+
+  test("/prizes/ and /leaderboards/ render the Week 2 lottery drawing (1 point = 1 ticket, 5 x 1M sats) alongside Week 1 Top 5", async ({ page }) => {
+    test.skip(test.info().project.name !== "chromium", "one isolated fixture build for Week 2 lottery");
+    test.setTimeout(240_000);
+    const snapshot = JSON.parse(readFileSync(resolve("tests/fixtures/api-snapshot.json"), "utf8"));
+    snapshot.generated_at = "2026-12-26T15:00:00Z";
+    const baseSeq = (snapshot.ledger as Array<{ seq: number }>).reduce((m, e) => Math.max(m, e.seq), 0);
+    const mkEntry = (offset: number, person: number, centipoints: number, event: string, subject: string, at: string) => ({
+      seq: baseSeq + offset,
+      person,
+      centipoints,
+      event,
+      subject,
+      policy_version: "points-12",
+      at,
+      agent: null,
+      reverses: null,
+    });
+    snapshot.ledger.push(
+      // Week 1 (Dec 15 14:00Z -> Dec 22 14:00Z): Bob wins 1st place
+      mkEntry(1, 9000002, 5000, "finding-accepted", "FND-900001", "2026-12-18T12:00:00Z"),
+      // Week 2 (Dec 22 14:00Z -> Dec 29 14:00Z): Bob 30.75 pts -> 30 tickets, Carol 10.25 pts -> 10 tickets, Erin 0.75 pts -> 0 tickets (<1 pt)
+      mkEntry(2, 9000002, 3075, "finding-accepted", "FND-900002", "2026-12-23T12:00:00Z"),
+      mkEntry(3, 9000003, 1025, "review-matched", "FND-900002", "2026-12-24T12:00:00Z"),
+      mkEntry(4, 9000005, 75, "null-result-accepted", "GRV-900001", "2026-12-25T12:00:00Z"),
+    );
+
+    const input = test.info().outputPath("week2-lottery.json");
+    const out = test.info().outputPath("dist-week2-lottery");
+    writeFileSync(input, JSON.stringify(snapshot));
+    buildIsolatedFixtureSite(test.info().outputPath("site-week2-lottery"), out, { API_SNAPSHOT: input });
+
+    await page.setContent(readFileSync(join(out, "prizes/index.html"), "utf8"));
+    await expect(page.locator("[data-prize-cycle]")).toHaveAttribute("data-prize-mode", "lottery");
+    await expect(page.locator("[data-prize-cycle]")).toContainText("Week 2 lottery drawing (1 point = 1 ticket)");
+    const bucket = page.locator("[data-prize-bucket='leaderboard']");
+    await expect(bucket).toHaveAttribute("data-prize-format", "lottery");
+    await expect(bucket).toContainText("Week 2 lottery drawing (1 point = 1 ticket)");
+    await expect(bucket).toContainText("5 equal winners");
+    await expect(bucket).toContainText("0.01 BTC · 1M sats");
+    await expect(bucket).toContainText("1 full point = 1 ticket");
+    await expect(bucket).toContainText("first Bitcoin mainnet block hash");
+
+    // Current Week 2 table shows floored whole-point tickets and shares (30 + 10 = 40 total tickets; Erin <1 pt gets 0)
+    await expect(page.locator("[data-prize-standings]")).toContainText("40 tickets across 2 eligible entrants");
+    await expect(page.locator("tr[data-lb-row='9000002'] [data-lottery-tickets]")).toHaveText("30");
+    await expect(page.locator("tr[data-lb-row='9000002'] [data-lottery-share]")).toHaveText("75.0%");
+    await expect(page.locator("tr[data-lb-row='9000003'] [data-lottery-tickets]")).toHaveText("10");
+    await expect(page.locator("tr[data-lb-row='9000003'] [data-lottery-share]")).toHaveText("25.0%");
+    await expect(page.locator("tr[data-lb-row='9000005'] [data-lottery-tickets]")).toHaveText("0 (<1 pt)");
+    await expect(page.locator("tr[data-lb-row='9000005'] [data-lottery-share]")).toHaveText("—");
+
+    // Prior completed cycle (Week 1) remains Top 5 with 2.5M sats for 1st place
+    const prev = page.locator("[data-prize-previous]");
+    await expect(prev).toHaveAttribute("data-prize-prev-format", "top5");
+    await expect(prev).toContainText("Prior completed cycle (Top 5)");
+    await expect(prev.locator("tr[data-prev-row='9000002'] [data-prize-sats]")).toHaveText("2.5M sats");
+
+    await expect(page.locator("[data-prize-rules] [data-prize-exclusion]")).toContainText("The project maintainers, at their sole discretion, reserve the right to withhold any and all prizes.");
+    expect(await page.locator("main").innerText()).not.toContain("$");
+    expect(await page.locator("main").innerText()).not.toMatch(/[\p{Extended_Pictographic}★☆]/u);
+
+    // Synced /leaderboards/ banner reflects Week 2 lottery
+    await page.setContent(readFileSync(join(out, "leaderboards/index.html"), "utf8"));
+    await expect(page.locator("[data-lb-rules]")).toContainText("Week 2 lottery drawing (1 full point = 1 ticket, 5 equal 1M sat winners)");
+    await expect(page.locator("[data-lb-prizes]")).toContainText("Week 2 lottery: 5M sats split across 5 equal 1M sat winners");
+  });
 });
 
 test.describe("people", () => {
