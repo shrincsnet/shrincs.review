@@ -33,10 +33,12 @@ import {
   LOCK_RENEW_EVERY,
   LockLost,
   makeDaemonPass,
+  makeMissingGateBackstop,
   makeStatusContext,
   MAX_CHECKER_RESPONSE_BYTES,
   MAX_RECEIVES,
   MAX_STALE_RECEIVES,
+  MISSING_GATE_BACKSTOP_CONCURRENCY,
   prsFromEvents,
   pruneStatusBook,
   publishFreshCycle,
@@ -47,11 +49,13 @@ import {
   STATUS_STALLED_AFTER_MS,
   statusFreshnessFields,
   syncStatusBookVerdicts,
+  trainPrGateEvent,
   VERDICT_CONCURRENCY,
   withEventCoalescer,
   withLockHeartbeat,
   writeContextFileAtomic,
 } from "../src/host.ts";
+import { GitVersionError, MIN_GIT_VERSION, TrainGit, isGitVersionSupported, parseGitVersion } from "../src/git.ts";
 import { StatusBook } from "../src/publish.ts";
 import {
   batchLogEvents,
@@ -1449,6 +1453,174 @@ describe("host helpers (ADR 5098)", () => {
         },
         previous_failure: null,
       });
+    });
+  });
+
+  describe("startup Git >= 2.38 version probe (#165953)", () => {
+    it("parses standard, Apple, Windows, and prerelease git --version strings and compares against 2.38", () => {
+      expect(MIN_GIT_VERSION).toEqual({ major: 2, minor: 38 });
+      expect(parseGitVersion("git version 2.43.0\n")).toEqual({ major: 2, minor: 43, patch: 0, raw: "git version 2.43.0" });
+      expect(parseGitVersion("git version 2.39.5 (Apple Git-154)")).toEqual({
+        major: 2,
+        minor: 39,
+        patch: 5,
+        raw: "git version 2.39.5 (Apple Git-154)",
+      });
+      expect(parseGitVersion("git version 2.38.0-rc0")).toMatchObject({ major: 2, minor: 38, patch: 0 });
+      expect(parseGitVersion("git version 3.0")).toMatchObject({ major: 3, minor: 0, patch: 0 });
+      expect(parseGitVersion("not git at all")).toBeUndefined();
+
+      expect(isGitVersionSupported({ major: 2, minor: 38 })).toBe(true);
+      expect(isGitVersionSupported({ major: 2, minor: 43 })).toBe(true);
+      expect(isGitVersionSupported({ major: 3, minor: 0 })).toBe(true);
+      expect(isGitVersionSupported({ major: 2, minor: 37 })).toBe(false);
+      expect(isGitVersionSupported({ major: 1, minor: 99 })).toBe(false);
+    });
+
+    it("checkGitVersion succeeds on git >= 2.38 and fails fast with a clear diagnostic naming detected & 2.38 when older or unparseable", async () => {
+      const withGitOutput = (stdout: string) =>
+        Layer.succeed(
+          TrainGit.Service,
+          TrainGit.Service.of({
+            run: (args) => {
+              expect(args).toEqual(["--version"]);
+              return Effect.succeed({ code: 0, stdout, stderr: "" });
+            },
+          }),
+        );
+
+      const ok = await Effect.runPromise(TrainGit.checkGitVersion().pipe(Effect.provide(withGitOutput("git version 2.43.0\n"))));
+      expect(ok).toMatchObject({ major: 2, minor: 43, patch: 0 });
+
+      const oldExit = await Effect.runPromiseExit(
+        TrainGit.checkGitVersion().pipe(Effect.provide(withGitOutput("git version 2.34.1\n"))),
+      );
+      expect(Exit.isFailure(oldExit)).toBe(true);
+      if (Exit.isFailure(oldExit)) {
+        const err = Result.getOrUndefined(Cause.findError(oldExit.cause));
+        expect(err).toBeInstanceOf(GitVersionError);
+        expect(err?.message).toContain("2.34.1");
+        expect(err?.message).toContain("2.38");
+        expect(daemonExitLine(oldExit)).toMatchObject({
+          level: "error",
+          msg: "train.startup-failed",
+          cause: expect.stringMatching(/2\.34\.1.*2\.38/),
+        });
+      }
+
+      const badExit = await Effect.runPromiseExit(
+        TrainGit.checkGitVersion().pipe(Effect.provide(withGitOutput("weird output\n"))),
+      );
+      expect(Exit.isFailure(badExit)).toBe(true);
+      if (Exit.isFailure(badExit)) {
+        const err = Result.getOrUndefined(Cause.findError(badExit.cause));
+        expect(err).toBeInstanceOf(GitVersionError);
+        expect(err?.message).toContain("2.38");
+      }
+    });
+  });
+
+  describe("train host missing-gate hygiene backstop", () => {
+    it("invokes hygiene asynchronously with bounded concurrency, respects GraphQL headroom & cooldowns, and stops on 429", async () => {
+      const sent: { headers: Record<string, string>; body: ReturnType<typeof trainPrGateEvent> }[] = [];
+      let active = 0;
+      let peak = 0;
+      let throttleAt = Infinity;
+      const aws = TrainAws.make({
+        region: "us-east-1",
+        request: (_svc, _url, _method, headers, body) =>
+          Effect.gen(function* () {
+            active++;
+            peak = Math.max(peak, active);
+            try {
+              yield* Effect.sleep(Duration.millis(5));
+              const parsed = JSON.parse(body) as ReturnType<typeof trainPrGateEvent>;
+              if (sent.length >= throttleAt) return { status: 429, text: "TooManyRequestsException" };
+              sent.push({ headers, body: parsed });
+              return { status: 202, text: "" };
+            } finally {
+              active--;
+            }
+          }),
+      });
+
+      const trigger = makeMissingGateBackstop({
+        aws,
+        hygieneFunctionName: "shrincs-review-hygiene",
+        contentRepo: "shrincsnet/shrincs.review",
+        minGraphqlRemaining: 3000,
+        limit: 10,
+      });
+
+      const nowMs = Date.parse("2026-12-20T12:20:00Z");
+      const oldAt = "2026-12-20T12:00:00Z";
+      const makeVerdict = (n: number) =>
+        [
+          n,
+          {
+            ok: false as const,
+            number: n,
+            skip: "gate-missing" as const,
+            missingGate: {
+              number: n,
+              headOid: String(n).padStart(40, "a"),
+              headRef: `t/TASK-1/${n}`,
+              baseRef: "main",
+              updatedAt: oldAt,
+            },
+          },
+        ] as const;
+
+      const verdicts = Array.from({ length: 6 }, (_, i) => makeVerdict(i + 1));
+
+      // Below GraphQL headroom floor: triggers nothing.
+      const skippedLowBudget = await Effect.runPromise(
+        trigger(verdicts, nowMs, 2500).pipe(Effect.provide(Logger.layer([Logger.make(() => {})]))),
+      );
+      expect(skippedLowBudget).toBe(0);
+      expect(sent).toHaveLength(0);
+
+      // Healthy GraphQL budget: triggers all 6 with async InvocationType=Event and bounded concurrency.
+      const triggered = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(trigger(verdicts, nowMs, 4000));
+          for (let i = 0; i < 10; i++) yield* TestClock.adjust(Duration.millis(5));
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(Layer.mergeAll(TestClock.layer(), Logger.layer([Logger.make(() => {})])))),
+      );
+      expect(triggered).toBe(6);
+      expect(peak).toBeLessThanOrEqual(MISSING_GATE_BACKSTOP_CONCURRENCY);
+      expect(sent[0]!.headers["x-amz-invocation-type"]).toBe("Event");
+      expect(sent[0]!.body).toMatchObject({
+        kind: "pull_request.synchronize",
+        repo: "shrincsnet/shrincs.review",
+        pr: { number: 1, head_sha: String(1).padStart(40, "a"), state: "open" },
+      });
+
+      // Immediately repeating the same heads stays inside cooldown (0 triggers).
+      const repeated = await Effect.runPromise(
+        trigger(verdicts, nowMs + 60_000, 4000).pipe(Effect.provide(Logger.layer([Logger.make(() => {})]))),
+      );
+      expect(repeated).toBe(0);
+
+      // On HTTP 429 throttling, stops dispatching new items cleanly without failing.
+      sent.length = 0;
+      throttleAt = 1;
+      const moreVerdicts = [makeVerdict(10), makeVerdict(11), makeVerdict(12), makeVerdict(13)];
+      const throttledTrigger = makeMissingGateBackstop({
+        aws,
+        hygieneFunctionName: "shrincs-review-hygiene",
+        contentRepo: "shrincsnet/shrincs.review",
+        concurrency: 1,
+      });
+      const triggeredBeforeThrottle = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(throttledTrigger(moreVerdicts, nowMs, 4000));
+          for (let i = 0; i < 10; i++) yield* TestClock.adjust(Duration.millis(5));
+          return yield* Fiber.join(fiber);
+        }).pipe(Effect.provide(Layer.mergeAll(TestClock.layer(), Logger.layer([Logger.make(() => {})])))),
+      );
+      expect(triggeredBeforeThrottle).toBe(1);
     });
   });
 });

@@ -19,7 +19,16 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type { NormalizedEvent } from "../../lambdas/webhook-ingest/core.ts";
 import { TrainAws, type SqsMessage } from "./aws.ts";
+import {
+  MISSING_GATE_BACKSTOP_COOLDOWN_MS,
+  MISSING_GATE_BACKSTOP_MAX,
+  MISSING_GATE_GRACE_MS,
+  missingGateKey,
+  selectMissingGateBackstop,
+  type MissingGateInfo,
+} from "./candidates.ts";
 import { CheckOutcome } from "./checks.ts";
 import { TrainDynamoState } from "./dynamo-state.ts";
 import { TrainGit } from "./git.ts";
@@ -1040,6 +1049,138 @@ export function pruneStatusBook(
   return removed;
 }
 
+/** Maximum concurrent async hygiene invocations for the train's missing-gate backstop. */
+export const MISSING_GATE_BACKSTOP_CONCURRENCY = 4;
+/** Hard cap on entries retained in the missing-gate backstop cooldown map. */
+export const MAX_MISSING_GATE_COOLDOWNS = 10_000;
+
+/** Rebuilt `pull_request.synchronize` event for an open `gate-missing` PR triggered by the train host backstop. */
+export function trainPrGateEvent(p: MissingGateInfo, repo: string): NormalizedEvent {
+  return {
+    kind: "pull_request.synchronize",
+    delivery: `train-pr-gate-${p.number}-${p.headOid.slice(0, 12)}`,
+    repo,
+    sender: { id: null, login: null },
+    pr: {
+      number: p.number,
+      head_sha: p.headOid,
+      base_ref: p.baseRef,
+      head_ref: p.headRef,
+      head_repo: null,
+      title: "",
+      author_id: 0,
+      author_login: "",
+      state: "open",
+      merged: false,
+      merge_commit_sha: null,
+    },
+  };
+}
+
+export interface MissingGateBackstopOptions {
+  readonly aws: Pick<TrainAws.Interface, "region" | "request">;
+  readonly hygieneFunctionName: string;
+  readonly contentRepo: string;
+  readonly minGraphqlRemaining?: number;
+  readonly graceMs?: number;
+  readonly cooldownMs?: number;
+  readonly limit?: number;
+  readonly concurrency?: number;
+}
+
+/**
+ * Bounded async hygiene backstop for open `gate-missing` PRs surfaced by the train's candidate evaluation.
+ * Respects per-`(pr, headOid)` cooldowns, GraphQL rate-limit headroom, bounded concurrency, and stops early on 429
+ * Lambda throttling so `train.verdict` and normal webhook hygiene traffic are never starved.
+ */
+export function makeMissingGateBackstop(opts: MissingGateBackstopOptions) {
+  const cooldowns = new Map<string, number>();
+  const graceMs = opts.graceMs ?? MISSING_GATE_GRACE_MS;
+  const cooldownMs = opts.cooldownMs ?? MISSING_GATE_BACKSTOP_COOLDOWN_MS;
+  const limit = opts.limit ?? MISSING_GATE_BACKSTOP_MAX;
+  const concurrency = Math.max(1, Math.min(opts.concurrency ?? MISSING_GATE_BACKSTOP_CONCURRENCY, MISSING_GATE_BACKSTOP_CONCURRENCY));
+  const url = `https://lambda.${opts.aws.region}.amazonaws.com/2015-03-31/functions/${opts.hygieneFunctionName}/invocations`;
+
+  return Effect.fn("TrainHost.missingGateBackstop")(function* (
+    verdicts: ReadonlyArray<readonly [number, ObservedVerdict]>,
+    nowMs: number,
+    graphqlRemaining?: number,
+  ): Effect.fn.Return<number> {
+    if (
+      opts.minGraphqlRemaining !== undefined &&
+      graphqlRemaining !== undefined &&
+      graphqlRemaining < opts.minGraphqlRemaining
+    ) {
+      return 0;
+    }
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(opts.hygieneFunctionName)) {
+      return 0;
+    }
+    for (const [k, at] of cooldowns) {
+      if (nowMs - at >= cooldownMs) cooldowns.delete(k);
+    }
+    const batch = selectMissingGateBackstop(verdicts, nowMs, cooldowns, { graceMs, cooldownMs, limit });
+    if (batch.length === 0) return 0;
+
+    let triggered = 0;
+    let throttled = false;
+    yield* Effect.forEach(
+      batch,
+      (p) =>
+        Effect.gen(function* () {
+          if (throttled) return;
+          const payload = JSON.stringify(trainPrGateEvent(p, opts.contentRepo));
+          const res = yield* opts.aws
+            .request(
+              "lambda",
+              url,
+              "POST",
+              { "content-type": "application/json", "x-amz-invocation-type": "Event" },
+              payload,
+            )
+            .pipe(
+              Effect.catch((e) =>
+                Effect.logWarning("train.missing-gate-backstop-failed").pipe(
+                  Effect.annotateLogs({ pr: p.number, head_sha: p.headOid, error: String(e).slice(0, 200) }),
+                  Effect.as(undefined),
+                ),
+              ),
+            );
+          if (!res) return;
+          if (res.status === 429) {
+            throttled = true;
+            yield* Effect.logWarning("train.missing-gate-backstop-throttled").pipe(
+              Effect.annotateLogs({ pr: p.number, status: res.status }),
+            );
+            return;
+          }
+          if (res.status !== 200 && res.status !== 202) {
+            yield* Effect.logWarning("train.missing-gate-backstop-failed").pipe(
+              Effect.annotateLogs({ pr: p.number, head_sha: p.headOid, status: res.status }),
+            );
+            return;
+          }
+          const key = missingGateKey(p);
+          cooldowns.delete(key);
+          cooldowns.set(key, nowMs);
+          if (cooldowns.size > MAX_MISSING_GATE_COOLDOWNS) {
+            const oldest = cooldowns.keys().next().value;
+            if (oldest !== undefined) cooldowns.delete(oldest);
+          }
+          triggered++;
+        }),
+      { concurrency, discard: true },
+    );
+
+    if (triggered > 0) {
+      yield* Effect.logInfo("train.missing-gate-backstop").pipe(
+        Effect.annotateLogs({ triggered, eligible: batch.length, ...(throttled ? { throttled: true } : {}) }),
+      );
+    }
+    return triggered;
+  });
+}
+
 export interface DaemonPassDeps {
   readonly mode: Mode;
   readonly eventsQueueUrl: string;
@@ -1050,6 +1191,11 @@ export interface DaemonPassDeps {
   readonly statusCtx: StatusContext;
   readonly lockHeld: Ref.Ref<boolean>;
   readonly me: string;
+  readonly triggerMissingGates?: (
+    verdicts: ReadonlyArray<readonly [number, ObservedVerdict]>,
+    nowMs: number,
+    graphqlRemaining?: number,
+  ) => Effect.Effect<number>;
 }
 
 /**
@@ -1067,6 +1213,7 @@ export const makeDaemonPass = ({
   statusCtx,
   lockHeld,
   me,
+  triggerMissingGates,
 }: DaemonPassDeps) =>
   Effect.gen(function* () {
     const grantRequestedAtMs = yield* Clock.currentTimeMillis;
@@ -1105,17 +1252,20 @@ export const makeDaemonPass = ({
               const liveVerdicts = yield* train.verdicts();
               const activePrs = syncStatusBookVerdicts(book, liveVerdicts, finishedMs);
               pruneStatusBook(book, activePrs, finishedMs);
-              return { r, eligible, skips, finishedMs, graphqlRemaining: ghStats.lastRate?.remaining };
+              return { r, eligible, skips, finishedMs, graphqlRemaining: ghStats.lastRate?.remaining, liveVerdicts };
             }),
           );
           if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
-          const { r, eligible, skips, finishedMs, graphqlRemaining } = exit.value;
+          const { r, eligible, skips, finishedMs, graphqlRemaining, liveVerdicts } = exit.value;
           const published = yield* publishFreshCycle(statusCtx, cycleStartedMs, finishedMs, {
             mode,
             eligible,
             skips,
             graphqlRemaining,
           });
+          const gateBackstop = triggerMissingGates
+            ? yield* triggerMissingGates(liveVerdicts, finishedMs, graphqlRemaining)
+            : 0;
 
           yield* Effect.logInfo("train.cycle").pipe(
             Effect.annotateLogs({
@@ -1128,6 +1278,7 @@ export const makeDaemonPass = ({
               ms: r.ms,
               points: r.graphqlPoints,
               published,
+              ...(gateBackstop > 0 ? { gate_backstop: gateBackstop } : {}),
             }),
           );
           return r;
@@ -1264,7 +1415,7 @@ export const runDaemon = (env: Record<string, string | undefined> = process.env)
 
     const appLayer = Train.layer.pipe(
       Layer.provide(Layer.mergeAll(trainConfigLayer, gitLayer, githubLayer, checkRunnerLayer, sinkLayer, verdictLayer)),
-      Layer.provideMerge(Layer.mergeAll(awsLayer, githubLayer, dynamoLayer)),
+      Layer.provideMerge(Layer.mergeAll(awsLayer, gitLayer, githubLayer, dynamoLayer)),
     );
 
     yield* Effect.gen(function* () {
@@ -1286,6 +1437,7 @@ export const runDaemon = (env: Record<string, string | undefined> = process.env)
       const me = `${cfg.hostname}-${process.pid}-${startMs}`;
 
       const daemonBody = Effect.gen(function* () {
+        const gitVersion = yield* TrainGit.checkGitVersion();
         yield* train.ensureMirror();
         // A crash or OOM kill can leave old batch-<sha12> trees and staging temp trees behind; sweep them at startup.
         const swept = yield* Effect.sync(() => sweepOrphanedTrees(cfg.workDir, stagingDir));
@@ -1294,7 +1446,23 @@ export const runDaemon = (env: Record<string, string | undefined> = process.env)
             Effect.annotateLogs({ count: swept.length, names: swept.slice(0, 10).map((p) => basename(p)) }),
           );
         }
-        yield* Effect.logInfo("train.start").pipe(Effect.annotateLogs({ mode: cfg.mode, owner: me }));
+        yield* Effect.logInfo("train.start").pipe(
+          Effect.annotateLogs({
+            mode: cfg.mode,
+            owner: me,
+            git_version: `${gitVersion.major}.${gitVersion.minor}.${gitVersion.patch}`,
+          }),
+        );
+
+        const triggerMissingGates = cfg.mode === "live"
+          ? makeMissingGateBackstop({
+            aws,
+            hygieneFunctionName: cfg.hygieneFunctionName,
+            contentRepo: cfg.contentRepo,
+            minGraphqlRemaining: cfg.minGraphqlRemaining,
+            concurrency: cfg.verdictConcurrency,
+          })
+          : undefined;
 
         const onePass = makeDaemonPass({
           mode: cfg.mode,
@@ -1306,6 +1474,7 @@ export const runDaemon = (env: Record<string, string | undefined> = process.env)
           statusCtx,
           lockHeld,
           me,
+          triggerMissingGates,
         });
 
         yield* releaseLockOnExit(state, me, onePass.pipe(Effect.repeat(Schedule.forever)));

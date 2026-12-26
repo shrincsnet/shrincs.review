@@ -14,6 +14,13 @@ leaves `/dev/shm` on the admin box except into KMS.**
 | E. Prove the bypass push | scratch repo, admin box | owner | no |
 | F. Cutover | admin box, GitHub | owner | yes |
 
+## Host prerequisites
+
+- **Git >= 2.38** is required on the merge-train host because batch construction uses
+  `git merge-tree --write-tree --no-messages` (introduced in Git 2.38). At startup, `shrincs-merge-train` runs
+  `git --version` and fails fast with `train.startup-failed` (`TrainGit.VersionError`) naming the detected version
+  and minimum required version (`2.38`) if an older Git binary is installed.
+
 ## First run with the queue App (owner decision 2026-12-14)
 
 For the first run the train may use the existing **`shrincs-review-queue`** App instead of registering
@@ -121,6 +128,7 @@ merge queue like any platform PR.
 I=$(tofu -chdir=infra/envs/prod output -raw merge_train_instance_id)
 aws ssm start-session --target $I
 sudo systemctl status shrincs-merge-train shrincs-train-checker shrincs-train-firewall
+git --version # must be >= 2.38 for git merge-tree --write-tree --no-messages
 journalctl -u shrincs-merge-train -n 50 -o cat | jq -c 'select(.msg=="train.cycle")'
 sudo nft list table inet shrincs_train
 sudo -u shrincs-validate curl -m 3 https://github.com/ ; echo "exit $? (must fail)"

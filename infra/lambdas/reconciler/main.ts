@@ -9,11 +9,23 @@ import { S3ObjectStore, type S3ObjectStoreEffect } from "../lib/aws/s3.ts";
 import { CachedSecretStore } from "../lib/aws/secrets.ts";
 import { DEFAULT_REPO, makeLogger, readEnv, type Logger } from "../lib/env.ts";
 import { runHttpClient } from "../lib/http-attempt.ts";
-import type { FetchLike, FunctionInvoker, ObjectStore, SecretStore } from "../lib/ports.ts";
+import { FunctionError, type FetchLike, type FunctionInvoker, type ObjectStore, type SecretStore } from "../lib/ports.ts";
 import { TaskApiClient } from "../lib/task-api.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
-import { AUTHOR_UNVERIFIED_LABEL, ReconcilerRunError, UNVERIFIED_LABEL, reconcileOnce, type ReconcilerResult } from "./handler.ts";
-import { RedeliveryRefusedError, type HookDelivery, type ReconcilerDeps } from "./ports.ts";
+import {
+  AUTHOR_UNVERIFIED_LABEL,
+  DEFAULT_MAX_ISSUE_PAGES,
+  DEFAULT_MAX_MISSING_GATE_PAGES,
+  DEFAULT_MAX_MISSING_GATE_PER_RUN,
+  DEFAULT_MISSING_GATE_COOLDOWN_MS,
+  DEFAULT_MISSING_GATE_GRACE_MS,
+  POST_RECOVERY_RESYNC_COOLDOWN_MS,
+  ReconcilerRunError,
+  UNVERIFIED_LABEL,
+  reconcileOnce,
+  type ReconcilerResult,
+} from "./handler.ts";
+import { RedeliveryRefusedError, type HookDelivery, type MissingGatePull, type ReconcilerDeps } from "./ports.ts";
 
 export const REQUIRED_ENV = [
   "AWS_REGION",
@@ -24,9 +36,27 @@ export const REQUIRED_ENV = [
   "HYGIENE_FUNCTION_NAME",
   "CHECKPOINT_BUCKET",
 ] as const;
-export const OPTIONAL_ENV = ["CHECKPOINT_KEY"] as const;
+export const OPTIONAL_ENV = ["CHECKPOINT_KEY", "ENABLE_MISSING_GATE_BACKFILL"] as const;
 
-export function configFromEnv(env: Record<string, string | undefined>): ReconcilerDeps["config"] & { checkpointKey: string } {
+/**
+ * True when an error from `broker-reconciler` indicates the deployed broker does not yet implement an optional action.
+ * Handles both raw errors (unit tests) and AWS Lambda `FunctionError` payloads (`{ errorType, errorMessage }`).
+ */
+export function isUnsupportedBrokerActionError(err: unknown): boolean {
+  if (err instanceof FunctionError) {
+    const payload = err.payload;
+    if (typeof payload === "string" && /supports only/i.test(payload)) return true;
+    if (payload && typeof payload === "object") {
+      const msg = (payload as { errorMessage?: unknown }).errorMessage;
+      if (typeof msg === "string" && /supports only/i.test(msg)) return true;
+    }
+  }
+  return /supports only/i.test(err instanceof Error ? err.message : String(err));
+}
+
+export function configFromEnv(
+  env: Record<string, string | undefined>,
+): ReconcilerDeps["config"] & { checkpointKey: string; missingGateBackfillEnabled: boolean } {
   const missing = REQUIRED_ENV.filter((k) => !env[k]);
   if (missing.length) throw new Error(`reconciler: missing env ${missing.join(", ")}`);
   const int = (k: string, d: number) => {
@@ -35,8 +65,19 @@ export function configFromEnv(env: Record<string, string | undefined>): Reconcil
     return n;
   };
   return {
-    lookbackHours: int("LOOKBACK_HOURS", 24), maxRedeliveriesPerRun: int("MAX_REDELIVERIES_PER_RUN", 200), maxPages: int("MAX_PAGES", 160),
-    maxResyncPerRun: int("MAX_RESYNC_PER_RUN", 150), pageSize: int("PAGE_SIZE", 100), checkpointKey: env.CHECKPOINT_KEY ?? "reconciler/checkpoint.json",
+    lookbackHours: int("LOOKBACK_HOURS", 24),
+    maxRedeliveriesPerRun: int("MAX_REDELIVERIES_PER_RUN", 200),
+    maxPages: int("MAX_PAGES", 160),
+    maxResyncPerRun: int("MAX_RESYNC_PER_RUN", 400),
+    maxIssuePages: int("MAX_ISSUE_PAGES", DEFAULT_MAX_ISSUE_PAGES),
+    resyncCooldownMs: int("RESYNC_COOLDOWN_MS", POST_RECOVERY_RESYNC_COOLDOWN_MS),
+    maxMissingGatePerRun: int("MAX_MISSING_GATE_PER_RUN", DEFAULT_MAX_MISSING_GATE_PER_RUN),
+    maxMissingGatePages: int("MAX_MISSING_GATE_PAGES", DEFAULT_MAX_MISSING_GATE_PAGES),
+    missingGateGraceMs: int("MISSING_GATE_GRACE_MS", DEFAULT_MISSING_GATE_GRACE_MS),
+    missingGateCooldownMs: int("MISSING_GATE_COOLDOWN_MS", DEFAULT_MISSING_GATE_COOLDOWN_MS),
+    pageSize: int("PAGE_SIZE", 100),
+    checkpointKey: env.CHECKPOINT_KEY ?? "reconciler/checkpoint.json",
+    missingGateBackfillEnabled: env.ENABLE_MISSING_GATE_BACKFILL === "true",
   };
 }
 
@@ -91,6 +132,29 @@ export function makeReconcilerHandlerEffect(env: Record<string, string | undefin
       catch: (error) => error,
     });
     return (r?.issues ?? []).map((i) => ({ number: i.number, ...(i.pull_request ? { pull_request: {} } : {}) }));
+  });
+
+  const listOpenPullsForGateBackfillEffect = Effect.fn("reconciler.broker.listOpenPullsForGateBackfill")(function* (q: { per_page: number; page: number }) {
+    return yield* Effect.tryPromise({
+      try: () => ports.invoker.invoke<{ pulls?: MissingGatePull[]; has_more?: boolean }>(
+        e.BROKER_FUNCTION_NAME,
+        { action: "list-missing-gate-prs", per_page: q.per_page, page: q.page },
+      ),
+      catch: (error) => error,
+    }).pipe(
+      Effect.map((r) => ({ pulls: Array.isArray(r?.pulls) ? r.pulls : [], ...(typeof r?.has_more === "boolean" ? { has_more: r.has_more } : {}) })),
+      Effect.catchIf(
+        isUnsupportedBrokerActionError,
+        (err) => Effect.sync(() => {
+          const detail = err instanceof FunctionError && err.payload && typeof err.payload === "object"
+            && typeof (err.payload as { errorMessage?: unknown }).errorMessage === "string"
+            ? (err.payload as { errorMessage: string }).errorMessage
+            : err instanceof Error ? err.message : String(err);
+          log.warn("reconciler.missing-gate-backfill-unsupported", { error: detail.slice(0, 200) });
+          return { pulls: [] as MissingGatePull[], has_more: false };
+        }),
+      ),
+    );
   });
 
   const getCheckpointEffect = Effect.fn("reconciler.checkpoint.getObject")(function* () {
@@ -166,6 +230,9 @@ export function makeReconcilerHandlerEffect(env: Record<string, string | undefin
           listHookDeliveries: (q) => Effect.runPromise(listHookDeliveriesEffect(q)),
           redeliverHookDelivery: (id) => Effect.runPromise(redeliverHookDeliveryEffect(id)),
           listIssues: (q) => Effect.runPromise(listIssuesEffect(q)),
+          ...(config.missingGateBackfillEnabled
+            ? { listOpenPullsForGateBackfill: (q: { per_page: number; page: number }) => Effect.runPromise(listOpenPullsForGateBackfillEffect(q)) }
+            : {}),
         },
         checkpoint: {
           getObject: () => Effect.runPromise(getCheckpointEffect()),

@@ -9,6 +9,56 @@ import * as Schema from "effect/Schema";
 
 export const OID = /^[0-9a-f]{40}$/;
 
+/** Minimum Git version required for `git merge-tree --write-tree --no-messages` (introduced in Git 2.38). */
+export const MIN_GIT_VERSION = { major: 2, minor: 38 } as const;
+
+export interface GitVersion {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly raw: string;
+}
+
+const GIT_VERSION_RE = /\bgit version (\d+)\.(\d+)(?:\.(\d+))?/i;
+
+/**
+ * Parse `git --version` output (e.g. `git version 2.43.0`, `git version 2.39.5 (Apple Git-154)`,
+ * `git version 2.47.1.windows.1`, or `git version 2.38.0-rc0`). Returns `undefined` if unparseable.
+ */
+export function parseGitVersion(stdout: string): GitVersion | undefined {
+  const trimmed = stdout.trim();
+  const m = GIT_VERSION_RE.exec(trimmed);
+  if (!m) return undefined;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = m[3] !== undefined ? Number(m[3]) : 0;
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return undefined;
+  }
+  return { major, minor, patch, raw: trimmed };
+}
+
+/** True when `version` is at least `minimum` (`major.minor`). */
+export function isGitVersionSupported(
+  version: Pick<GitVersion, "major" | "minor">,
+  minimum: { readonly major: number; readonly minor: number } = MIN_GIT_VERSION,
+): boolean {
+  return version.major > minimum.major || (version.major === minimum.major && version.minor >= minimum.minor);
+}
+
+export class GitVersionError extends Schema.TaggedError<GitVersionError>()(
+  "TrainGit.VersionError",
+  {
+    detected: Schema.String,
+    minimum: Schema.String,
+    detail: Schema.String,
+  },
+) {
+  override get message() {
+    return `git version ${this.detected} is unsupported (minimum required: ${this.minimum}): ${this.detail}`;
+  }
+}
+
 export class GitCommandError extends Schema.TaggedError<GitCommandError>()(
   "TrainGit.CommandError",
   {
@@ -68,9 +118,12 @@ export function make(dir: string, baseEnv: Record<string, string | undefined> = 
         ...opts.env,
       } as Record<string, string>;
       const timeout = opts.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+      const gitArgs = args.length === 1 && args[0] === "--version"
+        ? ["--version"]
+        : ["-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args];
       const child = execFile(
         "git",
-        ["-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
+        gitArgs,
         { env, maxBuffer: 256 * 1024 * 1024, encoding: "utf8", timeout, killSignal: "SIGKILL" },
         (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : 1) : 0;
@@ -104,6 +157,34 @@ export function make(dir: string, baseEnv: Record<string, string | undefined> = 
 
 export const layer = (dir: string, baseEnv?: Record<string, string | undefined>) =>
   Layer.sync(Service, () => make(dir, baseEnv));
+
+/**
+ * Startup probe verifying the installed `git` supports `git merge-tree --write-tree --no-messages` (>= 2.38).
+ * Fails fast with `GitVersionError` naming both the detected version and minimum required version (`2.38`).
+ */
+export const checkGitVersion = Effect.fn("TrainGit.checkGitVersion")(function* (
+  minimum: { readonly major: number; readonly minor: number } = MIN_GIT_VERSION,
+) {
+  const git = yield* Service;
+  const r = yield* git.run(["--version"]);
+  const minStr = `${minimum.major}.${minimum.minor}`;
+  const parsed = parseGitVersion(r.stdout);
+  if (!parsed) {
+    return yield* new GitVersionError({
+      detected: r.stdout.trim().slice(0, 100) || "<empty>",
+      minimum: minStr,
+      detail: `could not parse \`git --version\` output; git >= ${minStr} is required for \`git merge-tree --write-tree --no-messages\``,
+    });
+  }
+  if (!isGitVersionSupported(parsed, minimum)) {
+    return yield* new GitVersionError({
+      detected: `${parsed.major}.${parsed.minor}.${parsed.patch}`,
+      minimum: minStr,
+      detail: `\`git merge-tree --write-tree --no-messages\` requires git >= ${minStr}`,
+    });
+  }
+  return parsed;
+});
 
 export const revParse = Effect.fn("TrainGit.revParse")(function* (rev: string) {
   const git = yield* Service;

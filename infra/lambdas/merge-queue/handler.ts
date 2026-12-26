@@ -29,6 +29,8 @@ export const PR_GATE_BACKSTOP_MAX = 100;
  * lost, and 53% of hygiene's runs were these re-requests, which lengthened the wait further.
  */
 export const PR_GATE_BACKSTOP_GRACE_MS = 6 * 3600_000 + 10 * 60_000;
+/** Max ambiguous `train` PRs (undefined GraphQL `gateRuns`) probed via REST per scheduled scan. */
+export const AMBIGUOUS_TRAIN_GATE_PROBE_MAX = 20;
 /** Hard maximum entries GitHub's native merge queue accepts on a branch before `enqueuePullRequest` returns UNPROCESSABLE. */
 export const GITHUB_QUEUE_CAPACITY = 1000;
 /** Stop scan admission after this many consecutive UNPROCESSABLE enqueue responses so a full queue does not burn the REST budget. */
@@ -361,6 +363,7 @@ export class MergeQueue {
     this.hasPendingCursor = true;
     if (after !== undefined) res.truncated = true;
     const missingGate: OpenPull[] = [];
+    const ambiguousTrainGate: OpenPull[] = [];
     const now = yield* Clock.currentTimeMillis;
     const candidates = open.filter((p) => {
       const why = this.screen(p, now);
@@ -369,17 +372,61 @@ export class MergeQueue {
         // Record-only PRs handed off to the merge train still need the scheduled missing-gate backstop when their
         // initial opened/synchronize hygiene webhook was lost (issues #74231, #68966, #97582). Keep skipped='train'
         // so merge-queue never spends per-PR admission calls or enqueues record PRs.
+        const pastGrace = !p.updated_at || now - Date.parse(p.updated_at) >= PR_GATE_BACKSTOP_GRACE_MS;
         const missingPrGate =
           why === "gate-missing" ||
           (why === "train" && p.gateRuns !== undefined && p.gateRuns.length === 0);
-        if (missingPrGate && (!p.updated_at || now - Date.parse(p.updated_at) >= PR_GATE_BACKSTOP_GRACE_MS)) {
+        if (missingPrGate && pastGrace) {
           missingGate.push(p);
+        } else if (why === "train" && p.gateRuns === undefined && pastGrace) {
+          ambiguousTrainGate.push(p);
         }
       }
       return !why;
     });
     const turn = time ? Math.floor(Date.parse(time) / SCAN_INTERVAL_MS) || 0 : 0;
     const stride = this.d.scanCursor?.cycle !== undefined ? this.d.scanCursor.cycle : turn;
+    if (this.d.requestPrGate && ambiguousTrainGate.length > 0 && missingGate.length < PR_GATE_BACKSTOP_MAX) {
+      const remainingBudget = Math.max(0, c.maxApiCalls - this.calls);
+      const probeBudget = candidates.length > 0 ? Math.floor(remainingBudget / 2) : remainingBudget;
+      const probeLimit = Math.min(AMBIGUOUS_TRAIN_GATE_PROBE_MAX, probeBudget);
+      if (probeLimit > 0) {
+        const probeOffset = (stride * AMBIGUOUS_TRAIN_GATE_PROBE_MAX) % ambiguousTrainGate.length;
+        const probeBatch = ambiguousTrainGate.slice(probeOffset).concat(ambiguousTrainGate.slice(0, probeOffset)).slice(0, probeLimit);
+        for (const p of probeBatch) {
+          if ((yield* Clock.currentTimeMillis) - this.startedAt >= MAX_RUN_DURATION_MS) {
+            res.truncated = true;
+            break;
+          }
+          const probed = yield* Effect.result(
+            this.call(() => github.listCheckRunsForRef(p.head.sha, { check_name: c.gateCheckName })),
+          );
+          if (Result.isFailure(probed)) {
+            const err = probed.failure;
+            if (err instanceof BudgetExhaustedError) {
+              res.truncated = true;
+              break;
+            }
+            if (err instanceof RateLimitedError) {
+              this.d.onRateLimited?.(err);
+              this.d.log("merge-queue.train-gate-probe-rate-limited", { pr: p.number, wait_ms: err.waitMs });
+              res.truncated = true;
+              break;
+            }
+            this.d.log("merge-queue.train-gate-probe-failed", {
+              pr: p.number,
+              head_sha: p.head.sha,
+              error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200),
+            });
+            continue;
+          }
+          const gate = this.gateOf(probed.success, p.head.sha);
+          if (!gate || (gate.external_id && gate.external_id !== `pr:${p.number}`)) {
+            missingGate.push(p);
+          }
+        }
+      }
+    }
     if (this.d.requestPrGate && missingGate.length > 0) {
       const offset = (stride * PR_GATE_BACKSTOP_MAX) % missingGate.length;
       const batch = missingGate.slice(offset).concat(missingGate.slice(0, offset)).slice(0, PR_GATE_BACKSTOP_MAX);

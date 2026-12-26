@@ -3,11 +3,13 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vitest";
-import { BudgetExhaustedError, GitHubError, RateLimitedError } from "../lib/github.ts";
+import { BudgetExhaustedError, GitHubClient, GitHubError, RateLimitedError } from "../lib/github.ts";
+import { StaticTokenSource } from "../lib/broker-client.ts";
+import type { FetchLike } from "../lib/ports.ts";
 import { isPlatformPath } from "../../../checker/src/pr.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
-import { CALLS_TO_ENQUEUE, CALLS_TO_UNKNOWN, GATE_BACKSTOP_ENTRIES, GATE_BACKSTOP_GRACE_MS, GITHUB_QUEUE_CAPACITY, MAX_SCAN_CONSECUTIVE_UNPROCESSABLE, MAX_SCAN_PAGES, MERGEABLE_WAITS_MS, MergeQueue, type MergeQueueEvent, PR_GATE_BACKSTOP_GRACE_MS, PR_GATE_BACKSTOP_MAX, QUEUE_RETRY_COOLDOWN_MS, SCAN_INTERVAL_MS, failedChecks, isDirectMergeRecordFiles, isTransientMergeQueueError, latestGreenAt, makeHandler, pendingChecks, removalHold, touchesPlatform } from "../merge-queue/handler.ts";
-import { REQUIRED_ENV, configFromEnv, groupGateEvent, openPullsQuery, queueRemovalHistoryLimit } from "../merge-queue/main.ts";
+import { AMBIGUOUS_TRAIN_GATE_PROBE_MAX, CALLS_TO_ENQUEUE, CALLS_TO_UNKNOWN, GATE_BACKSTOP_ENTRIES, GATE_BACKSTOP_GRACE_MS, GITHUB_QUEUE_CAPACITY, MAX_SCAN_CONSECUTIVE_UNPROCESSABLE, MAX_SCAN_PAGES, MERGEABLE_WAITS_MS, MergeQueue, type MergeQueueEvent, PR_GATE_BACKSTOP_GRACE_MS, PR_GATE_BACKSTOP_MAX, QUEUE_RETRY_COOLDOWN_MS, SCAN_INTERVAL_MS, failedChecks, isDirectMergeRecordFiles, isTransientMergeQueueError, latestGreenAt, makeHandler, pendingChecks, removalHold, touchesPlatform } from "../merge-queue/handler.ts";
+import { REQUIRED_ENV, configFromEnv, githubPort, groupGateEvent, openPullsQuery, queueRemovalHistoryLimit } from "../merge-queue/main.ts";
 import { CheckRunsTruncatedError, type CheckRun, type MergeQueueDeps, type PullDetail, type QueueGroup, type QueueRemoval } from "../merge-queue/ports.ts";
 
 const policy = loadPolicy(new URL("../../..", import.meta.url).pathname);
@@ -1181,19 +1183,21 @@ describe("merge-queue", () => {
     expect(r.truncated).toBe(true);
   });
 
-  it("handOffRecordsToTrain still triggers bounded requestPrGate backstop for train-skipped record PRs with empty gateRuns (#74231, #68966, #97582)", async () => {
+  it("handOffRecordsToTrain triggers bounded requestPrGate backstop for train PRs with empty or ambiguous undefined gateRuns (#74231, #68966, #97582, #169699)", async () => {
     const oldTs = "2026-12-17T11:00:00Z";
     const freshTs = "2026-12-17T17:00:00Z";
-    // PR 1: old record PR with zero shrincs-gate runs -> backstop MUST request gate, while keeping skipped='train'.
+    // PR 1: old record PR with zero shrincs-gate runs -> backstop MUST request gate with 0 REST calls.
     const oldMissing = pr(1, { files: ["graveyard/GRV-068419.md"], checks: [] });
     // PR 2: record PR updated 1 h ago with zero shrincs-gate runs -> its event may still be waiting, not requested yet.
     const freshMissing = pr(2, { files: ["graveyard/GRV-069155.md"], checks: [] });
-    // PR 3: old record PR that already has a green shrincs-gate -> not requested.
+    // PR 3: old record PR that already has a green shrincs-gate -> not requested, 0 REST calls.
     const alreadyGated = pr(3, { files: ["graveyard/GRV-068651.md"] });
-    // PR 4: old record PR whose GraphQL listing omitted gateRuns (undefined) -> not requested.
-    const unreadableGate = pr(4, { files: ["graveyard/GRV-068359.md"], checks: [] });
+    // PR 4: old record PR whose GraphQL listing omitted gateRuns (undefined) and REST confirms zero gate runs -> probed & requested!
+    const ambiguousMissing = pr(4, { files: ["graveyard/GRV-068359.md"], checks: [] });
+    // PR 5: old record PR whose GraphQL listing omitted gateRuns (undefined) but REST finds an existing shrincs-gate -> probed, NOT requested!
+    const ambiguousGated = pr(5, { files: ["graveyard/GRV-068360.md"] });
 
-    const { mq, deps } = setup([oldMissing, freshMissing, alreadyGated, unreadableGate], {
+    const { mq, deps } = setup([oldMissing, freshMissing, alreadyGated, ambiguousMissing, ambiguousGated], {
       handOffRecordsToTrain: true,
       pageSize: 10,
     });
@@ -1205,7 +1209,7 @@ describe("merge-queue", () => {
         pulls: r.pulls.map((p) => ({
           ...p,
           updated_at: p.number === 2 ? freshTs : oldTs,
-          ...(p.number === 4 ? { gateRuns: undefined } : {}),
+          ...(p.number === 4 || p.number === 5 ? { gateRuns: undefined } : {}),
         })),
       };
     };
@@ -1220,12 +1224,137 @@ describe("merge-queue", () => {
     expect(r.skipped[2]).toBe("train");
     expect(r.skipped[3]).toBe("train");
     expect(r.skipped[4]).toBe("train");
-    expect(r.pr_gate_requested).toEqual([1]);
-    expect(requested).toEqual([1]);
+    expect(r.skipped[5]).toBe("train");
+    expect(r.pr_gate_requested?.slice().sort((a, b) => a - b)).toEqual([1, 4]);
+    expect(requested.slice().sort((a, b) => a - b)).toEqual([1, 4]);
     expect(r.enqueued).toEqual([]);
-    // Zero per-PR GitHub calls spent on train-handed-off PRs.
-    expect(checksSpy).not.toHaveBeenCalled();
+    // Only the two ambiguous (gateRuns === undefined) train PRs spent a targeted REST check-run probe.
+    expect(checksSpy.mock.calls).toEqual([
+      [sha(4), { check_name: "shrincs-gate" }],
+      [sha(5), { check_name: "shrincs-gate" }],
+    ]);
     expect(getPullSpy).not.toHaveBeenCalled();
+  });
+
+  it("bounds ambiguous train REST probes to AMBIGUOUS_TRAIN_GATE_PROBE_MAX and degrades cleanly on rate limits", async () => {
+    const oldTs = "2026-12-17T11:00:00Z";
+    const prs = Array.from({ length: AMBIGUOUS_TRAIN_GATE_PROBE_MAX + 5 }, (_, i) =>
+      pr(i + 1, { files: [`graveyard/GRV-${String(700000 + i).padStart(6, "0")}.md`], checks: [] }),
+    );
+    const { mq, deps } = setup(prs, { handOffRecordsToTrain: true, pageSize: 50, maxApiCalls: 200 });
+    const origList = deps.github.listOpenPulls.bind(deps.github);
+    deps.github.listOpenPulls = async (q) => {
+      const r = await origList(q);
+      return { ...r, pulls: r.pulls.map((p) => ({ ...p, updated_at: oldTs, gateRuns: undefined })) };
+    };
+    const requested: number[] = [];
+    deps.requestPrGate = async (p) => void requested.push(p.number);
+    const checksSpy = vi.spyOn(deps.github, "listCheckRunsForRef");
+
+    const now = Date.parse("2026-12-17T18:00:00Z");
+    const r = await runAt(mq, now, { source: "aws.events", time: "2026-12-17T18:00:00Z" });
+    expect(checksSpy).toHaveBeenCalledTimes(AMBIGUOUS_TRAIN_GATE_PROBE_MAX);
+    expect(r.pr_gate_requested).toHaveLength(AMBIGUOUS_TRAIN_GATE_PROBE_MAX);
+    expect(requested).toHaveLength(AMBIGUOUS_TRAIN_GATE_PROBE_MAX);
+  });
+
+  it("githubPort.listOpenPulls decouples ciMergeGroupRuns when recordFiles=true (keeping page size 50) and falls back from ciGate before dropping gateRuns on RESOURCE_LIMITS_EXCEEDED", async () => {
+    const queries: { query: string; variables: Record<string, unknown> }[] = [];
+    let failFirstWithResourceLimit = false;
+    const fakeFetch: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { query: string; variables: Record<string, unknown> };
+      queries.push(body);
+      if (failFirstWithResourceLimit && body.query.includes("ciRuns:")) {
+        failFirstWithResourceLimit = false;
+        return new Response(
+          JSON.stringify({ errors: [{ type: "RESOURCE_LIMITS_EXCEEDED", message: "RESOURCE_LIMITS_EXCEEDED" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequests: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    number: 77,
+                    id: "PR_77",
+                    isDraft: false,
+                    baseRefName: "main",
+                    headRefName: "t/TASK-1/77",
+                    headRefOid: sha(77),
+                    mergeable: "MERGEABLE",
+                    updatedAt: "2026-12-17T17:00:00Z",
+                    labels: { nodes: [] },
+                    changedFiles: 1,
+                    files: { nodes: [{ path: "graveyard/GRV-077000.md", changeType: "ADDED" }] },
+                    mergeQueueEntry: null,
+                    timelineItems: { nodes: [] },
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            oid: sha(77),
+                            checkSuites: { pageInfo: { hasNextPage: false }, nodes: [] },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    const warns: string[] = [];
+    const gh = new GitHubClient({
+      tokens: new StaticTokenSource("tok"),
+      repo: "shrincsnet/shrincs.review",
+      fetch: fakeFetch,
+      sleep: async () => {},
+      budget: 20,
+    });
+    const port = githubPort(gh, "shrincsnet/shrincs.review", (m) => void warns.push(m));
+
+    // 1. With recordFiles=true and ciMergeGroupCheck set, ciRuns is omitted so page size stays at 50 and gateRuns is populated.
+    const r1 = await port.listOpenPulls({
+      base: "main",
+      gateCheckName: "shrincs-gate",
+      ciMergeGroupCheck: "ci-merge-group",
+      first: 100,
+      recordFiles: true,
+    });
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.variables.first).toBe(50);
+    expect(queries[0]!.query).not.toContain("ciRuns:");
+    expect(r1.pulls[0]!.gateRuns).toEqual([]);
+    expect(r1.pulls[0]!.ciMergeGroupRuns).toBeUndefined();
+
+    // 2. With recordFiles=false and ciMergeGroupCheck set, RESOURCE_LIMITS_EXCEEDED drops only ciRuns first, keeping gateRuns!
+    queries.length = 0;
+    failFirstWithResourceLimit = true;
+    const r2 = await port.listOpenPulls({
+      base: "main",
+      gateCheckName: "shrincs-gate",
+      ciMergeGroupCheck: "ci-merge-group",
+      first: 100,
+      recordFiles: false,
+    });
+    expect(queries).toHaveLength(2);
+    expect(queries[0]!.query).toContain("ciRuns:");
+    expect(queries[0]!.variables.first).toBe(20);
+    expect(queries[1]!.query).not.toContain("ciRuns:");
+    expect(queries[1]!.query).toContain("checkRuns(");
+    expect(queries[1]!.variables.first).toBe(50);
+    expect(warns).toContain("merge-queue.listing-without-ci-gate");
+    expect(r2.pulls[0]!.gateRuns).toEqual([]);
+    expect(r2.pulls[0]!.ciMergeGroupRuns).toBeUndefined();
   });
 
   it("scales queueRemovalHistoryLimit to maxRemovals * 3 (capped at 100) and triggers cumulative cap at 15 (#58384)", () => {
