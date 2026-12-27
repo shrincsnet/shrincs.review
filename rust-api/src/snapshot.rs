@@ -171,7 +171,7 @@ fn status_incidents(
             "at": js::iso(since),
             "summary": format!(
                 "Task API writes overloaded: {} write(s) refused in the last 5 minutes; retry after {} s",
-                stats.refusals_5m.max(stats.refusals),
+                stats.refusals_5m,
                 js::number_text(stats.retry_after),
             ),
         }));
@@ -181,7 +181,7 @@ fn status_incidents(
             "at": js::iso(since),
             "summary": format!(
                 "Task API write failures: {} internal error(s) in the last 5 minutes",
-                write_errors.errors_5m.max(write_errors.errors),
+                write_errors.errors_5m,
             ),
         }));
     }
@@ -190,14 +190,14 @@ fn status_incidents(
         let summary = if mcp_health.rebuilding && mcp_health.still_building_since.is_some() {
             format!(
                 "MCP corpus rebuilding: {} still-building refusal(s) in the last 5 minutes",
-                mcp_health.still_building_5m.max(mcp_health.still_building),
+                mcp_health.still_building_5m,
             )
         } else if mcp_health.rebuilding {
             "MCP corpus rebuild in progress".to_owned()
         } else {
             format!(
                 "MCP corpus unavailable: {} still-building refusal(s) in the last 5 minutes",
-                mcp_health.still_building_5m.max(mcp_health.still_building),
+                mcp_health.still_building_5m,
             )
         };
         incidents.push(json!({
