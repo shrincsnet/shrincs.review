@@ -1,0 +1,161 @@
+w1482 evidence: p521_scalar_cadd_bit lowering, PIN-EXT-ext-libsecp521r1 commit 5576d1da62415864b2046e0e208ad63f89d95258
+
+blob p521/src/scalar_impl.h 8278df4baf268279963cdadd4825db7f699ccb2d
+blob p521/README.md 7a31248104e815790ffd60f8a6753c8530e94a42
+blob p521/src/ctime_tests.c ae2df246c225fc0d39776ca1858ed25c598b32b4
+blob src/assumptions.h c87c74c9cf29e0708b29fd649cf1f818e436b625
+blob src/util.h 3a8797debe09271ebc3a9519e16d6a8fba2d48c3
+blob p521/src/scalar.h 164c97e260fc3186ec65b413963686a74d06971b
+
+toolchain msp430-elf-gcc: msp430-elf-gcc (Mitto Systems Limited - msp430-gcc 9.3.1.11) 9.3.1
+toolchain avr-gcc: avr-gcc (GCC) 7.3.0
+toolchain sh-elf-gcc: sh-elf-gcc (GCC 13.2.0-3ubuntu1 Debian 8ubuntu1) 13.2.0
+toolchain or1k-elf-gcc: or1k-elf-gcc (GCC 13.2.0-6ubuntu1 Debian 1.0.6) 13.2.0
+toolchain gcc-13: gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+toolchain clang-18: Ubuntu clang version 18.1.3 (1ubuntu1)
+
+== msp430-elf-gcc 9.3.1.11 conditional branches inside w (wrapper calling p521_scalar_cadd_bit; bit=130 unless noted) ==
+msp430g2553 -O1: total 83 | lines 37:9 38:10 65:20 66:20 76:1 92:5 96:1 100:5 277:10 278:1 279:1
+msp430g2553 -O2: total 80 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:6 277:10 278:1 279:1
+msp430g2553 -O3: total 379 | lines 37:3 38:40 40:24 65:140 66:152 92:5 96:5 277:10
+msp430g2553 -Os: total 79 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:1 100:5 277:10 278:1
+msp430f5529 -O1: total 83 | lines 37:9 38:10 65:20 66:20 76:1 92:5 96:1 100:5 277:10 278:1 279:1
+msp430f5529 -O2: total 80 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:6 277:10 278:1 279:1
+msp430f5529 -O3: total 379 | lines 37:3 38:40 40:24 65:140 66:152 92:5 96:5 277:10
+msp430f5529 -Os: total 79 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:1 100:5 277:10 278:1
+msp430g2553 -O2 -mhwmult=f5series: total 80 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:6 277:10 278:1 279:1
+msp430f2618 -O2 -mlarge: total 80 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:6 277:10 278:1 279:1
+msp430g2553 -O2 -DUSE_FORCE_WIDEMUL_INT128_STRUCT: total 80 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:6 277:10 278:1 279:1
+msp430g2553 -O1 (bit var): total 74 | lines 37:9 38:10 65:20 66:20 76:1 92:5 96:1 100:5 278:2 279:1
+msp430g2553 -O2 (bit var): total 71 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:6 278:2 279:1
+msp430g2553 -O3 (bit var): total 448 | lines 37:55 38:82 65:140 66:152 92:5 96:5 278:9
+msp430g2553 -Os (bit var): total 70 | lines 37:8 38:10 65:18 66:20 76:1 92:5 96:1 100:5 278:1 279:1
+
+== sample sequences, msp430g2553 -O2 -g (line: instruction) ==
+277: CMP.W	R13, R15 { JLO	.L2
+277: CMP.W	#0, R10 { JNE	.L3
+277: CMP.W	R11, R12 { JLO	.L4
+277: CMP.W	R10, R11 { JLO	.L5
+277: CMP.W	R11, R14 { JLO	.L6
+277: CMP.W	R15, 22(R1) { JLO	.L7
+277: CMP.W	R12, R13 { JLO	.L8
+277: CMP.W	R13, R9 { JLO	.L9
+277: CMP.W	R14, R13 { JLO	.L10
+277: CMP.W	R13, R10 { JLO	.L11
+37: CMP.W	R8, R15 { JLO	.L13
+37: CMP.W	R9, R6 { JLO	.L14
+37: CMP.W	R6, R14 { JLO	.L15
+37: CMP.W	R15, @R1 { JLO	.L18
+37: CMP.W	R14, R13 { JLO	.L19
+37: CMP.W	R13, 8(R1) { JLO	.L20
+37: CMP.W	R7, R14 { JLO	.L21
+37: CMP.W	R14, R6 { JLO	.L22
+38: CMP.W	R12, R9 { JLO	.L23
+38: CMP.W	R13, R12 { JLO	.L24
+38: CMP.W	R12, R10 { JLO	.L25
+38: CMP.W	R14, R12 { JLO	.L26
+38: CMP.W	R12, R7 { JLO	.L27
+38: CMP.W	4(R1), R8 { JLO	.L28
+38: CMP.W	10(R1), R13 { JLO	.L29
+38: CMP.W	R13, R9 { JLO	.L30
+38: CMP.W	R7, R14 { JLO	.L31
+38: CMP.W	R14, R10 { JLO	.L32
+278: CMP.W	#9, 14(R1) { JEQ	.L91
+279: CMP.W	#2, 14(R1) { JNE	.L88
+65: CMP.W	6(R1), R12 { JLO	.L34
+65: CMP.W	8(R1), R9 { JLO	.L35
+65: CMP.W	R9, R11 { JLO	.L36
+65: CMP.W	R14, R13 { JLO	.L38
+65: CMP.W	R8, R6 { JLO	.L39
+65: CMP.W	R12, R7 { JLO	.L40
+65: CMP.W	R9, R12 { JLO	.L41
+65: CMP.W	#0, R13 { JNE	.L42
+65: CMP.W	R10, R11 { JLO	.L43
+66: CMP.W	R8, 2(R1) { JLO	.L44
+66: CMP.W	R12, R6 { JLO	.L45
+66: CMP.W	R13, R12 { JLO	.L46
+66: CMP.W	R15, R7 { JLO	.L47
+66: CMP.W	R12, R15 { JLO	.L48
+66: CMP.W	10(R1), R8 { JLO	.L49
+66: CMP.W	@R1, R13 { JLO	.L50
+66: CMP.W	R13, R9 { JLO	.L51
+66: CMP.W	16(R1), R12 { JLO	.L52
+66: CMP.W	R12, R10 { JLO	.L53
+76: CMP.W	4(R1), R10 { JNE	.L92
+92: CMP.W	#0, R10 { JNE	.L56
+92: CMP.W	#0, R15 { JNE	.L57
+92: CMP.W	R9, R12 { JLO	.L58
+92: CMP.W	#0, R12 { JNE	.L59
+92: CMP.W	R9, R12 { JLO	.L60
+96: CMP.W	#0, R10 { JNE	.L61
+96: CMP.W	#0, R15 { JNE	.L62
+96: CMP.W	R12, 38(R1) { JLO	.L63
+96: CMP.W	R15, R12 { JLO	.L64
+96: CMP.W	R12, 40(R1) { JLO	.L65
+65: CMP.W	@R1, R4 { JLO	.L66
+65: CMP.W	R6, R13 { JLO	.L67
+65: CMP.W	R13, R14 { JLO	.L68
+65: CMP.W	2(R1), R10 { JLO	.L70
+65: CMP.W	R13, 6(R1) { JLO	.L71
+65: CMP.W	R12, 8(R1) { JLO	.L72
+65: CMP.W	10(R1), R12 { JLO	.L73
+65: CMP.W	#0, R10 { JNE	.L74
+65: CMP.W	R9, R14 { JLO	.L75
+66: CMP.W	2(R1), R4 { JLO	.L76
+66: CMP.W	R12, 18(R1) { JLO	.L77
+66: CMP.W	R6, R12 { JLO	.L78
+66: CMP.W	R10, 24(R1) { JLO	.L79
+66: CMP.W	R14, R10 { JLO	.L80
+66: CMP.W	2(R1), R8 { JLO	.L81
+66: CMP.W	R6, R13 { JLO	.L82
+66: CMP.W	R13, R9 { JLO	.L83
+66: CMP.W	@R1, R14 { JLO	.L84
+66: CMP.W	R14, R10 { JLO	.L85
+96: CMP.W	14(R1), 4(R1) { JNE	.L93
+
+== controls, bit=130 (const): conditional branches in w at -O1/-O2/-O3/-Os ==
+avr-gcc 7.3.0 atmega328p: -O1:4(None:4) | -O2:4(None:4) | -O3:0() | -Os:3(None:3)
+sh-elf-gcc 13.2.0 -m2a: -O1:0() | -O2:0() | -O3:0() | -Os:1(279:1)
+sh-elf-gcc 13.2.0 -m4: -O1:0() | -O2:0() | -O3:0() | -Os:1(279:1)
+or1k-elf-gcc 13.2.0: -O1:19(None:19) | -O2:17(None:17) | -O3:50(None:50) | -Os:19(None:19)
+gcc-13 x86_64: -O1:4(76:1 96:1 278:1 279:1) | -O2:4(76:1 96:1 278:1 279:1) | -O3:0() | -Os:3(76:1 96:1 278:1)
+clang-18 x86_64: -O1:3(76:1 96:1 278:1) | -O2:0() | -O3:0() | -Os:3(76:1 96:1 278:1)
+clang-18 aarch64: -O1:0() | -O2:0() | -O3:0() | -Os:0()
+clang-18 armv7a: -O1:3(76:1 96:1 278:1) | -O2:1(96:1) | -O3:0() | -Os:3(76:1 96:1 278:1)
+clang-18 thumbv7m: -O1:3(76:1 96:1 278:1) | -O2:1(96:1) | -O3:0() | -Os:3(76:1 96:1 278:1)
+clang-18 wasm32: -O1:3(76:1 96:1 278:1) | -O2:0() | -O3:0() | -Os:3(76:1 96:1 278:1)
+clang-18 ppc32: -O1:3(76:1 96:1 278:1) | -O2:0() | -O3:0() | -Os:3(76:1 96:1 278:1)
+
+== context excerpt, evi_msp430g2553_O2.s (lines 178-204, -g .loc attribution) ==
+.loc 2 280 9
+MOV.W	@R5, R8        ; r->d[i] low 16-bit word (secret scalar limb)
+MOV.W	2(R5), R9
+MOV.W	4(R5), R10
+MOV.W	6(R5), R11
+ADD.W	#8, R5
+.loc 2 37 5
+.loc 2 37 39
+ADD.W	R8, R15
+MOV.B	#1, R14
+CMP.W	R8, R15 { JLO	.L13
+MOV.B	#0, R14
+.L13:
+ADD.W	R9, R6
+MOV.B	#1, R7
+CMP.W	R9, R6 { JLO	.L14
+MOV.B	#0, R7
+.L14:
+ADD.W	R6, R14
+MOV.B	#1, R4
+CMP.W	R6, R14 { JLO	.L15
+MOV.B	#0, R4
+.L15:
+BIS.W	R4, R7
+.loc 2 37 14
+ADD.W	R15, R12
+
+== note ==
+p521/src/scalar_impl.h lines 28-30 comment: "Uses 32-bit halves when native 128-bit integers are
+unavailable so 32-bit compilers (e.g. i686-gcc) never lower 64-bit '<' carry tests into
+secret-dependent branches." On 16-bit MSP430 msp430-elf-gcc 9.3.1.11 compiles those
+32-bit halves (uint64_t temporaries) with CMP.W + JLO carry branches.
