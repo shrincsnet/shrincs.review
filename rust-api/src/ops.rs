@@ -8,7 +8,7 @@ use crate::{
     implementers::{offer_for, operator_audit, operator_audit_entries, pending_roster, reservations, reserve, verify_fixed}, internal::release_on_close, js, ledger_reads::{read_ledger_entries, read_ledger_watermark},
     leases::{in_grace, in_no_progress_grace, lease_is_api_only_misalignment, lease_public, lease_row, link_submission, void_foreign_submissions}, onboarding::standing,
     people::{
-        REVERSAL_EVENT, effective_tier, is_badge, is_maintainer, limits, limits_key, on_probation, person_row, public_exception, public_implementer, refresh_tier, require_person, sync_exception,
+        REVERSAL_EVENT, effective_tier, is_badge, is_maintainer, limits, limits_key, new_account_allowance, on_probation, person_row, public_exception, public_implementer, refresh_tier, require_person, sync_exception,
     },
     questions::review_questions, replenish::SOURCING_SUFFIX, tasks::{closed_as_decided, import_repo, record_review_history, retired_as_answered, settle_answered}, throughput::{EMERGENCY_MAX_DAYS, throughput},
     util::{
@@ -119,6 +119,15 @@ pub fn me(ctx: &Ctx, person: i64, request_id: &str) -> Res<Value> {
     )?.unwrap_or((0, 0));
     let on_probation = on_probation(ctx, &p)?;
     let lim = limits(ctx, &p, Some(on_probation))?;
+    let new_account = new_account_allowance(ctx, &p, Some(on_probation))?.map(|a| {
+        let remaining = (a.total - a.used).max(0.0);
+        json!({
+            "used": js::num(a.used),
+            "total": js::num(a.total),
+            "remaining": js::num(remaining),
+            "under_days": js::num(a.under_days),
+        })
+    });
     let sourcing_policy = replenish_policy(&ctx.policy);
     let max_picked = lim.max_picked_leases;
     let remaining_picked = (max_picked - (picked_active + picked_pending) as f64).max(0.0);
@@ -142,6 +151,7 @@ pub fn me(ctx: &Ctx, person: i64, request_id: &str) -> Res<Value> {
         "limits": lim.to_json(),
         "counters": { "active_leases": active, "non_submitted_releases_24h": non_submitted, "fulfilled_leases": fulfilled },
         "quota_state": quota_state,
+        "new_account_allowance": new_account,
         "cooldown_until": p.cooldown_until, "badge": is_badge(ctx, p.id), "maintainer": is_maintainer(ctx, p.id), "exception": public_exception(ctx, p.id),
         "capability": capability, "eligible_tracks": tracks, "implementer": public_implementer(ctx, p.id)?,
         // A quiet, optional offer when a maintainer reserved the role for this person (ADR 0025). Ignoring it does nothing.
@@ -807,7 +817,8 @@ fn pr_opened(ctx: &Ctx, ev: &Object, pr: i64, author: i64, request_id: &str) -> 
 }
 
 fn pr_ended(ctx: &Ctx, ev: &Object, pr: i64, merged: bool, request_id: &str) -> Res<Value> {
-    let now = ctx.now_iso();
+    let now_ms = ctx.now();
+    let now = iso(now_ms);
     ctx.db.tx(|| {
         // Mirror `pr_opened`'s monotonicity guard: a stale redelivered `pr.closed` must never regress a
         // `merged` PR back to `closed`, mark its intake `withdrawn`, or release fulfilled leases/slots.
@@ -815,27 +826,44 @@ fn pr_ended(ctx: &Ctx, ev: &Object, pr: i64, merged: bool, request_id: &str) -> 
             return Ok(json!({ "pr": pr, "recorded": false, "state": "merged" }));
         }
         let state = if merged { "merged" } else { "closed" };
+        let ev_lease_row = match ev.get("lease").and_then(Value::as_str).filter(|l| !l.is_empty()) {
+            Some(id) => lease_row(ctx, id)?,
+            None => None,
+        };
         let updated = ctx.db.run("UPDATE prs SET state = ?, failing_since = NULL, updated_at = ? WHERE pr = ?", params![state, now, pr])?;
-        if !merged && updated == 0 {
-            // Issue #75056: when `pr.opened` was missed and the PR closes unmerged, `UPDATE prs` matches 0 rows
-            // and leaves orphan submissions treated as open via `COALESCE(p.state, 'open')`. Upsert a closed
-            // PR row whenever an author or linked submission/intake identifies it.
+        if updated == 0 {
+            // Issues #75056, #132284, #133436: when `pr.opened` was missed and the PR closes or merges,
+            // `UPDATE prs` matches 0 rows. Upsert a closed/merged PR row whenever an event author,
+            // verified event lease, linked submission, or intake identifies it.
             let sub = ctx.db.get::<(i64, String)>(
                 "SELECT l.holder, s.lease FROM submissions s JOIN leases l ON l.id = s.lease WHERE s.pr = ? ORDER BY s.closing DESC, s.at ASC LIMIT 1",
                 [pr],
             )?;
-            let author = js::integer(ev.get("author"))
-                .filter(|a| *a > 0)
+            let ev_author = js::integer(ev.get("author")).filter(|a| *a > 0);
+            let author = ev_author
                 .or_else(|| sub.as_ref().map(|s| s.0))
                 .or_else(|| ctx.db.get::<i64>("SELECT author FROM intake WHERE pr = ? LIMIT 1", [pr]).ok().flatten());
             if let Some(author) = author.filter(|a| *a > 0) {
-                let lease = sub.as_ref().filter(|s| s.0 == author).map(|s| s.1.as_str());
+                let lease = sub.as_ref().filter(|s| s.0 == author).map(|s| s.1.as_str())
+                    .or_else(|| ev_lease_row.as_ref().filter(|l| l.holder == author).map(|l| l.id.as_str()));
                 ctx.db.run(
-                    "INSERT INTO prs (pr, author, state, failing_since, lease, updated_at) VALUES (?, ?, 'closed', NULL, ?, ?)
-                     ON CONFLICT(pr) DO UPDATE SET state = CASE WHEN prs.state = 'merged' THEN prs.state ELSE 'closed' END, failing_since = NULL, updated_at = excluded.updated_at",
-                    params![pr, author, lease, now],
+                    "INSERT INTO prs (pr, author, state, failing_since, lease, updated_at) VALUES (?, ?, ?, NULL, ?, ?)
+                     ON CONFLICT(pr) DO UPDATE SET
+                       state = CASE WHEN prs.state = 'merged' THEN prs.state ELSE excluded.state END,
+                       lease = COALESCE(prs.lease, excluded.lease),
+                       failing_since = NULL,
+                       updated_at = excluded.updated_at",
+                    params![pr, author, state, lease, now],
                 )?;
+                if merged && ev_author.is_some() {
+                    void_foreign_submissions(ctx, pr, author, request_id, WEBHOOK)?;
+                }
             }
+        } else if merged && let Some(ref l) = ev_lease_row {
+            ctx.db.run(
+                "UPDATE prs SET lease = ? WHERE pr = ? AND author = ? AND lease IS NULL",
+                params![l.id, pr, l.holder],
+            )?;
         }
         let intake = ctx.db.get::<(String, String)>("SELECT id, state FROM intake WHERE pr = ?", [pr])?;
         if let Some((id, prior)) = intake.as_ref().filter(|i| i.1 != "redacted") {
@@ -851,6 +879,63 @@ fn pr_ended(ctx: &Ctx, ev: &Object, pr: i64, merged: bool, request_id: &str) -> 
         out.insert("pr".into(), pr.into());
         out.insert("state".into(), state.into());
         if merged {
+            // Issues #132284, #133436: when a merged PR matches an active or grace-window lease owned by the
+            // PR author (via `prs.lease` or verified lease metadata) and no closing submission exists yet,
+            // record the closing submission and fulfill the lease without ever letting a domain refusal roll
+            // back the `pr.merged` webhook transaction.
+            if let Some((pr_author, pr_lease)) = ctx.db.get::<(i64, Option<String>)>("SELECT author, lease FROM prs WHERE pr = ?", [pr])? {
+                let pr_lease_was_none = pr_lease.as_deref().is_none_or(str::is_empty);
+                let candidate_lease_id = pr_lease
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| ev_lease_row.as_ref().filter(|l| l.holder == pr_author).map(|l| l.id.clone()))
+                    .or_else(|| {
+                        ctx.db.get::<String>(
+                            "SELECT s.lease FROM submissions s JOIN leases l ON l.id = s.lease WHERE s.pr = ? AND l.holder = ? ORDER BY s.closing DESC, s.at ASC LIMIT 1",
+                            params![pr, pr_author],
+                        ).ok().flatten()
+                    });
+                if let Some(lease_id) = candidate_lease_id
+                    && let Some(l) = lease_row(ctx, &lease_id)?.filter(|l| l.holder == pr_author)
+                    && !lease_is_api_only_misalignment(ctx, &l)?
+                    && !ctx.db.exists("SELECT 1 AS x FROM submissions WHERE pr = ? AND lease != ? LIMIT 1", params![pr, l.id])?
+                {
+                    let prev_sub = ctx.db.get::<(bool, Option<String>)>(
+                        "SELECT closing, finding_id FROM submissions WHERE lease = ? AND pr = ? LIMIT 1",
+                        params![l.id, pr],
+                    )?;
+                    let preserve_non_closing = matches!(l.kind.as_str(), "area-review" | "lead-research")
+                        && prev_sub.as_ref().is_some_and(|(closing, finding_id)| !closing && finding_id.as_deref().is_some_and(|f| !f.is_empty()));
+                    let has_closing = prev_sub.as_ref().is_some_and(|(closing, _)| *closing);
+                    let fulfillable = l.state == "active"
+                        || (l.state == "expired" && in_grace(ctx, &l, now_ms))
+                        || in_no_progress_grace(ctx, &l, now_ms)?;
+                    if !has_closing && !preserve_non_closing && fulfillable {
+                        let mut link = Object::new();
+                        link.insert("pr".into(), pr.into());
+                        link.insert("pr_url".into(), format!("https://github.com/{}/pull/{pr}", ctx.config.content_repo).into());
+                        link.insert("closing".into(), true.into());
+                        let finding_id = prev_sub.and_then(|(_, f)| f).filter(|f| !f.is_empty());
+                        if let Some(fid) = finding_id
+                            && ctx.db.exists("SELECT 1 AS x FROM lease_ids WHERE id = ? AND lease = ?", [&fid, &l.id])?
+                        {
+                            link.insert("finding_id".into(), fid.into());
+                        }
+                        let fulfill = ctx.db.tx(|| {
+                            if pr_lease_was_none {
+                                ctx.db.run(
+                                    "UPDATE prs SET lease = ? WHERE pr = ? AND author = ? AND lease IS NULL",
+                                    params![l.id, pr, pr_author],
+                                )?;
+                            }
+                            link_submission(ctx, WEBHOOK, &l, &link, request_id)
+                        });
+                        match fulfill {
+                            Ok(_) | Err(Error::Api(_)) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
+                }
+            }
             let tasks = ctx.db.all::<String>(
                 "SELECT DISTINCT l.task FROM submissions s JOIN leases l ON l.id = s.lease WHERE s.pr = ?1 AND (s.closing = 1 OR s.finding_id IS NOT NULL)
                 UNION

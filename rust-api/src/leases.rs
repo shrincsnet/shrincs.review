@@ -1714,20 +1714,53 @@ pub fn in_grace(ctx: &Ctx, l: &LeaseRow, now: Ms) -> bool {
     l.ended_at.as_deref().and_then(js::parse_date).is_some_and(|ended| now as f64 <= ended as f64 + grace)
 }
 
-/// True when `l` was released by the stuck-lease sweeper (`no-progress`, with `$.stuck` in its
-/// `lease.release` audit entry) and is still within `leases.grace_minutes`. Releases caused by a
-/// closed-unmerged PR or PR-author mismatch also use `release_reason = 'no-progress'` without
-/// `$.stuck` and deliberately do NOT receive a linking grace window.
+/// Maximum closed-unmerged PR releases per lease that receive a bounded replacement-PR grace window
+/// within `leases.grace_minutes` (ADR 1005 / protocol §6.11, issues #128527, #186410).
+pub const MAX_CLOSED_PR_REPLACEMENTS: i64 = 2;
+
+/// True when `l` was released with `release_reason = 'no-progress'` within `leases.grace_minutes` either:
+/// - by the stuck-lease sweeper (`$.stuck` in its latest `lease.release` audit entry), or
+/// - by a `closed_pr_unmerged` release (at most `MAX_CLOSED_PR_REPLACEMENTS` closed-unmerged releases per
+///   lease, on a task that is not `retired` or answered/done by another lease).
+///
+/// Releases caused by PR-author mismatch (`pr_author_mismatch`) or bogus/404 orphan PRs do NOT receive grace.
 pub fn in_no_progress_grace(ctx: &Ctx, l: &LeaseRow, now: Ms) -> Res<bool> {
     if l.state != "released" || l.release_reason.as_deref() != Some("no-progress") || !in_grace(ctx, l, now) {
         return Ok(false);
     }
-    Ok(ctx.db.get::<Option<String>>(
-        "SELECT json_extract(data, '$.stuck') FROM audit
+    let Some((stuck, closed_unmerged)) = ctx.db.get::<(i64, i64)>(
+        "SELECT
+           CASE WHEN json_extract(data, '$.stuck') IS NOT NULL THEN 1 ELSE 0 END,
+           CASE WHEN json_extract(data, '$.closed_pr_unmerged') = 1 THEN 1 ELSE 0 END
+         FROM audit
          WHERE object = ? AND op = 'lease.release'
          ORDER BY seq DESC LIMIT 1",
         [&l.id],
-    )?.flatten().is_some())
+    )? else {
+        return Ok(false);
+    };
+    if stuck != 0 {
+        return Ok(true);
+    }
+    if closed_unmerged != 0 {
+        if let Some(t) = task_row(ctx, &l.task)? {
+            if t.base_state == "retired" {
+                return Ok(false);
+            }
+            if t.base_state == "done"
+                && !ctx.db.exists("SELECT 1 AS x FROM prs WHERE lease = ? AND state = 'merged' LIMIT 1", [&l.id])?
+            {
+                return Ok(false);
+            }
+        }
+        let releases = ctx.db.count(
+            "SELECT COUNT(*) AS n FROM audit
+             WHERE object = ? AND op = 'lease.release' AND json_extract(data, '$.closed_pr_unmerged') = 1",
+            [&l.id],
+        )?;
+        return Ok(releases <= MAX_CLOSED_PR_REPLACEMENTS);
+    }
+    Ok(false)
 }
 
 /// Whether `holder` may hold one more active lease: the claim-time limit, for a lease that is put back to active.
@@ -2946,6 +2979,7 @@ fn follow_up_contract(t: &TaskRow) -> Option<Value> {
         return None;
     }
     let terminal = max_depth.is_some_and(|m| depth >= m);
+    let allowed_max = if terminal && max.is_none() { Some(0) } else { max };
     let instruction = if let Some(m) = max_depth.filter(|_| terminal) {
         format!("Terminal follow-up task (depth {depth} of {m}). Answer the question thoroughly and do NOT add further follow_ups; no additional follow-up tasks will be spawned.")
     } else if let Some(n) = min.filter(|n| *n > 0) {
@@ -2956,7 +2990,7 @@ fn follow_up_contract(t: &TaskRow) -> Option<Value> {
         format!("Follow-up depth {depth}{}.", max_depth.map_or(String::new(), |m| format!(" of {m}")))
     };
     Some(json!({
-        "depth": depth, "max_depth": max_depth, "required_min": min.unwrap_or(0), "allowed_max": max, "terminal": terminal, "instruction": instruction,
+        "depth": depth, "max_depth": max_depth, "required_min": min.unwrap_or(0), "allowed_max": allowed_max, "terminal": terminal, "instruction": instruction,
     }))
 }
 
@@ -3075,10 +3109,13 @@ pub fn heartbeat_with(ctx: &Ctx, person: i64, id: &str, body: &Object, request_i
         let (mut notes, mut next): (Vec<Value>, Value) = (vec![], js::num(cursor));
         // A review is independent: its holder does not see what others noted.
         if !needs_review_id(ctx, &t.kind) {
-            notes.extend(notes_for(ctx, &l.task, cursor, &boundary)?.into_iter().filter(|n| n.0 != l.id).map(|n| n.1));
-            if let Some(seq) = ctx.db.get::<Option<i64>>("SELECT MAX(seq) AS m FROM notes WHERE task = ?", [&l.task])?.flatten() {
+            let scanned = notes_for(ctx, &l.task, cursor, &boundary)?;
+            if let Some(last_seq) = scanned.last().and_then(|(_, note)| note.get("seq").and_then(Value::as_i64)) {
+                next = last_seq.into();
+            } else if let Some(seq) = ctx.db.get::<Option<i64>>("SELECT MAX(seq) AS m FROM notes WHERE task = ?", [&l.task])?.flatten() {
                 next = seq.into();
             }
+            notes.extend(scanned.into_iter().filter(|n| n.0 != l.id).map(|n| n.1));
         }
         let state = live_state(ctx, &t.id, &t.base_state, t.slots, None, None)?;
         let task_signal = if state == "paused" || state == "retired" || is_paused(ctx, &t.kind, &t.id)? { "stop" }
@@ -3281,7 +3318,8 @@ fn record_note_in_tx(ctx: &Ctx, person: i64, l: &LeaseRow, kind: &str, body: &Ob
         reason: (!lint.flags.is_empty()).then(|| format!("content-flag:{}", lint.flags.join(","))), data, ..Default::default()
     })?;
     let boundary = new_boundary(ctx);
-    let content = envelope(ctx, content, &format!("{}#note-{seq}", l.id), Some(person), Some(&boundary));
+    let neutralized = crate::checker::text::neutralize(content);
+    let content = envelope(ctx, &neutralized, &format!("{}#note-{seq}", l.id), Some(person), Some(&boundary));
     let mut out = json!({ "boundary": boundary, "seq": seq, "type": kind, "at": now, "flags": lint.flags, "content": content });
     out.as_object_mut().unwrap().extend(guardrail);
     Ok(out)
@@ -3750,7 +3788,18 @@ fn unverified_fulfilled(ctx: &Ctx, lease: &LeaseRow) -> Res<i64> {
 }
 
 pub fn needs_unverified_pr_lookup(ctx: &Ctx, lease: &LeaseRow, pr: i64, closing: bool) -> Res<bool> {
-    Ok(closing && matches!(lease.state.as_str(), "active" | "expired") && !ctx.db.exists("SELECT 1 AS x FROM prs WHERE pr = ? LIMIT 1", [pr])?
+    if !closing {
+        return Ok(false);
+    }
+    let now = ctx.now();
+    let linkable = lease.state == "active"
+        || (lease.state == "expired" && in_grace(ctx, lease, now))
+        || in_no_progress_grace(ctx, lease, now)?;
+    if !linkable || lease_is_api_only_misalignment(ctx, lease)? {
+        return Ok(false);
+    }
+    Ok(!ctx.db.exists("SELECT 1 AS x FROM prs WHERE pr = ? LIMIT 1", [pr])?
+        && !ctx.db.exists("SELECT 1 AS x FROM submissions WHERE pr = ? AND lease != ? LIMIT 1", params![pr, lease.id])?
         && unverified_fulfilled(ctx, lease)? >= UNVERIFIED_SUBMISSIONS_CAP)
 }
 
@@ -4134,7 +4183,8 @@ pub fn reserve_ids_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id
                         params![person, prefix, js::utc_day(ctx.now())],
                     )?;
                     if today + count > cap {
-                        return fail(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()));
+                        return Err(ApiError::new(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()))
+                            .retry(crate::bugreport::seconds_until_utc_day_reset(ctx.now())).into());
                     }
                 }
                 "LEAD" | "PRF" | "TVS" | "ADP" | "QST" | "GRV" => {
@@ -4153,7 +4203,8 @@ pub fn reserve_ids_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id
                             params![person, prefix, js::utc_day(ctx.now())],
                         )?;
                         if today + count > cap {
-                            return fail(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()));
+                            return Err(ApiError::new(Category::LimitReached, format!("{}-ids-per-day", prefix.to_ascii_lowercase()))
+                                .retry(crate::bugreport::seconds_until_utc_day_reset(ctx.now())).into());
                         }
                     }
                 }

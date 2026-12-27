@@ -302,9 +302,11 @@ pub fn ask_question(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> 
         }
         Ok(())
     };
-    let dup_error = |dup: String, sourced: bool| -> Error {
+    let dup_error = |dup: String, sourced: bool, existing_work: bool| -> Error {
         let why = if sourced {
             "existing work already asks or answers this (follow_ups.similarity); it is not counted toward the batch"
+        } else if existing_work {
+            "existing work already asks or answers this (follow_ups.similarity)"
         } else {
             "an open question or follow-up already asks this (follow_ups.similarity); add to that one instead"
         };
@@ -323,11 +325,13 @@ pub fn ask_question(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> 
     check_limits(queued, src_pre.is_some(), free, &qp)?;
     let entries_before = ctx.db.count("SELECT COALESCE(MAX(rowid), 0) FROM implementer_entries", [])?;
     let mut dup = duplicate_of(ctx, &title, &question, None)?;
-    if dup.is_none() && src_pre.is_some() {
+    let mut existing_work = false;
+    if dup.is_none() {
         dup = sourced_duplicate_of(ctx, &title, &question)?;
+        existing_work = dup.is_some();
     }
     if let Some(dup) = dup {
-        return Err(dup_error(dup, src_pre.is_some()));
+        return Err(dup_error(dup, src_pre.is_some(), existing_work));
     }
     ctx.db.tx(|| {
         let src = match lease_val { Some(l) => Some(sourcing_lease_for(ctx, person, l)?), None => None };
@@ -338,13 +342,15 @@ pub fn ask_question(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> 
         check_limits(queued, src.is_some(), free, &qp)?;
         let entries_now = ctx.db.count("SELECT COALESCE(MAX(rowid), 0) FROM implementer_entries", [])?;
         let mut dup = if entries_now > entries_before { duplicate_in_entries(ctx, &title, &question, None, Some(entries_before))? } else { None };
+        let mut existing_work = false;
         // What the precheck compared cannot have changed but for the new entries: the content (tasks, findings, graveyard, leads and
         // follow-ups) is this request's own.
-        if dup.is_none() && src.is_some() && entries_now > entries_before {
+        if dup.is_none() && entries_now > entries_before {
             dup = sourced_duplicate_among_new_entries(ctx, &title, &question, entries_before)?;
+            existing_work = dup.is_some();
         }
         if let Some(dup) = dup {
-            return Err(dup_error(dup, src.is_some()));
+            return Err(dup_error(dup, src.is_some(), existing_work));
         }
         let subject = src.as_ref().map_or_else(|| "general".into(), |s| format!("{SOURCED_SUBJECT_PREFIX}{}", s.lease.id));
         let entry = store_ask(ctx, AskKind::Question, person, AskInput { title, question, why, targets, subject }, !queued, request_id)?;
@@ -413,30 +419,44 @@ pub fn question_view(ctx: &Ctx, r: &EntryRow, boundary: Option<&str>) -> Res<Val
     Ok(question_projection(ctx, r, login, task, &boundary))
 }
 
-/// One page of the formal question list, oldest first, one envelope boundary per response (GET /api/v1/questions).
-/// Filters and offset/limit run in SQL before rows are materialized, so only the kept page is projected. A question
-/// waiting in the review queue or rejected there is not on the formal list (ADR 0041). Task state, asker login and
-/// lease counts are loaded for the whole page in two statements, never per row. `boundary`: None draws one.
-/// `target`: only the questions about this record or graph node. `id`: only this question. `limit`: None keeps every
-/// row from `offset` on.
-pub fn question_views_page(
-    ctx: &Ctx, boundary: Option<&str>, target: Option<&str>, id: Option<&str>, offset: usize, limit: Option<usize>,
-) -> Res<Vec<Value>> {
+/// One page of the formal question list plus total matching row count, oldest or newest first, one envelope boundary
+/// per response (GET /api/v1/questions). Filters and offset/limit run in SQL before rows are materialized, so only the
+/// kept page is projected. A question waiting in the review queue or rejected there is not on the formal list (ADR 0041).
+/// Task state, asker login and lease counts are loaded for the whole page in two statements, never per row.
+/// `boundary`: None draws one. `target`: only the questions about this record or graph node. `id`: only this question.
+/// `limit`: None keeps every row from `offset` on. `newest_first`: true orders by `e.at DESC, e.id DESC`.
+pub fn question_views_page_with_total(
+    ctx: &Ctx, boundary: Option<&str>, target: Option<&str>, id: Option<&str>, offset: usize, limit: Option<usize>, newest_first: bool,
+) -> Res<(usize, Vec<Value>)> {
     let boundary = boundary.map_or_else(|| new_boundary(ctx), str::to_owned);
+    let build_filter = |args: &mut Args| -> String {
+        let mut filter = String::from(
+            "e.kind = 'question' AND e.id NOT IN (SELECT question FROM question_reviews WHERE decision != 'approved')",
+        );
+        if let Some(id) = id {
+            filter.push_str(" AND e.id = ");
+            filter.push_str(&args.put(id.to_owned()));
+        }
+        if let Some(target) = target.filter(|target| !target.is_empty()) {
+            let target = args.put(target.to_owned());
+            filter.push_str(&format!(
+                " AND (instr({target}, ',') = 0 AND instr(',' || e.link || ',', ',' || {target} || ',') > 0)"
+            ));
+        }
+        filter
+    };
+    let mut count_args = Args::default();
+    let count_filter = build_filter(&mut count_args);
+    let total = ctx.db.count(
+        &format!("SELECT COUNT(*) AS n FROM implementer_entries e WHERE {count_filter}"),
+        count_args.params(),
+    )? as usize;
+    if total == 0 || offset >= total {
+        return Ok((total, vec![]));
+    }
     let mut args = Args::default();
-    let mut filter = String::from(
-        "e.kind = 'question' AND e.id NOT IN (SELECT question FROM question_reviews WHERE decision != 'approved')",
-    );
-    if let Some(id) = id {
-        filter.push_str(" AND e.id = ");
-        filter.push_str(&args.put(id.to_owned()));
-    }
-    if let Some(target) = target.filter(|target| !target.is_empty()) {
-        let target = args.put(target.to_owned());
-        filter.push_str(&format!(
-            " AND (instr({target}, ',') = 0 AND instr(',' || e.link || ',', ',' || {target} || ',') > 0)"
-        ));
-    }
+    let filter = build_filter(&mut args);
+    let order = if newest_first { "e.at DESC, e.id DESC" } else { "e.at, e.id" };
     let limit = limit.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX));
     let offset = i64::try_from(offset).unwrap_or(i64::MAX);
     let sql = format!(
@@ -445,7 +465,7 @@ pub fn question_views_page(
          FROM implementer_entries e
          LEFT JOIN people p ON p.id = e.author
          LEFT JOIN tasks t ON t.id = e.round_task
-         WHERE {filter} ORDER BY e.at, e.id LIMIT {} OFFSET {}",
+         WHERE {filter} ORDER BY {order} LIMIT {} OFFSET {}",
         args.put(limit),
         args.put(offset),
     );
@@ -471,7 +491,7 @@ pub fn question_views_page(
         );
         ctx.db.all::<(String, i64, i64, i64)>(&sql, counts_args.params())?.into_iter().map(|(task, a, f, m)| (task, (a, f, m))).collect()
     };
-    rows.into_iter().map(|row| {
+    let projected = rows.into_iter().map(|row| {
         let task = match (row.round_task.as_deref().filter(|id| !id.is_empty()), row.task_base_state.as_deref()) {
             (Some(id), Some(base)) => {
                 let (active, fulfilled, merged) = counts.get(id).copied().unwrap_or((0, 0, 0));
@@ -489,7 +509,15 @@ pub fn question_views_page(
             category: row.category, body: row.body, link: row.link, round_task: row.round_task, why: row.why, at: row.at,
         };
         Ok(question_projection(ctx, &entry, row.asker_login, task, &boundary))
-    }).collect()
+    }).collect::<Res<Vec<_>>>()?;
+    Ok((total, projected))
+}
+
+/// One page of the formal question list, oldest first, one envelope boundary per response.
+pub fn question_views_page(
+    ctx: &Ctx, boundary: Option<&str>, target: Option<&str>, id: Option<&str>, offset: usize, limit: Option<usize>,
+) -> Res<Vec<Value>> {
+    question_views_page_with_total(ctx, boundary, target, id, offset, limit, false).map(|(_, rows)| rows)
 }
 
 /// Every question on the formal list, oldest first, one envelope boundary per response (snapshot, export); the

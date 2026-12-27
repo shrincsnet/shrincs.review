@@ -698,8 +698,11 @@ async fn many_writes_at_once() {
             events.sort();
             assert_eq!(events, [200, 409], "the same delivery twice");
             assert_eq!(api.event(json!({ "type": "pr.merged", "pr": 900 + n })).await.0, 200);
+            // Issues #132284, #133436: `pr.merged` fulfills the matching author lease automatically, so a subsequent
+            // `release` with `reason: "submitted"` refuses with `400 lease-fulfilled`.
             let (status, body) = api.post(&format!("/api/v1/leases/{lease}/release"), Some(&token), json!({ "reason": "submitted" })).await;
-            assert_eq!(status, 200, "{body}");
+            assert_eq!(status, 400, "{body}");
+            assert_eq!(body["reason"], "lease-fulfilled", "{body}");
             // Asks for the answered tasks, which the merge has just changed.
             let (status, body) = api.post("/api/v1/leases/next", Some(&token), json!({ "agent": agent("")["agent"] })).await;
             assert!(status == 200 || body["error"] == "no-work", "{status} {body}");
@@ -710,7 +713,8 @@ async fn many_writes_at_once() {
     assert!(reader.join().unwrap() > 0);
     for (sql, n) in [
         ("SELECT COUNT(*) AS n FROM notes", PEOPLE * NOTES), ("SELECT COUNT(DISTINCT content) AS n FROM notes", PEOPLE * NOTES), ("SELECT COUNT(*) AS n FROM prs WHERE state = 'merged'", PEOPLE),
-        ("SELECT COUNT(*) AS n FROM leases WHERE release_reason = 'submitted' AND hb_seq = 1", PEOPLE), ("SELECT COUNT(*) AS n FROM audit WHERE op = 'lease.release'", PEOPLE),
+        ("SELECT COUNT(*) AS n FROM leases WHERE state = 'fulfilled' AND hb_seq = 1", PEOPLE), ("SELECT COUNT(*) AS n FROM submissions WHERE closing = 1", PEOPLE),
+        ("SELECT COUNT(*) AS n FROM audit WHERE op = 'lease.fulfill'", PEOPLE),
     ] {
         assert_eq!(api.rows(sql), [json!({ "n": n })], "{sql}");
     }
