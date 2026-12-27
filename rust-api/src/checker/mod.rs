@@ -36,5 +36,6 @@ pub mod schema;
 pub mod text;
 pub mod throughput;
 pub mod validate;
+pub mod web_draft;
 pub mod window;
 pub mod yaml;

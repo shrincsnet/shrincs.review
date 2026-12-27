@@ -100,7 +100,7 @@ fn a_quote_does_not_end_the_curl_example() {
     let env = Env::new();
     let ctx = env.app.ctx(Db::hold(&env.db));
     let targets = ["SPC-x'; touch /tmp/owned; '".to_owned()];
-    let input = LeaseKnowledgeInput { task_id: "TASK-000001", targets: &targets, pins: &[], subject: None, site_origin: "https://x.example", independent: true, built_at: None };
+    let input = LeaseKnowledgeInput { task_id: "TASK-000001", targets: &targets, pins: &[], subject: None, site_origin: "https://x.example", independent: true, built_at: None, ..Default::default() };
     let v = build_lease_knowledge_context(&ctx, None, &input, "b").unwrap();
     let curl = v["mcp_curl_example"].as_str().unwrap();
     let (_, sent) = curl.split_once(" -d '").unwrap();

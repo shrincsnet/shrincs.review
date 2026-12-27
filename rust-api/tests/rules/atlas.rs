@@ -49,6 +49,7 @@ pub fn compare(first: &Value, c: &Value) -> Found {
         let (targets, pins) = (strings(&l["targets"]), strings(&l["pins"]));
         build_lease_knowledge_context(&ctx, atlas, &LeaseKnowledgeInput {
             task_id: l["taskId"].as_str().unwrap(), targets: &targets, pins: &pins, subject: l["subject"].as_str(), site_origin: "https://x", independent: l["independent"] == true, built_at: l["builtAt"].as_str(),
+            ..Default::default()
         }, "b0unda4z").unwrap()
     }).collect() };
     let (leases, no_atlas) = (contexts(Some(&a)), contexts(None));

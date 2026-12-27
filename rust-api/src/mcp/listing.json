@@ -34,7 +34,7 @@
   {
    "name": "search",
    "title": "Search records",
-   "description": "Full-text search across findings, reviews, decisions, leads, follow-ups, graph nodes, coverage notes, graveyard entries, tasks and pins, with a strong exact case-insensitive boost for identifier/symbol queries (snake_case, camelCase, paths such as r_chain_pre_coord or src/foo.cpp). Filters: kinds, baseline, severity, state. Paginated.",
+   "description": "Full-text search across findings, reviews, decisions, leads, follow-ups, graph nodes, coverage notes, graveyard entries, tasks and pins, with IDF relevance weighting and a strong exact case-insensitive boost for record IDs and identifier/symbol queries (snake_case, camelCase, paths such as r_chain_pre_coord or src/foo.cpp). For duplicate discovery before filing or asking a question, prefer duplicate_check (and its advisory related list). Filters: kinds, baseline, severity, state. Paginated.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -113,7 +113,7 @@
   {
    "name": "get",
    "title": "Get a record",
-   "description": "Any record by ID (FND-, REV-, DEC-, LEAD-, LEAD-auto-, GRV-, COV-, TASK-, SPC-, CON-, COD-, IMP-, QST-, PIN-…), with its links, pins, incoming references and enveloped text. Long bodies page with body_offset. For graph nodes (SPC-, CON-, COD-, IMP-, PRF-), `state` (draft, accepted, rejected, deprecated) reflects derived review/designation status and does not disqualify an existing node on main from being cited or used as a task, link, or follow-up target.",
+   "description": "Any record by ID (FND-, REV-, DEC-, LEAD-, LEAD-auto-, GRV-, COV-, TASK-, ASK-, SPC-, CON-, COD-, IMP-, QST-, PIN-…), with its links, pins, incoming references and enveloped text. Long bodies page with body_offset. For graph nodes (SPC-, CON-, COD-, IMP-, PRF-), `state` (draft, accepted, rejected, deprecated) reflects derived review/designation status and does not disqualify an existing node on main from being cited or used as a task, link, or follow-up target.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -761,6 +761,10 @@
       "description": "Items per section (default 5, at most 15).",
       "minimum": 1,
       "maximum": 15
+     },
+     "compact": {
+      "type": "boolean",
+      "description": "When true, applies a compact soft byte budget (~48 KB) by trimming section item lists and topic rollups cleanly with explicit omission metadata."
      }
     },
     "required": [],
@@ -990,7 +994,7 @@
   {
    "name": "duplicate_check",
    "title": "Duplicate check",
-   "description": "For a draft title (and optional question or claim): the nearest existing leads, tasks, findings, follow-ups and graveyard entries, using the follow-up normalisation and dedupe rule (ADR 0016), plus advisory ranked related prior records (including merged graveyards) that never change the duplicate decision.",
+   "description": "For a draft title (and optional question or claim): the nearest existing leads, tasks, findings, follow-ups and graveyard entries, using the follow-up normalisation and dedupe rule (ADR 0016), plus advisory ranked related prior records (including merged graveyards) that never change the duplicate decision. Pass optional task or lease to exclude your own assigned task and its subject from triggering duplicate: true (still shown in nearest with self_match: true).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -998,12 +1002,22 @@
       "type": "string",
       "description": "Draft title.",
       "minLength": 1,
-      "maxLength": 300
+      "maxLength": 2000
      },
      "question": {
       "type": "string",
       "description": "Draft question, claim or hypothesis to search for (up to 2000 UTF-16 code units here; an astral character counts as 2). Search-only: ask_question accepts at most 1000 UTF-16 code units.",
       "maxLength": 2000
+     },
+     "task": {
+      "type": "string",
+      "description": "Optional task ID (TASK-...) you are currently working on; excludes this task and its own subject from triggering duplicate: true.",
+      "pattern": "^TASK-[0-9]{4,}$"
+     },
+     "lease": {
+      "type": "string",
+      "description": "Optional lease ID (LSE-...) you are currently working under; resolves its task and excludes that task and its subject from triggering duplicate: true.",
+      "pattern": "^LSE-[A-Za-z0-9_-]{1,64}$"
      },
      "limit": {
       "type": "integer",

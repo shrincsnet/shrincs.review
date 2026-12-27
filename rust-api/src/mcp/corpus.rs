@@ -384,39 +384,65 @@ impl Corpus {
         }
     }
 
-    /// `score` for every entry that scores above zero: 1000 for the entry with the ID `raw`; otherwise, for each of the first
-    /// 16 words of the query, 3 when the title holds it and 1 when another text or the ID does, plus a strong exact
+    /// `score` for every entry that scores above zero: `EXACT_ID_SCORE` for the entry with the ID `raw`; for single
+    /// record-ID queries, exact-ID plus full-identifier matching without splitting prefixes; otherwise, IDF-weighted
+    /// title/body scoring across up to 16 query terms with stopword-aware minimum-term matching and a strong exact
     /// case-insensitive boost when `raw` is an identifier/symbol query (see `identifier_query`).
     pub fn scores(&self, words: &[String], raw: &str) -> Vec<(u32, Live<'_>)> {
-        let words = &words[..words.len().min(MAX_QUERY_TOKENS)];
+        if let Some(id_q) = record_id_query(raw) {
+            let mut score = vec![0u32; self.len()];
+            score.par_iter_mut().enumerate().for_each(|(i, s)| *s = self.at(i as u32).entry.identifier_boost(id_q));
+            for candidate in [id_q, raw] {
+                if candidate.is_empty() {
+                    continue;
+                }
+                let lower = candidate.to_lowercase();
+                if let Some(&i) = self.base.lower_index.get(&lower) {
+                    score[i as usize] = EXACT_ID_SCORE;
+                }
+                for (k, i) in &self.base.lower_dups {
+                    if *k == lower {
+                        score[*i as usize] = EXACT_ID_SCORE;
+                    }
+                }
+                if let Some(&i) = self.derived_lower_index.get(&lower) {
+                    score[i as usize] = EXACT_ID_SCORE;
+                }
+            }
+            return score.into_iter().enumerate().filter(|(_, s)| *s > 0).map(|(i, s)| (s, self.at(i as u32))).collect();
+        }
+
+        let mut query_terms: Vec<&str> = Vec::with_capacity(words.len().min(MAX_QUERY_TOKENS));
+        for w in words.iter().take(MAX_QUERY_TOKENS) {
+            if !w.is_empty() && !query_terms.contains(&w.as_str()) {
+                query_terms.push(w.as_str());
+            }
+        }
+        let has_informative = query_terms.iter().any(|w| !is_search_stopword(w));
+        let informative_terms = query_terms.iter().filter(|w| !has_informative || !is_search_stopword(w)).count();
+        let corpus_n = self.len().max(1) as f64;
         let base = || self.base.words.get_or_init(|| WordIndex::build(&self.base.entries));
         let derived = || self.derived_words.get_or_init(|| WordIndex::build(&self.derived));
-        let base_len = self.base.entries.len() as u32;
+        let base_len = self.base.entries.len();
         let mut score = vec![0u32; self.len()];
-        for w in words {
-            if w.is_empty() {
-                continue;
-            }
-            if is_ascii_alnum(w) {
-                if let Some((title, any)) = base().get(w) {
-                    add_postings(&mut score, 0, title, any);
+        let mut matched = vec![0u8; self.len()];
+        let mut exact_or_ident = vec![false; self.len()];
+
+        for &w in &query_terms {
+            let informative = !has_informative || !is_search_stopword(w);
+            if is_ascii_alnum(w) || !w.is_ascii() {
+                let b_post = base().get(w);
+                let d_post = (!self.derived.is_empty()).then(|| derived().get(w)).flatten();
+                let df = b_post.map_or(0, |(_, any)| any.len()) + d_post.map_or(0, |(_, any)| any.len());
+                if df == 0 {
+                    continue;
                 }
-                if !self.derived.is_empty()
-                    && let Some((title, any)) = derived().get(w)
-                {
-                    add_postings(&mut score, base_len as usize, title, any);
+                let (body_w, title_w) = idf_weights(corpus_n, df, informative);
+                if let Some((title, any)) = b_post {
+                    add_postings_weighted(&mut score, &mut matched, 0, title, any, body_w, title_w, informative);
                 }
-                continue;
-            }
-            if !w.is_ascii() {
-                // Unicode tokens are indexed from `tokens` (NFKC-normalised, lowercased): lookup only.
-                if let Some((title, any)) = base().get(w) {
-                    add_postings(&mut score, 0, title, any);
-                }
-                if !self.derived.is_empty()
-                    && let Some((title, any)) = derived().get(w)
-                {
-                    add_postings(&mut score, base_len as usize, title, any);
+                if let Some((title, any)) = d_post {
+                    add_postings_weighted(&mut score, &mut matched, base_len, title, any, body_w, title_w, informative);
                 }
                 continue;
             }
@@ -425,26 +451,78 @@ impl Corpus {
             if parts.is_empty() {
                 continue;
             }
-            score_compound(w, &parts, base(), &self.base.entries, 0, &mut score);
+            let mut hits: Vec<(usize, bool)> = Vec::new();
+            collect_compound(w, &parts, base(), &self.base.entries, 0, &mut hits);
             if !self.derived.is_empty() {
-                score_compound(w, &parts, derived(), &self.derived, base_len as usize, &mut score);
+                collect_compound(w, &parts, derived(), &self.derived, base_len, &mut hits);
+            }
+            if hits.is_empty() {
+                continue;
+            }
+            let (body_w, title_w) = idf_weights(corpus_n, hits.len(), informative);
+            for (idx, in_title) in hits {
+                score[idx] = score[idx].saturating_add(if in_title { title_w } else { body_w });
+                if informative {
+                    matched[idx] = matched[idx].saturating_add(1);
+                }
+            }
+        }
+        for (s, &m) in score.iter_mut().zip(&matched) {
+            if m > 1 {
+                *s = s.saturating_add(u32::from(m) * 2);
             }
         }
         if let Some(ident) = identifier_query(raw) {
-            score.par_iter_mut().enumerate().for_each(|(i, s)| *s = s.saturating_add(self.at(i as u32).entry.identifier_boost(ident)));
+            let boosts: Vec<u32> = (0..self.len()).into_par_iter().map(|i| self.at(i as u32).entry.identifier_boost(ident)).collect();
+            for (i, boost) in boosts.into_iter().enumerate() {
+                if boost > 0 {
+                    score[i] = score[i].saturating_add(boost);
+                    exact_or_ident[i] = true;
+                }
+            }
         }
         if !raw.is_empty() {
             let raw_lower = raw.to_lowercase();
             if let Some(&i) = self.base.lower_index.get(&raw_lower) {
                 score[i as usize] = EXACT_ID_SCORE;
+                exact_or_ident[i as usize] = true;
             }
             for (k, i) in &self.base.lower_dups {
                 if *k == raw_lower {
                     score[*i as usize] = EXACT_ID_SCORE;
+                    exact_or_ident[*i as usize] = true;
                 }
             }
             if let Some(&i) = self.derived_lower_index.get(&raw_lower) {
                 score[i as usize] = EXACT_ID_SCORE;
+                exact_or_ident[i as usize] = true;
+            }
+        }
+        if informative_terms >= 2 {
+            let min_terms = ((informative_terms as f64 * 0.6).ceil() as u8).clamp(2, informative_terms as u8);
+            let strict: Vec<(u32, Live<'_>)> = score
+                .iter()
+                .enumerate()
+                .filter(|&(i, &s)| s > 0 && (matched[i] >= min_terms || exact_or_ident[i]))
+                .map(|(i, &s)| (s, self.at(i as u32)))
+                .collect();
+            if !strict.is_empty() {
+                return strict;
+            }
+            for threshold in (1..min_terms).rev() {
+                let mut fallback: Vec<(u32, Live<'_>)> = score
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, &s)| s > 0 && matched[i] >= threshold)
+                    .map(|(i, &s)| (s, self.at(i as u32)))
+                    .collect();
+                if !fallback.is_empty() {
+                    if threshold == 1 && fallback.len() > FALLBACK_SINGLE_TERM_CAP {
+                        fallback.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::checker::text::locale_cmp(&a.1.id, &b.1.id)));
+                        fallback.truncate(FALLBACK_SINGLE_TERM_CAP);
+                    }
+                    return fallback;
+                }
             }
         }
         score.into_iter().enumerate().filter(|(_, s)| *s > 0).map(|(i, s)| (s, self.at(i as u32))).collect()
@@ -1066,6 +1144,16 @@ fn build(ctx: &Ctx, repo: Option<&Arc<RepoContent>>) -> Res<Corpus> {
                 }
             }
             "node" => now.0 = derived_all.nodes.get(&e.id).and_then(Value::as_str).map(str::to_owned),
+            "graveyard" => {
+                let amnesty = crate::checker::derive::is_amnesty_promoted_graveyard(&e.record)
+                    && e.record.str("promoted_to_finding").is_some_and(|s| !s.is_empty());
+                let state = if amnesty {
+                    "superseded-by-finding"
+                } else {
+                    derived_all.nodes.get(&e.id).and_then(Value::as_str).unwrap_or("accepted")
+                };
+                now.0 = Some(state.to_owned());
+            }
             _ => {}
         }
     }
@@ -1089,10 +1177,67 @@ pub const MAX_QUERY_TOKENS: usize = 16;
 
 /// Exact record-ID score (case-insensitive).
 const EXACT_ID_SCORE: u32 = 1000;
-/// Identifier/symbol boosts, each above the maximum tokenized word score (`MAX_QUERY_TOKENS * 3`).
-const IDENTIFIER_ID_BOOST: u32 = 400;
-const IDENTIFIER_TITLE_BOOST: u32 = 240;
-const IDENTIFIER_FIELD_BOOST: u32 = 120;
+/// Identifier/symbol boosts, each above typical tokenized word scores while staying below `EXACT_ID_SCORE`.
+const IDENTIFIER_ID_BOOST: u32 = 500;
+const IDENTIFIER_TITLE_BOOST: u32 = 300;
+const IDENTIFIER_FIELD_BOOST: u32 = 180;
+/// Bounded fallback cap when a multi-term query has zero conjunctive hits and falls back to single-term matches.
+const FALLBACK_SINGLE_TERM_CAP: usize = 100;
+
+/// Common English stopwords (3+ ASCII letters) ignored when counting distinct matched query terms.
+const SEARCH_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "that", "this", "from", "into", "when", "where", "what", "which", "who",
+    "how", "why", "does", "did", "not", "are", "was", "were", "been", "being", "can", "could", "should",
+    "would", "will", "may", "might", "must", "shall", "has", "have", "had", "having", "its", "their", "our",
+    "your", "they", "them", "these", "those", "there", "here", "then", "than", "also", "only", "just",
+    "more", "most", "some", "any", "all", "each", "both", "few", "many", "much", "other", "such", "own",
+    "same", "very", "too", "about", "above", "after", "again", "against", "between", "before", "below",
+    "under", "over", "through", "during", "without", "within", "across", "along", "around", "onto", "upon",
+    "per", "via", "but", "nor", "yet", "because", "while", "until", "unless", "although", "though",
+    "whether", "either", "neither",
+];
+
+fn is_search_stopword(w: &str) -> bool {
+    SEARCH_STOPWORDS.contains(&w)
+}
+
+/// Whether `raw` is a single record-ID query (e.g. `FND-000001`, `LEAD-auto-FND-000001-1`, `GRV-012345`, `SPC-fxmss`),
+/// matched without splitting on hyphens into generic prefix tokens.
+pub fn record_id_query(raw: &str) -> Option<&str> {
+    const KNOWN_PREFIXES: &[&str] = &[
+        "fnd", "rev", "dec", "wdr", "cov", "task", "lead", "grv", "pin", "spc", "con", "cod", "imp", "qst",
+        "exp", "prf", "tvs", "adp", "dig", "top", "dos", "ask", "imn", "lse", "mis", "bug",
+    ];
+    let mut s = raw.trim();
+    for q in ['"', '`', '\''] {
+        s = s.strip_prefix(q).and_then(|x| x.strip_suffix(q)).unwrap_or(s);
+    }
+    if s.is_empty() || !s.is_ascii() || s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    let valid_tail = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if s.len() > 10 && s[..10].eq_ignore_ascii_case("lead-auto-") && valid_tail(&s[10..]) {
+        return Some(s);
+    }
+    let (prefix, rest) = s.split_once('-')?;
+    if !(2..=5).contains(&prefix.len()) || !prefix.bytes().all(|b| b.is_ascii_alphabetic()) || !valid_tail(rest) {
+        return None;
+    }
+    let upper_prefix = prefix.bytes().all(|b| b.is_ascii_uppercase());
+    let known_prefix = KNOWN_PREFIXES.iter().any(|p| prefix.eq_ignore_ascii_case(p));
+    (upper_prefix || known_prefix).then_some(s)
+}
+
+/// IDF-weighted `(body_weight, title_weight)` for one query term given corpus size `N` and posting-list `df`.
+fn idf_weights(corpus_n: f64, df: usize, informative: bool) -> (u32, u32) {
+    if !informative {
+        return (1, 2);
+    }
+    let idf = ((corpus_n + 1.0) / (df as f64 + 0.5)).ln().max(0.1);
+    let body_w = (idf * 0.8).round().clamp(1.0, 6.0) as u32;
+    let title_w = (idf * 2.0).round().clamp(f64::from(body_w) + 1.0, 14.0) as u32;
+    (body_w, title_w)
+}
 
 /// Whether `raw` is a single identifier/symbol-like query (snake_case, camelCase, path, symbol or ID), and its trimmed
 /// form. Plain multi-word prose and plain single lowercase words take tokenized search only.
@@ -1260,17 +1405,28 @@ impl WordIndex {
     }
 }
 
-/// Add one posting list to `score` at `offset`.
-fn add_postings(score: &mut [u32], offset: usize, title: &[u32], any: &[u32]) {
-    any.iter().for_each(|i| score[offset + *i as usize] += 1);
-    title.iter().for_each(|i| score[offset + *i as usize] += 2);
+/// Add one posting list to `score` and `matched` at `offset` using IDF weights.
+fn add_postings_weighted(score: &mut [u32], matched: &mut [u8], offset: usize, title: &[u32], any: &[u32], body_w: u32, title_w: u32, informative: bool) {
+    let title_extra = title_w.saturating_sub(body_w);
+    for &i in any {
+        let idx = offset + i as usize;
+        score[idx] = score[idx].saturating_add(body_w);
+        if informative {
+            matched[idx] = matched[idx].saturating_add(1);
+        }
+    }
+    for &i in title {
+        let idx = offset + i as usize;
+        score[idx] = score[idx].saturating_add(title_extra);
+    }
 }
 
-/// Score a compound ASCII query against one index (static or derived).
-fn score_compound(word: &str, parts: &[&[u8]], index: &WordIndex, entries: &[Entry], offset: usize, score: &mut [u32]) {
+/// Collect `(global_entry_idx, in_title)` matches for a compound ASCII query against one index (static or derived).
+fn collect_compound(word: &str, parts: &[&[u8]], index: &WordIndex, entries: &[Entry], offset: usize, out: &mut Vec<(usize, bool)>) {
     let exact = is_ascii_ident(word).then(|| index.get(word)).flatten();
-    if let Some((exact_title, exact_any)) = exact {
-        add_postings(score, offset, exact_title, exact_any);
+    let (exact_title, exact_any) = exact.map_or((&[][..], &[][..]), |(t, a)| (t.as_slice(), a.as_slice()));
+    for &entry_idx in exact_any {
+        out.push((offset + entry_idx as usize, exact_title.binary_search(&entry_idx).is_ok()));
     }
     // Every entry matching `has_word(_, w)` MUST contain every maximal `[a-z0-9]` run in `w`.
     // Intersect the parts' posting lists so compound/hyphenated/underscored queries stay O(min posting list).
@@ -1278,21 +1434,24 @@ fn score_compound(word: &str, parts: &[&[u8]], index: &WordIndex, entries: &[Ent
     let Some(part_postings) = part_postings else { return };
     let any_lists: Vec<&[u32]> = part_postings.iter().map(|(_, any)| any.as_slice()).collect();
     let candidates = intersect_sorted(&any_lists);
-    let (exact_title, exact_any) = exact.map_or((&[][..], &[][..]), |(t, a)| (t.as_slice(), a.as_slice()));
     for entry_idx in candidates {
         if exact_title.binary_search(&entry_idx).is_ok() {
             continue;
         }
         if exact_any.binary_search(&entry_idx).is_ok() {
-            // Already got +1 from exact_any; only check if `w` also appears as a sub-identifier in title.
             if part_postings.iter().all(|(t, _)| t.binary_search(&entry_idx).is_ok())
                 && has_word(&entries[entry_idx as usize].title().to_lowercase(), word)
             {
-                score[offset + entry_idx as usize] += 2;
+                if let Some(pos) = out.iter().position(|(idx, _)| *idx == offset + entry_idx as usize) {
+                    out[pos].1 = true;
+                }
             }
             continue;
         }
-        score[offset + entry_idx as usize] += entries[entry_idx as usize].score_word(word);
+        let s = entries[entry_idx as usize].score_word(word);
+        if s > 0 {
+            out.push((offset + entry_idx as usize, s >= 3));
+        }
     }
 }
 

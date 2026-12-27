@@ -3036,6 +3036,9 @@ pub fn work_packet(ctx: &Ctx, l: &LeaseRow) -> Res<Value> {
     let atlas = lease_atlas(ctx)?;
     let knowledge = build_lease_knowledge_context(ctx, atlas.as_ref().map(|a| &*a.0), &LeaseKnowledgeInput {
         task_id: &t.id, targets: &target_ids, pins: &pins, subject: t.subject.as_deref(), site_origin: &ctx.config.site_origin, independent, built_at: atlas.as_ref().map(|a| a.1.as_str()),
+        task_title: (!independent && !t.title.is_empty()).then_some(t.title.as_str()),
+        task_scope: (!independent && !t.scope.is_empty()).then_some(t.scope.as_str()),
+        parent_task: (!independent).then_some(t.parent_task.as_deref()).flatten().filter(|p| !p.is_empty()),
     }, &boundary)?;
     let lease = lease_public_with_reserved(ctx, l, &reserved, Some(&boundary))?;
     let mut task = json!({

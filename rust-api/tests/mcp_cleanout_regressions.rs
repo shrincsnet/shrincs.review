@@ -57,6 +57,7 @@ fn issue_51153_curl_example_and_auth_isolation_from_anonymous_work_budget() {
                 site_origin: "https://shrincs.review",
                 independent,
                 built_at: None,
+                ..Default::default()
             };
             let atlas = (!independent).then(|| {
                 build_knowledge_atlas(
@@ -679,6 +680,7 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
         site_origin: "https://shrincs.review",
         independent: false,
         built_at: None,
+        ..Default::default()
     };
     let kctx = build_lease_knowledge_context(&ctx, Some(&atlas), &input, "BND").unwrap();
     let ids: Vec<&str> = kctx["prior_holds"]
