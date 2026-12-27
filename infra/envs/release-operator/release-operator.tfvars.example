@@ -1,0 +1,8 @@
+# Example operator tfvars for infra/envs/release-operator (copy to a private file outside Git; never commit *.tfvars).
+account_id            = "097610387654"
+region                = "us-east-1"
+name_prefix           = "shrincs-release-op"
+instance_type         = "m7g.2xlarge" # Native ARM64 Graviton3 (8 vCPU, 32 GiB RAM); c7g.2xlarge (16 GiB) also supported
+root_volume_gb        = 100
+enable_idle_autostop  = true
+idle_autostop_minutes = 120

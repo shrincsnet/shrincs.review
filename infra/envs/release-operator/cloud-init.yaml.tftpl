@@ -1,0 +1,146 @@
+#cloud-config
+# Dedicated, agent-free Release Operator EC2 bootstrap (Ubuntu 24.04 LTS ARM64).
+# - Disables SSH (SSM Session Manager only).
+# - Installs pinned Docker, OpenTofu ${tofu_version}, AWS CLI v2, GitHub CLI, and Bun ${bun_version}.
+# - Creates private 0700 operator directories and optional idle auto-stop timer.
+
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - docker.io
+  - docker-buildx
+  - git
+  - gnupg
+  - jq
+  - tar
+  - unzip
+  - util-linux
+  - zstd
+
+write_files:
+  - path: /usr/local/sbin/shrincs-operator-bootstrap.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      # 1. Disable SSH daemon completely (access is AWS SSM Session Manager only).
+      systemctl disable --now ssh.service ssh.socket 2>/dev/null || true
+      systemctl mask ssh.service ssh.socket 2>/dev/null || true
+
+      # 2. Ensure SSM agent & Docker are enabled and running.
+      systemctl enable --now docker.service
+      usermod -aG docker ubuntu
+      snap start amazon-ssm-agent 2>/dev/null || systemctl enable --now amazon-ssm-agent 2>/dev/null || true
+
+      # 3. Install AWS CLI v2 (aarch64).
+      if ! command -v aws >/dev/null 2>&1; then
+        tmp="$(mktemp -d)"
+        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip" -o "$tmp/awscliv2.zip"
+        unzip -q "$tmp/awscliv2.zip" -d "$tmp"
+        "$tmp/aws/install" --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+        rm -rf "$tmp"
+      fi
+
+      # 4. Install pinned OpenTofu ${tofu_version} (linux_arm64) with SHA-256 verification.
+      if ! tofu version 2>/dev/null | grep -q "v${tofu_version}"; then
+        tmp="$(mktemp -d)"
+        base="https://github.com/opentofu/opentofu/releases/download/v${tofu_version}"
+        zip="tofu_${tofu_version}_linux_arm64.zip"
+        sums="tofu_${tofu_version}_SHA256SUMS"
+        curl -fsSL "$base/$zip" -o "$tmp/$zip"
+        curl -fsSL "$base/$sums" -o "$tmp/$sums"
+        (cd "$tmp" && grep "  $zip$" "$sums" | sha256sum -c -)
+        unzip -q "$tmp/$zip" tofu -d /usr/local/bin
+        chmod 0755 /usr/local/bin/tofu
+        rm -rf "$tmp"
+      fi
+
+      # 5. Install GitHub CLI (gh) from official apt repository.
+      if ! command -v gh >/dev/null 2>&1; then
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+        chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+          > /etc/apt/sources.list.d/github-cli.list
+        apt-get update -qq
+        apt-get install -y -qq gh
+      fi
+
+      # 6. Install pinned Bun ${bun_version} for the ubuntu operator user and symlink into /usr/local/bin.
+      if ! su - ubuntu -c 'command -v bun >/dev/null 2>&1 && bun --version | grep -qx "${bun_version}"'; then
+        su - ubuntu -c 'curl -fsSL https://bun.sh/install | bash -s "bun-v${bun_version}"'
+      fi
+      ln -sf /home/ubuntu/.bun/bin/bun /usr/local/bin/bun
+      ln -sf /home/ubuntu/.bun/bin/bunx /usr/local/bin/bunx
+
+      # 7. Prepare private (0700) operator directories.
+      su - ubuntu -c 'umask 077 && mkdir -p "$HOME/.config" "$HOME/.aws" "$HOME/.local/state/shrincs-releases/worktrees"'
+
+%{ if enable_idle_autostop ~}
+  - path: /usr/local/sbin/shrincs-idle-autostop.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      IDLE_LIMIT_MIN="${idle_autostop_minutes}"
+      STAMP_FILE="/run/shrincs-operator-last-active"
+      now="$(date +%s)"
+
+      busy=0
+      # Active interactive login / SSM sessions?
+      if who | grep -q .; then busy=1; fi
+      if pgrep -f "ssm-session-worker" >/dev/null 2>&1; then busy=1; fi
+      # Active release, packaging, Docker, or OpenTofu work?
+      if pgrep -x "tofu" >/dev/null 2>&1; then busy=1; fi
+      if pgrep -f "shrincs-deploy|release:prepare|release:deploy|package:rust-api|docker build" >/dev/null 2>&1; then busy=1; fi
+      if [[ -f /home/ubuntu/.shrincs-release.lock ]] && fuser /home/ubuntu/.shrincs-release.lock >/dev/null 2>&1; then busy=1; fi
+
+      if [[ "$busy" -eq 1 ]] || [[ ! -f "$STAMP_FILE" ]]; then
+        printf '%s\n' "$now" > "$STAMP_FILE"
+        exit 0
+      fi
+
+      last="$(cat "$STAMP_FILE" 2>/dev/null || echo "$now")"
+      idle_min=$(( (now - last) / 60 ))
+      if (( idle_min >= IDLE_LIMIT_MIN )); then
+        logger -t shrincs-idle-autostop "Operator box idle for $${idle_min}m (>= $${IDLE_LIMIT_MIN}m); powering off cleanly."
+        /sbin/shutdown -h now "shrincs-release-operator idle auto-stop"
+      fi
+
+  - path: /etc/systemd/system/shrincs-idle-autostop.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Power off release-operator EC2 when completely idle
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/shrincs-idle-autostop.sh
+
+  - path: /etc/systemd/system/shrincs-idle-autostop.timer
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Check release-operator idle status every 5 minutes
+
+      [Timer]
+      OnBootSec=15min
+      OnUnitActiveSec=5min
+
+      [Install]
+      WantedBy=timers.target
+%{ endif ~}
+
+runcmd:
+  - /usr/local/sbin/shrincs-operator-bootstrap.sh
+%{ if enable_idle_autostop ~}
+  - systemctl daemon-reload
+  - systemctl enable --now shrincs-idle-autostop.timer
+%{ endif ~}
