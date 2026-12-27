@@ -678,6 +678,6 @@ mod tests {
         prioritize_unchecked_and_lru(&mut rows, &checked);
         let ordered: Vec<i64> = rows.into_iter().map(|c| c.pr).collect();
         assert_eq!(ordered, vec![1005, 1004, 1002, 1001]);
-        assert!(MAX_OPEN_PULL_PAGES >= 150);
+        const _: () = assert!(MAX_OPEN_PULL_PAGES >= 150);
     }
 }
