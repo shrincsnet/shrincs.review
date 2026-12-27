@@ -1,0 +1,312 @@
+	.file	"fcmov.c"
+.text
+	.balign 2
+	.global	w
+	.type	w, @function
+w:
+; start of function
+; framesize_regs:     28
+; framesize_locals:   14
+; framesize_outgoing: 0
+; framesize:          42
+; elim ap -> fp       32
+; elim fp -> sp       14
+; saved regs: R4 R5 R6 R7 R8 R9 R10
+	; start of prologue
+	PUSHM.A	#7, R10
+	SUBA	#14, R1
+	; end of prologue
+	MOVA	R13, R4
+	MOV.W	R14, 12(R1)
+	MOV.W	12(R1), R15
+	MOV.W	R15, R14
+	RPT	#15 { RRAX.W	R14
+	MOV.W	R15, R13
+	ADD.W	#-1, R13
+	MOV.W	R13, 8(R1)
+	MOV.B	#1, R10
+	CMP.W	#0, R15 { JNE	.L2
+	MOV.B	#0, R10
+.L2:
+	MOV.W	R14, R13
+	ADD.W	#-1, R13
+	MOV.B	#1, R9
+	CMP.W	#0, R14 { JNE	.L3
+	MOV.B	#0, R9
+.L3:
+	ADD.W	R13, R10
+	MOV.W	R10, @R1
+	MOV.B	#1, R10
+	CMP.W	R13, @R1 { JLO	.L4
+	MOV.B	#0, R10
+.L4:
+	BIS.W	R10, R9
+	MOV.B	#1, R10
+	CMP.W	R14, R13 { JLO	.L5
+	MOV.B	#0, R10
+.L5:
+	ADD.W	R13, R9
+	MOV.W	R9, 2(R1)
+	MOV.B	#1, R9
+	CMP.W	R13, 2(R1) { JLO	.L6
+	MOV.B	#0, R9
+.L6:
+	BIS.W	R9, R10
+	ADD.W	R13, R10
+	MOV.W	R10, 6(R1)
+	MOV.B	#0, R13
+	SUB.W	R15, R13
+	MOV.W	R13, 10(R1)
+	MOV.B	#1, R13
+	CMP.W	#0, R15 { JNE	.L7
+	MOV.B	#0, R13
+.L7:
+	MOV.W	#0, R5 { SUB.W	R14, R5
+	MOV.B	#1, R15
+	CMP.W	#0, R14 { JNE	.L8
+	MOV.B	#0, R15
+.L8:
+	MOV.W	R5, R14
+	SUB.W	R13, R14
+	MOV.W	R14, 4(R1)
+	MOV.B	#1, R13
+	CMP.W	R14, R5 { JLO	.L9
+	MOV.B	#0, R13
+.L9:
+	BIS.W	R13, R15
+	MOV.B	#1, R14
+	CMP.W	#0, R5 { JNE	.L10
+	MOV.B	#0, R14
+.L10:
+	MOV.W	R5, R13 { SUB.W	R15, R13
+	MOV.B	#1, R15
+	CMP.W	R13, R5 { JLO	.L11
+	MOV.B	#0, R15
+.L11:
+	BIS.W	R15, R14
+	SUB.W	R14, R5
+	MOV.W	8(R1), R11
+	AND.W	@R12, R11
+	MOV.W	@R1, R7
+	AND.W	2(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	4(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	6(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	@R4, R6
+	MOV.W	4(R1), R8
+	AND.W	2(R4), R8
+	MOV.W	4(R4), R10
+	AND.W	R13, R10
+	MOV.W	6(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, @R12
+	BIS.W	R8, R7
+	MOV.W	R7, 2(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 4(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 6(R12)
+	MOV.W	8(R1), R11
+	AND.W	8(R12), R11
+	MOV.W	@R1, R7
+	AND.W	10(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	12(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	14(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	8(R4), R6
+	MOV.W	4(R1), R8
+	AND.W	10(R4), R8
+	MOV.W	12(R4), R10
+	AND.W	R13, R10
+	MOV.W	14(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, 8(R12)
+	BIS.W	R8, R7
+	MOV.W	R7, 10(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 12(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 14(R12)
+	MOV.W	8(R1), R11
+	AND.W	16(R12), R11
+	MOV.W	@R1, R7
+	AND.W	18(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	20(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	22(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	16(R4), R6
+	MOV.W	4(R1), R8
+	AND.W	18(R4), R8
+	MOV.W	20(R4), R10
+	AND.W	R13, R10
+	MOV.W	22(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, 16(R12)
+	BIS.W	R8, R7
+	MOV.W	R7, 18(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 20(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 22(R12)
+	MOV.W	8(R1), R11
+	AND.W	24(R12), R11
+	MOV.W	@R1, R7
+	AND.W	26(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	28(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	30(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	24(R4), R6
+	MOV.W	4(R1), R8
+	AND.W	26(R4), R8
+	MOV.W	28(R4), R10
+	AND.W	R13, R10
+	MOV.W	30(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, 24(R12)
+	BIS.W	R8, R7
+	MOV.W	R7, 26(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 28(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 30(R12)
+	MOV.W	8(R1), R11
+	AND.W	32(R12), R11
+	MOV.W	@R1, R7
+	AND.W	34(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	36(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	38(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	32(R4), R6
+	MOV.W	4(R1), R8
+	AND.W	34(R4), R8
+	MOV.W	36(R4), R10
+	AND.W	R13, R10
+	MOV.W	38(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, 32(R12)
+	BIS.W	R8, R7
+	MOV.W	R7, 34(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 36(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 38(R12)
+	MOV.W	8(R1), R11
+	AND.W	40(R12), R11
+	MOV.W	@R1, R7
+	AND.W	42(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	44(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	46(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	40(R4), R6
+	MOV.W	4(R1), R8
+	AND.W	42(R4), R8
+	MOV.W	44(R4), R10
+	AND.W	R13, R10
+	MOV.W	46(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, 40(R12)
+	BIS.W	R8, R7
+	MOV.W	R7, 42(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 44(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 46(R12)
+	MOV.W	8(R1), R11
+	AND.W	48(R12), R11
+	MOV.W	@R1, R7
+	AND.W	50(R12), R7
+	MOV.W	2(R1), R9
+	AND.W	52(R12), R9
+	MOV.W	6(R1), R15
+	AND.W	54(R12), R15
+	MOV.W	10(R1), R6
+	AND.W	48(R4), R6
+	MOV.W	4(R1), R8
+	AND.W	50(R4), R8
+	MOV.W	52(R4), R10
+	AND.W	R13, R10
+	MOV.W	54(R4), R14
+	AND.W	R5, R14
+	BIS.W	R6, R11
+	MOV.W	R11, 48(R12)
+	BIS.W	R8, R7
+	MOV.W	R7, 50(R12)
+	BIS.W	R10, R9
+	MOV.W	R9, 52(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 54(R12)
+	MOV.W	8(R1), R6
+	AND.W	56(R12), R6
+	MOV.W	@R1, R8
+	AND.W	58(R12), R8
+	MOV.W	2(R1), R10
+	AND.W	60(R12), R10
+	MOV.W	6(R1), R15
+	AND.W	62(R12), R15
+	MOV.W	10(R1), R7
+	AND.W	56(R4), R7
+	MOV.W	4(R1), R9
+	AND.W	58(R4), R9
+	MOV.W	60(R4), R11
+	AND.W	R13, R11
+	MOV.W	62(R4), R14
+	AND.W	R5, R14
+	BIS.W	R7, R6
+	MOV.W	R6, 56(R12)
+	BIS.W	R9, R8
+	MOV.W	R8, 58(R12)
+	BIS.W	R11, R10
+	MOV.W	R10, 60(R12)
+	BIS.W	R14, R15
+	MOV.W	R15, 62(R12)
+	MOV.W	8(R1), R14
+	AND.W	64(R12), R14
+	MOV.W	@R1, R15
+	AND.W	66(R12), R15
+	MOV.W	2(R1), R10
+	AND.W	68(R12), R10
+	MOV.W	6(R1), R9
+	AND.W	70(R12), R9
+	MOV.W	10(R1), R8
+	AND.W	64(R4), R8
+	MOV.W	4(R1), R7
+	AND.W	66(R4), R7
+	AND.W	68(R4), R13
+	AND.W	70(R4), R5
+	BIS.W	R8, R14
+	MOV.W	R14, 64(R12)
+	BIS.W	R7, R15
+	MOV.W	R15, 66(R12)
+	BIS.W	R13, R10
+	MOV.W	R10, 68(R12)
+	BIS.W	R5, R9
+	MOV.W	R9, 70(R12)
+	MOV.B	#0, R12
+	; start of epilogue
+	ADDA	#14, R1
+	POPM.A	#7, r10
+	RETA
+	.size	w, .-w
+	.ident	"GCC: (Mitto Systems Limited - msp430-gcc 9.3.1.11) 9.3.1"
+	.mspabi_attribute 4, 2
+	.mspabi_attribute 6, 2
+	.mspabi_attribute 8, 2
+	.gnu_attribute 4, 1
