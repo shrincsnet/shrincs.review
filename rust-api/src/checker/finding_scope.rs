@@ -157,6 +157,13 @@ fn extract_links(raw: Option<&Value>) -> Vec<LinkEntry<'_>> {
         .collect()
 }
 
+/// Whether free text (such as a question title/body or follow-up prompt) targets desktop Qt / GUI components
+/// (`src/qt/`, `src/gui/`, `*.ui`, `bitcoin-qt`, `PSBTOperationsDialog`, `WalletModel`, `QDialog`, etc.) that
+/// `finding.out-of-scope-qt` unconditionally rejects at the PR gate (#214658, #218633).
+pub fn is_qt_gui_out_of_scope_text(text: &str) -> bool {
+    !text.is_empty() && QT_GUI_TEXT_RE.is_match(text)
+}
+
 fn check_qt_scope(file_path: &str, title: &str, summary: &str, claim: &str, pins: &[PinEntry<'_>]) -> Vec<Issue> {
     let has_qt_pin_path = pins.iter().any(|p| {
         let norm = normalize_pin_path(p.path);

@@ -3041,7 +3041,11 @@ fn synthesize_follow_ups(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<i64>
         let parent_depth = parent.map_or(0, |p| p.follow_up_depth);
         let max_depth = parent.and_then(|p| p.max_follow_up_depth).or_else(|| campaign.filter(|_| enabled).and_then(|c| whole(fan_out(c, "max_depth"))));
         // Depth cap reached (e.g. depth 1 of max_depth 1): terminal deliverables never spawn further follow-up tasks.
-        if (campaign.is_some() && !enabled) || max_depth.is_some_and(|m| parent_depth >= m) {
+        if (campaign.is_some() && !enabled)
+            || max_depth.is_some_and(|m| parent_depth >= m)
+            || crate::checker::finding_scope::is_qt_gui_out_of_scope_text(&d.title)
+            || crate::checker::finding_scope::is_qt_gui_out_of_scope_text(&d.question)
+        {
             exclude.insert(d.id.clone());
             continue;
         }

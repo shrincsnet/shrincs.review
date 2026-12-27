@@ -114,6 +114,20 @@ fn pin_manifest_contains(paths: &Object, path: &str) -> bool {
     paths.contains_key(path) || paths.keys().any(|k| k.ends_with('/') && path.starts_with(k.as_str()))
 }
 
+/// Reject questions targeting desktop Qt / GUI components (`src/qt/`, `src/gui/`, `*.ui`, `bitcoin-qt`,
+/// `PSBTOperationsDialog`, `WalletModel`, `QDialog`, etc.) at intake before they can spawn a task whose
+/// deliverables are unconditionally blocked by `finding.out-of-scope-qt` (#214658, #218633).
+pub fn check_qt_question_scope(title: &str, question: &str) -> Res {
+    if crate::checker::finding_scope::is_qt_gui_out_of_scope_text(title)
+        || crate::checker::finding_scope::is_qt_gui_out_of_scope_text(question)
+    {
+        return invalid(
+            "out-of-scope-qt: desktop Qt / GUI components (src/qt/, src/gui/, *.ui, bitcoin-qt, WalletModel, QDialog) are out of scope for the Bitcoin SHRINCS upgrade audit",
+        );
+    }
+    Ok(())
+}
+
 /// Reject questions targeting `IMP-net-node` / `COD-net-node-*` (and not targeting an external/other pin whose
 /// manifest contains the path) when `title` or `question` cites an explicit `src/<path>` file absent from the active
 /// `PIN-R*-net-node` manifest (#104324).
@@ -275,6 +289,7 @@ pub fn ask_question(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -> 
     let question = contributor_text(ctx, body.get("question"), "question", None, Some(QUESTION_MAX))?;
     let why = match body.get("why").filter(|w| !w.is_null() && w.as_str() != Some("")) { Some(w) => Some(contributor_text(ctx, Some(w), "why", None, Some(WHY_MAX))?), None => None };
     let targets = targets_of(body.get("targets"))?;
+    check_qt_question_scope(&title, &question)?;
     check_net_node_question_paths(ctx, &title, &question, &targets)?;
     let pol = ask_policy(ctx, AskKind::Question);
     if !pol.auto_task {
