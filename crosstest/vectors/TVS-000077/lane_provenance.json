@@ -1,0 +1,129 @@
+{
+  "baseline": "R4",
+  "disagreements": 0,
+  "isolation_mode": "macos-sandbox-exec-deny-network",
+  "matched_controls": {
+    "all_four_routines_agree": 210,
+    "altered_wots_pk": 210,
+    "description": "1-bit XOR perturbation of sig[chain_idx * 16] for every chain 0..34 on checksums {0, 15, 16, 255, 256, 480}",
+    "total_perturbations": 210
+  },
+  "pinned_blobs": {
+    "PIN-R4-bip-impl:impl/shrincs.py": "414ed01cf03ab909cc4c3e1e248b890a33d9b04b",
+    "PIN-R4-net-node:src/crypto/sha256.cpp": "54bd9a59f9ef06fc5593708310c6bdbb8d4d3182",
+    "PIN-R4-net-node:src/crypto/shrincs.cpp": "74d6838f409dd5d9856c448f94de7663683cc78b",
+    "PIN-R4-net-node:src/crypto/shrincs.h": "16941605aee7d1070b8108bc58901f2144aadc83",
+    "PIN-R4-net-wallet:crates/shrincs/Cargo.toml": "3fa0ed93b4472eebaf529f2714be66d28b17f9d1",
+    "PIN-R4-net-wallet:crates/shrincs/src/hash.rs": "12023b83558dad81d2de04f46b3ab829cfb35bd2",
+    "PIN-R4-net-wallet:crates/shrincs/src/lib.rs": "c5267090cc03f4cbd3c64c1db4fcd3c5fb138258",
+    "PIN-R4-net-wallet:crates/shrincs/src/wots.rs": "3b0d213eefd015cb38d0e433f6d4969aacf0a25b"
+  },
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "resolved_rust_dependencies": [
+    "arrayvec 0.7.9",
+    "bdk_shrincs 0.1.0",
+    "bitcoin-consensus-encoding 1.3.0",
+    "bitcoin-internals 0.7.0",
+    "bitcoin-io 0.1.101",
+    "bitcoin_hashes 0.14.101",
+    "hex-conservative 0.2.3",
+    "hex-conservative 1.3.0",
+    "proc-macro2 1.0.107",
+    "quote 1.0.47",
+    "serde 1.0.230",
+    "serde_core 1.0.230",
+    "serde_derive 1.0.230",
+    "syn 3.0.10",
+    "tvs77_wallet_harness 0.1.0",
+    "unicode-ident 1.0.27"
+  ],
+  "routines": {
+    "bip_impl_alt": {
+      "commit": "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+      "entry_points": [
+        "wots_tw_message_to_indexes_alt",
+        "wots_tw_chain_iter",
+        "T_sl",
+        "WotsTwPk"
+      ],
+      "indexes_matched": 545,
+      "pin": "PIN-R4-bip-impl",
+      "raw_output_bytes": 120819,
+      "raw_output_sha256": "54f3a7c20444a9a41c4e68d29089caeb645c3a7f542c4dec2098ffaff87611d0",
+      "wots_pk_matched": 545
+    },
+    "bip_impl_plain": {
+      "commit": "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+      "entry_points": [
+        "wots_tw_message_to_indexes",
+        "wots_tw_pubkey_from_sig"
+      ],
+      "indexes_matched": 545,
+      "pin": "PIN-R4-bip-impl",
+      "raw_output_bytes": 120819,
+      "raw_output_sha256": "54f3a7c20444a9a41c4e68d29089caeb645c3a7f542c4dec2098ffaff87611d0",
+      "wots_pk_matched": 545
+    },
+    "net_node": {
+      "commit": "d8b78453361927175ce9c3c4465bd9294659f26a",
+      "entry_points": [
+        "shrincs::Nibbles<32>",
+        "shrincs::wots_tw_pubkey_from_sig (inlines wots_tw_message_to_indexes L177-188)"
+      ],
+      "msg_nibbles_matched": 545,
+      "pin": "PIN-R4-net-node",
+      "raw_output_bytes": 119324,
+      "raw_output_sha256": "3fe5e8fcb22c60bdf469e66be6403f4edb96ad17f1877c80791a6ae2f7cb263c",
+      "wots_pk_matched": 545
+    },
+    "net_wallet": {
+      "commit": "88a2202a87c4cce92db474c5c0c4997ada2d4cab",
+      "entry_points": [
+        "bdk_shrincs::internals::wots_tw_message_to_indexes",
+        "bdk_shrincs::internals::wots_tw_pubkey_from_sig"
+      ],
+      "indexes_matched": 545,
+      "pin": "PIN-R4-net-wallet",
+      "raw_output_bytes": 120819,
+      "raw_output_sha256": "54f3a7c20444a9a41c4e68d29089caeb645c3a7f542c4dec2098ffaff87611d0",
+      "wots_pk_matched": 545
+    }
+  },
+  "schema": "tvs77-provenance/1",
+  "shards": [
+    {
+      "bytes": 197069,
+      "file": "vectors.jsonl",
+      "lines": 162,
+      "sha256": "52dd68101fe247777b3e5c563702c8359f3ed8dcf91c8c91b88f5faf03862e42"
+    },
+    {
+      "bytes": 171756,
+      "file": "vectors-sweep-mid.jsonl",
+      "lines": 160,
+      "sha256": "c6c5ae78066e1cc51ce40c105e38d8e9aa105f98fe993bbe33af94539eb43ce6"
+    },
+    {
+      "bytes": 169033,
+      "file": "vectors-sweep-hi.jsonl",
+      "lines": 160,
+      "sha256": "d1d76a8f60369c93d4049f99dbf46d5a5dbefe3db0d4460a1d28a04faed1e199"
+    },
+    {
+      "bytes": 76460,
+      "file": "vectors-nibbles.jsonl",
+      "lines": 64,
+      "sha256": "82f28f1e48cd55c0e62903974cbe63e906bfdc04a5b29615269543dc444cc56b"
+    }
+  ],
+  "task_id": "TASK-045390",
+  "toolchains": {
+    "cargo": "cargo 1.89.0 (c24e10642 2025-06-23)",
+    "cxx": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+    "cxx_flags": "-std=c++20 -O2 -Wall -Wextra -DDISABLE_OPTIMIZED_SHA256",
+    "python": "3.10.6",
+    "rustc": "rustc 1.89.0 (29483883e 2025-08-04)"
+  },
+  "tvs_id": "TVS-000077",
+  "vector_count": 545
+}
