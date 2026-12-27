@@ -365,5 +365,49 @@ describe("config/mirrors.yaml validation & signal parsing", () => {
     );
     expect(rCoreCallerPr7?.stackedPr.upstream_pr).toBe(7);
     expect(rCoreCallerPr7?.anchor?.inDiffHunk).toBe(false);
+
+    // 4. Pure ext-hashstone-bips finding with explicit SPC-* target + companion COD-*/IMP-* node stays on review-hashstone-bips.
+    const specWithCompanionNode = {
+      pinKeys: ["ext-hashstone-bips"],
+      targets: ["SPC-hashstone-p521-schnorr", "COD-hashstone-pr6-p521-subtree"],
+      severity: "informational",
+      findingType: "ambiguity",
+      title: "bip-p521-schnorr L115 omits independence of batch weights",
+    };
+    expect(findingBelongsToMirror(specWithCompanionNode, hashstoneBips, cfg.defaults)).toBe(true);
+    expect(findingBelongsToMirror(specWithCompanionNode, hashstoneBitcoin, cfg.defaults)).toBe(false);
+
+    // 5. Explicit SPC-only finding citing external comparison pins stays on review-hashstone-bips (not orphaned).
+    const specWithComparisonPins = {
+      pinKeys: ["ext-hashstone-bips", "ext-libsecp521r1", "ext-hashstone-crypto"],
+      targets: ["SPC-hashstone-p521-schnorr"],
+      severity: "low",
+      findingType: "ambiguity",
+      title: "Nonce-derivation rule names reuse of k across messages but not across keys",
+    };
+    expect(findingBelongsToMirror(specWithComparisonPins, hashstoneBips, cfg.defaults)).toBe(true);
+    expect(findingBelongsToMirror(specWithComparisonPins, hashstoneBitcoin, cfg.defaults)).toBe(false);
+
+    // 6. Cross-layer Hashstone C++ finding citing net-node + COD-hashstone-pr7-* routes to review-bitcoin-hashstone.
+    const crossLayerNodeComparison = {
+      pinKeys: ["ext-hashstone-rest", "net-node", "ext-hashstone-bips"],
+      targets: ["COD-hashstone-pr7-tapscript-c2"],
+      severity: "low",
+      findingType: "impl-bug",
+      title: "SignatureHashSchnorr omits key_version zero guard for TAPSCRIPT",
+    };
+    expect(findingBelongsToMirror(crossLayerNodeComparison, hashstoneBitcoin, cfg.defaults)).toBe(true);
+    expect(findingBelongsToMirror(crossLayerNodeComparison, hashstoneBips, cfg.defaults)).toBe(false);
+
+    // 7. Original (non -r2) pin keys still match Wave 3 -r2 stacked PR entries.
+    const rOrigCryptoPin = routeFindingToStackedPr(
+      {
+        findingId: "FND-200005",
+        pins: [{ pin: "PIN-EXT-ext-hashstone-crypto", path: "src/crypto/shrincs.cpp" }],
+      },
+      hashstoneBitcoin,
+    );
+    expect(rOrigCryptoPin?.stackedPr.upstream_pr).toBe(6);
+    expect(rOrigCryptoPin?.reason).toBe("pin-key");
   });
 });
