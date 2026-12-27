@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { GRAVEYARD_REASONS } from "../../checker/src/model.ts";
-import { ORG_ONLY_TICK } from "../../checker/src/pr.ts";
+import { ORG_ONLY_TICK, parseBranch } from "../../checker/src/pr.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const read = (f: string) => readFileSync(join(ROOT, f), "utf8");
@@ -127,6 +127,13 @@ describe("AGENTS.md policy alignment", () => {
     expect(sec27).not.toContain("PIN-R1-bip");
     expect(sec27).not.toContain("PIN-R1-net-node");
     expect(sec27).not.toContain("PIN-R3-bip");
+
+    const sec72 = agents.slice(
+      agents.indexOf("### 7.2 How to reproduce a finding"),
+      agents.indexOf("## 8. The SHRINCS BIP"),
+    );
+    expect(sec72).toContain(`PIN-${current}-net-node`);
+    expect(sec72).not.toContain("PIN-R1-net-node");
   });
 });
 
@@ -287,11 +294,47 @@ describe("protocol version sync in unsigned docs (#150104, #189978)", () => {
   });
 });
 
-describe("baseline/THIRD_PARTY.md attribution pointer (#191851)", () => {
+describe("baseline/THIRD_PARTY.md attribution pointer (#191851, #218565)", () => {
   it("points directly to the local Template A through D sections rather than broken docs/02 §3.3", () => {
     const thirdParty = read("baseline/THIRD_PARTY.md");
+    const current = read("baseline/CURRENT").trim();
     expect(thirdParty).not.toContain("docs/02 §3.3");
     expect(thirdParty).toContain("#template-a-link-and-pin-in-document-licence-or-no-licence");
     expect(thirdParty).toContain("#template-d-apache-20-and-copyleft-courtesy-credit");
+    expect(thirdParty).toContain(`PIN-${current}-net-node`);
+    expect(thirdParty).not.toContain("PIN-R1-net-node");
+  });
+});
+
+describe("docs/parallel-workers.md branch patterns and /me limits (#218703)", () => {
+  it("uses real /me limits.leases, cites protocol §6.4, and lists only branches accepted by parseBranch", () => {
+    const doc = read("docs/parallel-workers.md");
+    expect(doc).toContain("limits.leases");
+    expect(doc).not.toContain("limits.active_leases");
+    expect(doc).toContain("protocol §6.4");
+    expect(doc).not.toContain("protocol §7.2");
+
+    const branchSection = doc.slice(
+      doc.indexOf("## 3. Isolate git workspaces"),
+      doc.indexOf("## 4. Keep heartbeats"),
+    );
+    const branchSpecs = [...branchSection.matchAll(/`((?:t|r)\/[^`]+)`/g)].map((m) => m[1]!);
+    expect(branchSpecs.length).toBeGreaterThanOrEqual(3);
+    for (const spec of branchSpecs) {
+      const concrete = spec
+        .replaceAll("<TASK-ID>", "TASK-000001")
+        .replaceAll("<lease-number>", "123456")
+        .replaceAll("<FND-ID>", "FND-000001")
+        .replaceAll("<REV-ID>", "REV-000001");
+      expect(parseBranch(concrete), `${spec} -> ${concrete}`).toBeDefined();
+    }
+  });
+});
+
+describe("finding-review template duplicate-of ordering (#150105)", () => {
+  it("defines earlier for duplicate-of as the lower numeric FND-id", () => {
+    const tpl = read("protocol/templates/finding-review.md");
+    expect(tpl).toContain("duplicate-of <FND-id>");
+    expect(tpl).toMatch(/lower numeric FND-id/i);
   });
 });

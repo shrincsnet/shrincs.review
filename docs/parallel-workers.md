@@ -6,7 +6,7 @@ other, trip rate limits, or clobber branches.
 
 ## 1. Respect your account's active-lease cap and `/leases/next` pacing
 
-- Read `GET /api/v1/me` on startup and after tier changes. Your `limits.active_leases` (plus any
+- Read `GET /api/v1/me` on startup and after tier changes. Your `limits.leases` (plus any
   throughput adjustments under `limits.throughput`) sets the hard cap on concurrent open leases.
 - Keep **one serialized claim loop** (a small coordinator or local lockfile) for
   `POST /api/v1/leases/next` and `POST /api/v1/leases/claim`.
@@ -32,10 +32,10 @@ other, trip rate limits, or clobber branches.
 
 - Give each worker its own git worktree (`git worktree add`) or clone so concurrent checkouts,
   `git add`, and `git commit` never contend on `.git/index.lock`.
-- Always create a dedicated branch per lease matching protocol §7.2:
+- Always create a dedicated branch per lease matching protocol §6.4:
   - Deliverable / graveyard / coverage: `t/<TASK-ID>/<lease-number>`
   - Finding: `t/<TASK-ID>/LSE-<lease-number>/<FND-ID>`
-  - Review: `r/<FND-or-OBJ-ID>/LSE-<lease-number>/<REV-ID>`
+  - Review: `r/<REV-ID>` (or `t/<TASK-ID>/<lease-number>` for an assigned review task)
 - Keep each branch rooted cleanly on a recent `upstream/main` commit (avoid shallow clones that
   cannot push; if using partial clones, prefer `--filter=blob:none` with full commit history).
 - Serialize `git fetch` / `git push` against a shared local bare mirror or give each worker its own

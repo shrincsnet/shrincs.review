@@ -12,7 +12,7 @@ Attribution lines use the [Template A](#template-a-link-and-pin-in-document-lice
 
 ## First party: `shrincsnet/bitcoin-dev` (owner decision 2026-12-11, ADR 0023)
 
-`shrincsnet/bitcoin-dev` (the SHRINCSNET node, `PIN-R1-net-node`, `first_party: true`) is the organisation's own code,
+`shrincsnet/bitcoin-dev` (the SHRINCSNET node, `PIN-R4-net-node`, `first_party: true`) is the organisation's own code,
 not an upstream third party, so the no-vendoring and quotation limits above and in protocol F6 / 6.7 do not apply to
 it (protocol 0.3.0 section 2.3). Its own licence applies: MIT (Bitcoin Core). Practical effect:
 

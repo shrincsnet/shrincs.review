@@ -680,7 +680,7 @@ the repository, a PR, a note or a log.
 Pick the place by what the claim is about.
 
 **Consensus and policy edge cases: local regtest, from the pinned node.** Build `shrincsnet/bitcoin-dev` from source
-at the pinned commit `d8b78453361927175ce9c3c4465bd9294659f26a` (pin `PIN-R1-net-node`, branch
+at the pinned commit `d8b78453361927175ce9c3c4465bd9294659f26a` (pin `PIN-R4-net-node`, branch
 `26-12-08-p2mr-shrincs-p521`; protocol A9). Never use the prebuilt binaries (protocol F3). Reading the branch head
 is fine (first party, A4), but build and cite an exact commit, not the moving head. Then use what the branch ships:
 
@@ -715,7 +715,7 @@ Never trip the Tripwire or change anything network-wide here.
 
 **Evidence to record** (in the finding's evidence, as small text files you wrote):
 
-- the pin: `PIN-R1-net-node` and the full commit `d8b78453361927175ce9c3c4465bd9294659f26a` (or the pin of the
+- the pin: `PIN-R4-net-node` and the full commit `d8b78453361927175ce9c3c4465bd9294659f26a` (or the pin of the
   component you tested, such as rust-miniscript-dev or bdk-dev), your build configuration and the exact test command;
 - on regtest: the test or vector you added, its output, and the result under each rule set;
 - on the signet: every txid (with input index), block height and block hash, and the UTC fetch time of every API or
