@@ -6,12 +6,12 @@
  * - Cycle window: Tue Dec 22, 2026 9:00 AM ET (2026-12-22T14:00:00Z) -> Tue Dec 29, 2026 9:00 AM ET (2026-12-29T14:00:00Z).
  * - Tickets: `floor(week_points)` = `floor(centipoints / 100)` (1 full point = 1 ticket; minimum 1 full point).
  * - Draw order: 5 sequential Bitcoin mainnet blocks H..H+4 (where H is the first mainnet block with header
- *   timestamp >= 2026-12-29T14:00:00Z), drawn smallest-to-largest:
- *     Block H   -> 5th place: 200,000 sats (0.002 BTC)
- *     Block H+1 -> 4th place: 300,000 sats (0.003 BTC)
- *     Block H+2 -> 3rd place: 750,000 sats (0.0075 BTC)
- *     Block H+3 -> 2nd place: 1,250,000 sats (0.0125 BTC)
- *     Block H+4 -> 1st place: 2,500,000 sats (0.025 BTC)
+ *   timestamp >= 2026-12-29T14:00:00Z), flat 1,000,000 sats (0.01 BTC) per place:
+ *     Block H   -> 5th place: 1,000,000 sats (0.01 BTC)
+ *     Block H+1 -> 4th place: 1,000,000 sats (0.01 BTC)
+ *     Block H+2 -> 3rd place: 1,000,000 sats (0.01 BTC)
+ *     Block H+3 -> 2nd place: 1,000,000 sats (0.01 BTC)
+ *     Block H+4 -> 1st place: 1,000,000 sats (0.01 BTC)
  * - Strict max 1 prize per individual per week: once a contributor wins a block, ALL of their tickets are
  *   removed from the pool before the next block is drawn.
  * - At each block, remaining eligible entrants are sorted by numeric GitHub account ID ascending and assigned

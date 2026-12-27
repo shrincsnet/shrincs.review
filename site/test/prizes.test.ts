@@ -30,17 +30,18 @@ import {
 } from "../src/lib/prizes.ts";
 
 describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET reset", () => {
-  it("sums the fixed Top 5 (5M sats / 0.05 BTC) and 5M sats (0.05 BTC) proposal pool to 10M sats (0.10 BTC), rolling unused sats to next week", () => {
-    expect(TOP_FIVE_PRIZES_SATS).toEqual([2_500_000, 1_250_000, 750_000, 300_000, 200_000]);
+  it("sums the flat Top 5 (5 × 1M sats = 5M sats / 0.05 BTC) and 5M sats (0.05 BTC) proposal pool to 10M sats (0.10 BTC), rolling unused sats to next week", () => {
+    expect(TOP_FIVE_PRIZES_SATS).toEqual([1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000]);
     expect(TOP_FIVE_PRIZES_SATS.reduce((s, v) => s + v, 0)).toBe(LEADERBOARD_POOL_SATS);
     expect(LEADERBOARD_POOL_SATS).toBe(5_000_000);
     expect(PROPOSAL_POOL_SATS).toBe(5_000_000);
     expect(LEADERBOARD_POOL_SATS + PROPOSAL_POOL_SATS).toBe(WEEKLY_PRIZE_POOL_SATS);
     expect(WEEKLY_PRIZE_POOL_SATS / SATS_PER_BTC).toBe(0.1);
 
-    expect(TOP_FIVE_PRIZES_SATS.map(formatSats)).toEqual(["2.5M sats", "1.25M sats", "750k sats", "300k sats", "200k sats"]);
+    expect(TOP_FIVE_PRIZES_SATS.map(formatSats)).toEqual(["1M sats", "1M sats", "1M sats", "1M sats", "1M sats"]);
     expect(formatBtc(WEEKLY_PRIZE_POOL_SATS)).toBe("0.10 BTC");
     expect(formatBtc(LEADERBOARD_POOL_SATS)).toBe("0.05 BTC");
+    expect(formatBtc(1_000_000)).toBe("0.01 BTC");
     expect(formatBtc(2_500_000)).toBe("0.025 BTC");
     expect(formatBtc(1_250_000)).toBe("0.0125 BTC");
 
@@ -121,14 +122,14 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(summerAfter.endIso).toBe("2027-07-20T13:00:00.000Z");
   });
 
-  it("computes Week 2 5-block sequential lottery (smallest -> largest, max 1 prize/person), whole-point tickets, and ticket share labels", () => {
+  it("computes Week 2 5-block sequential lottery (flat 1M sats each, max 1 prize/person), whole-point tickets, and ticket share labels", () => {
     expect(LOTTERY_WINNERS_COUNT).toBe(5);
     expect(LOTTERY_DRAW_ORDER.map((s) => ({ draw: s.draw, offset: s.blockOffset, rank: s.rank, sats: s.sats }))).toEqual([
-      { draw: 1, offset: 0, rank: 5, sats: 200_000 },
-      { draw: 2, offset: 1, rank: 4, sats: 300_000 },
-      { draw: 3, offset: 2, rank: 3, sats: 750_000 },
-      { draw: 4, offset: 3, rank: 2, sats: 1_250_000 },
-      { draw: 5, offset: 4, rank: 1, sats: 2_500_000 },
+      { draw: 1, offset: 0, rank: 5, sats: 1_000_000 },
+      { draw: 2, offset: 1, rank: 4, sats: 1_000_000 },
+      { draw: 3, offset: 2, rank: 3, sats: 1_000_000 },
+      { draw: 4, offset: 3, rank: 2, sats: 1_000_000 },
+      { draw: 5, offset: 4, rank: 1, sats: 1_000_000 },
     ]);
     expect(LOTTERY_DRAW_ORDER.reduce((sum, s) => sum + s.sats, 0)).toBe(LEADERBOARD_POOL_SATS);
     expect(new Date(WEEK_2_CYCLE_START_MS).toISOString()).toBe("2026-12-22T14:00:00.000Z");
@@ -179,7 +180,7 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     const results = resolveSequentialBlockLottery(entrants, blocks);
     expect(results).toHaveLength(5);
     expect(results.map((r) => r.slot.rank)).toEqual([5, 4, 3, 2, 1]);
-    expect(results.map((r) => r.slot.sats)).toEqual([200_000, 300_000, 750_000, 1_250_000, 2_500_000]);
+    expect(results.map((r) => r.slot.sats)).toEqual([1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000]);
     expect(results.map((r) => r.blockHeight)).toEqual([930_000, 930_001, 930_002, 930_003, 930_004]);
 
     // Every winner is unique (strict max 1 prize per individual) and sub-one (<1 pt) never enters
@@ -187,7 +188,7 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(new Set(winnerIds).size).toBe(5);
     expect(winnerIds).not.toContain(700);
 
-    // Whale (10,000 / 10,015 tickets) wins Draw #1 (5th place, 200k sats) and is removed from Draws #2..#5
+    // Whale (10,000 / 10,015 tickets) wins Draw #1 (5th place, 1M sats) and is removed from Draws #2..#5
     expect(results[0]!.winner.id).toBe(100);
     expect(results[0]!.remainingTickets).toBe(10_015);
     expect(results[1]!.remainingTickets).toBe(15);

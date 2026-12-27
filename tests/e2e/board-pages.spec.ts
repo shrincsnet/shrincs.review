@@ -544,8 +544,9 @@ test.describe("leaderboard", () => {
     await expect(page.locator("[data-back-link]")).toHaveText("← Leaderboard");
     await expect(page.locator("[data-prize-cycle]")).toContainText("Resets every Tuesday at 9:00 AM ET");
     await expect(page.locator("[data-prize-bucket='leaderboard']")).toContainText("5M sats (0.05 BTC) / week");
-    for (const tier of ["2.5M sats", "1.25M sats", "750k sats", "300k sats", "200k sats"]) {
-      await expect(page.locator("[data-prize-bucket='leaderboard']")).toContainText(tier);
+    for (const rank of [1, 2, 3, 4, 5]) {
+      await expect(page.locator(`[data-prize-bucket='leaderboard'] [data-prize-tier='${rank}']`)).toContainText("1M sats");
+      await expect(page.locator(`[data-prize-bucket='leaderboard'] [data-prize-tier='${rank}']`)).toContainText("0.01 BTC");
     }
     const discBucket = page.locator("[data-prize-bucket='proposal']");
     await expect(discBucket).toContainText("0.05 BTC (5M sats) / week");
@@ -562,7 +563,7 @@ test.describe("leaderboard", () => {
     expect(await page.locator("main").innerText()).not.toMatch(/[\p{Extended_Pictographic}★☆]/u);
   });
 
-  test("/prizes/ and /leaderboards/ render the Week 2 5-block sequential lottery (1 point = 1 ticket, 200k -> 2.5M sats) alongside Week 1 Top 5", async ({ page }) => {
+  test("/prizes/ and /leaderboards/ render the Week 2 5-block sequential lottery (1 point = 1 ticket, flat 1M sats per place) alongside Week 1 Top 5", async ({ page }) => {
     test.skip(test.info().project.name !== "chromium", "one isolated fixture build for Week 2 lottery");
     test.setTimeout(240_000);
     const snapshot = JSON.parse(readFileSync(resolve("tests/fixtures/api-snapshot.json"), "utf8"));
@@ -600,12 +601,12 @@ test.describe("leaderboard", () => {
     await expect(bucket).toHaveAttribute("data-prize-format", "lottery");
     await expect(bucket).toContainText("Week 2 lottery drawing (1 point = 1 ticket)");
     await expect(bucket.locator("[data-lottery-draw='1']")).toContainText("Block H · 5th place");
-    await expect(bucket.locator("[data-lottery-draw='1']")).toContainText("200k sats");
+    await expect(bucket.locator("[data-lottery-draw='1']")).toContainText("1M sats");
     await expect(bucket.locator("[data-lottery-draw='5']")).toContainText("Block H+4 · 1st place");
-    await expect(bucket.locator("[data-lottery-draw='5']")).toContainText("2.5M sats");
+    await expect(bucket.locator("[data-lottery-draw='5']")).toContainText("1M sats");
     await expect(bucket).toContainText("1 full point = 1 ticket");
     await expect(bucket).toContainText("Max 1 prize / week");
-    await expect(bucket).toContainText("5th → 1st (5 blocks)");
+    await expect(bucket).toContainText("Flat 1M sats (5 blocks)");
     await expect(bucket.locator("a", { hasText: "scripts/ops/verify-lottery-draw.ts" })).toHaveCount(1);
 
     // Current Week 2 table shows floored whole-point tickets and shares (30 + 10 = 40 total tickets; Erin <1 pt gets 0)
@@ -617,11 +618,11 @@ test.describe("leaderboard", () => {
     await expect(page.locator("tr[data-lb-row='9000005'] [data-lottery-tickets]")).toHaveText("0 (<1 pt)");
     await expect(page.locator("tr[data-lb-row='9000005'] [data-lottery-share]")).toHaveText("—");
 
-    // Prior completed cycle (Week 1) remains Top 5 with 2.5M sats for 1st place
+    // Prior completed cycle (Week 1) remains Top 5 with flat 1M sats for 1st place
     const prev = page.locator("[data-prize-previous]");
     await expect(prev).toHaveAttribute("data-prize-prev-format", "top5");
     await expect(prev).toContainText("Prior completed cycle (Top 5)");
-    await expect(prev.locator("tr[data-prev-row='9000002'] [data-prize-sats]")).toHaveText("2.5M sats");
+    await expect(prev.locator("tr[data-prev-row='9000002'] [data-prize-sats]")).toHaveText("1M sats");
 
     await expect(page.locator("[data-prize-rules] [data-prize-exclusion]")).toContainText("The project maintainers, at their sole discretion, reserve the right to withhold any and all prizes.");
     expect(await page.locator("main").innerText()).not.toContain("$");
@@ -629,8 +630,8 @@ test.describe("leaderboard", () => {
 
     // Synced /leaderboards/ banner reflects Week 2 5-block sequential lottery
     await page.setContent(readFileSync(join(out, "leaderboards/index.html"), "utf8"));
-    await expect(page.locator("[data-lb-rules]")).toContainText("Week 2 5-block sequential lottery drawing (1 full point = 1 ticket, 200k → 2.5M sats, max 1 prize per person)");
-    await expect(page.locator("[data-lb-prizes]")).toContainText("Week 2 lottery: 5M sats drawn smallest-to-largest across 5 sequential Bitcoin blocks");
+    await expect(page.locator("[data-lb-rules]")).toContainText("Week 2 5-block sequential lottery drawing (1 full point = 1 ticket, flat 1M sats per place, max 1 prize per person)");
+    await expect(page.locator("[data-lb-prizes]")).toContainText("Week 2 lottery: 5M sats drawn across 5 sequential Bitcoin blocks (flat 1M sats each");
   });
 });
 

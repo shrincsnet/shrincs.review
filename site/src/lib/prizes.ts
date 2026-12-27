@@ -4,7 +4,7 @@
 export const SATS_PER_BTC = 100_000_000;
 export const WEEKLY_PRIZE_POOL_SATS = 10_000_000; // 0.10 BTC
 export const LEADERBOARD_POOL_SATS = 5_000_000; // 0.05 BTC
-export const TOP_FIVE_PRIZES_SATS = [2_500_000, 1_250_000, 750_000, 300_000, 200_000] as const;
+export const TOP_FIVE_PRIZES_SATS = [1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000] as const;
 export const LOTTERY_WINNERS_COUNT = TOP_FIVE_PRIZES_SATS.length;
 export const PRIZE_PLACE_LABELS = ["1st place", "2nd place", "3rd place", "4th place", "5th place"] as const;
 
@@ -20,7 +20,7 @@ export interface LotteryDrawSlot {
 }
 
 /**
- * Week 2 sequential 5-block lottery draw order: smallest prize to largest prize (5th -> 1st).
+ * Week 2 sequential 5-block lottery draw order: flat 1M sats (0.01 BTC) for each of the 5 places (5th -> 1st).
  * Each sequential Bitcoin mainnet block H..H+4 determines one winner; max 1 prize per contributor per week.
  */
 export const LOTTERY_DRAW_ORDER: readonly LotteryDrawSlot[] = [
@@ -222,7 +222,7 @@ export function selectLotteryTicketIndex(digestHex: string, totalTickets: number
 }
 
 /**
- * Resolve the sequential 5-block lottery draw (smallest prize to largest: 5th -> 1st).
+ * Resolve the sequential 5-block lottery draw (flat 1M sats each across 5 sequential blocks, 5th -> 1st).
  *
  * Rules:
  * - Each contributor receives `floor(centipoints / 100)` tickets (1 full point = 1 ticket, min 1 full point).
@@ -231,7 +231,7 @@ export function selectLotteryTicketIndex(digestHex: string, totalTickets: number
  * - Block `H + k` (`k = 0..4`) selects `BigInt("0x" + sha256(blockHash)) % BigInt(remainingTickets)`.
  * - Strict max 1 prize per individual per week: once a contributor wins a block, ALL of their tickets are
  *   removed before the next sequential block is drawn (if fewer than 5 eligible contributors exist, remaining
- *   higher slots remain unawarded rather than double-awarding any individual).
+ *   slots remain unawarded rather than double-awarding any individual).
  */
 export function resolveSequentialBlockLottery(
   entrants: readonly LotteryEntrant[],

@@ -2,9 +2,9 @@
 // Weekly 0.10 BTC (10M sats) prize dashboard (/prizes/):
 // - 0.05 BTC (5M sats) weekly pool (Tuesday 9:00 AM ET -> Tuesday 9:00 AM ET):
 //   - Week 2 (Dec 22 -> Dec 29, 2026): provably fair 5-block sequential lottery drawing
-//     (1 full point = 1 ticket; drawn smallest-to-largest 200k -> 300k -> 750k -> 1.25M -> 2.5M sats across
+//     (1 full point = 1 ticket; flat 1M sats / 0.01 BTC per place across
 //     5 sequential Bitcoin mainnet blocks; max 1 prize per individual per week).
-//   - Other weeks: Top 5 weekly leaderboard (2.5M / 1.25M / 750k / 300k / 200k sats).
+//   - Other weeks: Top 5 weekly leaderboard (flat 1M sats / 0.01 BTC per place).
 // - 0.05 BTC (5M sats) awarded at maintainer discretion for strong contributions to the ongoing proposal efforts;
 //   any unallocated sats from this pool roll over to the following week.
 import "../../styles/pages-board.css";
@@ -114,8 +114,8 @@ function fmtConfirmed(r: PrizeStandingRow): string {
   scripts={["/js/board-freshness.js", "/js/prize-timer.js"]}
   description={
     isLottery
-      ? "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Week 2 5-block sequential lottery drawing (1 point = 1 ticket, 200k to 2.5M sats, max 1 prize per person) plus 0.05 BTC (5M sats) discretionary proposal awards."
-      : "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Top 5 weekly leaderboard plus 0.05 BTC (5M sats) discretionary proposal awards."
+      ? "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Week 2 5-block sequential lottery drawing (1 point = 1 ticket, flat 1M sats per place, max 1 prize per person) plus 0.05 BTC (5M sats) discretionary proposal awards."
+      : "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Top 5 weekly leaderboard (flat 1M sats per place) plus 0.05 BTC (5M sats) discretionary proposal awards."
   }
 >
   <div class="page-head">
@@ -124,11 +124,11 @@ function fmtConfirmed(r: PrizeStandingRow): string {
       {formatBtc(WEEKLY_PRIZE_POOL_SATS)} ({formatSats(WEEKLY_PRIZE_POOL_SATS)}) per week for verified work on shrincs.review:
       {isLottery ? (
         <>
-          {" "}for Week 2, {formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) is awarded by a 5-block sequential Bitcoin lottery drawing where 1 full point = 1 lottery ticket — drawn smallest-to-largest from 5th place ({formatSats(TOP_FIVE_PRIZES_SATS[4])}) up to 1st place ({formatSats(TOP_FIVE_PRIZES_SATS[0])}), maximum 1 prize per individual per week —
+          {" "}for Week 2, {formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) is awarded by a 5-block sequential Bitcoin lottery drawing where 1 full point = 1 lottery ticket — flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}) for each of the 5 places, maximum 1 prize per individual per week —
         </>
       ) : (
         <>
-          {" "}{formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) awarded to the Top 5 on the fixed Tuesday 9:00 AM ET prize-week leaderboard,
+          {" "}{formatBtc(LEADERBOARD_POOL_SATS)} ({formatSats(LEADERBOARD_POOL_SATS)}) awarded to the Top 5 on the fixed Tuesday 9:00 AM ET prize-week leaderboard (flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} each),
         </>
       )}
       {" "}plus {formatBtc(PROPOSAL_POOL_SATS)} ({formatSats(PROPOSAL_POOL_SATS)}) awarded at maintainer discretion for strong contributions to the ongoing proposal efforts.
@@ -166,7 +166,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
             <span class="pz-card-pool">{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) / week</span>
           </div>
           <p class="pz-card-desc">
-            For Week 2 ({cycle.startEtLabel} → {cycle.endEtLabel}), the {formatBtc(LEADERBOARD_POOL_SATS)} pool is awarded via an auditable 5-block sequential Bitcoin lottery instead of a fixed Top 5 ladder. Every full net settled point equals 1 ticket (floored; minimum 1 full point). Prizes are drawn smallest-to-largest across 5 consecutive mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>) starting with the first block at or after Tue, Dec 29, 9:00 AM ET: once an individual wins a block, all of their tickets are removed from the remaining higher prizes (max 1 prize per person per week).
+            For Week 2 ({cycle.startEtLabel} → {cycle.endEtLabel}), the {formatBtc(LEADERBOARD_POOL_SATS)} pool is awarded via an auditable 5-block sequential Bitcoin lottery instead of a fixed Top 5 ladder. Every full net settled point equals 1 ticket (floored; minimum 1 full point). Five consecutive mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>) starting with the first block at or after Tue, Dec 29, 9:00 AM ET each award a flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}): once an individual wins a block, all of their tickets are removed from the remaining draws (max 1 prize per person per week).
           </p>
           <ol class="pz-ladder" data-lottery-ladder>
             {lotteryDrawRows.map((r) => (
@@ -187,8 +187,8 @@ function fmtConfirmed(r: PrizeStandingRow): string {
               <span class="pz-slot-v">Max 1 prize / week</span>
             </li>
             <li class="pz-slot" data-lottery-slot="order">
-              <span class="pz-slot-k">Draw order</span>
-              <span class="pz-slot-v">5th → 1st (5 blocks)</span>
+              <span class="pz-slot-k">Payout per block</span>
+              <span class="pz-slot-v">Flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} (5 blocks)</span>
             </li>
           </ul>
           <p class="pz-card-desc">
@@ -202,7 +202,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
             <span class="pz-card-pool">{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) / week</span>
           </div>
           <p class="pz-card-desc">
-            Awarded to the top 5 ranked community contributors by net settled points earned inside the Tuesday 9:00 AM ET weekly window (first cutoff: 9:00 AM ET on Tuesday, December 22), subject to eligibility and maintainer discretion.
+            Awarded to the top 5 ranked community contributors by net settled points earned inside the Tuesday 9:00 AM ET weekly window — flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}) for each place (first cutoff: 9:00 AM ET on Tuesday, December 22), subject to eligibility and maintainer discretion.
           </p>
           <ol class="pz-ladder">
             {ladderRows.map((r) => (
@@ -353,7 +353,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
         <p>
           {cycle.prevStartEtLabel} → {cycle.prevEndEtLabel}
           {isPrevLottery
-            ? ` · Final standings · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} sequential blocks, ${formatSats(TOP_FIVE_PRIZES_SATS[4])} → ${formatSats(TOP_FIVE_PRIZES_SATS[0])})`
+            ? ` · Final standings · ${prevTotalTickets.toLocaleString("en-US")} total tickets (${LOTTERY_WINNERS_COUNT} sequential blocks, flat ${formatSats(TOP_FIVE_PRIZES_SATS[0])} each)`
             : " · Final Top 5 standings"}
         </p>
       </div>
@@ -469,9 +469,9 @@ function fmtConfirmed(r: PrizeStandingRow): string {
     <ul class="pz-rules">
       <li><strong>Tuesday 9:00 AM ET cutoff:</strong> Weekly prize cycles run Tuesday 9:00 AM ET to Tuesday 9:00 AM ET (<span class="mono">America/New_York</span>), beginning Tuesday, December 15, 2026 at 9:00 AM ET. Standings count net settled ledger entries attributed to the cycle window (adjustments, reversals, and re-posts attribute to the original award’s first-paid timestamp so mid-week repricing of prior work does not penalize the current week).</li>
       {isLottery ? (
-        <li><strong>Week 2 sequential 5-block lottery ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), prizes are drawn automatically from smallest to largest across 5 sequential Bitcoin mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>), where <span class="mono">H</span> is the first mainnet block with header timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<span class="mono">2026-12-29T14:00:00Z</span>): Block <span class="mono">H</span> draws 5th place ({formatSats(TOP_FIVE_PRIZES_SATS[4])}), <span class="mono">H+1</span> draws 4th ({formatSats(TOP_FIVE_PRIZES_SATS[3])}), <span class="mono">H+2</span> draws 3rd ({formatSats(TOP_FIVE_PRIZES_SATS[2])}), <span class="mono">H+3</span> draws 2nd ({formatSats(TOP_FIVE_PRIZES_SATS[1])}), and <span class="mono">H+4</span> draws 1st ({formatSats(TOP_FIVE_PRIZES_SATS[0])}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). <strong>Maximum 1 prize per individual per week:</strong> once a contributor wins a block, all of their tickets are removed before the next block is drawn, making them ineligible for subsequent higher prizes. At each block, remaining eligible entrants are ordered by numeric GitHub account ID ascending and the winning ticket index is <span class="mono">BigInt(&quot;0x&quot; + SHA-256(block_hash_lowercase_hex)) % remaining_total_tickets</span>. Anyone can audit the draw independently using <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.</li>
+        <li><strong>Week 2 sequential 5-block lottery ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), 5 winners are drawn automatically across 5 sequential Bitcoin mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>), where <span class="mono">H</span> is the first mainnet block with header timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<span class="mono">2026-12-29T14:00:00Z</span>): each of Blocks <span class="mono">H</span> through <span class="mono">H+4</span> awards a flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). <strong>Maximum 1 prize per individual per week:</strong> once a contributor wins a block, all of their tickets are removed before the next block is drawn, making them ineligible for subsequent draws. At each block, remaining eligible entrants are ordered by numeric GitHub account ID ascending and the winning ticket index is <span class="mono">BigInt(&quot;0x&quot; + SHA-256(block_hash_lowercase_hex)) % remaining_total_tickets</span>. Anyone can audit the draw independently using <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.</li>
       ) : (
-        <li><strong>Top 5 leaderboard awards ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> Ranks 1 through 5 earn {TOP_FIVE_PRIZES_SATS.map(formatSats).join(" / ")}. Ties break by substantive points (findings, reviews, and deliverables excluding null results), then points-per-day velocity, then earlier account ID.</li>
+        <li><strong>Top 5 leaderboard awards ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> Ranks 1 through 5 each earn a flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}). Ties break by substantive points (findings, reviews, and deliverables excluding null results), then points-per-day velocity, then earlier account ID.</li>
       )}
       <li><strong>Proposal contribution pool ({formatBtc(PROPOSAL_POOL_SATS)} / {formatSats(PROPOSAL_POOL_SATS)}):</strong> Awarded at the project maintainer’s discretion to contributors who make strong contributions to the ongoing proposal efforts. Any amount not awarded from this pool rolls over to the following week.</li>
       <li><strong>Team exclusion &amp; anti-gaming:</strong> Project team accounts listed in <a href={blobUrl("governance/unranked.yaml")}><span class="mono">governance/unranked.yaml</span></a> are excluded from all prize rankings. Multi-account rings, rubber-stamp voting, or fabricated evidence forfeit prize eligibility under <a href={blobUrl("policy/points.yaml")}><span class="mono">policy/points.yaml</span></a> (<span class="mono">{policy.points.version}</span>).</li>
