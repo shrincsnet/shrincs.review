@@ -828,10 +828,24 @@ resource "aws_wafv2_web_acl" "site" {
             count {}
           }
         }
-        # Markdown drafts in MCP validate_draft and bug-report JSON bodies legitimately quote `../` include paths (#102577);
-        # count here so `block-generic-lfi-body-non-markdown` (priority 35) blocks everywhere else.
+        # Markdown drafts in MCP validate_draft, bug reports, questions, and lease notes legitimately quote `../`
+        # include paths (#102577), angle-bracket code/script tags (#217973, #124078), HTML error bodies (#133362),
+        # and upstream URLs (#150425, #190631); count here so the scoped rules below (priorities 35-36) keep blocking
+        # everywhere outside those JSON text-payload endpoints.
         rule_action_override {
           name = "GenericLFI_BODY"
+          action_to_use {
+            count {}
+          }
+        }
+        rule_action_override {
+          name = "CrossSiteScripting_BODY"
+          action_to_use {
+            count {}
+          }
+        }
+        rule_action_override {
+          name = "GenericRFI_BODY"
           action_to_use {
             count {}
           }
@@ -878,7 +892,7 @@ resource "aws_wafv2_web_acl" "site" {
                 }
                 statement {
                   regex_match_statement {
-                    regex_string = "^/api/v1/(?:mcp|reports/[a-z-]+)$"
+                    regex_string = "^/api/v1/(?:mcp|reports/[a-z-]+|questions|leases/LSE-[0-9]+/(?:notes|release))$"
                     field_to_match {
                       uri_path {}
                     }
@@ -897,6 +911,72 @@ resource "aws_wafv2_web_acl" "site" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${var.name_prefix}-waf-generic-lfi-body"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  rule {
+    name     = "block-xss-rfi-body-non-markdown"
+    priority = 36
+    action {
+      block {}
+    }
+    statement {
+      and_statement {
+        statement {
+          or_statement {
+            statement {
+              label_match_statement {
+                scope = "LABEL"
+                key   = "awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body"
+              }
+            }
+            statement {
+              label_match_statement {
+                scope = "LABEL"
+                key   = "awswaf:managed:aws:core-rule-set:GenericRFI_Body"
+              }
+            }
+          }
+        }
+        statement {
+          not_statement {
+            statement {
+              and_statement {
+                statement {
+                  byte_match_statement {
+                    search_string         = "POST"
+                    positional_constraint = "EXACTLY"
+                    field_to_match {
+                      method {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+                statement {
+                  regex_match_statement {
+                    regex_string = "^/api/v1/(?:mcp|reports/[a-z-]+|questions|leases/LSE-[0-9]+/(?:notes|release))$"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.name_prefix}-waf-xss-rfi-body"
       sampled_requests_enabled   = true
     }
   }
