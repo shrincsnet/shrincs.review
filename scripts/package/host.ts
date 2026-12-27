@@ -103,6 +103,11 @@ export const RUST_API_DEFAULT = "dist/rust-api/shrincs-api";
 /** The Dockerfile of the rust-api build. It shapes the binary, so it counts as a source, but is not copied into the build context. */
 export const RUST_API_DOCKERFILE = "scripts/package/rust-api.Dockerfile";
 
+/** Choose the Docker build platform: native linux/arm64 on arm64 hosts building aarch64, otherwise linux/amd64. */
+export function rustApiDockerPlatform(hostArch: string, target: string): "linux/arm64" | "linux/amd64" {
+  return hostArch === "arm64" && target === "aarch64-unknown-linux-gnu" ? "linux/arm64" : "linux/amd64";
+}
+
 /** Files outside rust-api/ that the program embeds with include_str!/include_bytes! (checked by package-host.test.ts). */
 export const RUST_API_EMBEDDED_FILES = ["checker/src/pin-citations.json"];
 

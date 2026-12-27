@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { HEX64, RUST_API_DOCKERFILE, bunFromNpmTarball, litestreamFrom, loadPins, migrationSql, packageHost, rustApiFrom, rustSourceDigest, rustSourceFiles, type HostPins } from "../package/host.ts";
+import { HEX64, RUST_API_DOCKERFILE, bunFromNpmTarball, litestreamFrom, loadPins, migrationSql, packageHost, rustApiDockerPlatform, rustApiFrom, rustSourceDigest, rustSourceFiles, type HostPins } from "../package/host.ts";
 import { createTarGz, readTar } from "../package/tar.ts";
 import { sha256Hex, sha512B64 } from "../package/util.ts";
 
@@ -178,6 +178,14 @@ describe("bin/shrincs-api (ADR 5100)", () => {
     expect(docker).toMatch(/^FROM rust:[\d.]+-bookworm@sha256:[0-9a-f]{64} AS build$/m);
     for (const pkg of /apt-get install ([\s\S]*?) > \/dev\/null/.exec(docker)![1]!.split(/[\s\\]+/).filter((w) => /^[a-z]/.test(w))) expect(pkg).toMatch(/=\d/);
     expect(docker).toContain("--locked");
+    expect(docker).toContain('if [ "$(uname -m)" != "aarch64" ]');
+  });
+
+  it("picks native linux/arm64 Docker platform on arm64 hosts building aarch64", () => {
+    expect(rustApiDockerPlatform("arm64", "aarch64-unknown-linux-gnu")).toBe("linux/arm64");
+    expect(rustApiDockerPlatform("arm64", "x86_64-unknown-linux-gnu")).toBe("linux/amd64");
+    expect(rustApiDockerPlatform("x64", "aarch64-unknown-linux-gnu")).toBe("linux/amd64");
+    expect(rustApiDockerPlatform("x64", "x86_64-unknown-linux-gnu")).toBe("linux/amd64");
   });
 });
 
