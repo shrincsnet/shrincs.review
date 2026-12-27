@@ -274,6 +274,7 @@ fn issue_63504_validate_draft_pr_title_body_witness_and_content_lint_parity() {
         "  - pin: PIN-R0-bip\n",
         "    path: SHRINCS.md\n",
         "    lines: \"1-5\"\n",
+        "    permalink: \"https://github.com/example/spec/blob/0000000000000000000000000000000000000001/SHRINCS.md#L1-L5\"\n",
         "claimed_severity: low\n",
         "severity_argument: \"Minor clarity gap.\"\n",
         "assumptions: [\"none\"]\n",

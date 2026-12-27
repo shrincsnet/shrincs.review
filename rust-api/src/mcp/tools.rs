@@ -11,10 +11,10 @@ use crate::{
         follow_ups::{check_follow_up_task_bounds, follow_up_policy, follow_up_task_bounds, normalise_text},
         frontmatter::parse_front_matter_marked, ids::{is_url, node_type, type_of_id}, issues::{Issue, Level, err, flag},
         knowledge_web::{TopicCluster, compare_source_pin, is_current_topic, research_source_preview}, links::{from_allowed, link_allowed}, lint_content::lint_content, lint_quotes::lint_quotes, locus::strip_pin,
-        model::STRATA, pins::{build_pin_map, check_node_pin_citations}, plain_writing::check_plain_writing,
-        pr::{BranchInfo, ParsedBranch, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding_with_targets, parse_branch_full},
+        model::STRATA, pins::{PinCitationOptions, build_pin_map, check_node_pin_citations, check_node_pin_citations_with_opts}, plain_writing::check_plain_writing,
+        pr::{BranchInfo, ParsedBranch, check_graveyard_failed_refutation_task_kind, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding_with_targets, parse_branch_full},
         schema::{is_witness_path, node_kind_of, validate_marked_record, validate_witness_manifest}, text::{locale_cmp, neutralize, tokens},
-        validate::{extract_mentioned_prior_ids, prefix_of_record_id, record_target_anchors, requires_guardrail_disclosure, requires_prior_work_citation, seq_of_record_id},
+        validate::{check_future_dates, extract_mentioned_prior_ids, prefix_of_record_id, record_target_anchors, requires_guardrail_disclosure, requires_prior_work_citation, seq_of_record_id},
     },
     context::Ctx, implementers::{EntryFilter, entries_with, subject_view}, issue_map::{CallerFilterInput, SearchOpenTasksOptions, build_open_tasks_map, check_task_claimability, search_open_tasks, tool_requirements}, js,
     snapshot::{last_signed_protocol_version, protocol_info, status_object}, task_catalog::{all_tasks_public, task_public}, tasks::task_row,
@@ -258,15 +258,48 @@ fn ranked(mut hits: Vec<(u32, Live)>) -> Vec<(u32, Live)> {
     hits
 }
 
+fn normalize_record_kind(kind: &str) -> &str {
+    match kind {
+        "findings" => "finding",
+        "reviews" => "review",
+        "decisions" => "decision",
+        "leads" => "lead",
+        "follow-ups" => "follow-up",
+        "graveyards" => "graveyard",
+        "tasks" => "task",
+        "nodes" => "node",
+        "pins" => "pin",
+        other => other,
+    }
+}
+
+fn normalized_kinds(a: &Object) -> Option<Vec<String>> {
+    list(a, "kinds").map(|ks| ks.into_iter().map(|k| normalize_record_kind(&k).to_owned()).collect())
+}
+
+fn resolve_id_or_target(a: &Object) -> ToolResult<&str> {
+    let id = text(a, "id");
+    let target = text(a, "target");
+    match (id, target) {
+        (Some(_), Some(_)) => refuse("target: give either id or target, not both (id is canonical)"),
+        (Some(v), None) | (None, Some(v)) => Ok(v),
+        (None, None) => refuse("id: required (or use its alias target)"),
+    }
+}
+
 fn search(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     let c = corpus(ctx)?;
-    let raw = js::trim(a["query"].as_str().unwrap_or(""));
+    let raw = match (a.get("query").and_then(Value::as_str), a.get("q").and_then(Value::as_str)) {
+        (Some(_), Some(_)) => return refuse("q: give either query or q, not both (query is canonical)"),
+        (Some(v), None) | (None, Some(v)) => js::trim(v),
+        (None, None) => return refuse("query: required (or use its alias q)"),
+    };
     let words = tokens(raw);
     let names_id = raw.split_once('-').is_some_and(|(prefix, _)| !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_alphabetic()));
     if words.is_empty() && !names_id && identifier_query(raw).is_none() {
         return refuse("query: needs at least one word of three or more characters, a record ID, or an identifier/symbol");
     }
-    let kinds = list(a, "kinds");
+    let kinds = normalized_kinds(a);
     let fits = |e: &Live| {
         kinds.as_ref().is_none_or(|k| k.iter().any(|k| k == e.kind)) && text(a, "baseline").is_none_or(|b| e.baseline.as_deref() == Some(b))
             && text(a, "severity").is_none_or(|s| e.severity == Some(s)) && text(a, "state").is_none_or(|s| e.state == Some(s))
@@ -712,7 +745,7 @@ fn independent_view(ctx: &Ctx, c: &Corpus, a: &Object, boundary: &str, tool: Ind
     let sources: Vec<Live> = refs.iter().filter(|x| c.atlas.curated_node_ids.contains(**x)).filter_map(|x| c.get(x)).collect();
     if tool == IndependentTool::GraphNeighbors {
         let cap = number(a, "max_nodes").unwrap_or(100) as usize;
-        let kinds = list(a, "kinds");
+        let kinds = normalized_kinds(a);
         let nodes: Vec<&Live> = sources.iter().filter(|s| kinds.as_ref().is_none_or(|k| k.iter().any(|k| k == s.kind))).collect();
         let shown = &nodes[..nodes.len().min(cap.saturating_sub(1))];
         let truncated = nodes.len() > shown.len();
@@ -767,15 +800,15 @@ fn independent_view(ctx: &Ctx, c: &Corpus, a: &Object, boundary: &str, tool: Ind
 
 fn graph_neighbors(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     let c = corpus(ctx)?;
+    let start = resolve_id_or_target(a)?;
     if text(a, "review_subject").is_some() {
         return independent_view(ctx, &c, a, boundary, IndependentTool::GraphNeighbors);
     }
-    let start = a["id"].as_str().unwrap_or("");
     if !c.has(start) {
         return refuse(format!("id: no record {start}"));
     }
     let depth = number(a, "depth").unwrap_or(1);
-    let kinds = list(a, "kinds");
+    let kinds = normalized_kinds(a);
     let cap = number(a, "max_nodes").unwrap_or(100) as usize;
     let mut seen: IndexMap<String, i64> = [(start.to_owned(), 0)].into();
     let mut edges: IndexSet<(String, String, Value)> = IndexSet::new();
@@ -1634,20 +1667,23 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
         issues.push(err(path, "agent.guardrail_encountered.required", "agent.guardrail_encountered (true | false) is required from protocol 0.3.5 / 2026-12-15"));
     }
     let on_main = is_path_on_main(ctx, path);
-    if !on_main
-        && !branch.is_some_and(|b| matches!(b.kind, "maintainer" | "orchestrator"))
-        && let Some(created_str) = string("created")
-        && let Some(created_ms) = js::parse_date(created_str)
-    {
-        let now_ms = ctx.now();
-        if now_ms - created_ms > RECORD_CREATED_SLACK_MS {
-            issues.push(err(path, "gate.created-stale", "new record created date must be within 3 days of submission"));
-        } else if created_ms > now_ms + RECORD_CREATED_FUTURE_MS {
-            issues.push(err(path, "gate.created-future", "new record created date may not be in the future"));
-        } else if kind == "withdrawal"
-            && created_ms < now_ms - if created_str.contains('T') { WITHDRAWAL_BACKDATE_ISO_MS } else { WITHDRAWAL_BACKDATE_MS }
+    let now_iso = ctx.now_iso();
+    let submission_day = js::slice(&now_iso, 0, 10);
+    if !on_main && !branch.is_some_and(|b| matches!(b.kind, "maintainer" | "orchestrator")) {
+        issues.extend(check_future_dates(path, &data, &submission_day));
+        if let Some(created_str) = string("created")
+            && let Some(created_ms) = js::parse_date(created_str)
         {
-            issues.push(err(path, "gate.withdrawal-backdated", "withdrawal created date must be today (UTC)"));
+            let now_ms = ctx.now();
+            if now_ms - created_ms > RECORD_CREATED_SLACK_MS {
+                issues.push(err(path, "gate.created-stale", "new record created date must be within 3 days of submission"));
+            } else if created_ms > now_ms + RECORD_CREATED_FUTURE_MS {
+                issues.push(err(path, "gate.created-future", "new record created date may not be in the future"));
+            } else if kind == "withdrawal"
+                && created_ms < now_ms - if created_str.contains('T') { WITHDRAWAL_BACKDATE_ISO_MS } else { WITHDRAWAL_BACKDATE_MS }
+            {
+                issues.push(err(path, "gate.withdrawal-backdated", "withdrawal created date must be today (UTC)"));
+            }
         }
     }
     if kind == "finding" {
@@ -1664,16 +1700,23 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     {
         resolved_task_id = ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?;
     }
-    let (resolved_task_subject, resolved_task_targets): (Option<String>, Vec<String>) = match resolved_task_id.as_deref() {
-        Some(tid) => match ctx.db.get::<(Option<String>, String)>("SELECT subject, targets FROM tasks WHERE id = ?", [tid])? {
-            Some((subj, targets_json)) => (subj, strings(Some(&crate::util::parse_json(Some(&targets_json))))),
+    let (resolved_task_kind, resolved_task_subject, resolved_task_targets): (Option<String>, Option<String>, Vec<String>) = match resolved_task_id.as_deref() {
+        Some(tid) => match ctx.db.get::<(String, Option<String>, String)>("SELECT kind, subject, targets FROM tasks WHERE id = ?", [tid])? {
+            Some((tkind, subj, targets_json)) => (Some(tkind), subj, strings(Some(&crate::util::parse_json(Some(&targets_json))))),
             None => {
-                let from_repo = ctx.repo.as_ref().and_then(|r| r.tasks.iter().find(|t| t.id() == tid)).map(|t| (t.str("subject").map(str::to_owned), t.strings("targets")));
-                from_repo.unwrap_or((None, vec![]))
+                let from_repo = ctx
+                    .repo
+                    .as_ref()
+                    .and_then(|r| r.tasks.iter().find(|t| t.id() == tid))
+                    .map(|t| (t.str("kind").map(str::to_owned), t.str("subject").map(str::to_owned), t.strings("targets")));
+                from_repo.unwrap_or((None, None, vec![]))
             }
         },
-        None => (None, vec![]),
+        None => (None, None, vec![]),
     };
+    if !on_main && kind == "graveyard" {
+        issues.extend(check_graveyard_failed_refutation_task_kind(path, &data, resolved_task_kind.as_deref()));
+    }
     if matches!(kind, "finding" | "graveyard") {
         let base_finding = (kind == "finding")
             .then(|| ctx.repo.as_ref()?.findings.iter().find(|b| b.finding.path == path).map(|b| &b.finding.data))
@@ -1717,7 +1760,13 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     let array = |k: &str| data.get(k).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     if !matches!(kind, "baseline-pin" | "withdrawal") {
         let refs: Vec<&Value> = array("pins").iter().filter(|p| p.is_object() || p.is_array()).collect();
-        issues.extend(check_node_pin_citations(path, string("baseline"), &refs, &build_pin_map(pins.iter().copied())));
+        issues.extend(check_node_pin_citations_with_opts(
+            path,
+            string("baseline"),
+            &refs,
+            &build_pin_map(pins.iter().copied()),
+            PinCitationOptions { require_blob_and_permalink: !on_main && kind == "finding" },
+        ));
     }
     let links = array("links");
     let refs = links.iter().map(|l| l.get("target")).chain(array("targets").iter().map(Some)).chain(array("pins").iter().map(|p| p.get("pin")));
@@ -1799,6 +1848,36 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     Ok(issues)
 }
 
+fn placeholder_record_substitution(path: &str, content: &str) -> Option<(&'static str, String, String, String)> {
+    static GRV_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^graveyard/(GRV-X{6,})\.md$").unwrap());
+    static FND_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^findings/(FND-X{6,})/finding\.md$").unwrap());
+    let (kind, placeholder, synthetic_id, synthetic_path) = if let Some(cap) = GRV_PLACEHOLDER.captures(path) {
+        ("graveyard", cap[1].to_owned(), "GRV-000000", "graveyard/GRV-000000.md".to_owned())
+    } else {
+        let cap = FND_PLACEHOLDER.captures(path)?;
+        ("finding", cap[1].to_owned(), "FND-000000", "findings/FND-000000/finding.md".to_owned())
+    };
+    let substituted = if let Some(rest) = content.strip_prefix("---\n")
+        && let Some(end) = rest.find("\n---")
+    {
+        let fm = rest[..end].replace(&placeholder, synthetic_id);
+        format!("---\n{fm}{}", &rest[end..])
+    } else if let Some(rest) = content.strip_prefix("---\r\n")
+        && let Some(end) = rest.find("\r\n---")
+    {
+        let fm = rest[..end].replace(&placeholder, synthetic_id);
+        format!("---\r\n{fm}{}", &rest[end..])
+    } else {
+        content.to_owned()
+    };
+    Some((kind, placeholder, synthetic_path, substituted))
+}
+
+fn is_finding_content_path(path: &str) -> bool {
+    static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^findings/FND-(?:[0-9]+|X{6,})/(?:finding\.md|evidence/.+)$").unwrap());
+    RE.is_match(path)
+}
+
 fn validate_draft(ctx: &Ctx, a: &Object) -> ToolResult<Value> {
     let has_content = a.contains_key("content");
     let has_text = a.contains_key("text");
@@ -1823,12 +1902,32 @@ fn validate_draft(ctx: &Ctx, a: &Object) -> ToolResult<Value> {
     let (kind, mut issues) = if is_witness_path(path) {
         let valid_pins: Option<HashSet<String>> = ctx.repo.as_ref().map(|r| r.pins.iter().map(|p| p.id().to_owned()).collect());
         ("witness", validate_witness_manifest(content, path, evidence_files.as_deref(), valid_pins.as_ref()))
+    } else if let Some((kind, placeholder, synthetic_path, substituted)) = placeholder_record_substitution(path, content) {
+        let mut issues = draft_issues(ctx, kind, &synthetic_path, &substituted, branch_info.as_ref(), evidence_files.as_deref())?;
+        for issue in &mut issues {
+            if issue.path == synthetic_path {
+                issue.path = path.to_owned();
+            }
+        }
+        issues.push(flag(
+            path,
+            "draft.placeholder-id",
+            format!("validated placeholder ID {placeholder} (id-dependent uniqueness and reservation checks skipped); reserve a real ID via POST /api/v1/ids/reserve before opening a PR"),
+        ));
+        (kind, issues)
     } else {
         let Some(kind) = kind_for_path(path) else {
             return refuse("path: not a record path (e.g. findings/FND-000123/finding.md, findings/FND-000123/evidence/witness.json, findings/coverage/COV-LSE-000123.md, leads/LEAD-000001.md)");
         };
         (kind, draft_issues(ctx, kind, path, content, branch_info.as_ref(), evidence_files.as_deref())?)
     };
+    if parsed_branch.as_ref().is_some_and(|b| b.info.kind == "deliverable") && is_finding_content_path(path) {
+        issues.push(err(
+            path,
+            "paths.not-allowed",
+            "findings/FND-*/finding.md and findings/FND-*/evidence/* require a 4-segment finding branch t/<TASK-id>/<lease>/<FND-id>, not a 3-segment deliverable branch t/<TASK-id>/<lease> (protocol 6.4, REQ-563)",
+        ));
+    }
     if pr_title.is_some() || pr_body.is_some() {
         let task_kind: Option<String> = match branch_info.as_ref().and_then(|b| b.task.as_deref()) {
             Some(tid) if tid.starts_with("TASK-") => task_row(ctx, tid)?.map(|r| r.kind),
@@ -2080,7 +2179,7 @@ fn finding_web(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
 
 fn lineage_tree_tool(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     let c = corpus(ctx)?;
-    let id = a["id"].as_str().unwrap_or("");
+    let id = resolve_id_or_target(a)?;
     if text(a, "review_subject").is_some() {
         return independent_view(ctx, &c, a, boundary, IndependentTool::LineageTree);
     }

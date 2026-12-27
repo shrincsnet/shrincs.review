@@ -40,27 +40,42 @@
     "properties": {
      "query": {
       "type": "string",
-      "description": "Words to search for, a record ID, or an exact identifier/symbol (e.g. r_chain_pre_coord, wcp_constant_sum).",
+      "description": "Words to search for, a record ID, or an exact identifier/symbol (e.g. r_chain_pre_coord, wcp_constant_sum). Give either query or its alias q.",
+      "minLength": 1,
+      "maxLength": 300
+     },
+     "q": {
+      "type": "string",
+      "description": "Alias for query.",
       "minLength": 1,
       "maxLength": 300
      },
      "kinds": {
       "type": "array",
-      "description": "Record kinds: finding, review, decision, lead, follow-up, graveyard, coverage, task, node, pin.",
+      "description": "Record kinds: finding, review, decision, lead, follow-up, graveyard, coverage, task, node, pin (plural aliases such as findings, graveyards, reviews, tasks, leads, pins are also accepted).",
       "items": {
        "type": "string",
        "description": "kind",
        "enum": [
         "finding",
+        "findings",
         "review",
+        "reviews",
         "decision",
+        "decisions",
         "lead",
+        "leads",
         "follow-up",
+        "follow-ups",
         "graveyard",
+        "graveyards",
         "coverage",
         "task",
+        "tasks",
         "node",
-        "pin"
+        "nodes",
+        "pin",
+        "pins"
        ]
       },
       "maxItems": 10
@@ -98,9 +113,6 @@
       "pattern": "^c[0-9]{1,6}$"
      }
     },
-    "required": [
-     "query"
-    ],
     "additionalProperties": false
    },
    "annotations": {
@@ -156,7 +168,12 @@
     "properties": {
      "id": {
       "type": "string",
-      "description": "Start node ID.",
+      "description": "Start node ID (or use alias target).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
+     },
+     "target": {
+      "type": "string",
+      "description": "Alias for id.",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
      },
      "review_subject": {
@@ -172,21 +189,30 @@
      },
      "kinds": {
       "type": "array",
-      "description": "Record kinds: finding, review, decision, lead, follow-up, graveyard, coverage, task, node, pin.",
+      "description": "Record kinds: finding, review, decision, lead, follow-up, graveyard, coverage, task, node, pin (plural aliases accepted).",
       "items": {
        "type": "string",
        "description": "kind",
        "enum": [
         "finding",
+        "findings",
         "review",
+        "reviews",
         "decision",
+        "decisions",
         "lead",
+        "leads",
         "follow-up",
+        "follow-ups",
         "graveyard",
+        "graveyards",
         "coverage",
         "task",
+        "tasks",
         "node",
-        "pin"
+        "nodes",
+        "pin",
+        "pins"
        ]
       },
       "maxItems": 10
@@ -198,9 +224,6 @@
       "maximum": 200
      }
     },
-    "required": [
-     "id"
-    ],
     "additionalProperties": false
    },
    "annotations": {
@@ -865,7 +888,12 @@
     "properties": {
      "id": {
       "type": "string",
-      "description": "Record ID.",
+      "description": "Record ID (or use alias target).",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
+     },
+     "target": {
+      "type": "string",
+      "description": "Alias for id.",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$"
      },
      "review_subject": {
@@ -880,9 +908,6 @@
       "maximum": 5
      }
     },
-    "required": [
-     "id"
-    ],
     "additionalProperties": false
    },
    "annotations": {
@@ -1018,6 +1043,15 @@
       "type": "string",
       "description": "Optional lease ID (LSE-...) you are currently working under; resolves its task and excludes that task and its subject from triggering duplicate: true.",
       "pattern": "^LSE-[A-Za-z0-9_-]{1,64}$"
+     },
+     "targets": {
+      "type": "array",
+      "description": "Optional record or graph target IDs the draft will cite (accepted for parity with validate_draft and record templates; advisory only).",
+      "maxItems": 20,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Z]{2,5}-[A-Za-z0-9._-]{1,120}$"
+      }
      },
      "limit": {
       "type": "integer",
@@ -1227,6 +1261,11 @@
        "description": "Record ID",
        "pattern": "^[A-Z]{3,5}-[A-Za-z0-9.-]{1,120}$"
       }
+     },
+     "lease": {
+      "type": "string",
+      "description": "Optional active question-sourcing lease ID (LSE-...) to bind this question to for sourcing-done; when omitted while you hold a single active sourcing lease matching one of targets, the server binds it automatically.",
+      "pattern": "^LSE-[0-9]{6,}$"
      }
     }
    },

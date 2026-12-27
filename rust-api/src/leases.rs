@@ -3045,6 +3045,24 @@ pub fn work_packet(ctx: &Ctx, l: &LeaseRow) -> Res<Value> {
         "id": t.id, "kind": t.kind, "title": title, "scope": scope, "scope_trusted": t.scope_by_maintainer == 1,
         "targets": targets, "baseline": t.baseline, "pins": pins, "deliverable": deliverable,
     });
+    if pins.iter().any(|p| p.starts_with("PIN-EXT-")) {
+        let mut pin_paths = Object::new();
+        for pid in &pins {
+            let repo_path = ctx
+                .repo
+                .as_deref()
+                .and_then(|r| r.pins.iter().find(|p| p.id() == pid).map(|p| p.path.clone()))
+                .unwrap_or_else(|| {
+                    if pid.starts_with("PIN-EXT-") {
+                        format!("baseline/external/{pid}.md")
+                    } else {
+                        format!("baseline/{}/{pid}.md", t.baseline)
+                    }
+                });
+            pin_paths.insert(pid.clone(), repo_path.into());
+        }
+        task["pin_paths"] = pin_paths.into();
+    }
     let fields = task.as_object_mut().unwrap();
     fields.extend(task_record_fields(ctx, &t, &boundary));
     fields.insert("template".into(), format!("protocol/templates/{}.md", t.kind).into());
