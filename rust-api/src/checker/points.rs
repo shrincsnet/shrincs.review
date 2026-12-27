@@ -1312,8 +1312,32 @@ impl<'a> Objects<'a> {
             };
             add(n, event, self.accepted_at(n)?, links);
         }
+        let task_kind_by_id: HashMap<&str, &str> = self
+            .repo
+            .tasks
+            .iter()
+            .filter_map(|t| Some((t.str("id")?, t.str("kind")?)))
+            .collect();
         for g in self.repo.graveyard.iter().filter(|g| g.str("id").is_some()) {
-            let event = match g.str("kind") { Some("null-result") => "null-result-accepted", Some("failed-refutation") => "failed-refutation-accepted", _ => continue };
+            let event = match g.str("kind") {
+                Some("null-result") => "null-result-accepted",
+                Some("failed-refutation") => {
+                    // Issue #123416: downgrade `failed-refutation` graveyard payouts to `null-result-accepted`
+                    // whenever the referenced task is resolved in `repo.tasks` and is not a `refute-attempt` task
+                    // (preserving standalone fixtures that omit `repo.tasks`).
+                    let task_id = g
+                        .str("task")
+                        .filter(|t| t.starts_with("TASK-"))
+                        .or_else(|| g.str("subject").filter(|s| s.starts_with("TASK-")));
+                    let resolved_kind = task_id.and_then(|id| task_kind_by_id.get(id).copied());
+                    if resolved_kind.is_some_and(|k| k != "refute-attempt") {
+                        "null-result-accepted"
+                    } else {
+                        "failed-refutation-accepted"
+                    }
+                }
+                _ => continue,
+            };
             add(g, event, self.accepted_at(g)?, 0);
         }
         out.sort_by(|a, b| locale_cmp(&a.at, &b.at).then_with(|| locale_cmp(&a.subject, &b.subject)));
@@ -1996,5 +2020,115 @@ mod tests {
         assert_eq!(run(&[e("x", 5.0, None)], &[], false), [("reversal".into(), -5.0, note.clone())]);
         assert_eq!(run(&[e("x", 5.0, None)], &[e("x", 0.0, None)], true), [("reconcile-adjust".into(), -5.0, note)]);
         assert!(run(&[e("x", 5.0, None), e("reversal", -5.0, Some("reversal-of:x"))], &[], false).is_empty());
+    }
+
+    #[test]
+    fn failed_refutation_on_non_refute_attempt_task_downgrades_to_null_result_payout() {
+        use super::super::derive::ReviewerInfo;
+        use super::super::policy::DEFAULT_STRATA_POLICY;
+        use serde_json::json;
+
+        let make_rec = |path: &str, data: Value| Arc::new(RecordFile { path: path.into(), data, body: String::new() });
+        let policy = Policy(json!({
+            "quorum": {
+                "quorum": { "low": 2, "medium": 2 },
+                "curated_node": { "accept_supporting": 2, "reject_refuting": 2 },
+                "deliverables": { "object_reviews_required": 2, "graveyard_quorum": "low" }
+            },
+            "points": {
+                "version": "points-12",
+                "graph_node": 50,
+                "graph_link": 20,
+                "graph_daily_cap": 1000,
+                "null_result_accepted": 40,
+                "null_result_daily_cap": 600,
+                "failed_refutation_accepted": 250,
+                "failed_refutation_daily_cap": 1000,
+                "deliverable_daily_cap": 1000,
+                "deliverable_range": [300, 4000],
+                "review_matched_object": 50,
+                "review_matched_deliverable": 50,
+                "review_mismatched_object": 0,
+                "pair_cap_per_30d": 10000,
+                "mission_multipliers": { "core-protocol": 1.0, "core-consensus": 1.0, "core-node": 1.0, "auxiliary-apps": 1.0, "inventory-only": 1.0, "deprioritized": 1.0 }
+            },
+            "strata": *DEFAULT_STRATA_POLICY,
+            "tiers": { "tiers": { "T1": {}, "T2": {} } },
+            "severity": {}
+        }));
+        let rev = |id: &str, subj: &str, reviewer: i64| {
+            make_rec(
+                &format!("reviews/{id}.md"),
+                json!({
+                    "id": id, "subject": subj, "verdict": "valid", "authors": [reviewer],
+                    "created": "2026-12-20T00:00:00Z", "review_round": 1
+                }),
+            )
+        };
+        let grv = |id: &str, task: &str, author: i64| {
+            make_rec(
+                &format!("graveyard/{id}.md"),
+                json!({
+                    "id": id, "type": "graveyard", "kind": "failed-refutation", "task": task,
+                    "subject": "SPC-root", "authors": [author], "created": "2026-12-20T00:00:00Z",
+                    "links": [{ "type": "about", "target": "SPC-root" }]
+                }),
+            )
+        };
+        let repo = RepoContent {
+            baseline_current: "R4".into(),
+            tasks: vec![
+                make_rec("tasks/TASK-000001.md", json!({ "id": "TASK-000001", "kind": "lead-research" })),
+                make_rec("tasks/TASK-000002.md", json!({ "id": "TASK-000002", "kind": "refute-attempt" })),
+            ],
+            reviews: vec![
+                rev("REV-000001", "GRV-000001", 20), rev("REV-000002", "GRV-000001", 21),
+                rev("REV-000003", "GRV-000002", 20), rev("REV-000004", "GRV-000002", 21),
+                rev("REV-000005", "GRV-000003", 20), rev("REV-000006", "GRV-000003", 21),
+            ],
+            graveyard: vec![
+                grv("GRV-000001", "TASK-000001", 10),
+                grv("GRV-000002", "TASK-000002", 11),
+                grv("GRV-000003", "TASK-000999", 12),
+            ],
+            nodes: vec![make_rec("graph/spec/SPC-root.md", json!({ "id": "SPC-root", "type": "spec-section" }))],
+            ..RepoContent::default()
+        };
+        let dctx = DeriveContext {
+            policy: Arc::new(policy.clone()),
+            people: Rc::new(|_| Ok(ReviewerInfo { tier: "T2".into(), badge: false, conflicted: false })),
+            now: 0,
+            active_review_leases: None,
+            escalation_closed: None,
+            escalation_opened: None,
+            not_counted: None,
+            echo_review: None,
+            designation: None,
+            require_final_auto_review: false,
+            review_recorded_at: None,
+            human_confirmed: None,
+        };
+        let history = PointsHistory::default();
+        let paid = PaidSoFar::default();
+        let facts = ObjectPointsFacts {
+            points_locked: None,
+            finding_outcomes: None,
+            history: &history,
+            paid: &paid,
+            accepted_proof_subjects: None,
+            excluded_graveyard_subjects: None,
+        };
+        let drafts = object_points(&repo, &dctx, policy.at(&["points"]).unwrap(), facts).unwrap();
+        let author_draft = |subj: &str, person: i64| drafts.iter().find(|d| d.subject == subj && d.person == person).cloned().unwrap();
+        let d1 = author_draft("GRV-000001", 10);
+        assert_eq!(d1.event, "null-result-accepted");
+        assert_eq!(d1.centipoints, 40.0);
+        let d2 = author_draft("GRV-000002", 11);
+        assert_eq!(d2.event, "failed-refutation-accepted");
+        assert_eq!(d2.centipoints, 250.0);
+        // Standalone fixture whose task is absent from repo.tasks preserves failed-refutation-accepted.
+        let d3 = author_draft("GRV-000003", 12);
+        assert_eq!(d3.event, "failed-refutation-accepted");
+        assert_eq!(d3.centipoints, 250.0);
     }
 }

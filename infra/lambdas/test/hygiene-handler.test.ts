@@ -1345,3 +1345,79 @@ describe("postEvent retry and logging for pr.synchronized / pr.checks (#88279)",
     }),
   );
 });
+
+describe("stale-PR race guard (#172441) and lease_state/commitCount feedback (#132295)", () => {
+  it("aborts publishing check/labels/close/comment when PR head, body, title, or state changed during evaluation", async () => {
+    const comments: [number, string][] = [];
+    const { deps: changedHead, calls: headCalls } = fake({
+      pr: { head_ref: "patch-1" },
+      gh: {
+        commentOnPr: async (n, body) => void comments.push([n, body]),
+        getPrFresh: async () => ({
+          number: 5,
+          head_sha: "e".repeat(40),
+          head_ref: "patch-1",
+          title: "FND-000010 sec: claim",
+          body: FORM,
+          author_id: 42,
+          author_login: "alice",
+          state: "open",
+          changed_files: 1,
+        }),
+      },
+    });
+    const rHead = await handleHygiene(ev(), changedHead);
+    expect(rHead).toEqual({ evaluated: [], closed: [], intake: [], skipped: "head-changed" });
+    expect(headCalls.checks).toEqual([]);
+    expect(headCalls.labels).toEqual([]);
+    expect(headCalls.closed).toEqual([]);
+    expect(comments).toEqual([]);
+
+    const { deps: closedMidRun, calls: closedCalls } = fake({
+      pr: { head_ref: "patch-1" },
+      gh: {
+        commentOnPr: async (n, body) => void comments.push([n, body]),
+        getPrFresh: async () => ({
+          number: 5,
+          head_sha: "b".repeat(40),
+          head_ref: "patch-1",
+          title: "FND-000010 sec: claim",
+          body: FORM,
+          author_id: 42,
+          author_login: "alice",
+          state: "closed",
+          changed_files: 1,
+        }),
+      },
+    });
+    const rClosed = await handleHygiene(ev(), closedMidRun);
+    expect(rClosed).toEqual({ evaluated: [], closed: [], intake: [], skipped: "pr-closed" });
+    expect(closedCalls.checks).toEqual([]);
+    expect(closedCalls.closed).toEqual([]);
+    expect(comments).toEqual([]);
+  });
+
+  it("reports fulfilled lease state accurately and tells 1-commit PRs to amend instead of squash", async () => {
+    const comments: [number, string][] = [];
+    const { deps } = fake({
+      api: {
+        verifyLease: async () => ({
+          valid: true,
+          reason: "ok",
+          in_grace: false,
+          state: "fulfilled",
+          kind: "area-review",
+          reserved_ids: ["FND-000011"],
+          holder_reserved_ids: ["FND-000012"],
+        }),
+      },
+      gh: { commentOnPr: async (n, body) => void comments.push([n, body]) },
+    });
+    await handleHygiene(ev(), deps);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]![1]).toContain("already `fulfilled`");
+    expect(comments[0]![1]).not.toContain("remains active");
+    expect(comments[0]![1]).toContain("Amend your single commit");
+    expect(comments[0]![1]).not.toContain("Squash your change");
+  });
+});

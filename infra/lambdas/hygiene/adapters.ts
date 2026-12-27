@@ -1636,8 +1636,7 @@ export function makeGithubPort(
   const pullEffect = (n: number) => port(() => pull(n));
   const maintainers = new Set(trusted.governance.maintainers.map((m) => m.id));
 
-  const getPrEffect = Effect.fn("hygiene.github.getPr")(function* (n: number): Effect.fn.Return<PrDetails, unknown> {
-    const p = yield* pullEffect(n);
+  const toPrDetails = (p: GhPull): PrDetails => {
     const sameRepository = p.head.repo?.full_name?.toLowerCase() === gh.repo.toLowerCase();
     const { author_id, author_login } = effectivePrAuthor({
       targetRepo: gh.repo,
@@ -1646,11 +1645,66 @@ export function makeGithubPort(
       headRepoOwner: p.head.repo?.owner,
       ...(opts?.prBrokerBotUserIds !== undefined ? { prBrokerBotUserIds: opts.prBrokerBotUserIds } : {}),
     });
-    return { number: p.number, head_sha: p.head.sha, head_ref: p.head.ref, sameRepository, title: p.title, body: p.body, author_id, author_login, state: p.state, draft: Boolean(p.draft), changed_files: p.changed_files, ...(p.created_at ? { created_at: p.created_at } : {}) };
+    const updatedAt = (p as GhPull & { updated_at?: string }).updated_at;
+    return {
+      number: p.number,
+      head_sha: p.head.sha,
+      head_ref: p.head.ref,
+      sameRepository,
+      title: p.title,
+      body: p.body,
+      author_id,
+      author_login,
+      state: p.state,
+      draft: Boolean(p.draft),
+      changed_files: p.changed_files,
+      ...(p.created_at ? { created_at: p.created_at } : {}),
+      ...(updatedAt ? { updated_at: updatedAt } : {}),
+    };
+  };
+
+  const getPrEffect = Effect.fn("hygiene.github.getPr")(function* (n: number): Effect.fn.Return<PrDetails, unknown> {
+    const p = yield* pullEffect(n);
+    return toPrDetails(p);
+  });
+
+  // Issue #172441: uncached PR metadata fetch used immediately before publishing labels/check-run/close/comment.
+  const getPrFreshEffect = Effect.fn("hygiene.github.getPrFresh")(function* (n: number): Effect.fn.Return<PrDetails, unknown> {
+    const p = yield* port(() => gh.getPr(n));
+    return toPrDetails(p);
   });
 
   const listCommitsEffect = Effect.fn("hygiene.github.listCommits")(function* (n: number): Effect.fn.Return<CommitInput[], unknown> {
     const commits = yield* port(() => gh.listPrCommits(n));
+    // Issue #136958: GitHub's `/pulls/{n}/commits` can transiently expose upstream base/main commits when the PR's
+    // base pointer lags behind `main`. When >1 commit is returned, intersect against `compare(base...head)` so
+    // upstream commits already on base/main do not trigger `pr.commit-count` / `pr.trailer-*` failures.
+    if (commits.length > 1 && typeof gh.compareCommits === "function") {
+      const p = yield* pullEffect(n);
+      const headSha = p.head?.sha;
+      const compareBase = (!p.base?.ref || p.base.ref === "main") && /^[0-9a-f]{40}$/.test(trusted.sha)
+        ? trusted.sha
+        : p.base?.ref;
+      if (headSha && compareBase) {
+        const cmp = yield* port(() => gh.compareCommits(compareBase, headSha)).pipe(
+          Effect.catchIf(
+            (error) => !(error instanceof RateLimitedError || error instanceof BudgetExhaustedError),
+            () => Effect.succeed(undefined),
+          ),
+        );
+        if (
+          cmp &&
+          cmp.truncated !== true &&
+          cmp.ahead_by === cmp.commits.length &&
+          cmp.commits.length > 0 &&
+          cmp.commits.length < commits.length
+        ) {
+          const aheadShas = new Set(cmp.commits.map((c) => c.sha));
+          const filtered = commits.filter((c) => aheadShas.has(c.sha));
+          if (filtered.length > 0) return filtered.map((c) => ({ sha: c.sha, message: c.commit.message }));
+        }
+      }
+    }
     return commits.map((c) => ({ sha: c.sha, message: c.commit.message }));
   });
 
@@ -1800,6 +1854,7 @@ export function makeGithubPort(
 
   return {
     getPr: (n) => Effect.runPromise(getPrEffect(n)),
+    getPrFresh: (n) => Effect.runPromise(getPrFreshEffect(n)),
     listBaseDir: (n, dir) => Effect.runPromise(listBaseDirEffect(n, dir)),
     listCommits: (n) => Effect.runPromise(listCommitsEffect(n)),
     listFiles: (n) => Effect.runPromise(listFilesEffect(n)),

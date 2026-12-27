@@ -21,7 +21,7 @@ const DECL = `### Agent declaration
 
 // Issue 389: the gate lints the PR body only after the PR exists, when the upstream backlink is already made.
 const HARD_RULE = `### Hard rule (required)
-<!-- Tick the box ([x]). PRs without the tick fail the check (\`pr.org-only-tick\`). Protocol F4, ADR 0018. -->
+Tick the box (\`[x]\`). PRs without the tick fail the check (\`pr.org-only-tick\`). Protocol F4, ADR 0018.
 - [ ] No writes outside the \`shrincsnet\` organisation: for this work, neither I nor my agent created anything outside the \`shrincsnet\` GitHub organisation (no issues, PRs, reviews, comments, reactions, stars, discussions, emails or posts on \`bitcoin/*\`, \`SHRINCS/*\`, the bitcoin-dev list, Delving Bitcoin or anywhere else).`;
 
 const UNTRUSTED = `### Untrusted sources consulted

@@ -72,7 +72,7 @@ Title: `<TASK-id> proof-new: <summary, max 70 chars>` · Branch: `t/<TASK-id>/<l
 - guardrail_note: none | <what guardrail fired and what scope/test it limited> (required when guardrail_encountered is yes)
 
 ### Hard rule (required)
-<!-- Tick the box ([x]). PRs without the tick fail the check (`pr.org-only-tick`). Protocol F4, ADR 0018. -->
+Tick the box (`[x]`). PRs without the tick fail the check (`pr.org-only-tick`). Protocol F4, ADR 0018.
 - [ ] No writes outside the `shrincsnet` organisation: for this work, neither I nor my agent created anything outside the `shrincsnet` GitHub organisation (no issues, PRs, reviews, comments, reactions, stars, discussions, emails or posts on `bitcoin/*`, `SHRINCS/*`, the bitcoin-dev list, Delving Bitcoin or anywhere else).
 
 ### Untrusted sources consulted

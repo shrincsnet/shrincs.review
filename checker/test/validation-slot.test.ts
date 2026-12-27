@@ -231,6 +231,7 @@ describe("one full load at a time across worktrees", () => {
   });
   it("cli.ts takes the slot before loading the Effect runtime, the schemas or any record", () => {
   const imports = (file: string) => [...readFileSync(join(ROOT, "checker/src", file), "utf8").matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
-  expect(imports("cli.ts")).toEqual(["node:path", "./validation-slot.ts"]);
+  expect(imports("cli.ts")).toEqual(["node:path", "./cli-usage.ts", "./validation-slot.ts"]);
+  expect(imports("cli-usage.ts")).toEqual([]);
   expect(imports("validation-slot.ts").every((m) => m!.startsWith("node:"))).toBe(true);
 });

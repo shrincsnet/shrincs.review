@@ -1289,8 +1289,31 @@ export function acceptedObjects(repo: RepoContent, ctx: DeriveContext, sup: Read
       if (at && authors.length > 0) out.push({ subject: id, event: "proof-accepted", authors, at, day: at.slice(0, 10) });
     } else consider(n, prefix === "TVS" ? "vectors-accepted" : prefix === "ADP" ? "adapter-accepted" : prefix === "EXP" ? "explainer-approved" : prefix === "DIG" ? "web-digest-accepted" : prefix === "TOP" ? "web-topic-accepted" : undefined);
   }
+  const taskKindById = new Map<string, string>();
+  for (const t of repo.tasks) {
+    if (typeof t.data.id === "string" && typeof t.data.kind === "string") taskKindById.set(t.data.id, t.data.kind);
+  }
   for (const g of repo.graveyard) {
-    consider(g as RecordFile<CommonFrontMatter>, g.data.kind === "null-result" ? "null-result-accepted" : g.data.kind === "failed-refutation" ? "failed-refutation-accepted" : undefined);
+    let event: string | undefined;
+    if (g.data.kind === "null-result") {
+      event = "null-result-accepted";
+    } else if (g.data.kind === "failed-refutation") {
+      // Issue #123416: downgrade `failed-refutation` graveyard payouts to `null-result-accepted` whenever the
+      // referenced task is resolved in `repo.tasks` and is not a `refute-attempt` task (preserving standalone
+      // unit-test fixtures that omit `repo.tasks`).
+      const rawTask = (g.data as { task?: unknown }).task;
+      const rawSubject = g.data.subject;
+      const taskId = typeof rawTask === "string" && rawTask.startsWith("TASK-")
+        ? rawTask
+        : typeof rawSubject === "string" && rawSubject.startsWith("TASK-")
+          ? rawSubject
+          : undefined;
+      const resolvedTaskKind = taskId ? taskKindById.get(taskId) : undefined;
+      event = resolvedTaskKind !== undefined && resolvedTaskKind !== "refute-attempt"
+        ? "null-result-accepted"
+        : "failed-refutation-accepted";
+    }
+    consider(g as RecordFile<CommonFrontMatter>, event);
   }
   return out.sort((a, b) => a.at.localeCompare(b.at) || a.subject.localeCompare(b.subject));
 }

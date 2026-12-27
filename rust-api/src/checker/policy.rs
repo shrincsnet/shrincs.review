@@ -49,6 +49,22 @@ pub const DEFAULT_EXCLUDED_PIN_KEYS: [&str; 11] = [
     "famC-quip", "famC-hashsig", "famB-lock", "famB-ledger", "impl-bench",
 ];
 
+/// Canonical per-pin excluded non-consensus path prefixes (#146301),
+/// synchronized with `policy/dispatch.yaml` `excluded_pin_path_prefixes`.
+pub const DEFAULT_EXCLUDED_PIN_PATH_PREFIXES: &[(&str, &[&str])] = &[(
+    "ext-libsecp521r1",
+    &[
+        "p521/src/modules/musig/",
+        "p521/include/secp521r1_musig.h",
+        "p521/src/modules/ecdsa",
+        "p521/include/secp521r1_ecdsa",
+        "p521/src/modules/ellswift/",
+        "p521/include/secp521r1_ellswift.h",
+        "p521/src/modules/ecdh/",
+        "p521/include/secp521r1_ecdh.h",
+    ],
+)];
+
 /// The strata policy of a checkout without policy/strata.yaml (`DEFAULT_STRATA_POLICY`).
 pub static DEFAULT_STRATA_POLICY: LazyLock<Value> = LazyLock::new(|| json!({
     "version": "strata-3",

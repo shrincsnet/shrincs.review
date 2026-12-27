@@ -48,6 +48,15 @@ function supplementaryBlob(pin: PinFrontMatter, path: string): string | undefine
 const PERMALINK_QUERY = /[?#]/;
 const URL_AUTHORITY = /^https?:\/\/[^/]*/i;
 const REPO_SLUG = /^[^/\s]+\/[^/\s]+$/;
+const VERIFIED_BLOB_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+export interface PinCitationOptions {
+  /**
+   * When true (new finding submissions; issues #145906, #145193), require `blob` whenever the baseline pin manifest
+   * records a verified hex blob for the referenced path, and require `permalink` on every pin citation entry.
+   */
+  requireBlobAndPermalink?: boolean;
+}
 
 function hasDotDot(segs: readonly string[]): boolean {
   for (let i = 0; i < segs.length; i++) {
@@ -106,8 +115,15 @@ export function buildPinMap(pinList: readonly PinFrontMatter[]): Map<string, Ind
 }
 
 /** Check one node's `pins[]` citations against the pre-indexed baseline pin map. */
-export function checkNodePinCitations(path: string, baseline: string | undefined, refs: readonly PinRef[], pins: ReadonlyMap<string, IndexedPin>): Issue[] {
+export function checkNodePinCitations(
+  path: string,
+  baseline: string | undefined,
+  refs: readonly PinRef[],
+  pins: ReadonlyMap<string, IndexedPin>,
+  opts?: PinCitationOptions,
+): Issue[] {
   if (refs.length === 0) return [];
+  const requireMeta = opts?.requireBlobAndPermalink === true;
   const issues: Issue[] = [];
   for (let i = 0; i < refs.length; i++) {
     const ref = refs[i]!;
@@ -151,11 +167,15 @@ export function checkNodePinCitations(path: string, baseline: string | undefined
         }
       } else if (recorded === "unverified") {
         if (ref.blob !== undefined) issues.push(flag(path, "pin.blob-unverified", `${where}: ${ref.pin} records no verified blob for ${ref.path}, so blob ${ref.blob} cannot be checked`));
-      } else if (ref.blob !== undefined && ref.blob !== recorded) {
+      } else if (ref.blob === undefined || (typeof ref.blob === "string" && ref.blob.trim() === "")) {
+        if (requireMeta && VERIFIED_BLOB_RE.test(recorded)) {
+          issues.push(err(path, "pin.blob-required", `${where}: finding pin citation for ${ref.path} must include blob ${recorded} recorded in ${ref.pin} (02 §7.4)`));
+        }
+      } else if (ref.blob !== recorded) {
         issues.push(err(path, "pin.blob-mismatch", `${where}: blob ${ref.blob} does not match ${recorded} recorded in ${ref.pin} (02 §7.4)`));
       }
     }
-    if (typeof ref.permalink === "string") {
+    if (typeof ref.permalink === "string" && ref.permalink.trim() !== "") {
       let url: URL | null = null;
       try {
         url = new URL(ref.permalink);
@@ -185,6 +205,8 @@ export function checkNodePinCitations(path: string, baseline: string | undefined
           }
         }
       }
+    } else if (requireMeta) {
+      issues.push(err(path, "pin.permalink-required", `${where}: finding pin citation must include a pinned https://github.com/ permalink (02 §7.4)`));
     }
   }
   return issues;
@@ -194,14 +216,22 @@ export function checkNodePinCitations(path: string, baseline: string | undefined
  * Every `pins[]` entry must name a pin in the node's own baseline, a path the pin file lists,
  * and (when given) the blob the pin file records for that path. Permalinks must use the pin's commit.
  */
-export function checkPinCitations(repo: RepoContent, index: RepoIndex, onlyPaths?: ReadonlySet<string>): Issue[] {
+export function checkPinCitations(
+  repo: RepoContent,
+  index: RepoIndex,
+  onlyPaths?: ReadonlySet<string>,
+  requireFindingMetadata?: boolean | ReadonlySet<string>,
+): Issue[] {
   const issues: Issue[] = [];
   const pins = buildPinMap(repo.pins.map((p) => p.data));
   for (const n of index.nodes.values()) {
     if (n.type === "baseline-pin") continue;
     if (onlyPaths && !onlyPaths.has(n.path)) continue;
     const baseline = typeof n.data.baseline === "string" ? n.data.baseline : undefined;
-    issues.push(...checkNodePinCitations(n.path, baseline, n.pins, pins));
+    const requireBlobAndPermalink =
+      n.type === "finding" &&
+      (requireFindingMetadata === true || (requireFindingMetadata instanceof Set && requireFindingMetadata.has(n.path)));
+    issues.push(...checkNodePinCitations(n.path, baseline, n.pins, pins, requireBlobAndPermalink ? { requireBlobAndPermalink: true } : undefined));
   }
   return issues;
 }

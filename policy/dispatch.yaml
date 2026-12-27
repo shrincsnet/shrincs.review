@@ -201,3 +201,15 @@ misalignment:
   api_verify_only: true
   require_explicit_verdict: true
   exclude_verification_receipts: true
+# Per-pin excluded non-consensus path prefixes (#146301):
+# New findings pinning these keys under any listed prefix are rejected with `finding.out-of-scope-excluded-path`.
+excluded_pin_path_prefixes:
+  ext-libsecp521r1:
+    - p521/src/modules/musig/
+    - p521/include/secp521r1_musig.h
+    - p521/src/modules/ecdsa
+    - p521/include/secp521r1_ecdsa
+    - p521/src/modules/ellswift/
+    - p521/include/secp521r1_ellswift.h
+    - p521/src/modules/ecdh/
+    - p521/include/secp521r1_ecdh.h

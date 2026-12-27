@@ -208,8 +208,9 @@ export function compactFrontMatter(kind: RecordKind, raw: unknown): Record<strin
   if (kind === "implementation" && Array.isArray(d.pins) && d.pins.some((p) => p && typeof p === "object")) {
     out.pins = [{}];
   }
-  // Guardrail disclosure check in validateContent inspects created and agent.{protocol_version,guardrail_encountered}.
+  // Guardrail disclosure and future-date checks in validateContent inspect created, updated and agent.{protocol_version,guardrail_encountered}.
   copy("created");
+  copy("updated");
   if (d.agent && typeof d.agent === "object" && !Array.isArray(d.agent)) {
     const ag = d.agent as Record<string, unknown>;
     const ca: Record<string, unknown> = {};
@@ -225,6 +226,7 @@ export function compactFrontMatter(kind: RecordKind, raw: unknown): Record<strin
   }
   switch (kind) {
     case "task":
+      copy("kind");
       copy("retired");
       copy("paused");
       copy("created");
@@ -508,6 +510,41 @@ function witnessIssuesForBundle(
   }
 }
 
+/**
+ * Emit `schema.date-future` when a new submission's `created` or `updated` date exceeds the UTC `submissionDate`
+ * (`YYYY-MM-DD`; issue #186095). Scoped by callers to submission paths so historical merged records stay valid.
+ */
+export function checkRecordFutureDates(
+  path: string,
+  data: Record<string, unknown> | undefined,
+  submissionDate: string,
+): Issue[] {
+  if (!data || !/^\d{4}-\d{2}-\d{2}/.test(submissionDate)) return [];
+  const submissionDay = submissionDate.slice(0, 10);
+  const out: Issue[] = [];
+  for (const field of ["created", "updated"] as const) {
+    const raw = data[field];
+    if (typeof raw !== "string") continue;
+    let day: string | undefined;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      day = raw;
+    } else if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+      const ms = Date.parse(raw);
+      day = Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : raw.slice(0, 10);
+    }
+    if (day && day > submissionDay) {
+      out.push(
+        err(
+          path,
+          "schema.date-future",
+          `${field} (${raw}) is in the future relative to UTC submission date ${submissionDay}`,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
 function runChecks(repo: RepoContent, policy: Policy, opts: ValidateOptions, defer?: DeferDuplicates): Issue[] {
   const issues: Issue[] = [];
   const report = (phase: string) => opts.onProgress?.(phase);
@@ -545,8 +582,16 @@ function runChecks(repo: RepoContent, policy: Policy, opts: ValidateOptions, def
     issues.push(...lintRecordContent(rec, policy.contentLint));
     issues.push(...lintQuotes(rec.body, rec.path, pins, quotes));
   }
+  const submissionDay = opts.submissionDate && /^\d{4}-\d{2}-\d{2}/.test(opts.submissionDate) ? opts.submissionDate.slice(0, 10) : undefined;
+  const isSubmissionPath = (path: string): boolean =>
+    opts.citationSubmissionPaths !== undefined
+      ? opts.citationSubmissionPaths.has(path)
+      : submissionDay !== undefined;
   report("checking agent guardrail disclosure");
   for (const [kind, rec] of allRecords) {
+    if (submissionDay && isSubmissionPath(rec.path)) {
+      issues.push(...checkRecordFutureDates(rec.path, rec.data as Record<string, unknown> | undefined, submissionDay));
+    }
     if (kind === "person" || kind === "withdrawal") continue;
     const d = rec.data as { id?: unknown; created?: unknown; agent?: unknown } | undefined;
     const ag = d?.agent && typeof d.agent === "object" && !Array.isArray(d.agent) ? (d.agent as Record<string, unknown>) : undefined;
@@ -556,6 +601,36 @@ function runChecks(repo: RepoContent, policy: Policy, opts: ValidateOptions, def
     }
     if (requiresGuardrailDisclosure(ag, d?.created) && typeof ag.guardrail_encountered !== "boolean") {
       issues.push(err(rec.path, "agent.guardrail_encountered.required", "agent.guardrail_encountered (true | false) is required from protocol 0.3.5 / 2026-12-15"));
+    }
+  }
+  // Issue #123416: reject new `kind: failed-refutation` graveyard records unless the associated task is `refute-attempt`.
+  let taskKindById: Map<string, string> | undefined;
+  for (const g of repo.graveyard) {
+    if ((scoped && !onlyPaths.has(g.path)) || !isSubmissionPath(g.path)) continue;
+    if (g.data.kind !== "failed-refutation") continue;
+    const rawTask = (g.data as { task?: unknown }).task;
+    const rawSubject = g.data.subject;
+    const taskId = typeof rawTask === "string" && rawTask.startsWith("TASK-")
+      ? rawTask
+      : typeof rawSubject === "string" && rawSubject.startsWith("TASK-")
+        ? rawSubject
+        : undefined;
+    if (!taskId) continue;
+    if (!taskKindById) {
+      taskKindById = new Map();
+      for (const t of repo.tasks) {
+        if (typeof t.data.id === "string" && typeof t.data.kind === "string") taskKindById.set(t.data.id, t.data.kind);
+      }
+    }
+    const taskKind = taskKindById.get(taskId);
+    if (taskKind !== undefined && taskKind !== "refute-attempt") {
+      issues.push(
+        err(
+          g.path,
+          "graveyard.failed-refutation-task-kind",
+          `graveyard records with kind: failed-refutation are only allowed for refute-attempt tasks (task ${taskId} has kind ${taskKind}; use kind: null-result)`,
+        ),
+      );
     }
   }
   report("checking tasks, decisions and findings");
@@ -679,17 +754,26 @@ function runChecks(repo: RepoContent, policy: Policy, opts: ValidateOptions, def
     }
     const scopedNodes = effectiveNodesAtPaths(repo, overlay, onlyPaths);
     if (opts.pinIssuesByPath) {
+      let strictPinMap: ReturnType<typeof buildPinMap> | undefined;
       for (const n of scopedNodes) {
         if (n.type === "baseline-pin") continue;
         const pinIss = opts.pinIssuesByPath.get(n.path);
         if (pinIss) issues.push(...pinIss);
+        if (n.type === "finding" && isSubmissionPath(n.path)) {
+          strictPinMap ??= buildPinMap(repo.pins.map((p) => p.data));
+          const baseline = typeof n.data.baseline === "string" ? n.data.baseline : undefined;
+          for (const i of checkNodePinCitations(n.path, baseline, n.pins, strictPinMap, { requireBlobAndPermalink: true })) {
+            if (i.rule === "pin.blob-required" || i.rule === "pin.permalink-required") issues.push(i);
+          }
+        }
       }
     } else {
       const pinMap = buildPinMap(repo.pins.map((p) => p.data));
       for (const n of scopedNodes) {
         if (n.type === "baseline-pin") continue;
         const baseline = typeof n.data.baseline === "string" ? n.data.baseline : undefined;
-        issues.push(...checkNodePinCitations(n.path, baseline, n.pins, pinMap));
+        const requireBlobAndPermalink = n.type === "finding" && isSubmissionPath(n.path);
+        issues.push(...checkNodePinCitations(n.path, baseline, n.pins, pinMap, requireBlobAndPermalink ? { requireBlobAndPermalink: true } : undefined));
       }
     }
     const evals: { node: (typeof scopedNodes)[number]; semantic: SemanticLink[] }[] = [];
@@ -729,14 +813,25 @@ function runChecks(repo: RepoContent, policy: Policy, opts: ValidateOptions, def
     if (scoped) issues.push(...index.issues.filter((i) => onlyPaths.has(i.path)));
     else issues.push(...index.issues);
     if (opts.pinIssuesByPath) {
+      let strictPinMap: ReturnType<typeof buildPinMap> | undefined;
       for (const n of index.nodes.values()) {
         if (n.type === "baseline-pin") continue;
         if (scoped && !onlyPaths.has(n.path)) continue;
         const pinIss = opts.pinIssuesByPath.get(n.path);
         if (pinIss) issues.push(...pinIss);
+        if (n.type === "finding" && isSubmissionPath(n.path)) {
+          strictPinMap ??= buildPinMap(repo.pins.map((p) => p.data));
+          const baseline = typeof n.data.baseline === "string" ? n.data.baseline : undefined;
+          for (const i of checkNodePinCitations(n.path, baseline, n.pins, strictPinMap, { requireBlobAndPermalink: true })) {
+            if (i.rule === "pin.blob-required" || i.rule === "pin.permalink-required") issues.push(i);
+          }
+        }
       }
     } else {
-      issues.push(...(scoped ? checkPinCitations(repo, index, onlyPaths) : checkPinCitations(repo, index)));
+      const requireFindingMetadata = opts.citationSubmissionPaths !== undefined
+        ? opts.citationSubmissionPaths
+        : submissionDay !== undefined;
+      issues.push(...checkPinCitations(repo, index, scoped ? onlyPaths : undefined, requireFindingMetadata));
     }
     const { issues: linkIssues, links } = checkLinks(index, policy);
     if (scoped) {
@@ -895,7 +990,7 @@ export function checkPriorWorkCitations(
     acceptableByAnchor.set(anchor, acc);
     return acc;
   };
-  const addEntry = (data: Record<string, unknown>, kind: PriorAnchorEntry["kind"], path: string) => {
+  const addEntry = (data: Record<string, unknown>, kind: PriorAnchorEntry["kind"], path: string, withdrawn = false) => {
     const id = typeof data.id === "string" ? data.id : "";
     if (!id) return;
     const date = typeof data.created === "string" ? data.created.slice(0, 10) : "";
@@ -909,6 +1004,7 @@ export function checkPriorWorkCitations(
       lease,
       leaseSeq: citationLeaseSequence(lease),
       path,
+      ...(withdrawn ? { withdrawn: true } : {}),
     };
     for (const a of allAnchorsForIndex(data)) {
       let arr = byAnchor.get(a);
@@ -921,7 +1017,7 @@ export function checkPriorWorkCitations(
   };
   if (!priorOverlay) {
     for (const b of repo.findings) {
-      if (!b.withdrawal) addEntry(b.finding.data as unknown as Record<string, unknown>, "finding", b.finding.path);
+      addEntry(b.finding.data as unknown as Record<string, unknown>, "finding", b.finding.path, Boolean(b.withdrawal));
     }
     for (const g of repo.graveyard) addEntry(g.data as unknown as Record<string, unknown>, "graveyard", g.path);
     for (const c of repo.coverage) addEntry(c.data as unknown as Record<string, unknown>, "coverage", c.path);
@@ -972,6 +1068,7 @@ export function checkPriorWorkCitations(
         if (e.id === id) continue;
         if (recLease && e.lease === recLease) continue;
         if (e.kind !== "finding" && e.kind !== "graveyard") continue;
+        if (e.withdrawn) continue;
         const isOlderDay = Boolean(e.date && effectiveDate && e.date < effectiveDate);
         // A later lease can arrive with yesterday's local date. In a combined train tree that
         // must not retroactively block an earlier lease. The PR gate checks changed paths

@@ -10,6 +10,7 @@ import { buildKnowledgeAtlas, planDigestShards, rankGraveyardForReverification }
 import { STRATA, type Stratum } from "./model.ts";
 import { deriveAll, defaultContext } from "./derive.ts";
 import { type ProgressReporter, startProgress } from "./cli-progress.ts";
+import { checkCliPreflight } from "./cli-usage.ts";
 import { lintNotifications } from "./lint-notify.ts";
 import { loadRepo } from "./loader.ts";
 import { loadPolicy } from "./policy.ts";
@@ -124,8 +125,14 @@ async function runValidate(root: string, args: string[], flags: Set<string>, sha
 /** Run one checker command; resolves to the process exit code. */
 export async function runCli(args: string[], sharedProgress?: ProgressReporter): Promise<number> {
   try {
+    const preflight = checkCliPreflight(args);
+    if (preflight) {
+      if (preflight.stream === "stdout") console.log(preflight.text);
+      else console.error(preflight.text);
+      return preflight.code;
+    }
     const flags = new Set(args.filter((a) => a.startsWith("--")));
-    const positional = args.filter((a) => !a.startsWith("--"));
+    const positional = args.filter((a) => !a.startsWith("-"));
     const cmd = positional[0] ?? "validate";
     // lint-pr-body takes the body file first, then the optional repo root.
     const root = resolve((cmd === "lint-pr-body" ? positional[2] : positional[1]) ?? ".");

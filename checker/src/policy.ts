@@ -57,6 +57,23 @@ export const DEFAULT_EXCLUDED_PIN_KEYS: readonly string[] = [
   "impl-bench",
 ];
 
+/**
+ * Canonical per-pin excluded non-consensus path prefixes (#146301),
+ * synchronized with `policy/dispatch.yaml` `excluded_pin_path_prefixes`.
+ */
+export const DEFAULT_EXCLUDED_PIN_PATH_PREFIXES: Readonly<Record<string, readonly string[]>> = {
+  "ext-libsecp521r1": [
+    "p521/src/modules/musig/",
+    "p521/include/secp521r1_musig.h",
+    "p521/src/modules/ecdsa",
+    "p521/include/secp521r1_ecdsa",
+    "p521/src/modules/ellswift/",
+    "p521/include/secp521r1_ellswift.h",
+    "p521/src/modules/ecdh/",
+    "p521/include/secp521r1_ecdh.h",
+  ],
+};
+
 export const DEFAULT_STRATA_POLICY: StrataPolicy = {
   version: "strata-3",
   strata: {
