@@ -1547,7 +1547,7 @@ describe("host helpers (ADR 5098)", () => {
       const trigger = makeMissingGateBackstop({
         aws,
         hygieneFunctionName: "shrincs-review-hygiene",
-        contentRepo: "shrincsnet/shrincs.review",
+        contentRepo: "example/review",
         minGraphqlRemaining: 3000,
         limit: 10,
       });
@@ -1593,7 +1593,7 @@ describe("host helpers (ADR 5098)", () => {
       expect(sent[0]!.headers["x-amz-invocation-type"]).toBe("Event");
       expect(sent[0]!.body).toMatchObject({
         kind: "pull_request.synchronize",
-        repo: "shrincsnet/shrincs.review",
+        repo: "example/review",
         pr: { number: 1, head_sha: String(1).padStart(40, "a"), state: "open" },
       });
 
@@ -1610,7 +1610,7 @@ describe("host helpers (ADR 5098)", () => {
       const throttledTrigger = makeMissingGateBackstop({
         aws,
         hygieneFunctionName: "shrincs-review-hygiene",
-        contentRepo: "shrincsnet/shrincs.review",
+        contentRepo: "example/review",
         concurrency: 1,
       });
       const triggeredBeforeThrottle = await Effect.runPromise(
