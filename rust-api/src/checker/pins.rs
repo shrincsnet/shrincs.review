@@ -1,6 +1,7 @@
 //! Pin citation checks (02 §7.1, §7.4; REQ-1104). Mirrors checker/src/pins.ts.
 //! Not ported: `checkPinCitations` and `checkBaselineCurrent`, which read the whole repository for the gate.
-use super::issues::{Issue, err, flag};
+use crate::checker::packed_json::AnyJson;
+use super::{issues::{Issue, err, flag}, model::RepoContent};
 use crate::{js, util::Object};
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -49,23 +50,30 @@ impl IndexedPin {
     }
 }
 
+/// Pins by ID.
+pub type PinMap = HashMap<String, IndexedPin>;
+
+/// The pins of one content.
+pub fn pin_map(repo: &RepoContent) -> Arc<PinMap> {
+    repo.memo.get(|| build_pin_map(repo.pins.iter().map(|p| &*p.data)))
+}
+
 /// The front matter of pins, by ID.
-pub fn build_pin_map<'a>(pins: impl IntoIterator<Item = &'a Value> + Clone) -> HashMap<String, IndexedPin> {
-    let commit_key = |d: &'a Value| { let text = |k: &str| d.get(k).and_then(Value::as_str); Some((text("key")?, text("repo")?, text("commit")?)) };
+pub fn build_pin_map<'a, V: AnyJson + 'a>(pins: impl IntoIterator<Item = &'a V> + Clone) -> HashMap<String, IndexedPin> {
+    let commit_key = |d: &'a V| { let text = |k: &str| d.field(k).and_then(AnyJson::text); Some((text("key")?, text("repo")?, text("commit")?)) };
     let mut by_commit: HashMap<_, IndexMap<String, String>> = HashMap::new();
     for d in pins.clone() {
         let Some(key) = commit_key(d) else { continue };
         let merged = by_commit.entry(key).or_default();
-        for (p, blob) in d.get("paths").and_then(Value::as_object).into_iter().flatten().filter_map(|(p, b)| Some((p, b.as_str()?))) {
-            if merged.get(p).is_none_or(|b| b == "unverified") {
-                merged.insert(p.clone(), blob.to_owned());
-            }
-        }
+        let Some(paths) = d.field("paths") else { continue };
+        paths.each_field(&mut |p, blob| if let Some(blob) = blob.text() && merged.get(p).is_none_or(|b| b == "unverified") {
+            merged.insert(p.to_owned(), blob.to_owned());
+        });
     }
     let by_commit: HashMap<_, Arc<_>> = by_commit.into_iter().map(|(k, paths)| (k, Arc::new(paths))).collect();
     pins.into_iter().filter_map(|d| {
         let same_commit_paths = commit_key(d).and_then(|k| by_commit.get(&k)).cloned().unwrap_or_default();
-        Some((d.get("id")?.as_str()?.to_owned(), IndexedPin { data: d.clone(), same_commit_paths }))
+        Some((d.field("id")?.text()?.to_owned(), IndexedPin { data: d.copy(), same_commit_paths }))
     }).collect()
 }
 
@@ -77,7 +85,7 @@ pub struct PinCitationOptions {
 }
 
 /// Check one node's `pins[]` citations (the entries that are objects) against the pre-indexed baseline pin map.
-pub fn check_node_pin_citations(path: &str, baseline: Option<&str>, refs: &[&Value], pins: &HashMap<String, IndexedPin>) -> Vec<Issue> {
+pub fn check_node_pin_citations(path: &str, baseline: Option<&str>, refs: &[&impl AnyJson], pins: &HashMap<String, IndexedPin>) -> Vec<Issue> {
     check_node_pin_citations_with_opts(path, baseline, refs, pins, PinCitationOptions::default())
 }
 
@@ -85,7 +93,7 @@ pub fn check_node_pin_citations(path: &str, baseline: Option<&str>, refs: &[&Val
 pub fn check_node_pin_citations_with_opts(
     path: &str,
     baseline: Option<&str>,
-    refs: &[&Value],
+    refs: &[&impl AnyJson],
     pins: &HashMap<String, IndexedPin>,
     opts: PinCitationOptions,
 ) -> Vec<Issue> {
@@ -96,7 +104,7 @@ pub fn check_node_pin_citations_with_opts(
     let mut issues = vec![];
     for (i, r) in refs.iter().enumerate() {
         // Schema reports a pin ID that is no text.
-        let Some(id) = r.get("pin").and_then(Value::as_str) else { continue };
+        let Some(id) = r.field("pin").and_then(AnyJson::text) else { continue };
         let at = format!("pins[{i}] ({id})");
         let Some(pin) = pins.get(id) else {
             issues.push(err(path, "pin.unknown", format!("{at}: no such pin file in baseline/")));
@@ -105,8 +113,8 @@ pub fn check_node_pin_citations_with_opts(
         if let Some(of) = PIN_ID.captures(id).map(|m| m.get(1).unwrap().as_str()) && of != "EXT" && let Some(b) = baseline.filter(|b| !b.is_empty() && *b != of) {
             issues.push(err(path, "pin.baseline-mismatch", format!("{at}: pin belongs to {of}, but the node's baseline is {b} (02 §7.4)")));
         }
-        let (file, blob) = (r.get("path").and_then(Value::as_str), r.get("blob"));
-        let blob_missing = blob.is_none() || blob.and_then(Value::as_str).is_some_and(|s| js::trim(s).is_empty());
+        let (file, blob) = (r.field("path").and_then(AnyJson::text), r.field("blob"));
+        let blob_missing = blob.is_none() || blob.and_then(AnyJson::text).is_some_and(|s| js::trim(s).is_empty());
         let written = js::text_of(blob);
         if let Some(file) = file {
             let has_paths = pin.paths().is_some_and(|p| !p.is_empty()) || !pin.same_commit_paths.is_empty();
@@ -139,12 +147,12 @@ pub fn check_node_pin_citations_with_opts(
                         issues.push(err(path, "pin.blob-required", format!("{at}: finding pin citation for {file} must include blob {recorded} recorded in {id} (02 §7.4)")));
                     }
                 }
-                Some(recorded) => if blob.is_some_and(|b| b.as_str() != Some(recorded)) {
+                Some(recorded) => if blob.is_some_and(|b| b.text() != Some(recorded)) {
                     issues.push(err(path, "pin.blob-mismatch", format!("{at}: blob {written} does not match {recorded} recorded in {id} (02 §7.4)")));
                 }
             }
         }
-        if let Some(link) = r.get("permalink").and_then(Value::as_str).filter(|s| !js::trim(s).is_empty()) {
+        if let Some(link) = r.field("permalink").and_then(AnyJson::text).filter(|s| !js::trim(s).is_empty()) {
             let parsed = url::Url::parse(link).ok();
             let raw_before_q = link.split(['?', '#']).next().unwrap_or("");
             let raw_path = SCHEME_HOST.replace(raw_before_q, "");

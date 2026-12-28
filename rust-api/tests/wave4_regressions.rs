@@ -133,8 +133,8 @@ fn base_repo() -> Arc<RepoContent> {
                     "paths": {
                         "src/script/p2mr.cpp": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     }
-                }),
-                body: String::new(),
+                }).into(),
+                body: "".into(),
             }),
             Arc::new(RecordFile {
                 path: "baseline/external/PIN-EXT-ext-libsecp521r1.md".into(),
@@ -149,8 +149,8 @@ fn base_repo() -> Arc<RepoContent> {
                     "paths": {
                         "p521/src/scalar_impl.h": "cccccccccccccccccccccccccccccccccccccccc"
                     }
-                }),
-                body: String::new(),
+                }).into(),
+                body: "".into(),
             }),
         ],
         nodes: vec![Arc::new(RecordFile {
@@ -166,8 +166,8 @@ fn base_repo() -> Arc<RepoContent> {
                 "baseline": "R4",
                 "pins": [{ "pin": "PIN-R4-net-node", "path": "src/script/p2mr.cpp" }],
                 "links": []
-            }),
-            body: String::new(),
+            }).into(),
+            body: "".into(),
         })],
         graveyard: vec![Arc::new(RecordFile {
             path: "graveyard/GRV-090900.md".into(),
@@ -196,8 +196,8 @@ fn base_repo() -> Arc<RepoContent> {
                         "targets": ["IMP-net-node"]
                     }
                 ]
-            }),
-            body: String::new(),
+            }).into(),
+            body: "".into(),
         })],
         ..Default::default()
     })

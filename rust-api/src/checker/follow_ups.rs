@@ -1,10 +1,12 @@
 //! Follow-up questions raised to the swarm (ADR 0016). Mirrors checker/src/follow-ups.ts.
 //! Not ported: `validateFollowUps` and the gate's checks (part 3).
+use crate::checker::{interned::Id, packed_json::Json, part::Part};
 use super::{envelope::envelope, issues::{Issue, err}, model::{RecordFile, RepoContent}, policy::Policy, text::{locale_cmp, tokens}};
 use crate::{context::Ctx, js, util::{Res, numbers, strings}};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, LazyLock}};
 use unicode_normalization::UnicodeNormalization;
 
@@ -12,7 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 pub const FOLLOW_UP_SUBJECT_PREFIX: &str = "LEAD-auto-";
 
 /// `policy.rates.follow_ups` over the defaults.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FollowUpPolicy {
     /// Max follow-ups per PR (and per record).
     pub per_pr: f64,
@@ -44,48 +46,67 @@ pub fn follow_up_policy(policy: &Policy) -> FollowUpPolicy {
 #[derive(Clone, Debug)]
 pub struct DerivedLead {
     /// LEAD-auto-<record-id>-<n>
-    pub id: String,
+    pub id: Id,
     /// Record ID carrying the follow-up.
-    pub source: String,
-    pub source_path: String,
+    pub source: Id,
+    pub source_path: Part,
     /// 1-based position in the record's follow_ups list.
     pub index: usize,
-    pub title: String,
-    pub question: String,
-    pub why: String,
-    pub targets: Vec<String>,
-    pub severity_guess: Option<String>,
-    pub suggested_kind: String,
+    pub title: Part,
+    pub question: Part,
+    pub why: Part,
+    pub targets: Box<[Id]>,
+    pub severity_guess: Option<Id>,
+    pub suggested_kind: Id,
     /// Attribution only (authors of the carrying record). Never feeds points (ADR 0016).
-    pub credited: Vec<i64>,
-    pub agent: Value,
-    pub created: String,
+    pub credited: Box<[i64]>,
+    /// The record carrying the follow-up. None for a lead that a test made.
+    pub record: Option<Arc<RecordFile>>,
+    pub created: Id,
     /// `proposed` until a `LEAD-` file promotes it; then that lead's recorded state.
-    pub state: String,
-    pub promoted_to: Option<String>,
+    pub state: Id,
+    pub promoted_to: Option<Id>,
+}
+
+impl DerivedLead {
+    /// The agent of the record.
+    pub fn agent(&self) -> Option<&Json> {
+        self.record.as_ref()?.get("agent")
+    }
 }
 
 /// Every merged record that carries a `follow_ups` list, by date and ID. Redacted findings are skipped, with their reviews.
-fn carriers(repo: &RepoContent) -> Vec<&RecordFile> {
+fn carriers(repo: &RepoContent) -> Vec<&Arc<RecordFile>> {
     let redacted = |d: &Arc<RecordFile>| d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted");
-    let mut out: Vec<&RecordFile> = repo.findings.iter().filter(|b| !b.decisions.iter().any(redacted)).flat_map(|b| std::iter::once(&b.finding).chain(&b.reviews))
+    let mut out: Vec<&Arc<RecordFile>> = repo.findings.iter().filter(|b| !b.decisions.iter().any(redacted)).flat_map(|b| std::iter::once(&b.finding).chain(&b.reviews))
         .chain(&repo.reviews).chain(&repo.coverage).chain(&repo.graveyard)
         .chain(repo.nodes.iter().filter(|n| {
             let name = n.path.rsplit('/').next().unwrap_or("");
             matches!(name.split('-').next(), Some("CON" | "SPC" | "COD" | "IMP" | "DIG" | "TOP" | "DOS"))
         }))
-        .map(|r| &**r).filter(|r| r.get("follow_ups").is_some_and(|f| !f.is_null())).collect();
+        .filter(|r| r.get("follow_ups").is_some_and(|f| !f.is_null())).collect();
     out.sort_by(|a, b| locale_cmp(a.str("created").unwrap_or(""), b.str("created").unwrap_or("")).then_with(|| locale_cmp(a.id(), b.id())));
     out
 }
 
 /// The follow-up leads of one content, derived once: `follow_up_leads(repo)`.
-pub struct FollowUpLeads(pub Vec<DerivedLead>);
+pub struct FollowUpLeads(pub Vec<DerivedLead>, HashMap<Id, u32>);
+
+impl FollowUpLeads {
+    fn new(leads: Vec<DerivedLead>) -> FollowUpLeads {
+        let at = leads.iter().enumerate().map(|(i, d)| (d.id, i as u32)).collect();
+        FollowUpLeads(leads, at)
+    }
+    /// The last lead with an ID.
+    pub fn get(&self, id: &str) -> Option<&DerivedLead> {
+        self.1.get(id).map(|&i| &self.0[i as usize])
+    }
+}
 
 /// `derive_follow_ups(repo)`, kept with the content. Only its records decide the leads, so every reader of one content
-/// shares one list: the import, the snapshot, the live status and the search for a matching lead.
+/// shares one list: the import, the snapshot, the live status, the task map, work packets, node pages and MCP.
 pub fn follow_up_leads(repo: &RepoContent) -> Arc<FollowUpLeads> {
-    repo.memo.get(|| FollowUpLeads(derive_follow_ups(repo)))
+    repo.memo.get(|| FollowUpLeads::new(derive_follow_ups(repo)))
 }
 
 /// Derive proposed leads from every merged follow-up (deterministic order: record created, record ID, index).
@@ -100,17 +121,19 @@ pub fn derive_follow_ups(repo: &RepoContent) -> Vec<DerivedLead> {
     }
     let mut out = vec![];
     for r in carriers(repo) {
-        for (i, e) in r.get("follow_ups").and_then(Value::as_array).into_iter().flatten().enumerate() {
-            let text = |k: &str| e.get(k).and_then(Value::as_str);
-            let (Some(title), Some(question)) = (text("title"), text("question")) else { continue };
+        for (i, e) in r.get("follow_ups").and_then(Json::as_array).into_iter().flatten().enumerate() {
+            let text = |k: &str| e.get(k).and_then(Json::as_str);
+            let (Some(_), Some(_)) = (text("title"), text("question")) else { continue };
+            // A text of this follow-up, by the same way from the record.
+            let part = |k: &str| Part::of(r, |r| r.get("follow_ups")?.as_array()?[i].get(k)?.as_str());
             let id = format!("LEAD-auto-{}-{}", r.id(), i + 1);
             let lead = promoted.get(&id);
             out.push(DerivedLead {
-                source: r.id().to_owned(), source_path: r.path.clone(), index: i + 1, title: title.to_owned(), question: question.to_owned(),
-                why: text("why").unwrap_or("").to_owned(), targets: strings(e.get("targets")), severity_guess: text("severity_guess").map(str::to_owned),
-                suggested_kind: text("suggested_kind").unwrap_or("lead-research").to_owned(), credited: numbers(r.get("authors")),
-                agent: r.get("agent").cloned().unwrap_or(Value::Null), created: r.str("created").unwrap_or("").to_owned(),
-                state: lead.map_or("proposed", |l| l.str("state").unwrap_or("")).to_owned(), promoted_to: lead.map(|l| l.id().to_owned()), id,
+                source: r.id().into(), source_path: Part::of(r, |r| Some(&r.path)), index: i + 1, title: part("title"), question: part("question"),
+                why: part("why"), targets: strings(e.get("targets")).iter().map(|t| Id::new(t)).collect(), severity_guess: text("severity_guess").map(Id::new),
+                suggested_kind: text("suggested_kind").unwrap_or("lead-research").into(), credited: numbers(r.get("authors")).into(),
+                record: Some(r.clone()), created: r.str("created").unwrap_or("").into(),
+                state: lead.map_or("proposed", |l| l.str("state").unwrap_or("")).into(), promoted_to: lead.map(|l| l.id().into()), id: id.as_str().into(),
             });
         }
     }
@@ -162,7 +185,7 @@ fn prepare_selection(leads: &[DerivedLead], repo: Option<&RepoContent>, p: &Foll
     let mut ids = TextIds::default();
     let mut texts: Vec<Option<[Text; 2]>> = texts.into_iter().map(|t| t.map(|t| t.map(|t| ids.text(t)))).collect();
     if let Some(repo) = repo {
-        let wanted = leads.iter().zip(&texts).filter(|(_, t)| t.is_some()).flat_map(|(d, _)| d.targets.iter().map(String::as_str)).filter(|t| !t.is_empty()).collect();
+        let wanted = leads.iter().zip(&texts).filter(|(_, t)| t.is_some()).flat_map(|(d, _)| d.targets.iter().map(|t| t.as_str())).filter(|t| !t.is_empty()).collect();
         let corpus = build_follow_up_corpus_by_target(repo, &wanted, &mut ids);
         texts.par_iter_mut().zip(leads).for_each(|(text, d)| {
             let repeats = |[question, title]: &[Text; 2]| {
@@ -192,11 +215,11 @@ pub fn select_prepared(
     let mut per_day: HashMap<(Option<i64>, String), i64> = HashMap::new();
     let mut out = Vec::new();
     for (idx, (d, texts)) in leads.iter().zip(&prepared.texts).enumerate() {
-        let Some([question, title]) = texts.as_ref().filter(|_| !exclude.contains(&d.id)) else { continue };
+        let Some([question, title]) = texts.as_ref().filter(|_| !exclude.contains(d.id.as_str())) else { continue };
         if accepted.matches(question, p) || accepted.matches(title, p) {
             continue;
         }
-        if !bypass_daily_cap.contains(&d.id) {
+        if !bypass_daily_cap.contains(d.id.as_str()) {
             let n = per_day.entry((d.credited.first().copied(), js::slice(&d.created, 0, 10).into_owned())).or_default();
             if *n as f64 >= p.auto_tasks_per_person_per_day {
                 continue;
@@ -381,6 +404,62 @@ pub fn normalise_text(s: &str) -> String {
     SPLIT.replace_all(&norm, " ").trim().to_owned()
 }
 
+/// What a stored text and a new one can have in common at most, without its words: hashes of 32 bits.
+struct Print {
+    norm: u32,
+    /// In order. Two words with one hash are there twice.
+    words: Box<[u32]>,
+}
+
+impl Print {
+    fn of(t: &PreparedSimilarity) -> Print {
+        let hash = |t: &str| { let mut h = rustc_hash::FxHasher::default(); std::hash::Hash::hash(t, &mut h); (std::hash::Hasher::finish(&h) >> 32) as u32 };
+        let mut words: Box<[u32]> = t.tokens.iter().map(|w| hash(w)).collect();
+        words.sort_unstable();
+        Print { norm: hash(&t.norm), words }
+    }
+    /// False only when `PreparedSimilarity::matches` is: equal words have equal hashes, so the two share at most as many words as hashes.
+    fn may_match(&self, o: &Print, p: &FollowUpPolicy) -> bool {
+        if self.norm == o.norm {
+            return true;
+        }
+        let (n, m) = (self.words.len(), o.words.len());
+        if (n as f64) < p.min_tokens || (m as f64) < p.min_tokens {
+            return false;
+        }
+        let shared = shared_words(&self.words, &o.words);
+        (n + m == 0) || shared as f64 / (n + m - shared) as f64 >= p.similarity
+    }
+}
+
+/// A new title and question, to compare with every stored one. The stored texts are the same in each request and their words were
+/// worked out each time: 2 s for a question (2026-12-28).
+pub struct Asked([(PreparedSimilarity, Print); 2]);
+
+impl Asked {
+    pub fn new(title: &str, question: &str) -> Asked {
+        Asked([title, question].map(|t| { let t = PreparedSimilarity::new(t); let print = Print::of(&t); (t, print) }))
+    }
+    /// Whether one of the two `matches` a stored text.
+    pub fn repeats(&self, stored: &str, p: &FollowUpPolicy) -> bool {
+        /// By SHA-256 of the text.
+        static KNOWN: LazyLock<parking_lot::RwLock<FxHashMap<[u8; 32], Arc<Print>>>> = LazyLock::new(Default::default);
+        const MAX: usize = 200_000;
+        let key: [u8; 32] = Sha256::digest(stored).into();
+        let known = KNOWN.read().get(&key).cloned();
+        let print = known.unwrap_or_else(|| {
+            let new = Arc::new(Print::of(&PreparedSimilarity::new(stored)));
+            let mut all = KNOWN.write();
+            if all.len() >= MAX {
+                all.clear();
+            }
+            all.insert(key, new.clone());
+            new
+        });
+        self.0.iter().any(|(t, own)| own.may_match(&print, p) && t.matches(stored, p))
+    }
+}
+
 /// Shared words over all words of two texts, as `tokens` gives them; 1 for two texts without any.
 pub fn jaccard(a: &[String], b: &[String]) -> f64 {
     if a.is_empty() && b.is_empty() {
@@ -473,7 +552,7 @@ pub fn similar(a: &str, b: &str, p: &FollowUpPolicy) -> bool {
 
 /// `follow_up_min` / `follow_up_max` of each task that has one, by task ID.
 pub fn follow_up_task_bounds(tasks: &[Arc<RecordFile>]) -> HashMap<&str, (Option<f64>, Option<f64>)> {
-    let number = |t: &RecordFile, key: &str| t.get(key).and_then(Value::as_f64);
+    let number = |t: &RecordFile, key: &str| t.get(key).and_then(Json::as_f64);
     tasks.iter().map(|t| (t.id(), (number(t, "follow_up_min"), number(t, "follow_up_max")))).filter(|(_, b)| b.0.is_some() || b.1.is_some()).collect()
 }
 
@@ -524,6 +603,27 @@ pub fn check_follow_up_task_bounds(path: &str, kind: &str, data: &Value, bounds:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Asked` finds what comparing the texts themselves finds, also from the second time on.
+    #[test]
+    fn asked_repeats_what_the_texts_match() {
+        let words = ["counter", "reuse", "signature", "état", "leaf", "index", "hash", "tree", "Tapscript", "limit", "sum", "chain"];
+        let mut seed = 7_usize;
+        let mut next = |n: usize| { seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1); (seed >> 33) % n };
+        let mut text = || (0..next(9)).map(|_| words[next(words.len())]).collect::<Vec<_>>().join([" ", "-", ", "][next(3)]);
+        let mut found = [0; 2];
+        for (similarity, min_tokens) in [(0.6, 3.0), (0.8, 4.0), (0.5, 0.0)] {
+            let p = FollowUpPolicy { similarity, min_tokens, ..follow_up_policy(&Policy::default()) };
+            for _ in 0..3_000 {
+                let (title, question, stored) = (text(), text(), text());
+                let exact = [&title, &question].iter().any(|t| PreparedSimilarity::new(t).matches(&stored, &p));
+                let asked = Asked::new(&title, &question);
+                assert_eq!([asked.repeats(&stored, &p), asked.repeats(&stored, &p)], [exact; 2], "{title} | {question} | {stored}");
+                found[usize::from(exact)] += 1;
+            }
+        }
+        assert!(found.iter().all(|n| *n > 200), "{found:?}");
+    }
 
     /// The lookup by rare words finds what a comparison with every earlier item finds.
     #[test]

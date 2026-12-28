@@ -3,10 +3,11 @@
 //!
 //! SQLite reports every row that the writer's connection changes. Only the tasks behind changed submissions, pull requests and new
 //! leases are looked at again. `answered_or_pending_task_ids` gives the same from the tables alone: debug builds compare the two.
-use crate::{checker::model::RepoContent, context::{App, Ctx}, db::{Db, Shared}, tasks::{AnsweredOrPending, answer_index, read_answered_or_pending, repo_answers}, util::Res};
+use crate::{checker::{interned::Id, model::RepoContent}, context::{App, Ctx}, db::{Db, Shared}, tasks::{AnsweredOrPending, answer_index, read_answered_or_pending, repo_answers}, util::Res};
 use indexmap::IndexSet;
 use parking_lot::Mutex;
 use rusqlite::hooks::Action;
+use rustc_hash::FxHashMap;
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,10 +18,10 @@ enum Row {
     Lease(i64),
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct LeaseLinkState {
-    id: String,
-    task: String,
+    id: Id,
+    task: Id,
     holder: i64,
     orphan_open: bool,
 }
@@ -38,14 +39,16 @@ struct Kept {
     /// Tasks answered by `ctx.repo` (`answer_index`), recomputed in memory on content-sync swaps.
     repo_answered: IndexSet<String>,
     /// Pull request -> the task of the lease it names.
-    pr_task: HashMap<i64, String>,
+    pr_task: FxHashMap<i64, Id>,
     /// Rowid of a submission -> its task.
-    submission_task: HashMap<i64, String>,
+    submission_task: FxHashMap<i64, Id>,
     /// Rowid of a lease -> link-relevant fields; skips heartbeat/extend/grace noise that cannot change `sets`.
-    lease_state: HashMap<i64, LeaseLinkState>,
+    lease_state: FxHashMap<i64, LeaseLinkState>,
     /// Lease ID -> `(task, holder)` for zero-SQL `repo_answered` updates on `content-sync` repo swaps.
-    lease_by_id: HashMap<String, (String, i64)>,
+    lease_by_id: LeaseById,
 }
+
+type LeaseById = FxHashMap<Id, (Id, i64)>;
 
 struct Published {
     seq: u64,
@@ -126,10 +129,10 @@ fn same_repo(a: &Option<Weak<RepoContent>>, b: &Option<Arc<RepoContent>>) -> boo
     }
 }
 
-fn compute_repo_answered(ctx: &Ctx, lease_by_id: &HashMap<String, (String, i64)>) -> IndexSet<String> {
+fn compute_repo_answered(ctx: &Ctx, lease_by_id: &LeaseById) -> IndexSet<String> {
     let mut out = IndexSet::new();
     let Some(idx) = answer_index(ctx) else { return out };
-    out.extend(idx.by_task.keys().cloned());
+    out.extend(idx.by_task.keys().map(|t| t.to_string()));
     if !idx.by_lease.is_empty() {
         let mut by_lease: Vec<(&str, &str)> = idx
             .by_lease
@@ -242,19 +245,27 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
             let external_epoch = ctx.db.get_meta(EXTERNAL_EPOCH)?;
             let _job = ctx.app.heavy_job("links-rebuild");
             let (db_answered, db_pending) = read_db_answered_and_pending(ctx)?;
-            let pr_task: HashMap<i64, String> = ctx.db.all::<(i64, String)>("SELECT p.pr, l.task FROM prs p JOIN leases l ON l.id = p.lease", [])?.into_iter().collect();
-            let submission_task: HashMap<i64, String> = ctx.db.all::<(i64, String)>("SELECT s.rowid, l.task FROM submissions s JOIN leases l ON l.id = s.lease", [])?.into_iter().collect();
-            let mut lease_state = HashMap::new();
-            let mut lease_by_id = HashMap::new();
-            for (rowid, id, task, holder, orphan_open) in ctx.db.all::<(i64, String, String, i64, bool)>(
+            let tasks = |sql: &str| {
+                let mut out: FxHashMap<i64, Id> = FxHashMap::default();
+                ctx.db.each(sql, [], |r| { out.insert(r.get(0)?, Id::new(&r.text(1)?)); Ok(()) })?;
+                Res::Ok(out)
+            };
+            let pr_task = tasks("SELECT p.pr, l.task FROM prs p JOIN leases l ON l.id = p.lease")?;
+            let submission_task = tasks("SELECT s.rowid, l.task FROM submissions s JOIN leases l ON l.id = s.lease")?;
+            let mut lease_state = FxHashMap::default();
+            let mut lease_by_id = LeaseById::default();
+            ctx.db.each(
                 "SELECT rowid, id, task, holder,
                    (state IN ('active', 'fulfilled') OR (state = 'released' AND COALESCE(release_reason, 'submitted') = 'submitted'))
                  FROM leases",
                 [],
-            )? {
-                lease_by_id.insert(id.clone(), (task.clone(), holder));
-                lease_state.insert(rowid, LeaseLinkState { id, task, holder, orphan_open });
-            }
+                |r| {
+                    let (id, task, holder) = (Id::new(&r.text(1)?), Id::new(&r.text(2)?), r.get(3)?);
+                    lease_by_id.insert(id, (task, holder));
+                    lease_state.insert(r.get::<_, i64>(0)?, LeaseLinkState { id, task, holder, orphan_open: r.get(4)? });
+                    Ok(())
+                },
+            )?;
             let repo_answered = compute_repo_answered(ctx, &lease_by_id);
             let mut all_answered = repo_answered.clone();
             all_answered.extend(db_answered.iter().cloned());
@@ -328,27 +339,27 @@ impl Kept {
                     let Some((lease, task, holder, orphan_open)) = row else {
                         if let Some(prev) = self.lease_state.remove(&rowid) {
                             self.lease_by_id.remove(&prev.id);
-                            tasks.insert(prev.task);
-                            prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [&prev.id])?);
-                            submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [&prev.id])?);
+                            tasks.insert(prev.task.to_string());
+                            prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [prev.id.as_str()])?);
+                            submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [prev.id.as_str()])?);
                         }
                         continue;
                     };
-                    let next = LeaseLinkState { id: lease.clone(), task: task.clone(), holder, orphan_open };
+                    let next = LeaseLinkState { id: Id::new(&lease), task: Id::new(&task), holder, orphan_open };
                     if self.lease_state.get(&rowid) == Some(&next) {
                         continue;
                     }
                     if let Some(prev) = self.lease_state.insert(rowid, next) {
                         if prev.id != lease {
                             self.lease_by_id.remove(&prev.id);
-                            prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [&prev.id])?);
-                            submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [&prev.id])?);
+                            prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [prev.id.as_str()])?);
+                            submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [prev.id.as_str()])?);
                         }
                         if prev.task != task {
-                            tasks.insert(prev.task);
+                            tasks.insert(prev.task.to_string());
                         }
                     }
-                    self.lease_by_id.insert(lease.clone(), (task.clone(), holder));
+                    self.lease_by_id.insert(next.id, (next.task, holder));
                     tasks.insert(task);
                     prs.extend(ctx.db.all::<i64>("SELECT pr FROM prs WHERE lease = ?", [&lease])?);
                     submissions.extend(ctx.db.all::<i64>("SELECT rowid FROM submissions WHERE lease = ?", [&lease])?);
@@ -362,7 +373,7 @@ impl Kept {
             for id in ids {
                 let now = ctx.db.get::<String>(sql, [id])?;
                 tasks.extend(now.iter().cloned());
-                tasks.extend(match now { Some(t) => known.insert(id, t), None => known.remove(&id) });
+                tasks.extend(match now { Some(t) => known.insert(id, Id::new(&t)), None => known.remove(&id) }.map(|t| t.to_string()));
             }
         }
         for task in tasks {

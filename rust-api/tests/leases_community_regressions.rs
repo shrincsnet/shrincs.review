@@ -875,8 +875,8 @@ fn follow_ups_bounded_default_pagination_and_questions_metadata_and_sort() {
                     "question": format!("Does invariant check number {i} hold under boundary input?"),
                     "targets": [if i <= 15 { "SPC-alpha" } else { "SPC-beta" }],
                 }],
-            }),
-            body: String::new(),
+            }).into(),
+            body: "".into(),
         }));
     }
     let (app, db) = make_app(clock, Box::new(NoOutbound), Flags::default(), Some(repo));
@@ -973,13 +973,13 @@ fn non_sourcing_ask_question_dedups_against_repo_work_and_closed_questions() {
         baseline_current: "R4".into(),
         tasks: vec![Arc::new(RecordFile {
             path: "tasks/TASK-000500.md".into(),
-            data: json!({ "id": "TASK-000500", "title": task_title, "baseline": "R4" }),
-            body: String::new(),
+            data: json!({ "id": "TASK-000500", "title": task_title, "baseline": "R4" }).into(),
+            body: "".into(),
         })],
         graveyard: vec![Arc::new(RecordFile {
             path: "graveyard/GRV-000500.md".into(),
-            data: json!({ "id": "GRV-000500", "title": grv_title, "baseline": "R4" }),
-            body: String::new(),
+            data: json!({ "id": "GRV-000500", "title": grv_title, "baseline": "R4" }).into(),
+            body: "".into(),
         })],
         ..Default::default()
     };

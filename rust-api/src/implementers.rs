@@ -3,6 +3,7 @@
 //! a quorum, a ledger entry or anyone else's record. There is no edit or delete operation: a new version supersedes
 //! an older one and both stay public. Everything they write is public at once (same time, same data) and is served
 //! inside the untrusted envelope (protocol Part 8), labelled "Implementer".
+use crate::checker::packed_json::Json;
 use crate::{
     audit::{AuditInput, append_audit}, autoreview::finding_content_hash,
     checker::{
@@ -546,7 +547,7 @@ pub fn ask_policy(ctx: &Ctx, k: AskKind) -> AskPolicy {
 
 /// Pin IDs cited by a record's own `pins` front matter.
 fn pin_ids_of_record(r: &RecordFile) -> Vec<String> {
-    r.get("pins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect()
+    r.get("pins").and_then(Json::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect()
 }
 
 fn collect_target_pins(by_id: &mut HashMap<String, Vec<String>>, wanted: &HashSet<&str>, r: &RecordFile) {
@@ -1114,8 +1115,8 @@ pub fn watch_items(ctx: &Ctx, scope: &[String], filter: &WatchFilter) -> Res<Vec
 
     for b in ctx.repo.iter().flat_map(|r| &r.findings) {
         let f = &b.finding;
-        let pins: Vec<String> = f.get("pins").and_then(Value::as_array).into_iter().flatten()
-            .filter_map(|p| p.get("pin").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+        let pins: Vec<String> = f.get("pins").and_then(Json::as_array).into_iter().flatten()
+            .filter_map(|p| p.get("pin").and_then(Json::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             .collect::<IndexSet<_>>().into_iter().collect();
         if !pins.iter().any(|p| pin_in_scope(p, scope)) {
             continue;
@@ -1196,8 +1197,8 @@ pub fn watch_items(ctx: &Ctx, scope: &[String], filter: &WatchFilter) -> Res<Vec
             if n.str("type") != Some("implementer-dossier") {
                 continue;
             }
-            let pins: Vec<String> = n.get("pins").and_then(Value::as_array).into_iter().flatten()
-                .filter_map(|p| p.get("pin").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+            let pins: Vec<String> = n.get("pins").and_then(Json::as_array).into_iter().flatten()
+                .filter_map(|p| p.get("pin").and_then(Json::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
                 .collect::<IndexSet<_>>().into_iter().collect();
             let focus_entry = n.str("focus_entry").unwrap_or("");
             let in_scope = pins.iter().any(|p| pin_in_scope(p, scope)) || (!focus_entry.is_empty() && focus_ids_in_scope.contains(focus_entry));

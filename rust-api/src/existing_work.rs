@@ -176,9 +176,9 @@ pub fn by_comparing_all(repo: &RepoContent, title: &str, question: &str, p: &Fol
                 let active = r.str("baseline").is_none_or(|b| b.is_empty() || b == repo.baseline_current);
                 hit(r.str("title")) || (active && (hit(r.str("summary")) || hit(r.str("what_was_tried"))))
             }));
-        record.map(|r| r.id().to_owned()).or_else(|| follow_ups.0.iter().find(|d| hit(Some(&d.title)) || hit(Some(&d.question))).map(|d| d.id.clone()))
+        record.map(|r| r.id().to_owned()).or_else(|| follow_ups.0.iter().find(|d| hit(Some(&d.title)) || hit(Some(&d.question))).map(|d| d.id.to_string()))
     };
-    [work(), follow_ups.0.iter().find(|d| d.state == "proposed" && (hit(Some(&d.title)) || hit(Some(&d.question)))).map(|d| d.id.clone())]
+    [work(), follow_ups.0.iter().find(|d| d.state == "proposed" && (hit(Some(&d.title)) || hit(Some(&d.question)))).map(|d| d.id.to_string())]
 }
 
 #[cfg(test)]
@@ -210,7 +210,7 @@ mod tests {
             texts.push(words.join(" "));
             texts[texts.len() - 1].clone()
         };
-        let file = |data: Value| Arc::new(RecordFile { path: String::new(), data, body: String::new() });
+        let file = |data: Value| Arc::new(RecordFile { path: String::new(), data: data.into(), body: "".into() });
         let mut repo = RepoContent { baseline_current: "R2".into(), ..Default::default() };
         for i in 0..60 {
             repo.tasks.push(file(json!({ "id": format!("TASK-{i}"), "title": text() })));

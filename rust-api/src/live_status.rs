@@ -1,6 +1,7 @@
 //! Public live operational telemetry and stuck-work triage detector (GET /api/v1/status/live).
 //! Memoized for 2 seconds so rapid browser polling (every 3-5 s across tabs) stays cheap, while remaining strictly public
 //! (never reads sessions, operator_audit, implementer_reservations, report notes, or raw errors).
+use crate::checker::packed_json::Json;
 use crate::{
     autoreview::{DEFAULT_MAX_IN_FLIGHT, active_budget_cap, limits_resolved, runtime}, bugreport::BUGS_PER_DAY, checker::{derive::derive_all, follow_ups::follow_up_leads, model::{RecordFile, RepoContent}}, context::{Ctx, McpHealthStats, WriteErrorStats, WriteOverloadStats},
     controls::{mode, pauses}, db::{Args, FromRow}, internal::queue_snapshot, js, latch::OneMaker, leases::{LeaseRow, effective_last_heartbeat_at, stuck_state}, questions::queue_policy, release::release_version, snapshot::protocol_info,
@@ -90,7 +91,7 @@ fn authors(repo: &RepoContent) -> HashSet<u64> {
     let mut out: HashSet<u64> = g.maintainers.iter().chain(&g.badges).map(|m| m.id).chain(g.exceptions.iter().map(|e| e.id)).map(|id| key_of(id as f64)).collect();
     out.extend(repo.people.iter().filter_map(|p| p.get("id")?.as_f64()).map(key_of));
     let mut collect = |r: &RecordFile| {
-        out.extend(r.get("authors").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_f64).filter(|n| n.fract() == 0.0).map(key_of));
+        out.extend(r.get("authors").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).filter(|n| n.fract() == 0.0).map(key_of));
     };
     let records = [&repo.pins, &repo.nodes, &repo.tasks, &repo.reviews, &repo.decisions, &repo.leads, &repo.graveyard];
     records.into_iter().flatten().for_each(|r| collect(r));

@@ -101,9 +101,9 @@ pub fn validate_web_draft(kind: &str, path: &str, data: &Value, body: &str, atla
             dirty_deltas.push((r.id.clone(), "graveyard-upgraded"));
         } else if live.state != r.state {
             dirty_deltas.push((r.id.clone(), "state-changed"));
-        } else if live.severity != r.severity {
+        } else if live.severity.as_deref() != r.severity.as_deref() {
             dirty_deltas.push((r.id.clone(), "severity-changed"));
-        } else if !live.sha256.is_empty() && live.sha256 != r.sha256 {
+        } else if !live.sha256.is_empty() && *live.sha256 != *r.sha256 {
             dirty_deltas.push((r.id.clone(), "content-changed"));
         }
     }

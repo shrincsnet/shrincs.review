@@ -1,6 +1,7 @@
 //! Points (01 §9.1–9.3, REQ-901–909, policy/points.yaml): outcomes in, ledger entry drafts out. Mirrors checker/src/points.ts.
 //! All amounts are integer centipoints. The API assigns seq/time and appends; nothing is edited (REQ-903).
 //! Not ported: `answerPoints`, which only the command-line tools use.
+use crate::checker::packed_json::{AnyJson, Json};
 use super::{
     derive::{
         CountedReview, DeriveContext, FindingOutcome, acceptance_instant, by_subject, classify_reviews, derive_finding, derive_node_status, is_amnesty_promoted_graveyard,
@@ -256,8 +257,8 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 // ---- reading the policy ---------------------------------------------------------------------------------------------
 
 /// A number at a path of keys; None for `undefined`, null and anything else.
-fn num(pp: &PointsPolicy, path: &[&str]) -> Option<f64> {
-    path.iter().try_fold(pp, |v, k| v.get(*k))?.as_f64()
+fn num<V: AnyJson<Item = V>>(pp: &V, path: &[&str]) -> Option<f64> {
+    path.iter().try_fold(pp, |v, k| v.field(k))?.number()
 }
 
 /// The same where TypeScript computes with the value as it is: `undefined` gives NaN.
@@ -334,7 +335,7 @@ fn owned(r: &RecordFile, key: &str) -> Option<String> {
 /// What the mission classification of a finding looks at.
 fn finding_mission_input(f: &RecordFile) -> MissionInput {
     MissionInput {
-        id: owned(f, "id"), targets: f.strings("targets"), pins: list(f, "pins").to_vec(), links: list(f, "links").to_vec(), finding_type: owned(f, "finding_type"),
+        id: owned(f, "id"), targets: f.strings("targets"), pins: list(f, "pins").iter().map(Json::to_value).collect(), links: list(f, "links").iter().map(Json::to_value).collect(), finding_type: owned(f, "finding_type"),
         subject: owned(f, "task").filter(|t| t.starts_with("TASK-")), title: owned(f, "title"), summary: owned(f, "summary"), claim: owned(f, "claim"), explicit_stratum: None,
     }
 }
@@ -343,7 +344,7 @@ fn finding_mission_input(f: &RecordFile) -> MissionInput {
 /// no record has.
 fn object_mission_input(id: &str, record: Option<&RecordFile>) -> MissionInput {
     let text = |key: &str| owned(record?, key);
-    let values = |key: &str| record.map(|r| list(r, key).to_vec()).unwrap_or_default();
+    let values = |key: &str| -> Vec<Value> { record.map(|r| list(r, key).iter().map(Json::to_value).collect()).unwrap_or_default() };
     MissionInput {
         id: Some(id.into()), targets: record.map(|r| r.strings("targets")).unwrap_or_default(), pins: values("pins"), links: values("links"), finding_type: None,
         subject: text("subject"), title: text("title"), summary: text("summary"), claim: text("claim"),
@@ -354,7 +355,7 @@ fn object_mission_input(id: &str, record: Option<&RecordFile>) -> MissionInput {
 /// What the mission classification of an accepted proof looks at for the breadth bonus: no claim and no stratum of its own.
 fn proof_mission_input(id: &str, n: &RecordFile) -> MissionInput {
     MissionInput {
-        id: Some(id.into()), targets: n.strings("targets"), pins: list(n, "pins").to_vec(), links: list(n, "links").to_vec(),
+        id: Some(id.into()), targets: n.strings("targets"), pins: list(n, "pins").iter().map(Json::to_value).collect(), links: list(n, "links").iter().map(Json::to_value).collect(),
         subject: owned(n, "subject"), title: owned(n, "title"), summary: owned(n, "summary"), ..MissionInput::default()
     }
 }
@@ -389,7 +390,7 @@ struct PreparedMissionClassifications {
     strata_policy: Option<Value>,
     core_library_pins: Option<Value>,
     inventory_only_pins: Option<Value>,
-    locus: LocusIndex,
+    locus: Arc<LocusIndex>,
     /// Nodes and graveyard records as `object_points` classifies them: the last record of each ID.
     objects: PreparedByRecord,
     findings: PreparedByRecord,
@@ -402,7 +403,7 @@ struct PreparedMissionClassifications {
 pub(crate) fn prepare_mission_classifications(repo: &RepoContent, policy: &Policy) {
     let pp = policy.at(&["points"]).unwrap_or(&Value::Null);
     let Ok(sp) = Strata::of(policy) else { return };
-    let Ok(locus) = sp.build_locus_index(repo) else { return };
+    let Ok(locus) = sp.locus_index(repo) else { return };
     let classify = |record: &Arc<RecordFile>, input: MissionInput| {
         let classification = Arc::new(sp.classify_record_mission(&input, Some(&locus), Some(pp)).ok()?);
         Some((record_address(record), PreparedClassification { record: record.clone(), classification }))
@@ -490,7 +491,7 @@ pub fn is_upgrade_hazard_finding(f: &RecordFile, verified_severity: &str, cls: &
     {
         return true;
     }
-    let text = |p: &Value, key: &str| p.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+    let text = |p: &Json, key: &str| p.get(key).and_then(Json::as_str).unwrap_or("").to_owned();
     cls.mission_tier == "core-libraries"
         && (targets.iter().any(|t| ["-state", "-counter", "-psbt", "-recovery", "-file-store"].iter().any(|s| t.contains(s)))
             || pins.iter().any(|p| STATE_PIN.is_match(&format!("{} {}", text(p, "path"), text(p, "symbol")))))
@@ -970,8 +971,8 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
     let prepared = match (opts.locus_index, opts.repo) { (None, Some(repo)) => prepared_mission_classifications(repo, &opts.dctx.policy, pp), _ => None };
     let prepared = prepared.as_deref();
     let locus = match (opts.locus_index, opts.repo, prepared) {
-        (None, Some(_), Some(p)) => Some(&p.locus),
-        (None, Some(repo), None) => { built = sp.build_locus_index(repo)?; Some(&built) }
+        (None, Some(_), Some(p)) => Some(&*p.locus),
+        (None, Some(repo), None) => { built = sp.locus_index(repo)?; Some(&*built) }
         (given, ..) => given,
     };
     let missions = MissionClassifier { sp: &sp, pp, locus, prepared };
@@ -1120,11 +1121,11 @@ fn clean_authors(r: &RecordFile) -> Vec<i64> {
 
 /// The record without some fields.
 fn without(n: &RecordFile, keys: &[&str]) -> RecordFile {
-    let mut n = n.clone();
-    if let Some(o) = n.data.as_object_mut() {
+    let mut data = n.data.to_value();
+    if let Some(o) = data.as_object_mut() {
         keys.iter().for_each(|k| { o.shift_remove(*k); });
     }
-    n
+    RecordFile { path: n.path.clone(), data: data.into(), body: n.body.clone() }
 }
 
 fn side(accepted: bool, verdict: &str) -> bool {
@@ -1258,7 +1259,7 @@ impl<'a> Objects<'a> {
     /// superseded proofs are never accepted. Returns the earliest qualifying acceptance instant, or None.
     fn proof_accepted_at(&self, n: &RecordFile) -> Res<Option<String>> {
         let id = n.id();
-        if n.get("deprecated") == Some(&Value::Bool(true)) || !self.superseded_by(id).is_empty() {
+        if n.get("deprecated").and_then(Json::as_bool) == Some(true) || !self.superseded_by(id).is_empty() {
             return Ok(None);
         }
         let mut candidates = vec![];
@@ -1497,7 +1498,7 @@ fn object_review_plan(
 /// Whether a graveyard null-result record carries at least one decisive (`supports` | `contradicts`) verifiable
 /// evidence receipt (`method` in `null_result_verified_methods`, default `["runner", "proof"]`) whose `pin_index`
 /// points to a concrete pinned source entry (`pin` + `path`) (`points-13`).
-pub fn is_evidence_backed_null_result(data: Option<&Value>, pp: &PointsPolicy) -> bool {
+pub fn is_evidence_backed_null_result(data: Option<&impl AnyJson>, pp: &PointsPolicy) -> bool {
     let Some(data) = data else { return false };
     let configured_methods: Vec<&str> = pp
         .get("null_result_verified_methods")
@@ -1505,13 +1506,13 @@ pub fn is_evidence_backed_null_result(data: Option<&Value>, pp: &PointsPolicy) -
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let methods: &[&str] = if configured_methods.is_empty() { &["runner", "proof"] } else { &configured_methods };
-    let Some(pins) = data.get("pins").and_then(Value::as_array).filter(|p| !p.is_empty()) else { return false };
-    let Some(receipts) = data.get("evidence_receipts").and_then(Value::as_array).filter(|r| !r.is_empty()) else { return false };
+    let Some(pins) = data.field("pins").and_then(AnyJson::list).filter(|p| !p.is_empty()) else { return false };
+    let Some(receipts) = data.field("evidence_receipts").and_then(AnyJson::list).filter(|r| !r.is_empty()) else { return false };
     for item in receipts {
-        let Some(r) = item.as_object() else { continue };
-        let method = r.get("method").and_then(Value::as_str).unwrap_or("");
-        let result = r.get("result").and_then(Value::as_str).unwrap_or("");
-        let Some(pin_idx_f) = r.get("pin_index").and_then(Value::as_f64) else { continue };
+        let Some(r) = Some(item).filter(|r| r.has_fields()) else { continue };
+        let method = r.field("method").and_then(AnyJson::text).unwrap_or("");
+        let result = r.field("result").and_then(AnyJson::text).unwrap_or("");
+        let Some(pin_idx_f) = r.field("pin_index").and_then(AnyJson::number) else { continue };
         if !pin_idx_f.is_finite() || pin_idx_f.fract() != 0.0 || pin_idx_f < 0.0 {
             continue;
         }
@@ -1519,9 +1520,9 @@ pub fn is_evidence_backed_null_result(data: Option<&Value>, pp: &PointsPolicy) -
         if !methods.contains(&method) || !matches!(result, "supports" | "contradicts") || pin_idx >= pins.len() {
             continue;
         }
-        let Some(pin_obj) = pins[pin_idx].as_object() else { continue };
-        let pin_id = pin_obj.get("pin").and_then(Value::as_str).map(js::trim).unwrap_or("");
-        let pin_path = pin_obj.get("path").and_then(Value::as_str).map(js::trim).unwrap_or("");
+        let Some(pin_obj) = Some(&pins[pin_idx]).filter(|p| p.has_fields()) else { continue };
+        let pin_id = pin_obj.field("pin").and_then(AnyJson::text).map(js::trim).unwrap_or("");
+        let pin_path = pin_obj.field("path").and_then(AnyJson::text).map(js::trim).unwrap_or("");
         if !pin_id.is_empty() && !pin_path.is_empty() {
             return true;
         }
@@ -1599,7 +1600,7 @@ pub fn object_points(repo: &RepoContent, dctx: &DeriveContext, pp: &PointsPolicy
     let prepared = prepared_mission_classifications(repo, &dctx.policy, pp);
     let prepared = prepared.as_deref();
     let built;
-    let locus = match prepared { Some(p) => &p.locus, None => { built = sp.build_locus_index(repo)?; &built } };
+    let locus = match prepared { Some(p) => &*p.locus, None => { built = sp.locus_index(repo)?; &*built } };
     let missions = MissionClassifier { sp: &sp, pp, locus: Some(locus), prepared };
     let objects = Objects::new(repo, dctx)?;
     let record_by_id = object_records_by_id(repo);
@@ -1671,7 +1672,7 @@ pub fn object_points(repo: &RepoContent, dctx: &DeriveContext, pp: &PointsPolicy
                     *n += 1.0;
                 }
                 let use_curve = !null_curve.is_empty() && null_curve_since.is_none_or(|since| a.day.as_str() >= since);
-                let verified = use_curve && is_evidence_backed_null_result(record_by_id.get(a.subject.as_str()).map(|r| &r.data), pp);
+                let verified = use_curve && is_evidence_backed_null_result(record_by_id.get(a.subject.as_str()).map(|r| &*r.data), pp);
                 let total = round_half_even(null_result_base_amount(prior, pp) * multiplier(&a.subject) * if verified { null_verified_mult } else { 1.0 });
                 if use_curve {
                     let max_cap = if verified { null_curve_ceiling } else { js::min(null_prose_cap, null_curve_ceiling) };
@@ -1833,7 +1834,7 @@ fn breadth_bonus_points(
     // pre-existing `accepted_proof_subjects` (e.g. `proof-recheck-accepted` ledger rows).
     for n in &objects.repo.nodes {
         let id = n.id();
-        if !id.starts_with("PRF-") || counted_subjects.contains(id) || n.get("deprecated") == Some(&Value::Bool(true)) || !objects.superseded_by(id).is_empty() {
+        if !id.starts_with("PRF-") || counted_subjects.contains(id) || n.get("deprecated").and_then(Json::as_bool) == Some(true) || !objects.superseded_by(id).is_empty() {
             continue;
         }
         let decided = node_decision_outcome(id, objects.decisions(id));
@@ -2145,7 +2146,7 @@ mod tests {
         use super::super::policy::DEFAULT_STRATA_POLICY;
         use serde_json::json;
 
-        let make_rec = |path: &str, data: Value| Arc::new(RecordFile { path: path.into(), data, body: String::new() });
+        let make_rec = |path: &str, data: Value| Arc::new(RecordFile { path: path.into(), data: data.into(), body: "".into() });
         let policy = Policy(json!({
             "quorum": {
                 "quorum": { "low": 2, "medium": 2 },

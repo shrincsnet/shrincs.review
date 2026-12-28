@@ -15,6 +15,7 @@
 //! The runtime is `ctx.flags.auto_review`; None means off: nothing is queued, dispatched or invoked, and stored designations
 //! keep their effect until a maintainer clears them. The Lambda client is an `Outbound` dependency, `autoReview.invoke`; there
 //! is none yet (part 11).
+use crate::checker::packed_json::Json;
 use crate::attestations::{attestations_for_object, has_live_passing_attestation};
 use crate::mirror_feedback::{MirrorFeedbackRow, mirror_feedback_rows_for_finding};
 use crate::{
@@ -781,8 +782,8 @@ crate::row! {
     }
 }
 
-fn items(v: Option<&Value>) -> impl Iterator<Item = &Value> {
-    v.and_then(Value::as_array).into_iter().flatten()
+fn items(v: Option<&Json>) -> impl Iterator<Item = &Json> {
+    v.and_then(Json::as_array).into_iter().flatten()
 }
 
 fn first_author(r: &RecordFile) -> Option<i64> {
@@ -816,7 +817,7 @@ fn citations_for(repo: &RepoContent, r: &RecordFile) -> Vec<Value> {
     let pins: HashMap<&str, &RecordFile> = repo.pins.iter().map(|p| (p.id(), p.as_ref())).collect();
     let (mut seen, mut out) = (HashSet::new(), vec![]);
     for c in items(r.get("pins")) {
-        let text = |k: &str| c.get(k).and_then(Value::as_str);
+        let text = |k: &str| c.get(k).and_then(Json::as_str);
         let (Some(pin), Some(path), lines) = (text("pin").filter(|p| !p.is_empty()), text("path"), text("lines")) else { continue };
         let Some(p) = pins.get(pin) else { continue };
         if !seen.insert((pin, path, lines.unwrap_or(""))) {
@@ -826,7 +827,7 @@ fn citations_for(repo: &RepoContent, r: &RecordFile) -> Vec<Value> {
         citation.insert("pin".into(), pin.into());
         for key in ["repo", "commit"] {
             if let Some(v) = p.get(key) {
-                citation.insert(key.into(), v.clone());
+                citation.insert(key.into(), v.to_value());
             }
         }
         citation.insert("path".into(), path.into());
@@ -874,17 +875,17 @@ fn tokens(s: &str) -> BTreeSet<String> {
 
 fn record_targets(r: &RecordFile) -> HashSet<String> {
     r.get("targets")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .into_iter()
         .flatten()
-        .filter_map(Value::as_str)
+        .filter_map(Json::as_str)
         .map(str::to_owned)
         .collect()
 }
 
 fn record_pin_paths(r: &RecordFile) -> HashSet<(String, String)> {
     r.get("pins")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .into_iter()
         .flatten()
         .filter_map(|p| Some((p.get("pin")?.as_str()?.to_owned(), p.get("path")?.as_str()?.to_owned())))
@@ -1282,7 +1283,7 @@ fn truncate_json_bytes(s: &str, max_json_bytes: usize) -> &str {
 
 /// A record as the reviewer reads it: front matter as JSON, then the body.
 fn record_text(r: &RecordFile, max_json_bytes: usize) -> String {
-    let full = format!("---\n{}\n---\n{}", js::stringify_indented(&r.data, 1), r.body);
+    let full = format!("---\n{}\n---\n{}", js::stringify_indented(&r.data.to_value(), 1), r.body);
     truncate_json_bytes(&full, max_json_bytes).to_owned()
 }
 
@@ -1308,7 +1309,7 @@ struct RawReview {
 fn compact_receipt_summary(r: &RecordFile) -> Vec<String> {
     let clean = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect() };
     r.get("evidence_receipts")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .into_iter()
         .flatten()
         .take(8)
@@ -1362,8 +1363,8 @@ fn raw_reviews_for_job(ctx: &Ctx, b: &FindingBundle) -> Res<Vec<RawReview>> {
                 id: r.id().to_owned(),
                 reviewer: first_author(r),
                 verdict,
-                severity: r.get("severity_assessment").and_then(|s| s.get("level")).and_then(Value::as_str).map(str::to_owned),
-                confidence: r.get("reviewer_confidence").filter(|c| c.is_number()).cloned(),
+                severity: r.get("severity_assessment").and_then(|s| s.get("level")).and_then(Json::as_str).map(str::to_owned),
+                confidence: r.get("reviewer_confidence").filter(|c| c.is_number()).map(Json::to_value),
                 reproduction: r.str("reproduction").map(str::to_owned),
                 duplicate_of: r.str("duplicate_of").map(str::to_owned),
                 narrower_claim,
@@ -2388,7 +2389,7 @@ mod tests {
     }
 
     fn make_record(id: &str, data: Value, body: &str) -> Arc<RecordFile> {
-        Arc::new(RecordFile { path: format!("findings/{id}/finding.md"), data, body: body.to_owned() })
+        Arc::new(RecordFile { path: format!("findings/{id}/finding.md"), data: data.into(), body: body.into() })
     }
 
     fn test_ctx_with_repo(repo: RepoContent) -> (Arc<App>, crate::db::Shared, Ctx) {
@@ -2469,8 +2470,8 @@ mod tests {
         RepoContent {
             nodes: vec![Arc::new(RecordFile {
                 path: "graph/spec/SPEC-000001.md".into(),
-                data: json!({ "id": "SPEC-000001", "authors": [10], "title": "Spec node", "kind": "spec" }),
-                body: body.to_owned(),
+                data: json!({ "id": "SPEC-000001", "authors": [10], "title": "Spec node", "kind": "spec" }).into(),
+                body: body.into(),
             })],
             ..Default::default()
         }
@@ -2596,8 +2597,8 @@ mod tests {
             }
             reviews.push(Arc::new(RecordFile {
                 path: format!("findings/FND-000002/reviews/REV-00000{i}.md"),
-                data,
-                body: "r".repeat(12_000),
+                data: data.into(),
+                body: "r".repeat(12_000).into(),
             }));
         }
         let target = FindingBundle {

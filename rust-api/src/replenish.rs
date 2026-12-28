@@ -11,7 +11,7 @@ use crate::mirror_feedback::mirror_learning_index;
 use crate::{
     audit::{AuditInput, append_audit},
     checker::{
-        follow_ups::{PreparedSimilarity, follow_up_policy},
+        follow_ups::{Asked, follow_up_policy},
         knowledge_web::{DigestShardPlan, KnowledgeAtlas, WebRecordInput, compute_inputs_merkle_root, plan_digest_shards, record_content_sha256},
         locus::classify_target_id_stratum,
         model::{RecordFile, RepoContent, Stratum},
@@ -553,8 +553,8 @@ fn plan_digests_on_reader(ctx: &Ctx, repo: &Arc<RepoContent>) -> Res<DigestPlan>
     let exact_inputs = |p: &DigestShardPlan| -> Option<(Vec<WebRecordInput>, String)> {
         let inputs = p.record_ids.iter().map(|id| {
             let fact = atlas.records.get(id)?;
-            let sha256 = if fact.sha256.is_empty() { record_content_sha256(raw.get(id.as_str())?) } else { fact.sha256.clone() };
-            Some(WebRecordInput { id: id.clone(), sha256, state: fact.state.clone(), severity: fact.severity.clone().filter(|s| !s.is_empty()) })
+            let sha256 = if fact.sha256.is_empty() { record_content_sha256(raw.get(id.as_str())?) } else { fact.sha256.to_string() };
+            Some(WebRecordInput { id: id.clone(), sha256, state: fact.state.to_string(), severity: fact.severity.filter(|s| !s.is_empty()).map(|s| s.to_string()) })
         }).collect::<Option<Vec<_>>>()?;
         let root = p.inputs_merkle_root.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| compute_inputs_merkle_root(&inputs));
         Some((inputs, root))
@@ -597,7 +597,7 @@ fn plan_digests_on_reader(ctx: &Ctx, repo: &Arc<RepoContent>) -> Res<DigestPlan>
     let mut opens = vec![];
     if (active as f64) < max_open {
         plans.sort_by_key(|p| {
-            if reserved.contains_key(&p.shard_id) { 0 } else if atlas.web_freshness.get(&p.shard_id).is_some_and(|f| f.needs_refresh) { 1 } else { 2 }
+            if reserved.contains_key(&p.shard_id) { 0 } else if atlas.web_freshness.get(p.shard_id.as_str()).is_some_and(|f| f.needs_refresh) { 1 } else { 2 }
         });
         for p in &plans {
             if active as f64 >= max_open {
@@ -789,8 +789,8 @@ pub fn replenish_digests_with_reader(ctx: &Ctx, request_id: &str, reader: Option
     let exact_inputs = |p: &DigestShardPlan| -> Option<(Vec<WebRecordInput>, String)> {
         let inputs = p.record_ids.iter().map(|id| {
             let fact = atlas.records.get(id)?;
-            let sha256 = if fact.sha256.is_empty() { record_content_sha256(raw.get(id.as_str())?) } else { fact.sha256.clone() };
-            Some(WebRecordInput { id: id.clone(), sha256, state: fact.state.clone(), severity: fact.severity.clone().filter(|s| !s.is_empty()) })
+            let sha256 = if fact.sha256.is_empty() { record_content_sha256(raw.get(id.as_str())?) } else { fact.sha256.to_string() };
+            Some(WebRecordInput { id: id.clone(), sha256, state: fact.state.to_string(), severity: fact.severity.filter(|s| !s.is_empty()).map(|s| s.to_string()) })
         }).collect::<Option<Vec<_>>>()?;
         let root = p.inputs_merkle_root.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| compute_inputs_merkle_root(&inputs));
         Some((inputs, root))
@@ -834,7 +834,7 @@ pub fn replenish_digests_with_reader(ctx: &Ctx, request_id: &str, reader: Option
         }
         // A changed assignment gets a new round on its original records. Prioritize urgent refreshes next.
         plans.sort_by_key(|p| {
-            if reserved.contains_key(&p.shard_id) { 0 } else if atlas.web_freshness.get(&p.shard_id).is_some_and(|f| f.needs_refresh) { 1 } else { 2 }
+            if reserved.contains_key(&p.shard_id) { 0 } else if atlas.web_freshness.get(p.shard_id.as_str()).is_some_and(|f| f.needs_refresh) { 1 } else { 2 }
         });
         for p in &plans {
             if active as f64 >= max_open {
@@ -1435,8 +1435,8 @@ fn sourced_duplicate(ctx: &Ctx, title: &str, question: &str, after_rowid: Option
     };
     // Comparing needs no connection, and the first question of a content may have to make the index: the writer is free meanwhile.
     ctx.db.compute_released(|| {
-        let (pt, pq) = (PreparedSimilarity::new(title), PreparedSimilarity::new(question));
-        let hit = |t: Option<&str>| t.is_some_and(|t| !t.is_empty() && (pt.matches(t, &p) || pq.matches(t, &p)));
+        let asked = Asked::new(title, question);
+        let hit = |t: Option<&str>| t.is_some_and(|t| !t.is_empty() && asked.repeats(t, &p));
         for (id, body) in entries {
             let same = match body.split_once("\n\n") { Some((first, rest)) => hit(Some(first)) || hit(Some(rest)), None => hit(Some(&body)) };
             if same {
@@ -1607,8 +1607,8 @@ mod tests {
                 "id": "SPC-state", "type": "spec-section", "title": "Section state", "summary": "s", "baseline": "R0",
                 "pins": [{ "pin": "PIN-R0-bip", "path": "SHRINCS.md", "blob": "b".repeat(40), "lines": "10-40" }],
                 "links": []
-            }),
-            body: String::new(),
+            }).into(),
+            body: "".into(),
         }));
         let grv = |id: &str| Arc::new(RecordFile {
             path: format!("graveyard/{id}.md"),
@@ -1617,7 +1617,7 @@ mod tests {
                 "authors": [9_500_001], "agent": { "tool": "fixture-agent", "model": "acme/model-1", "autonomy": "supervised", "operator_reviewed": true, "protocol_version": "0.1.0" },
                 "created": "2026-12-10", "updated": "2026-12-10", "license": "MIT", "kind": "null-result", "subject": "SPC-state", "reason_code": "claim-survived",
                 "what_was_tried": "Checked boundary", "where_it_broke": "Held"
-            }),
+            }).into(),
             body: "Verified invariant.".into(),
         });
         let (g1, g2) = (grv("GRV-000921"), grv("GRV-000922"));
@@ -1641,7 +1641,7 @@ mod tests {
         let policy = loader::load_policy(root).unwrap();
         let title = "Does the hypertree verifier reject a truncated authentication path at layer zero";
         let repo = RepoContent {
-            tasks: vec![Arc::new(RecordFile { path: "tasks/TASK-000001.md".into(), data: json!({ "id": "TASK-000001", "title": title }), body: String::new() })],
+            tasks: vec![Arc::new(RecordFile { path: "tasks/TASK-000001.md".into(), data: json!({ "id": "TASK-000001", "title": title }).into(), body: "".into() })],
             ..Default::default()
         };
         let content = Content { policy: Arc::new(policy), governance: Default::default(), repo: Some(Arc::new(repo)), repo_root: "test".into() };
@@ -1675,8 +1675,8 @@ mod tests {
             baseline_current: "R0".into(),
             pins: vec![Arc::new(RecordFile {
                 path: "baseline/R0/PIN-R0-impl-appliedpqc.md".into(),
-                data: json!({ "id": "PIN-R0-impl-appliedpqc", "type": "baseline-pin", "baseline": "R0" }),
-                body: String::new(),
+                data: json!({ "id": "PIN-R0-impl-appliedpqc", "type": "baseline-pin", "baseline": "R0" }).into(),
+                body: "".into(),
             })],
             nodes: vec![Arc::new(RecordFile {
                 path: "graph/code/COD-apqc-wots-tw.md".into(),
@@ -1684,8 +1684,8 @@ mod tests {
                     "id": "COD-apqc-wots-tw", "type": "code-location", "title": "Shared WOTS machinery and WOTS-TW", "summary": "s", "baseline": "R0",
                     "pins": [{ "pin": "PIN-R0-impl-appliedpqc", "path": "src/wots.rs", "blob": "b".repeat(40), "lines": "10-40" }],
                     "links": []
-                }),
-                body: String::new(),
+                }).into(),
+                body: "".into(),
             })],
             graveyard: vec![Arc::new(RecordFile {
                 path: "graveyard/GRV-000921.md".into(),
@@ -1694,7 +1694,7 @@ mod tests {
                     "authors": [9_500_001], "agent": { "tool": "fixture-agent", "model": "acme/model-1", "autonomy": "supervised", "operator_reviewed": true, "protocol_version": "0.1.0" },
                     "created": "2026-12-10", "updated": "2026-12-10", "license": "MIT", "kind": "null-result", "subject": "COD-apqc-wots-tw", "reason_code": "claim-survived",
                     "what_was_tried": "Checked boundary", "where_it_broke": "Held"
-                }),
+                }).into(),
                 body: "Verified invariant.".into(),
             })],
             ..Default::default()
@@ -1757,8 +1757,8 @@ mod tests {
             baseline_current: "R0".into(),
             pins: vec![Arc::new(RecordFile {
                 path: "baseline/R0/PIN-R0-bip.md".into(),
-                data: json!({ "id": "PIN-R0-bip", "type": "baseline-pin", "baseline": "R0" }),
-                body: String::new(),
+                data: json!({ "id": "PIN-R0-bip", "type": "baseline-pin", "baseline": "R0" }).into(),
+                body: "".into(),
             })],
             nodes: vec![Arc::new(RecordFile {
                 path: "graph/spec/SPC-a.md".into(),
@@ -1766,8 +1766,8 @@ mod tests {
                     "id": "SPC-a", "type": "spec-section", "title": "Section a", "summary": "s", "baseline": "R0",
                     "pins": [{ "pin": "PIN-R0-bip", "path": "SHRINCS.md", "blob": "b".repeat(40), "lines": "10-40" }],
                     "links": []
-                }),
-                body: String::new(),
+                }).into(),
+                body: "".into(),
             })],
             ..Default::default()
         };

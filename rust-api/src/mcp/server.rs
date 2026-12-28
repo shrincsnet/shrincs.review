@@ -151,7 +151,7 @@ const PROMPTS: [Prompt; 3] = [
 
 /// `JSON.stringify(text)`.
 fn quoted(s: &str) -> String {
-    js::stringify(&s.into())
+    js::stringify::<Value>(&s.into())
 }
 
 fn report_bug_prompt(symptom: &str) -> String {

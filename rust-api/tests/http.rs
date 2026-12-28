@@ -101,7 +101,7 @@ fn no_token_is_stored() {
     assert_eq!(st, 200, "{s}");
     let mut all = String::new();
     for t in ["sessions", "audit", "meta", "device_flows", "idempotency"] {
-        all += &js::stringify(&api.env.rows(&format!("SELECT * FROM {t}")).into());
+        all += &js::stringify::<Value>(&api.env.rows(&format!("SELECT * FROM {t}")).into());
     }
     assert!(!all.contains(&poll_token), "poll_token is in the database");
     for k in ["access_token", "refresh_token"] {
@@ -128,7 +128,7 @@ fn no_token_is_stored() {
     drop(ctx2);
     let mut all2 = String::new();
     for t in ["sessions", "audit", "meta", "device_flows", "idempotency"] {
-        all2 += &js::stringify(&env2.rows(&format!("SELECT * FROM {t}")).into());
+        all2 += &js::stringify::<Value>(&env2.rows(&format!("SELECT * FROM {t}")).into());
     }
     assert!(!all2.contains(&poll2), "pending poll_token leaked into database");
     assert!(!all2.contains("gho_plaintext_must_not_appear_in_sqlite"), "pending GitHub token leaked into database");
@@ -372,7 +372,7 @@ fn the_ledger_can_be_made_again() {
     let root = tmp.join("content");
     settled_content(&root);
     let env = Api::on(&root).env;
-    let ledger = |db| js::stringify(&Db::hold(db).all::<Value>("SELECT * FROM ledger ORDER BY seq", []).unwrap().into());
+    let ledger = |db| js::stringify::<Value>(&Db::hold(db).all::<Value>("SELECT * FROM ledger ORDER BY seq", []).unwrap().into());
     let before = ledger(&env.db);
     assert!(before.contains("graph-accepted") && before.contains("CON-one-time-signature") && before.contains("finding-accepted"), "{before}");
     let again = |db, id: &str| { let ctx = env.app.ctx(Db::hold(db)); import_repo(&ctx, id, "system:import", ctx.repo.clone(), true).unwrap(); };
@@ -397,7 +397,7 @@ fn a_throughput_profile_changes_no_points() {
     let (plain, fast) = (tmp.join("plain"), tmp.join("fast"));
     settled_content(&plain);
     copy(&plain, &fast);
-    let ledger = |root: &Path| js::stringify(&Db::hold(&Api::on(root).env.db).all::<Value>("SELECT person, centipoints, event, subject FROM ledger ORDER BY seq", []).unwrap().into());
+    let ledger = |root: &Path| js::stringify::<Value>(&Db::hold(&Api::on(root).env.db).all::<Value>("SELECT person, centipoints, event, subject FROM ledger ORDER BY seq", []).unwrap().into());
     let without = ledger(&plain);
     let people = Db::hold(&Api::on(&plain).env.db).all::<i64>("SELECT DISTINCT person FROM ledger", []).unwrap();
     assert!(people.len() > 2);

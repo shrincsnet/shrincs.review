@@ -394,7 +394,7 @@ fn issue_63972_topic_synthesis_prefers_primary_anchor_over_higher_risk_secondary
             "license": "MIT",
             "pins": [{ "pin": "PIN-R0-bip", "path": "SHRINCS.md", "lines": "1-5" }],
             "links": [{ "type": "part-of", "target": "PIN-R0-bip" }]
-        }),
+        }).into(),
         body: "External dependency.\n".into(),
     }));
     // Add 3 critical findings anchored on `COD-ext-aws-lc-p521-group` that also mention `SPC-state`
@@ -427,7 +427,7 @@ fn issue_63972_topic_synthesis_prefers_primary_anchor_over_higher_risk_secondary
                     "task": "TASK-000001",
                     "lease": "LSE-000001",
                     "links": [{ "type": "about", "target": "COD-ext-aws-lc-p521-group" }]
-                }),
+                }).into(),
                 body: "Details.\n".into(),
             }),
             reviews: vec![],
@@ -549,8 +549,8 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
             "license": "MIT",
             "pins": [{ "pin": "PIN-R0-bip", "path": "SHRINCS.md", "lines": "1-5" }],
             "links": [{ "type": "part-of", "target": "PIN-R0-bip" }]
-        }),
-        body: String::new(),
+        }).into(),
+        body: "".into(),
     }));
     repo.nodes.push(Arc::new(RecordFile {
         path: "graph/impls/IMP-libshrincs-full.md".into(),
@@ -566,8 +566,8 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
             "license": "MIT",
             "pins": [{ "pin": "PIN-R0-bip", "path": "SHRINCS.md", "lines": "1-5" }],
             "links": [{ "type": "part-of", "target": "PIN-R0-bip" }]
-        }),
-        body: String::new(),
+        }).into(),
+        body: "".into(),
     }));
     repo.tasks.push(Arc::new(RecordFile {
         path: "tasks/TASK-044058.md".into(),
@@ -594,8 +594,8 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
             "source": "maintainer",
             "created_by_pr": "seed",
             "scope_author_maintainer": true
-        }),
-        body: String::new(),
+        }).into(),
+        body: "".into(),
     }));
 
     // Older on-point hold on specific COD- target naming `ud_loop_sampling`.
@@ -617,8 +617,8 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
             "baseline": "R0",
             "license": "MIT",
             "links": [{ "type": "about", "target": "COD-libshrincs-full-slh-ud" }]
-        }),
-        body: String::new(),
+        }).into(),
+        body: "".into(),
     }));
     // Newer unrelated hold on BOTH COD- and IMP- targets (should rank AFTER the on-point hold!).
     repo.graveyard.push(Arc::new(RecordFile {
@@ -642,8 +642,8 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
                 { "type": "about", "target": "COD-libshrincs-full-slh-ud" },
                 { "type": "about", "target": "IMP-libshrincs-full" }
             ]
-        }),
-        body: String::new(),
+        }).into(),
+        body: "".into(),
     }));
     // 6 newer unrelated holds on the broad umbrella IMP- target.
     for i in 0..6 {
@@ -665,8 +665,8 @@ fn issue_54823_prior_holds_ranks_specific_target_and_snake_case_identifier_ahead
                 "baseline": "R0",
                 "license": "MIT",
                 "links": [{ "type": "about", "target": "IMP-libshrincs-full" }]
-            }),
-            body: String::new(),
+            }).into(),
+            body: "".into(),
         }));
     }
 

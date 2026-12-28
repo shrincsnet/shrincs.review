@@ -40,7 +40,7 @@ use std::{
 };
 
 fn record(path: &str, data: Value) -> Arc<RecordFile> {
-    Arc::new(RecordFile { path: path.into(), data, body: "body".into() })
+    Arc::new(RecordFile { path: path.into(), data: data.into(), body: "body".into() })
 }
 
 fn seed_person(db: &Db, id: i64, tier: &str) {

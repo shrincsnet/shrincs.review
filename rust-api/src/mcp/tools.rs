@@ -1,6 +1,8 @@
 //! MCP tools for shrincs.review (ADR 0029). Read-only: no tool here writes anything, anywhere.
 //! Input is validated strictly against each tool's JSON schema (unknown properties rejected); output is JSON text,
 //! size-capped and paginated. Names, descriptions and schemas are in listing.json, written from the TypeScript lists.
+use crate::checker::interned::Id;
+use crate::checker::packed_json::Json;
 use super::{corpus::{Corpus, ENTRY_KINDS, Entry, Live, MAX_QUERY_TOKENS, Prepared, corpus, identifier_query, pin_of, question_tasks, target_of}, related_records::rank_related_records, views::{brief, full}};
 use crate::checker::loader::read_content;
 use crate::mirror_feedback::{mirror_learning_index, mirror_view_for_finding};
@@ -11,19 +13,19 @@ use crate::{
         follow_ups::{check_follow_up_task_bounds, follow_up_policy, follow_up_task_bounds, normalise_text},
         frontmatter::parse_front_matter_marked, ids::{is_url, node_type, type_of_id}, issues::{Issue, Level, err, flag},
         knowledge_web::{TopicCluster, compare_source_pin, is_current_topic, research_source_preview}, links::{from_allowed, link_allowed}, lint_content::lint_content, lint_quotes::lint_quotes, locus::strip_pin,
-        model::STRATA, pins::{PinCitationOptions, build_pin_map, check_node_pin_citations, check_node_pin_citations_with_opts}, plain_writing::check_plain_writing,
+        model::STRATA, pins::{PinCitationOptions, build_pin_map, pin_map, check_node_pin_citations, check_node_pin_citations_with_opts}, plain_writing::check_plain_writing,
         pr::{BranchInfo, ParsedBranch, check_graveyard_failed_refutation_task_kind, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding_with_targets, parse_branch_full},
         schema::{is_witness_path, node_kind_of, validate_marked_record, validate_witness_manifest}, text::{locale_cmp, neutralize, tokens},
         validate::{check_future_dates, extract_mentioned_prior_ids, prefix_of_record_id, record_target_anchors, requires_guardrail_disclosure, requires_prior_work_citation, seq_of_record_id},
     },
     context::Ctx, implementers::{EntryFilter, entries_with, subject_view}, issue_map::{CallerFilterInput, SearchOpenTasksOptions, build_open_tasks_map, check_task_claimability, search_open_tasks, tool_requirements}, js,
-    snapshot::{last_signed_protocol_version, protocol_info, status_object}, task_catalog::{all_tasks_public, task_public}, tasks::task_row,
+    snapshot::{last_signed_protocol_version, protocol_info, status_object}, task_catalog::{each_task_public, task_public}, tasks::task_row,
     util::{Error, Object, Res, parse_json_or, strings},
 };
 use indexmap::{IndexMap, IndexSet};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::HashSet, path::Path, sync::LazyLock};
+use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{HashMap, HashSet}, path::Path, sync::LazyLock};
 
 /// Hard cap on one tool result's JSON text.
 pub const MAX_RESULT_BYTES: usize = 200_000;
@@ -187,7 +189,7 @@ fn task_kind_of(c: &Corpus, e: &Live) -> Option<String> {
     if e.kind == "review" {
         return Some("finding-review".into());
     }
-    let task = if matches!(e.kind, "finding" | "coverage" | "graveyard") { e.raw("task").and_then(Value::as_str)? } else { return None };
+    let task = if matches!(e.kind, "finding" | "coverage" | "graveyard") { e.raw("task").and_then(Json::as_str)? } else { return None };
     // The facts of other kinds than tasks have no `task_kind`.
     c.get(task).filter(|t| t.kind == "task").and_then(|t| t.raw("kind")?.as_str().map(str::to_owned)).or_else(|| (task == "unsolicited-finding").then(|| task.to_owned()))
 }
@@ -207,8 +209,8 @@ fn parse_path_target(t: &str) -> Option<(Option<&str>, &str)> {
     (t.contains('/') || EXTENSION.is_match(t)).then_some((None, t))
 }
 
-fn path_of(pin: &Value) -> &str {
-    pin.get("path").and_then(Value::as_str).unwrap_or("")
+fn path_of(pin: &Json) -> &str {
+    pin.get("path").and_then(Json::as_str).unwrap_or("")
 }
 
 fn with(mut o: Object, more: Value) -> Value {
@@ -243,7 +245,8 @@ pub fn status_tool(ctx: &Ctx) -> Res<Value> {
             add(&mut finding_states, state);
         }
     }
-    let open = all_tasks_public(ctx, true)?.iter().filter(|t| t["state"] == "open").count();
+    let mut open = 0;
+    each_task_public(ctx, true, |t| open += usize::from(t["state"] == "open"))?;
     let updated = Some(c.last_updated()).filter(|u| !u.is_empty());
     Ok(json!({
         "generated_at": s["generated_at"], "mode": s["mode"], "protocol": s["protocol"], "baseline": { "current": c.baseline_current, "all": c.baselines() }, "counts": counts,
@@ -480,12 +483,12 @@ fn is_curated_repo_node(n: &crate::checker::model::RecordFile) -> bool {
     !id.is_empty() && !id.starts_with("DIG-") && !id.starts_with("TOP-") && !id.starts_with("QST-") && !id.starts_with("DOS-")
 }
 
-fn record_links<'a>(r: &'a crate::checker::model::RecordFile, kind: &str) -> impl Iterator<Item = &'a Value> {
-    r.get("links").filter(|_| kind != "pin").and_then(Value::as_array).into_iter().flatten().filter(|x| x.is_object() || x.is_array())
+fn record_links<'a>(r: &'a crate::checker::model::RecordFile, kind: &str) -> impl Iterator<Item = &'a Json> {
+    r.get("links").filter(|_| kind != "pin").and_then(Json::as_array).into_iter().flatten().filter(|x| x.is_object() || x.is_array())
 }
 
-fn record_pins<'a>(r: &'a crate::checker::model::RecordFile, kind: &str) -> impl Iterator<Item = &'a Value> {
-    r.get("pins").filter(|_| kind != "pin").and_then(Value::as_array).into_iter().flatten().filter(|x| x.is_object() || x.is_array())
+fn record_pins<'a>(r: &'a crate::checker::model::RecordFile, kind: &str) -> impl Iterator<Item = &'a Json> {
+    r.get("pins").filter(|_| kind != "pin").and_then(Json::as_array).into_iter().flatten().filter(|x| x.is_object() || x.is_array())
 }
 
 fn pinned_refs_from_repo(
@@ -546,7 +549,7 @@ fn pinned_refs_from_repo(
                 return None;
             }
             let (then, now) = (commit(cited)?, commit(current)?);
-            let mut safe_ref = p.clone();
+            let mut safe_ref = p.to_value();
             if let Some(o) = safe_ref.as_object_mut() {
                 o.insert("pin".into(), pin_id.into());
                 o.insert("path".into(), path.into());
@@ -566,8 +569,8 @@ fn pinned_refs_from_repo(
             "repo": cited.map(|x| js::string_of(x.data.get("repo"))),
             "commit": cited.map(|x| js::string_of(x.data.get("commit"))),
             "lane": cited.map(|x| x.str("lane").unwrap_or("spec")),
-            "lines": p.get("lines").cloned().unwrap_or_default(),
-            "permalink": p.get("permalink").cloned().unwrap_or_default(),
+            "lines": p.get("lines"),
+            "permalink": p.get("permalink"),
         })
     }).collect()
 }
@@ -689,7 +692,7 @@ fn independent_view_from_repo(
         "id": e.id, "label": e.label, "category": e.category, "version": e.version, "supersedes": e.supersedes, "link": e.link, "at": e.at, "body": e.body,
     }));
     subject.insert("implementer_context".into(), context.collect());
-    let pin_map = build_pin_map(repo.pins.iter().map(|p| &p.data));
+    let pin_map = pin_map(repo);
     let rec_pins_total = record_pins(rec, kind).count();
     subject.insert("pinned".into(), pinned_refs_from_repo(repo, rec, kind, &pin_map));
     subject.insert("pins_total".into(), rec_pins_total.into());
@@ -737,11 +740,11 @@ fn independent_view(ctx: &Ctx, c: &Corpus, a: &Object, boundary: &str, tool: Ind
         v
     });
     if tool == IndependentTool::LineageTree {
-        let task = if matches!(e.kind, "finding" | "graveyard") { e.raw("task").and_then(Value::as_str) } else { None };
+        let task = if matches!(e.kind, "finding" | "graveyard") { e.raw("task").and_then(Json::as_str) } else { None };
         let parent: Vec<Object> = task.and_then(|t| c.get(t)).filter(|t| t.kind == "task").map(|t| identity(&t)).into_iter().collect();
         return Ok(root(&[], json!({ "ancestors": parent, "descendants": [] })));
     }
-    let refs: IndexSet<&str> = e.entry.targets.iter().map(String::as_str).chain(e.entry.links().map(target_of)).chain(e.entry.pins().map(pin_of)).filter(|x| *x != id).collect();
+    let refs: IndexSet<&str> = e.entry.targets.iter().map(|t| t.as_str()).chain(e.entry.links().map(target_of)).chain(e.entry.pins().map(pin_of)).filter(|x| *x != id).collect();
     let sources: Vec<Live> = refs.iter().filter(|x| c.atlas.curated_node_ids.contains(**x)).filter_map(|x| c.get(x)).collect();
     if tool == IndependentTool::GraphNeighbors {
         let cap = number(a, "max_nodes").unwrap_or(100) as usize;
@@ -818,7 +821,7 @@ fn graph_neighbors(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
         let mut next = vec![];
         for id in &frontier {
             let Some(e) = c.get(id) else { continue };
-            let kind_of = |l: &Value| l.get("type").cloned().unwrap_or(Value::Null);
+            let kind_of = |l: &Json| l.get("type").map_or(Value::Null, Json::to_value);
             let out = e.links().map(|l| (target_of(l), Some(kind_of(l)))).chain(e.targets.iter().map(|t| (t.as_str(), Some("targets".into())))).chain(e.pins().map(|p| (pin_of(p), Some("cites-pin".into()))));
             for (to, kind) in out.chain(c.related(id).map(|x| (x.entry.id.as_str(), None))) {
                 let Some(other) = c.get(to).filter(|o| kinds.as_ref().is_none_or(|k| k.iter().any(|k| k == o.kind))) else { continue };
@@ -911,12 +914,16 @@ fn list_tasks(ctx: &Ctx, a: &Object, boundary: &str) -> Res<Value> {
     let rows = ctx.db.all::<(String, i64)>("SELECT id, scope_by_maintainer FROM tasks ORDER BY priority DESC, id", [])?;
     let tiers: Vec<String> = ctx.policy.at(&["tiers", "tiers"]).and_then(Value::as_object).map(|t| t.keys().cloned().collect::<Vec<_>>()).filter(|t| !t.is_empty())
         .unwrap_or_else(|| crate::checker::model::TIERS.map(str::to_owned).to_vec());
-    let public: IndexMap<String, Object> = all_tasks_public(ctx, true)?.into_iter().map(|t| (t["id"].as_str().unwrap_or("").to_owned(), t)).collect();
     let is = |t: &Object, k: &str, arg: &str| text(a, arg).is_none_or(|v| t[k] == v);
-    let items = rows.iter().filter_map(|(id, trusted)| Some((*trusted != 0, public.get(id)?))).filter(|(_, t)| {
-        (state == "any" || t["state"] == state) && is(t, "kind", "kind") && is(t, "min_tier", "min_tier") && is(t, "baseline", "baseline")
+    let mut public: HashMap<String, Object> = HashMap::new();
+    each_task_public(ctx, true, |t| {
+        if (state == "any" || t["state"] == state) && is(&t, "kind", "kind") && is(&t, "min_tier", "min_tier") && is(&t, "baseline", "baseline")
             && text(a, "target").is_none_or(|x| t["targets"].as_array().is_some_and(|l| l.iter().any(|y| y == x)))
-    }).collect();
+        {
+            public.insert(t["id"].as_str().unwrap_or("").to_owned(), t);
+        }
+    })?;
+    let items = rows.iter().filter_map(|(id, trusted)| Some((*trusted != 0, public.get(id)?))).collect();
     let p = page(items, a);
     let tasks: Vec<Value> = p.items.into_iter().map(|(trusted, t)| {
         let id = t["id"].as_str().unwrap_or("");
@@ -935,7 +942,7 @@ fn list_tasks(ctx: &Ctx, a: &Object, boundary: &str) -> Res<Value> {
         out.insert("eligible_tiers".into(), tier.map_or_else(|| json!([t["min_tier"]]), |i| json!(tiers[i..])));
         copy(&mut out, &["targets", "points_basis"]);
         out.insert("title".into(), if trusted { t["title"].clone() } else { envelope(ctx, t["title"].as_str().unwrap_or(""), id, None, Some(boundary)) });
-        let path = c.get(id).map(|e| format!("https://github.com/{}/blob/main/{}", ctx.config.content_repo, e.path.as_deref().unwrap_or("null")));
+        let path = c.get(id).map(|e| format!("https://github.com/{}/blob/main/{}", ctx.config.content_repo, e.path().unwrap_or("null")));
         out.insert("source_url".into(), json!(path));
         out.into()
     }).collect();
@@ -964,8 +971,8 @@ fn coverage_for(ctx: &Ctx, target: &str, boundary: &str) -> ToolResult<Value> {
         (None, None) => return refuse(format!("target: no record {target} (use an ID, or <PIN-id>:<path>, or a pinned path)")),
         (Some(t), _) => {
             let part_of = |e: &Live| e.links().any(|l| target_of(l) == target && l["type"] == "part-of");
-            children = c.related(target).filter(|e| e.kind == "node" && part_of(e)).map(|e| e.id.clone()).collect();
-            let earlier = c.entries().filter(|e| target.starts_with("PIN-") && e.kind == "pin" && e.id != target && same_pin(&e.id, target)).map(|e| e.id.clone());
+            children = c.related(target).filter(|e| e.kind == "node" && part_of(e)).map(|e| e.id.to_string()).collect();
+            let earlier = c.entries().filter(|e| target.starts_with("PIN-") && e.kind == "pin" && e.id != target && same_pin(&e.id, target)).map(|e| e.id.to_string());
             let ids: IndexSet<String> = std::iter::once(target.to_owned()).chain(children.iter().cloned()).chain(earlier).collect();
             let found: IndexMap<&str, Live> = ids.iter().flat_map(|id| c.related(id)).map(|e| (e.entry.id.as_str(), e)).collect();
             let items: Vec<Live> = found.into_values().filter(is_reviewed).collect();
@@ -974,7 +981,7 @@ fn coverage_for(ctx: &Ctx, target: &str, boundary: &str) -> ToolResult<Value> {
             }
             if t.kind == "pin" {
                 let cited: IndexSet<&str> = items.iter().flat_map(|e| e.entry.pins()).filter(|p| same_pin(pin_of(p), target)).map(path_of).collect();
-                let uncited: Vec<&String> = t.pinned_paths().filter(|p| !cited.contains(p.as_str())).collect();
+                let uncited: Vec<&str> = t.pinned_paths().filter(|p| !cited.contains(p)).collect();
                 omitted_gaps = uncited.len().saturating_sub(50);
                 for path in uncited.into_iter().take(50) {
                     gap("uncited-path", format!("{target}:{path} is pinned but no coverage note, finding or review cites it"));
@@ -996,13 +1003,13 @@ fn coverage_for(ctx: &Ctx, target: &str, boundary: &str) -> ToolResult<Value> {
     }
     items.sort_by(by_newest);
     let reviewed: Vec<Value> = items.iter().take(50).map(|e| with(brief(ctx, *e, boundary), json!({ "task_kind": kind_of(e), "result": e.state }))).collect();
-    let about = |e: &Live| e.targets.iter().any(|t| t == target || children.contains(t));
+    let about = |e: &Live| e.targets.iter().any(|t| t == target || children.iter().any(|c| *t == *c));
     let open: Vec<Live> = c.entries().filter(|e| e.kind == "task" && e.state == Some("open") && about(e)).collect();
     let open_tasks: Vec<Value> = open.iter().take(20).map(|e| {
         let mut v = json!({ "id": e.id });
-        v.as_object_mut().unwrap().extend(e.raw("kind").map(|k| ("task_kind".to_owned(), k.clone())));
+        v.as_object_mut().unwrap().extend(e.raw("kind").map(|k| ("task_kind".to_owned(), k.to_value())));
         v["baseline"] = json!(e.baseline);
-        v.as_object_mut().unwrap().extend(e.raw("min_tier").map(|k| ("min_tier".to_owned(), k.clone())));
+        v.as_object_mut().unwrap().extend(e.raw("min_tier").map(|k| ("min_tier".to_owned(), k.to_value())));
         v
     }).collect();
     Ok(json!({
@@ -1020,7 +1027,7 @@ fn as_deployed_for(c: &Corpus, pin: &Entry) -> Option<Value> {
     let Some(sv) = pin.baseline.as_deref().and_then(|b| c.spec_versions(b)) else { return Some(json!({ "spec_commit": null, "note": "no spec-version map for this baseline" })) };
     let chain = || sv["chain"].as_array().into_iter().flatten();
     let canonical = chain().find(|x| x.get("commits_behind_r1").and_then(Value::as_f64) == Some(0.0) || x.get("commits_to_next") == Some(&Value::Null));
-    let used = chain().find(|x| strings(x.get("used_by")).contains(&pin.id));
+    let used = chain().find(|x| strings(x.get("used_by")).iter().any(|x| pin.id == *x));
     let of = |x: Option<&Value>, k: &str| x.and_then(|x| x.get(k)).cloned().unwrap_or_default();
     let mut out = Object::new();
     out.extend(sv.get("repo").map(|r| ("spec_repo".to_owned(), r.clone())));
@@ -1046,7 +1053,7 @@ fn baseline_tool(ctx: &Ctx, a: &Object) -> ToolResult<Value> {
     pins.sort_by(|x, y| locale_cmp(&x.id, &y.id));
     let pins = pins.into_iter().map(|p| {
         let mut out = Object::from_iter([("id".to_owned(), p.id.as_str().into())]);
-        out.extend(["title", "role"].iter().filter_map(|k| Some(((*k).to_owned(), p.raw(k)?.clone()))));
+        out.extend(["title", "role"].iter().filter_map(|k| Some(((*k).to_owned(), p.raw(k)?.to_value()))));
         let mut facts = c.facts(&p)?;
         let paths = facts.shift_remove("paths").unwrap_or_else(|| json!([]));
         out.extend(facts);
@@ -1074,7 +1081,7 @@ fn pinned_refs(c: &Corpus, e: &Entry) -> Value {
         v["commit"] = json!(fact("commit"));
         v["lane"] = json!(pin.and_then(|e| e.entry.lane()));
         for k in ["lines", "permalink"] {
-            v[k] = p.get(k).cloned().unwrap_or_default();
+            v[k] = p.get(k).map_or(Value::Null, Json::to_value);
         }
         v
     }).collect()
@@ -1199,7 +1206,7 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
     let stale = pool.values().filter(is_stale).count();
 
     // Knowledge Web stratum and topic rollup ranked by target anchor + question token relevance ahead of global score (#175478).
-    let topic_ids: IndexSet<&str> = anchors.iter().flat_map(|id| c.atlas.topics_by_target.get(*id).into_iter().flatten()).map(String::as_str).collect();
+    let topic_ids: IndexSet<&str> = anchors.iter().flat_map(|id| c.atlas.topics_by_target.get(*id).into_iter().flatten()).map(|t| t.as_str()).collect();
     let topics_total = topic_ids.len();
     let mut topics: Vec<&TopicCluster> = topic_ids.into_iter().filter_map(|id| c.atlas.topics.get(id)).filter(|t| is_current_topic(t, &c.atlas.records)).collect();
     let topic_target_rank = |t: &TopicCluster| -> u8 {
@@ -1401,7 +1408,7 @@ fn duplicate_check(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     if let Some(tid) = resolved_task {
         self_ids.insert(tid.clone());
         let db_subject = ctx.db.get::<Option<String>>("SELECT subject FROM tasks WHERE id = ?", [&tid])?.flatten();
-        let corpus_subject = || c.get(&tid).and_then(|e| e.raw("subject").and_then(Value::as_str).map(str::to_owned));
+        let corpus_subject = || c.get(&tid).and_then(|e| e.raw("subject").and_then(Json::as_str).map(str::to_owned));
         if let Some(raw_sub) = db_subject.filter(|s| !s.is_empty()).or_else(corpus_subject) {
             let base = raw_sub.split('#').next().unwrap_or("").trim();
             if !base.is_empty() {
@@ -1409,7 +1416,7 @@ fn duplicate_check(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
             }
         }
     }
-    let is_self = |e: &Live| self_ids.contains(&e.id);
+    let is_self = |e: &Live| self_ids.contains(&*e.id);
     c.index_duplicates(ctx)?;
     let mut scored = c.similar(&drafts.iter().map(|d| Prepared::draft(d)).collect::<Vec<_>>(), &p);
     scored.sort_by(|x, y| y.2.cmp(&x.2).then(y.1.total_cmp(&x.1)).then_with(|| locale_cmp(&x.0.id, &y.0.id)));
@@ -1475,7 +1482,7 @@ fn prior_work_issue(c: &Corpus, kind: &str, path: &str, data: &Value, body: &str
             if r_id == id || !matches!(r.kind, "finding" | "graveyard" | "coverage") || !anchored_at(&r, anchor) || (r.kind == "finding" && (r.state == Some("withdrawn") || c.is_withdrawn(&r))) {
                 continue;
             }
-            if !lease.is_empty() && r.raw("lease").and_then(Value::as_str) == Some(lease) {
+            if !lease.is_empty() && r.raw("lease").and_then(Json::as_str) == Some(lease) {
                 continue;
             }
             let r_date = js::slice(&r.created, 0, 10);
@@ -1755,7 +1762,7 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     if matches!(kind, "web-digest" | "web-topic") {
         issues.extend(crate::checker::web_draft::validate_web_draft(kind, path, &data, &body, &c.atlas));
     }
-    let pins: Vec<&Value> = ctx.repo.iter().flat_map(|r| &r.pins).map(|p| &p.data).collect();
+    let pins: Vec<&Json> = ctx.repo.iter().flat_map(|r| &r.pins).map(|p| &*p.data).collect();
     issues.extend(lint_quotes(&body, path, &pins, ctx.policy.at(&["quotes"]).unwrap_or(&Value::Null)));
     let array = |k: &str| data.get(k).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     if !matches!(kind, "baseline-pin" | "withdrawal") {
@@ -1997,7 +2004,7 @@ fn atlas_map(ctx: &Ctx, a: &Object, boundary: &str) -> Res<Value> {
     let origin = &ctx.config.site_origin;
     let strata: Vec<Value> = STRATA.into_iter().filter(|s| text(a, "stratum").is_none_or(|only| only == *s)).map(|s| {
         let st = &c.atlas.strata[s];
-        let topics: Vec<Value> = st.topic_ids.iter().map(|id| &c.atlas.topics[id]).filter(|t| is_current_topic(t, &c.atlas.records)).take(per_stratum).map(|t| json!({
+        let topics: Vec<Value> = st.topic_ids.iter().map(|id| &c.atlas.topics[id.as_str()]).filter(|t| is_current_topic(t, &c.atlas.records)).take(per_stratum).map(|t| json!({
             "id": t.id, "slug": t.slug, "sublayer": t.sublayer, "authored": t.authored, "freshness": t.freshness, "needs_refresh": t.needs_refresh, "risk_score": js::num(t.risk_score),
             "invariant_score": js::num(t.invariant_score), "anchors": t.anchors, "themes": t.themes, "counts": t.counts, "title": topic_title(ctx, t, boundary),
             "url": format!("{origin}/atlas/topic/{}/", t.slug),
@@ -2086,18 +2093,18 @@ fn topic_synthesis(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     let top = matches[0];
     let current = is_current(top);
     let per_section = number(a, "per_section").unwrap_or(8) as usize;
-    let briefs = |ids: &[String]| ids.iter().take(per_section).filter_map(|id| c.get(id)).map(|e| brief(ctx, e, boundary).into()).collect::<Vec<Value>>();
-    let evident = |ids: &[String]| json!({
+    let briefs = |ids: &[Id]| ids.iter().take(per_section).filter_map(|id| c.get(id)).map(|e| brief(ctx, e, boundary).into()).collect::<Vec<Value>>();
+    let evident = |ids: &[Id]| json!({
         "total": ids.len(), "items": ids.iter().take(per_section).filter_map(|id| c.get(id)).map(|e| research_brief(ctx, &c, e, boundary)).collect::<Vec<_>>(),
     });
     // Split by actual support before applying the size cap. A merged null result may have no reviews.
-    let group = |name: &str| -> Vec<String> {
+    let group = |name: &str| -> Vec<Id> {
         [&top.finding_ids, &top.hold_ids, &top.inactive_graveyard_ids, &top.upgraded_graveyard_ids].into_iter().flatten()
-            .filter(|id| c.atlas.records.get(id).and_then(|r| r.evidence_group()) == Some(name)).cloned().collect()
+            .filter(|id| c.atlas.records.get(id).and_then(|r| r.evidence_group()) == Some(name)).copied().collect()
     };
     let groups = ["accepted", "verified", "pending", "closed", "reported", "disputed", "superseded"].map(group);
-    let section = |ids: &[String]| json!({ "total": ids.len(), "items": briefs(ids) });
-    let references = |ids: &[String]| json!({ "total": ids.len(), "items": ids.iter().take(per_section).map(|id| json!({ "id": id })).collect::<Vec<_>>() });
+    let section = |ids: &[Id]| json!({ "total": ids.len(), "items": briefs(ids) });
+    let references = |ids: &[Id]| json!({ "total": ids.len(), "items": ids.iter().take(per_section).map(|id| json!({ "id": id })).collect::<Vec<_>>() });
     let mut partial_reasons: Vec<String> = Vec::new();
     if !current {
         partial_reasons.push("non_current_topic".into());
@@ -2139,7 +2146,7 @@ fn topic_synthesis(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
         "snapshot": snapshot, "current": current, "availability": if partial { "partial" } else { "available" }, "matching_topics_total": matches.len(),
         "id": top.id, "slug": top.slug, "stratum": top.stratum, "stratum_title": c.atlas.strata.get(top.stratum).map(|s| &s.title), "url": format!("{origin}/atlas/topic/{}/", top.slug),
         "authored": top.authored, "authored_status": top.authored_status, "freshness": top.freshness, "needs_refresh": top.needs_refresh,
-        "dirty_records": c.atlas.web_freshness.get(&top.id).map_or(&[][..], |f| &f.dirty_records), "risk_score": js::num(top.risk_score), "invariant_score": js::num(top.invariant_score),
+        "dirty_records": c.atlas.web_freshness.get(top.id.as_str()).map_or(&[][..], |f| &f.dirty_records), "risk_score": js::num(top.risk_score), "invariant_score": js::num(top.invariant_score),
         "anchors": top.anchors, "themes": if current { &top.themes[..] } else { &[] }, "counts": top.counts, "title": shown(topic_title(ctx, top, boundary)),
         "topic_summary": shown(wrapped(ctx, &top.summary, anchor, boundary)),
         "synthesis_body": body, "confirmed_discrepancies": section(accepted), "verified_invariants": section(verified), "pending_findings": references(pending),
@@ -2198,7 +2205,7 @@ fn lineage_tree_tool(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value>
         }
     }
     let Some(tree) = tree else { return refuse(format!("id: unknown record {id}")) };
-    let title = |r: &crate::checker::knowledge_web::LiveRecordFact| if c.get(&r.id).is_some_and(|e| e.trusted) { r.title.as_str().into() } else {
+    let title = |r: &crate::checker::knowledge_web::LiveRecordFact| if c.get(&r.id).is_some_and(|e| e.trusted) { (*r.title).into() } else {
         envelope(ctx, &neutralize(&r.title), &r.id, r.authors.first().copied(), Some(boundary))
     };
     fn node(n: &LineageTreeNode, title: &dyn Fn(&crate::checker::knowledge_web::LiveRecordFact) -> Value, remaining: i64) -> Value {
@@ -2328,7 +2335,7 @@ pub fn call_tool(ctx: &Ctx, name: &str, args: Option<&Value>, caller: &ToolCalle
         "get" => get(ctx, a, b)?,
         "graph_neighbors" => graph_neighbors(ctx, a, b)?,
         "list_findings" => list_of(ctx, "finding", a, b, |e| {
-            text(a, "severity").is_none_or(|s| e.severity == Some(s)) && text(a, "finding_type").is_none_or(|t| e.raw("finding_type").and_then(Value::as_str) == Some(t))
+            text(a, "severity").is_none_or(|s| e.severity == Some(s)) && text(a, "finding_type").is_none_or(|t| e.raw("finding_type").and_then(Json::as_str) == Some(t))
         })?,
         "list_leads" => list_of(ctx, "lead", a, b, |_| true)?,
         "list_follow_ups" => list_of(ctx, "follow-up", a, b, |e| text(a, "source").is_none_or(|s| e.links_to(s)))?,

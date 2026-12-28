@@ -498,13 +498,20 @@ fn list_preload(ctx: &Ctx, window: bool, tasks: &[CatalogRow]) -> Res<Preload> {
 
 /// `readTaskCatalog(ctx, undefined, "public", backlog)`
 pub fn all_tasks_public(ctx: &Ctx, backlog: bool) -> Res<Vec<Object>> {
+    let mut out = vec![];
+    each_task_public(ctx, backlog, |t| out.push(t))?;
+    Ok(out)
+}
+
+/// `all_tasks_public` one after the other: all at once take ten times the memory of their JSON.
+pub fn each_task_public(ctx: &Ctx, backlog: bool, mut f: impl FnMut(Object)) -> Res {
     let window = task_window(ctx).enabled;
     let tasks = ctx.db.all::<CatalogRow>(&format!("SELECT {CATALOG_COLUMNS} FROM tasks {} ORDER BY id", backlog_filter(window, backlog)), [])?;
     if tasks.is_empty() {
-        return Ok(vec![]);
+        return Ok(());
     }
     let pre = list_preload(ctx, window, &tasks)?;
-    tasks.iter().map(|t| public(ctx, t, &pre)).collect()
+    tasks.iter().try_for_each(|t| public(ctx, t, &pre).map(&mut f))
 }
 
 /// Public task catalog page with SQL pushdown for static/indexed filters (`kind`, `campaign`, `min_priority`,

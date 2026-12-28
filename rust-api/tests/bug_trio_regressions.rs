@@ -94,8 +94,8 @@ fn bug1_prepared_similarity_and_transactional_delta_dedup_skip_repo_rescan() {
         data: json!({
             "id": "TASK-999001",
             "title": "Does P521 wNAF scalar negation carry stay zero across all high scalars?",
-        }),
-        body: String::new(),
+        }).into(),
+        body: "".into(),
     }));
     env.app.content.write().repo = Some(Arc::new(repo));
 

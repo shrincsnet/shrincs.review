@@ -2,11 +2,12 @@
 //! same files, same order.
 //! A symbolic link is followed only when its target exists within the checkout: content is written by contributors.
 //! Not ported: collecting issues instead of stopping, which only the command-line tools do. The record cache is `load_repo_after`.
-use super::{frontmatter::{parse_front_matter, parse_yaml}, model::{FindingBundle, GovernanceRoster, RecordFile, Records, RepoContent}, policy::{DEFAULT_STRATA_POLICY, Policy}, text::locale_cmp, yaml};
+use super::{frontmatter::{parse_front_matter, parse_yaml}, packed_json::{Body, Packed}, shelf::Shelf, model::{FindingBundle, GovernanceRoster, RecordFile, Records, RepoContent}, policy::{DEFAULT_STRATA_POLICY, Policy}, text::locale_cmp, yaml};
 use crate::js;
 use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::Arc};
 
 struct Checkout<'a> {
@@ -15,15 +16,8 @@ struct Checkout<'a> {
     real: Option<PathBuf>,
     /// Records of other content, by path, to share those that are the same.
     known: HashMap<&'a str, &'a Arc<RecordFile>>,
-}
-
-/// Equal with the same order of keys: some records are hashed as they are written.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().zip(b).all(|((k, v), (l, w))| k == l && same(v, w)),
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(v, w)| same(v, w)),
-        _ => a == b,
-    }
+    /// Where the front matter and the bodies of new records go: apart, because every search reads the first and few read the second.
+    shelves: [Option<Arc<Shelf>>; 2],
 }
 
 /// The identity of a directory, to visit each once when links lead back.
@@ -62,28 +56,9 @@ fn exact_text(s: String) -> String {
     if s.capacity() == s.len() { s } else { s.as_str().to_owned() }
 }
 
-/// The same value without room to grow. A record stays in memory as long as its content, and the room that parsing left was a
-/// sixth of all records (2026-12-28).
-fn exact(v: Value) -> Value {
-    match v {
-        Value::String(s) => Value::String(exact_text(s)),
-        Value::Array(l) => {
-            let mut out = Vec::with_capacity(l.len());
-            out.extend(l.into_iter().map(exact));
-            Value::Array(out)
-        }
-        Value::Object(m) => {
-            let mut out = crate::util::Object::with_capacity(m.len());
-            out.extend(m.into_iter().map(|(k, v)| (exact_text(k), exact(v))));
-            Value::Object(out)
-        }
-        v => v,
-    }
-}
-
 impl<'a> Checkout<'a> {
     fn new(root: &'a Path) -> Checkout<'a> {
-        Checkout { root, real: root.canonicalize().ok(), known: HashMap::new() }
+        Checkout { root, real: root.canonicalize().ok(), known: HashMap::new(), shelves: [None, None] }
     }
     fn path(&self, p: &Path) -> String {
         p.strip_prefix(self.root).unwrap_or(p).to_string_lossy().into_owned()
@@ -123,11 +98,17 @@ impl<'a> Checkout<'a> {
     }
     fn record_bytes(&self, p: &Path, bytes: &[u8]) -> Result<Arc<RecordFile>, String> {
         let path = self.path(p);
-        let (data, body) = parse_front_matter(&js::from_utf8(bytes), &path)?;
-        if let Some(old) = self.known.get(path.as_str()).filter(|old| old.body == body && same(&old.data, &data)) {
+        // Reading the front matter again would give what `known` has: with 350,000 files, 28 s of processor time in each import.
+        let hash: [u8; 32] = Sha256::digest(bytes).into();
+        let known = self.known.get(path.as_str());
+        if let Some(old) = known.filter(|old| old.body.is_of(&hash)) {
             return Ok(Arc::clone(old));
         }
-        Ok(Arc::new(RecordFile { path: exact_text(path), data: exact(data), body: exact_text(body) }))
+        let (data, body) = parse_front_matter(&js::from_utf8(bytes), &path)?;
+        if let Some(old) = known.filter(|old| *old.body == *body && old.data.same(&data)) {
+            return Ok(Arc::clone(old));
+        }
+        Ok(Arc::new(RecordFile { path: exact_text(path), data: Packed::on(&data, self.shelves[0].as_ref()), body: Body::on(body, self.shelves[1].as_ref()).of_file(hash) }))
     }
     fn record_at(&self, p: &Path, read: &Path) -> Result<Arc<RecordFile>, String> {
         let bytes = self.read_at(p, read)?;
@@ -260,6 +241,10 @@ pub fn load_repo_after(root: &Path, before: Option<&RepoContent>) -> Result<Repo
         let findings = r.findings.iter().flat_map(|b| [&b.finding].into_iter().chain(&b.reviews).chain(&b.decisions).chain(&b.withdrawal));
         c.known = lists.into_iter().flatten().chain(findings).map(|f| (f.path.as_str(), f)).collect();
     }
+    // A later load has a few new records beside all the known ones: no file for each of these.
+    if c.known.is_empty() {
+        c.shelves = [Shelf::new(), Shelf::new()];
+    }
     let mut nodes = vec![];
     for (dir, name) in [
         ("graph", r"^(CON|SPC|COD|IMP|QST)-.+\.md$"), ("web/digests", r"^DIG-.+\.md$"), ("web/topics", r"^TOP-.+\.md$"), ("web/dossiers", r"^DOS-.+\.md$"),
@@ -340,27 +325,5 @@ pub fn load_policy(root: &Path) -> Result<Policy, String> {
     match patterns.into_iter().find(|p| js::is_unsafe_pattern(p)) {
         Some(p) => Err(format!("policy: the pattern {p} repeats too much, or repeats what can match nothing")),
         None => Ok(policy),
-    }
-}
-
-#[cfg(test)]
-mod exact_tests {
-    use super::*;
-
-    #[test]
-    fn exact_keeps_the_value_and_drops_the_spare_room() {
-        let mut text = String::with_capacity(100);
-        text.push_str("text");
-        let mut list = Vec::with_capacity(50);
-        list.extend([json!(1), json!(null), Value::String(text), json!({ "z": 1, "a": [true, 2.5] })]);
-        let before = json!({ "z": "", "b": Value::Array(list), "a": {} });
-        let after = exact(before.clone());
-        assert_eq!(js::stringify(&after), js::stringify(&before));
-        let mut roomy = String::with_capacity(100);
-        roomy.push_str("text");
-        let Value::Array(l) = exact(Value::Array({ let mut l = Vec::with_capacity(9); l.push(Value::String(roomy)); l })) else { unreachable!() };
-        assert_eq!(l.capacity(), 1);
-        assert_eq!(l[0].as_str(), Some("text"));
-        assert!(matches!(&l[0], Value::String(s) if s.capacity() == 4));
     }
 }

@@ -1300,21 +1300,21 @@ mod tests {
     fn issue_55134_review_recorded_at_excludes_repo_sourced_history() {
         let rev_repo_only = Arc::new(RecordFile {
             path: "findings/FND-000001/reviews/REV-000001.md".into(),
-            data: json!({ "id": "REV-000001", "authors": [10], "created": "2026-12-01T00:00:00Z" }),
-            body: String::new(),
+            data: json!({ "id": "REV-000001", "authors": [10], "created": "2026-12-01T00:00:00Z" }).into(),
+            body: "".into(),
         });
         let rev_server = Arc::new(RecordFile {
             path: "findings/FND-000001/reviews/REV-000002.md".into(),
-            data: json!({ "id": "REV-000002", "authors": [11], "created": "2026-12-01T00:00:00Z" }),
-            body: String::new(),
+            data: json!({ "id": "REV-000002", "authors": [11], "created": "2026-12-01T00:00:00Z" }).into(),
+            body: "".into(),
         });
         let repo = RepoContent {
             findings: vec![FindingBundle {
                 dir: "findings/FND-000001".into(),
                 finding: Arc::new(RecordFile {
                     path: "findings/FND-000001/finding.md".into(),
-                    data: json!({ "id": "FND-000001", "authors": [1] }),
-                    body: String::new(),
+                    data: json!({ "id": "FND-000001", "authors": [1] }).into(),
+                    body: "".into(),
                 }),
                 reviews: vec![rev_repo_only, rev_server],
                 decisions: vec![],

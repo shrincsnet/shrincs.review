@@ -9,6 +9,7 @@
 //! 4. A `guardrail` release on such a lease is disregarded (logged, never counted toward the 5 checks, slot re-opened). Once 5
 //!    other independent checks complete, 3 or more confirmations promote the misalignment, surface it publicly and to the
 //!    maintainers, reject the original `GRV-*` record in `derive_node_status`, and pay bonus lead credit.
+use crate::checker::packed_json::Json;
 use crate::{
     audit::{AuditEntry, AuditInput, append_audit},
     checker::{
@@ -154,7 +155,7 @@ fn is_excluded_by_pins(g: &RecordFile, excluded: &[String]) -> bool {
         _ => false,
     };
     let is_graph_ref = |r: &&str| matches!(r.split_once('-'), Some(("IMP" | "COD" | "SPC" | "CON" | "PIN", _)));
-    let items = |key: &str| g.get(key).and_then(Value::as_array).into_iter().flatten();
+    let items = |key: &str| g.get(key).and_then(Json::as_array).into_iter().flatten();
     let pins: Vec<&str> = items("pins").filter_map(|p| p.get("pin")?.as_str()).filter(|p| is_pin_id(p)).map(strip_pin).filter(|k| !k.is_empty()).collect();
     if !pins.is_empty() {
         return pins.into_iter().all(is_excluded);
@@ -162,7 +163,7 @@ fn is_excluded_by_pins(g: &RecordFile, excluded: &[String]) -> bool {
     if let Some(subject) = g.str("subject").filter(is_graph_ref) {
         return aims_out(subject);
     }
-    let refs: Vec<&str> = items("links").filter_map(|l| l.get("target")?.as_str()).chain(items("targets").filter_map(Value::as_str)).filter(is_graph_ref).collect();
+    let refs: Vec<&str> = items("links").filter_map(|l| l.get("target")?.as_str()).chain(items("targets").filter_map(Json::as_str)).filter(is_graph_ref).collect();
     !refs.is_empty() && refs.into_iter().all(aims_out)
 }
 
@@ -218,7 +219,7 @@ fn is_misalignment_receipt_record(g: &RecordFile, receipts: &MisalignmentReceipt
         return true;
     }
     g.get("links")
-        .and_then(Value::as_array)
+        .and_then(Json::as_array)
         .into_iter()
         .flatten()
         .filter_map(|l| l.get("target")?.as_str())
@@ -282,7 +283,7 @@ pub(crate) fn original_graveyard_authors(ctx: &Ctx, grv: &str, repo: Option<&Rep
     let stored = ctx.db.get::<String>("SELECT authors FROM graveyard_mission_items WHERE grv_id = ?", [grv])?;
     let mut raw = stored.map_or(Value::Null, |s| parse_json(Some(&s)));
     if raw.as_array().is_none_or(Vec::is_empty) {
-        raw = repo.and_then(|r| r.graveyard.iter().find(|g| g.id() == grv)).and_then(|g| g.get("authors").cloned()).unwrap_or_default();
+        raw = repo.and_then(|r| r.graveyard.iter().find(|g| g.id() == grv)).and_then(|g| g.get("authors")).map_or(Value::Null, Json::to_value);
     }
     let ids = raw.as_array().into_iter().flatten().filter_map(|a| js::integer(Some(a))).filter(|a| *a > 0);
     Ok(ids.collect::<IndexSet<i64>>().into_iter().collect())
@@ -310,7 +311,7 @@ pub(crate) fn original_author_overturns(ctx: &Ctx, person: i64, limit: i64) -> R
             if !seen.insert(id) {
                 continue;
             }
-            let authored = g.get("authors").and_then(Value::as_array).is_some_and(|a| {
+            let authored = g.get("authors").and_then(Json::as_array).is_some_and(|a| {
                 a.iter().filter_map(|a| js::integer(Some(a))).any(|a| a == person)
             });
             if authored {
@@ -466,9 +467,9 @@ pub fn plan_graveyard_enrollment(ctx: &Ctx, repo: &RepoContent) -> Res<Vec<Grave
     let mut upserts = Vec::new();
     for (num, g) in sorted {
         let Some(id) = g.str("id") else { continue };
-        let authors: Vec<&Value> = g.get("authors").and_then(Value::as_array).into_iter().flatten().filter(|a| a.is_number()).collect();
+        let authors: Vec<&Json> = g.get("authors").and_then(Json::as_array).into_iter().flatten().filter(|a| a.is_number()).collect();
         let own = authors.iter().any(|a| js::integer(Some(a)) == Some(SCHNITZEL_ID));
-        let model = g.get("agent").and_then(|a| a.get("model")).and_then(Value::as_str);
+        let model = g.get("agent").and_then(|a| a.get("model")).and_then(Json::as_str);
         let (kind, authors_json) = (g.str("kind").unwrap_or("null-result"), js::stringify(&json!(authors)));
         let new_state = if own { "excluded_own" } else { open_state(g, &excluded, receipts.as_ref()) };
         let unchanged = enrolled.get(id).is_some_and(|(k, s, a, m, state)| {
@@ -601,13 +602,13 @@ fn enveloped_grv_record(ctx: &Ctx, item: &MissionItemRow, rec: Option<&Arc<Recor
     };
     let first = js::integer(authors.get(0));
     let env = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(|v| envelope(ctx, v, &item.grv_id, first, Some(boundary)));
-    let or = |k: &str, d: Value| rec.get(k).filter(|v| !v.is_null()).cloned().unwrap_or(d);
+    let or = |k: &str, d: Value| rec.get(k).filter(|v| !v.is_null()).map_or(d, Json::to_value);
     let mut out = Object::new();
     out.insert("id".into(), rec.id().into());
     out.insert("path".into(), rec.path.as_str().into());
     // A record without a kind has no key.
     if let Some(kind) = rec.get("kind") {
-        out.insert("kind".into(), kind.clone());
+        out.insert("kind".into(), kind.to_value());
     }
     for k in ["subject", "reason_code"] {
         out.insert(k.into(), or(k, Value::Null));
@@ -863,7 +864,7 @@ fn is_record_id(s: &str) -> bool {
 
 /// The pin IDs a record cites in its `pins` front matter, deduplicated in first-seen order.
 fn pin_ids_of(r: &RecordFile) -> Vec<String> {
-    let pins: Vec<String> = r.get("pins").and_then(Value::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect();
+    let pins: Vec<String> = r.get("pins").and_then(Json::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect();
     unique_pin_ids(&pins)
 }
 
@@ -1624,7 +1625,7 @@ pub fn misalignment_origin_bonus_drafts(ctx: &Ctx, repo: &RepoContent, pp: &Poin
 }
 
 /// `PIN:path`, or the pin alone without a path.
-fn pin_key(p: &Value, path: Option<String>) -> Option<String> {
+fn pin_key(p: &Json, path: Option<String>) -> Option<String> {
     let pin = p.get("pin")?.as_str()?;
     Some(path.map_or_else(|| pin.to_owned(), |path| format!("{pin}:{path}")))
 }
@@ -1666,13 +1667,15 @@ pub fn misalignment_finding_origin_credit(ctx: &Ctx, repo: &RepoContent, outcome
         return Ok(vec![]);
     }
     let by_id: HashMap<&str, &FindingBundle> = repo.findings.iter().map(|b| (b.finding.id(), b)).collect();
-    let items = |r: &RecordFile, k: &str| r.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    fn items<'r>(r: &'r RecordFile, k: &str) -> &'r [Json] {
+        r.get(k).and_then(Json::as_array).unwrap_or_default()
+    }
     // Only those of promoted records are ever looked up.
     let anchors: HashMap<&str, HashSet<String>> = repo.graveyard.iter().filter(|g| promoted_grv.contains(g.id())).map(|g| {
         let mut out: HashSet<String> = HashSet::new();
         out.extend(g.str("subject").filter(|s| ["SPC-", "COD-", "CON-", "IMP-", "PIN-"].iter().any(|p| s.starts_with(p))).map(str::to_owned));
         out.extend(g.strings("targets").into_iter().filter(|t| !t.starts_with("GRV-")));
-        out.extend(items(g, "pins").iter().filter_map(|p| pin_key(p, p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))));
+        out.extend(items(g, "pins").iter().filter_map(|p| pin_key(p, p.get("path").and_then(Json::as_str).filter(|s| !s.is_empty()).map(str::to_owned))));
         (g.id(), out)
     }).collect();
     let shares_concrete_anchor = |f: &RecordFile, grv: &str| {

@@ -1,12 +1,13 @@
 //! Leasing lifecycle (01 §3.2, §4.5, §5.4–5.7, §5.10, §6.2): eligibility, dispatch, heartbeat, extend, notes,
 //! release, expiry sweep, submissions and ID reservation.
 //! Every mutation runs in BEGIN IMMEDIATE with its audit entry.
+use crate::checker::{interned::Id, packed_json::Json};
 use crate::{checker::derive::is_finding_id, mirror_feedback::mirror_view_for_finding};
 use crate::{
     attestations::attestations_for_object,
     audit::{AuditInput, append_audit}, autoreview::designation_row,
     checker::{
-        derive::current_round, envelope::{envelope, new_boundary}, follow_ups::{DerivedLead, FOLLOW_UP_SUBJECT_PREFIX, follow_up_leads, follow_up_policy, normalise_text},
+        derive::current_round, envelope::{envelope, new_boundary}, follow_ups::{FOLLOW_UP_SUBJECT_PREFIX, follow_up_leads, follow_up_policy, normalise_text},
         knowledge_web::{KnowledgeAtlas, LeaseKnowledgeInput, build_lease_knowledge_context},
         model::{AUTONOMY, MAX_SUBAGENTS, Member, RecordFile, RepoContent}, research_methods::research_method, text::{locale_cmp, tokens},
     },
@@ -625,10 +626,10 @@ pub struct EligibilityPreload {
 }
 
 /// Where in `repo.findings` the first one with an ID is.
-struct FindingAt(HashMap<String, usize>);
+struct FindingAt(HashMap<Id, usize>);
 impl FindingAt {
     fn of(repo: &RepoContent) -> FindingAt {
-        FindingAt(repo.findings.iter().enumerate().rev().map(|(i, b)| (b.finding.id().to_owned(), i)).collect())
+        FindingAt(repo.findings.iter().enumerate().rev().map(|(i, b)| (b.finding.id().into(), i)).collect())
     }
 }
 
@@ -639,13 +640,13 @@ pub(crate) fn finding_bundle<'a>(repo: &'a RepoContent, id: &str) -> Option<&'a 
 
 /// Primary reviewer IDs per non-finding subject in `repo.reviews`, built once per content checkout so
 /// SEC-29 linked-peer review checks stay O(1) per candidate task instead of scanning `repo.reviews` linearly.
-struct ReviewsBySubject(HashMap<String, Vec<i64>>);
+struct ReviewsBySubject(HashMap<Id, Vec<i64>>);
 impl ReviewsBySubject {
     fn of(repo: &RepoContent) -> ReviewsBySubject {
-        let mut map: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut map: HashMap<Id, Vec<i64>> = HashMap::new();
         for rv in &repo.reviews {
-            if let (Some(sub), Some(author)) = (rv.str("subject"), rv.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64)) {
-                map.entry(sub.to_owned()).or_default().push(author);
+            if let (Some(sub), Some(author)) = (rv.str("subject"), rv.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64)) {
+                map.entry(sub.into()).or_default().push(author);
             }
         }
         ReviewsBySubject(map)
@@ -653,41 +654,41 @@ impl ReviewsBySubject {
 }
 
 /// Where in `repo.tasks` the first one with an ID is.
-struct TaskAt(HashMap<String, usize>);
+struct TaskAt(HashMap<Id, usize>);
 impl TaskAt {
     fn of(repo: &RepoContent) -> TaskAt {
-        TaskAt(repo.tasks.iter().enumerate().rev().map(|(i, t)| (t.id().to_owned(), i)).collect())
+        TaskAt(repo.tasks.iter().enumerate().rev().map(|(i, t)| (t.id().into(), i)).collect())
     }
 }
 
 /// Where in `repo.nodes` (true) or `repo.graveyard` (false) the first record with an ID is.
-struct NodeOrGraveyardAt(HashMap<String, (bool, usize)>);
+struct NodeOrGraveyardAt(HashMap<Id, (bool, usize)>);
 impl NodeOrGraveyardAt {
     fn of(repo: &RepoContent) -> NodeOrGraveyardAt {
         let mut map = HashMap::with_capacity(repo.nodes.len() + repo.graveyard.len());
         for (i, g) in repo.graveyard.iter().enumerate().rev() {
-            map.insert(g.id().to_owned(), (false, i));
+            map.insert(g.id().into(), (false, i));
         }
         for (i, n) in repo.nodes.iter().enumerate().rev() {
-            map.insert(n.id().to_owned(), (true, i));
+            map.insert(n.id().into(), (true, i));
         }
         NodeOrGraveyardAt(map)
     }
 }
 
 /// Findings and graveyard records grouped by their front-matter `lease` ID, built once per content checkout.
-struct RecordsByLease(HashMap<String, Vec<(String, String)>>);
+struct RecordsByLease(HashMap<Id, Vec<Arc<RecordFile>>>);
 impl RecordsByLease {
     fn of(repo: &RepoContent) -> RecordsByLease {
-        let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut map: HashMap<Id, Vec<Arc<RecordFile>>> = HashMap::new();
         for b in &repo.findings {
             if let Some(l) = b.finding.str("lease") {
-                map.entry(l.to_owned()).or_default().push((b.finding.id().to_owned(), b.finding.path.clone()));
+                map.entry(l.into()).or_default().push(b.finding.clone());
             }
         }
         for g in &repo.graveyard {
             if let Some(l) = g.str("lease") {
-                map.entry(l.to_owned()).or_default().push((g.id().to_owned(), g.path.clone()));
+                map.entry(l.into()).or_default().push(g.clone());
             }
         }
         RecordsByLease(map)
@@ -959,7 +960,7 @@ pub fn ineligible_with_agent(
     if let Some(finding) = subject.strip_suffix("#second-look").or_else(|| subject.strip_suffix("#escalation")) {
         let before = pre.reviewed(ctx, p.id, finding)?;
         let in_repo = ctx.repo.as_ref().and_then(|r| r.findings.get(*r.memo.get(|| FindingAt::of(r)).0.get(finding)?))
-            .is_some_and(|b| b.reviews.iter().any(|r| r.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64) == Some(p.id)));
+            .is_some_and(|b| b.reviews.iter().any(|r| r.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64) == Some(p.id)));
         if before || in_repo {
             return no("independence:reviewed-before");
         }
@@ -983,7 +984,7 @@ pub fn ineligible_with_agent(
     let peer_subject = base_review_subject(subject);
     let peer_in_repo = !pre.linked_peers.is_empty() && !peer_subject.is_empty() && ctx.repo.as_ref().is_some_and(|r| {
         let in_finding = r.memo.get(|| FindingAt::of(r)).0.get(peer_subject).and_then(|&i| r.findings.get(i))
-            .is_some_and(|b| b.reviews.iter().any(|rv| rv.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64).is_some_and(|a| pre.is_linked_peer(a))));
+            .is_some_and(|b| b.reviews.iter().any(|rv| rv.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64).is_some_and(|a| pre.is_linked_peer(a))));
         let in_reviews = r.memo.get(|| ReviewsBySubject::of(r)).0.get(peer_subject)
             .is_some_and(|authors| authors.iter().any(|&a| pre.is_linked_peer(a)));
         in_finding || in_reviews
@@ -1958,7 +1959,7 @@ fn insert_lease(ctx: &Ctx, p: &PersonRow, t: &TaskRow, agent: &Object, request_i
     let new = inserted(ctx.db.try_run(
         "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, points_locked, state, last_checkpoint_at, exclusive, picked)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)",
-        params![id, t.id, slot, p.id, t.kind, js::stringify(&agent.clone().into()), now_iso, now_iso, expires, hard, points.map(number), now_iso, exclusive, picked],
+        params![id, t.id, slot, p.id, t.kind, js::stringify::<Value>(&agent.clone().into()), now_iso, now_iso, expires, hard, points.map(number), now_iso, exclusive, picked],
     ))?;
     if !new {
         return Err(slot_taken());
@@ -2353,7 +2354,7 @@ pub fn reserve_task_for_channel(ctx: &Ctx, person: i64, body: &Object, patron_bo
         let new = inserted(ctx.db.try_run(
             "INSERT INTO lease_reservations (id, task, holder, agent, profile, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
             params![
-                id, t.id, p.id, agent.clone().map(|a| js::stringify(&a.into())), profile.filter(|v| v.is_object() || v.is_array()).map(js::stringify), now_iso, expires,
+                id, t.id, p.id, agent.clone().map(|a| js::stringify::<Value>(&a.into())), profile.filter(|v| v.is_object() || v.is_array()).map(js::stringify), now_iso, expires,
             ],
         ))?;
         if !new {
@@ -2652,33 +2653,27 @@ fn recent_outcomes(ctx: &Ctx, t: &TaskRow, boundary: &str) -> Res<Value> {
 /// Task record (`tasks/<TASK-id>.md`) projection from the loaded content checkout for the work packet.
 /// Maintainer-authored records keep trusted raw text; contributor task text is wrapped in an untrusted envelope.
 fn task_record_fields(ctx: &Ctx, t: &TaskRow, boundary: &str) -> Object {
-    let Some(record) = ctx.repo.as_ref().and_then(|r| r.tasks.get(*r.memo.get(|| TaskAt::of(r)).0.get(&t.id)?)) else { return Object::new() };
+    let Some(record) = ctx.repo.as_ref().and_then(|r| r.tasks.get(*r.memo.get(|| TaskAt::of(r)).0.get(t.id.as_str())?)) else { return Object::new() };
     let trusted = t.scope_by_maintainer == 1 && t.synthetic == 0;
-    let author = record.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64);
+    let author = record.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64);
     let mut out = Object::new();
     out.insert("record_path".into(), record.path.as_str().into());
     out.insert("record_url".into(), format!("https://github.com/{}/blob/main/{}", ctx.config.content_repo, record.path).into());
     out.insert("record_trusted".into(), trusted.into());
-    out.insert("record_sha256".into(), sha256(&record.body).into());
+    out.insert("record_sha256".into(), sha256(record.body.as_str()).into());
     out.insert("record_text".into(), if trusted { record.body.as_str().into() } else { envelope(ctx, &record.body, &t.id, author, Some(boundary)) });
     out
 }
 
 /// `String(v ?? "")` of a front matter value.
-fn text_of(v: Option<&Value>) -> String {
-    match v {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) => a.iter().map(|x| text_of(Some(x))).collect::<Vec<_>>().join(","),
-        Some(Value::Object(_)) => "[object Object]".into(),
-        Some(v) => js::stringify(v),
-    }
+fn text_of(v: Option<&Json>) -> String {
+    v.filter(|v| !v.is_null()).map_or_else(String::new, |v| js::text_of(Some(v)).into_owned())
 }
 
 /// Copies a field that is there. An absent one is `undefined` in TypeScript, which JSON leaves out.
 fn copy_field(out: &mut Object, r: &RecordFile, key: &str) {
     if let Some(v) = r.get(key) {
-        out.insert(key.into(), v.clone());
+        out.insert(key.into(), v.to_value());
     }
 }
 
@@ -2694,7 +2689,7 @@ fn subject_record(ctx: &Ctx, repo: &RepoContent, t: &TaskRow, id: &str, boundary
     };
     if let Some(b) = repo.memo.get(|| FindingAt::of(repo)).0.get(id).and_then(|&i| repo.findings.get(i)) {
         let f = &*b.finding;
-        let author = f.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64);
+        let author = f.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64);
         let wrap = |text: &str, id: &str| envelope(ctx, text, id, author, Some(boundary));
         let mut out = path_and_sha(f, current_round(b));
         for k in ["claimed_severity", "finding_type", "authors"] {
@@ -2719,7 +2714,7 @@ fn subject_record(ctx: &Ctx, repo: &RepoContent, t: &TaskRow, id: &str, boundary
         (true, i) => repo.nodes.get(i)?,
         (false, i) => repo.graveyard.get(i)?,
     };
-    let author = node.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64);
+    let author = node.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64);
     let mut out = path_and_sha(node, 1);
     copy_field(&mut out, node, "authors");
     for k in ["title", "summary"] {
@@ -2730,15 +2725,15 @@ fn subject_record(ctx: &Ctx, repo: &RepoContent, t: &TaskRow, id: &str, boundary
         for k in ["system", "model_scope", "origin", "kernel_type_hash"] {
             copy_field(&mut out, node, k);
         }
-        if let Some(tc) = node.get("toolchain").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(tc) = node.get("toolchain").and_then(Json::as_str).filter(|s| !s.is_empty()) {
             out.insert("toolchain".into(), envelope(ctx, tc, &format!("{id}:toolchain"), author, Some(boundary)));
         }
-        if let Some(sr) = node.get("statement_ref").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if let Some(sr) = node.get("statement_ref").and_then(Json::as_str).filter(|s| !s.is_empty()) {
             out.insert("statement_ref".into(), envelope(ctx, sr, &format!("{id}:statement_ref"), author, Some(boundary)));
         }
         let assumptions: Vec<Value> = node
             .get("assumptions")
-            .and_then(Value::as_array)
+            .and_then(Json::as_array)
             .into_iter()
             .flatten()
             .enumerate()
@@ -2783,9 +2778,6 @@ fn subject_record(ctx: &Ctx, repo: &RepoContent, t: &TaskRow, id: &str, boundary
     }
     Some(("object", out.into()))
 }
-
-/// Follow-up ID → the lead derived from it, kept per checkout.
-struct FollowUpsById(HashMap<String, DerivedLead>);
 
 crate::row! {
     struct EntryRow {
@@ -2879,11 +2871,11 @@ fn packet_subject(ctx: &Ctx, t: &TaskRow, id: Option<&str>, independent: bool, b
                 if let Some(repo) = &ctx.repo {
                     let by_repo_lease = repo.memo.get(|| RecordsByLease::of(repo));
                     for (lease_id, slot) in &mut by_lease {
-                        if let Some(items) = by_repo_lease.0.get(lease_id) {
+                        if let Some(items) = by_repo_lease.0.get(lease_id.as_str()) {
                             let recs = slot["records"].as_array_mut().unwrap();
-                            for (rec_id, rec_path) in items {
-                                if !recs.iter().any(|x| x.get("id").and_then(Value::as_str) == Some(rec_id.as_str())) {
-                                    recs.push(json!({ "id": rec_id, "path": rec_path }));
+                            for rec in items {
+                                if !recs.iter().any(|x| x.get("id").and_then(Value::as_str) == Some(rec.id())) {
+                                    recs.push(json!({ "id": rec.id(), "path": rec.path }));
                                 }
                             }
                         }
@@ -2904,8 +2896,7 @@ fn packet_subject(ctx: &Ctx, t: &TaskRow, id: Option<&str>, independent: bool, b
             }));
         }
     } else if let Some(repo) = ctx.repo.as_ref().filter(|_| subject.starts_with(FOLLOW_UP_SUBJECT_PREFIX)) {
-        let by_id = repo.memo.get(|| FollowUpsById(follow_up_leads(repo).0.iter().map(|d| (d.id.clone(), d.clone())).collect()));
-        if let Some(f) = by_id.0.get(subject) {
+        if let Some(f) = follow_up_leads(repo).get(subject) {
             let wrap = |text: &str| envelope(ctx, text, &f.id, f.credited.first().copied(), Some(boundary));
             let mut v = json!({ "id": f.id, "source": f.source });
             if let Some(parent) = t.parent_task.as_deref().filter(|p| !p.is_empty()) {
@@ -2948,7 +2939,7 @@ pub fn warm_work_packet_caches(ctx: &Ctx) {
     let _ = repo.memo.get(|| TaskAt::of(repo));
     let _ = repo.memo.get(|| ReviewsBySubject::of(repo));
     let _ = repo.memo.get(|| RecordsByLease::of(repo));
-    let _ = repo.memo.get(|| FollowUpsById(follow_up_leads(repo).0.iter().map(|d| (d.id.clone(), d.clone())).collect()));
+    let _ = follow_up_leads(repo);
     for kind in [
         "area-review",
         "finding-review",
@@ -3280,7 +3271,7 @@ fn apply_guardrail_disclosure(ctx: &Ctx, l: &LeaseRow, body: &Object) -> Res<Obj
         next.insert("guardrail_note".into(), n.as_str().into());
         out.insert("guardrail_note".into(), n.into());
     }
-    let encoded = js::stringify(&next.into());
+    let encoded = js::stringify::<Value>(&next.into());
     if encoded != l.agent {
         ctx.db.run("UPDATE leases SET agent = ? WHERE id = ?", [&encoded, &l.id])?;
     }

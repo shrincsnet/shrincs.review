@@ -855,6 +855,10 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
         if let Some(sync) = &s.content_sync && std::fs::create_dir_all(&sync.state_dir).is_err() {
             hook("ALERT content-sync-failed {\"msg\":\"content-sync.state_dir_unavailable\"}");
         }
+        // Beside the database: a disk that is there and that the service may write to.
+        if let Some(dir) = s.db_path.parent().filter(|d| d.is_dir()) {
+            crate::checker::shelf::set_dir(dir);
+        }
         let writer = open_db_with(Some(&s.db_path), DbOptions { wal_autocheckpoint: s.sqlite_wal_autocheckpoint }).map_err(shown)?;
         // Capped at 8 by default so reader connections do not oversubscribe CPU/memory on larger hosts; SQLITE_READERS overrides.
         let cpus = std::thread::available_parallelism().map_or(4, usize::from);

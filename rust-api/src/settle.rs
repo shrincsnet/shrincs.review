@@ -6,6 +6,7 @@
 //! entries when an outcome changed. Entries are never edited or deleted. Runs inside the API so the ledger stays the single
 //! source of credit. The first run after a release that widens the rules is the backfill: everything already accepted on
 //! `main` is "new" to the ledger and is posted once, with daily caps applied on each record's own acceptance day.
+use crate::checker::packed_json::Json;
 use crate::{
     autoreview::designation_lookup,
     checker::{
@@ -372,10 +373,10 @@ impl<'a> AgentLookup<'a> {
     }
 
     fn find(&self, person: i64, event: &str, subject: &str) -> Option<Value> {
-        let agent = |r: &RecordFile| r.get("agent").filter(|a| a.is_object()).cloned();
+        let agent = |r: &RecordFile| r.get("agent").filter(|a| a.is_object()).map(Json::to_value);
         let own = self.records.get(subject).filter(|r| r.authors().contains(&person)).and_then(|r| agent(r));
         // The person's latest review of the subject (a later round replaces an earlier one).
-        let first_author = |r: &RecordFile| r.get("authors").and_then(|a| a.get(0)).and_then(Value::as_i64);
+        let first_author = |r: &RecordFile| r.get("authors").and_then(|a| a.get(0)).and_then(Json::as_i64);
         let review = self.reviews.get(subject).and_then(|l| l.iter().rfind(|r| first_author(r) == Some(person))).and_then(|r| agent(r));
         if event.contains("review-matched") { review.or(own) } else { own.or(review) }
     }

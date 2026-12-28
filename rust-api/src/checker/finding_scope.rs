@@ -1,5 +1,6 @@
 //! Mission-scope gate for incoming finding PRs (`presubmit`, `shrincs-gate`, and MCP `validate_draft`).
 //! Mirrors checker/src/finding-scope.ts (`checkFindingRecordScope`).
+use crate::checker::packed_json::AnyJson;
 use super::{
     issues::{Issue, err},
     locus::{MissionInput, classify_record_mission},
@@ -127,31 +128,31 @@ fn has_line_pin(p: &PinEntry<'_>) -> bool {
     p.lines.is_some_and(|l| LINE_PIN_RE.is_match(js::trim(l)))
 }
 
-fn extract_pins(raw: Option<&Value>) -> Vec<PinEntry<'_>> {
-    let Some(items) = raw.and_then(Value::as_array) else { return vec![] };
+fn extract_pins(raw: Option<&impl AnyJson>) -> Vec<PinEntry<'_>> {
+    let Some(items) = raw.and_then(AnyJson::list) else { return vec![] };
     items
         .iter()
         .filter_map(|item| {
-            let obj = item.as_object()?;
+            let obj = Some(item).filter(|v| v.has_fields())?;
             Some(PinEntry {
-                pin: obj.get("pin").and_then(Value::as_str),
-                path: obj.get("path").and_then(Value::as_str),
-                lines: obj.get("lines").and_then(Value::as_str),
-                symbol: obj.get("symbol").and_then(Value::as_str),
+                pin: obj.field("pin").and_then(AnyJson::text),
+                path: obj.field("path").and_then(AnyJson::text),
+                lines: obj.field("lines").and_then(AnyJson::text),
+                symbol: obj.field("symbol").and_then(AnyJson::text),
             })
         })
         .collect()
 }
 
-fn extract_links(raw: Option<&Value>) -> Vec<LinkEntry<'_>> {
-    let Some(items) = raw.and_then(Value::as_array) else { return vec![] };
+fn extract_links(raw: Option<&impl AnyJson>) -> Vec<LinkEntry<'_>> {
+    let Some(items) = raw.and_then(AnyJson::list) else { return vec![] };
     items
         .iter()
         .filter_map(|item| {
-            let obj = item.as_object()?;
+            let obj = Some(item).filter(|v| v.has_fields())?;
             Some(LinkEntry {
-                link_type: obj.get("type").and_then(Value::as_str),
-                target: obj.get("target").and_then(Value::as_str),
+                link_type: obj.field("type").and_then(AnyJson::text),
+                target: obj.field("target").and_then(AnyJson::text),
             })
         })
         .collect()
@@ -358,11 +359,11 @@ fn is_meta_graveyard_finding(
 /// whether an accepted finding critiques prose/line-counts/bounds inside a merged `GRV-*`/`MIS-*` record rather than
 /// a defect in pinned upstream code, proofs, test vectors, or specifications (`points-12`, #102289, #68744).
 /// Never matches `vector-gap`, `impl-bug`, or `sec` findings unless `targets` consists exclusively of `GRV-*`/`MIS-*` IDs.
-pub fn is_points_excluded_meta_graveyard_finding(data: &Value, effective_severity: &str) -> bool {
+pub fn is_points_excluded_meta_graveyard_finding(data: &impl AnyJson, effective_severity: &str) -> bool {
     let targets: Vec<&str> = data
-        .get("targets")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .field("targets")
+        .and_then(AnyJson::list)
+        .map(|a| a.iter().filter_map(AnyJson::text).collect())
         .unwrap_or_default();
     let targets_grv = targets.iter().any(|t| t.starts_with("GRV-") || t.starts_with("MIS-"));
     let only_targets_grv = !targets.is_empty() && targets.iter().all(|t| t.starts_with("GRV-") || t.starts_with("MIS-"));
@@ -370,13 +371,13 @@ pub fn is_points_excluded_meta_graveyard_finding(data: &Value, effective_severit
         return true;
     }
 
-    let finding_type = data.get("finding_type").and_then(Value::as_str).unwrap_or("");
+    let finding_type = data.field("finding_type").and_then(AnyJson::text).unwrap_or("");
     if !matches!(finding_type, "discrepancy" | "docs" | "math" | "ambiguity") {
         return false;
     }
 
-    let has_mis_origin = data.get("misalignment_origin").is_some_and(Value::is_object);
-    let parsed_links = extract_links(data.get("links"));
+    let has_mis_origin = data.field("misalignment_origin").is_some_and(AnyJson::has_fields);
+    let parsed_links = extract_links(data.field("links"));
     let links_grv_or_mis = has_mis_origin
         || parsed_links
             .iter()
@@ -384,7 +385,7 @@ pub fn is_points_excluded_meta_graveyard_finding(data: &Value, effective_severit
     let refutes_or_supersedes_mis = parsed_links
         .iter()
         .any(|l| matches!(l.link_type, Some("refutes" | "supersedes")) && l.target.is_some_and(|t| t.starts_with("MIS-")));
-    let str_field = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or("");
+    let str_field = |k: &str| data.field(k).and_then(AnyJson::text).unwrap_or("");
     let title = str_field("title");
     let summary = str_field("summary");
     let claim = str_field("claim");
@@ -415,14 +416,14 @@ pub fn is_points_excluded_meta_graveyard_finding(data: &Value, effective_severit
 /// Pure points-exclusion predicate (kept 100% identical to TS `isMisalignmentReceiptGraveyard`):
 /// whether a graveyard record is a `#misalignment` verification receipt or `refuted-finding` record rather than
 /// primary frontier null-result research (`points-12`, #68744).
-pub fn is_misalignment_receipt_graveyard(data: &Value) -> bool {
-    if data.get("kind").and_then(Value::as_str) == Some("refuted-finding") {
+pub fn is_misalignment_receipt_graveyard(data: &impl AnyJson) -> bool {
+    if data.field("kind").and_then(AnyJson::text) == Some("refuted-finding") {
         return true;
     }
-    if data.get("verdict").and_then(Value::as_str).is_some_and(|v| !js::trim(v).is_empty()) {
+    if data.field("verdict").and_then(AnyJson::text).is_some_and(|v| !js::trim(v).is_empty()) {
         return true;
     }
-    let str_field = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or("");
+    let str_field = |k: &str| data.field(k).and_then(AnyJson::text).unwrap_or("");
     let subject = str_field("subject");
     if subject.starts_with("MIS-") || subject.starts_with("GRV-") {
         return true;
@@ -431,7 +432,7 @@ pub fn is_misalignment_receipt_graveyard(data: &Value) -> bool {
     if task.starts_with("TASK-") && subject.starts_with("TASK-") && task != subject {
         return true;
     }
-    if extract_links(data.get("links")).iter().any(|l| l.target.is_some_and(|t| t.starts_with("MIS-"))) {
+    if extract_links(data.field("links")).iter().any(|l| l.target.is_some_and(|t| t.starts_with("MIS-"))) {
         return true;
     }
     let text = format!(
@@ -469,8 +470,8 @@ fn is_amendment_exempt_rule(rule: &str) -> bool {
 /// Rule 0/B1/C/U1/M1 violations already present in the base record remain exempt; newly introduced violations are reported.
 pub fn check_finding_record_scope_with_base(
     file_path: &str,
-    data: &Value,
-    base_data: &Value,
+    data: &impl AnyJson,
+    base_data: &impl AnyJson,
     opts: FindingScopeOpts<'_>,
 ) -> Res<Vec<Issue>> {
     if !opts.amendment {
@@ -498,12 +499,12 @@ pub fn check_finding_record_scope_with_base(
 /// treatment of `src/script/interpreter` as a core SHRINCS path is NOT a gate exemption: an interpreter pin still
 /// needs a SHRINCS upgrade nexus here. AGENTS.md section 1.9 is context, not protocol, and `policy/points.yaml`
 /// tiers describe scoring, not a blanket ban on all null results. No #51444 decision is encoded in this helper.
-pub fn check_finding_record_scope(file_path: &str, data: &Value, opts: FindingScopeOpts<'_>) -> Res<Vec<Issue>> {
+pub fn check_finding_record_scope(file_path: &str, data: &impl AnyJson, opts: FindingScopeOpts<'_>) -> Res<Vec<Issue>> {
     if opts.branch.is_some_and(|b| b.kind == "maintainer") {
         return Ok(vec![]);
     }
-    let str_field = |k: &str| data.get(k).and_then(Value::as_str).unwrap_or("");
-    let pins = extract_pins(data.get("pins"));
+    let str_field = |k: &str| data.field(k).and_then(AnyJson::text).unwrap_or("");
+    let pins = extract_pins(data.field("pins"));
     if GRAVEYARD_MD_RE.is_match(file_path) {
         return Ok(check_qt_scope(
             file_path,
@@ -513,8 +514,8 @@ pub fn check_finding_record_scope(file_path: &str, data: &Value, opts: FindingSc
             &pins,
         ));
     }
-    let targets: Vec<&str> = data.get("targets").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let links = extract_links(data.get("links"));
+    let targets: Vec<&str> = data.field("targets").and_then(AnyJson::list).map(|a| a.iter().filter_map(AnyJson::text).collect()).unwrap_or_default();
+    let links = extract_links(data.field("links"));
     let task = str_field("task");
     let effective_task = if !task.is_empty() { task } else { opts.branch.and_then(|b| b.task.as_deref()).unwrap_or("") };
     let title = str_field("title");
@@ -716,7 +717,7 @@ pub fn check_finding_record_scope(file_path: &str, data: &Value, opts: FindingSc
             let policy = opts.policy.unwrap_or(&default_policy);
             let cls = classify_record_mission(
                 &MissionInput {
-                    id: data.get("id").and_then(Value::as_str).map(str::to_owned),
+                    id: data.field("id").and_then(AnyJson::text).map(str::to_owned),
                     targets: targets.iter().map(|t| (*t).to_owned()).collect(),
                     pins: valid_pins,
                     links: valid_links,

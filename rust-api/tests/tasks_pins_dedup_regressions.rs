@@ -6,6 +6,7 @@ mod common;
 
 use common::{Env, Temp, content_tree};
 use serde_json::{Value, json};
+use shrincs_api::checker::packed_json::Json;
 use shrincs_api::{
     checker::{
         follow_ups::{DerivedLead, auto_task_follow_ups, auto_task_follow_ups_in_repo, follow_up_policy},
@@ -23,7 +24,7 @@ use shrincs_api::{
 use std::{collections::HashSet, fs, sync::Arc};
 
 fn rec(path: &str, data: Value) -> Arc<RecordFile> {
-    Arc::new(RecordFile { path: path.into(), data, body: "body".into() })
+    Arc::new(RecordFile { path: path.into(), data: data.into(), body: "body".into() })
 }
 
 fn pin_rec(id: &str, baseline: &str, key: &str) -> Arc<RecordFile> {
@@ -61,7 +62,7 @@ fn normalize_pins_for_baseline_remaps_r1_preserves_ext_and_drops_unmappable() {
     assert_eq!(normalized, vec!["PIN-R4-net-node", "PIN-EXT-liboqs"]);
 
     // Every emitted pin must pass `check_node_pin_citations` for baseline R4 with zero errors.
-    let pin_data: Vec<&Value> = pins.iter().map(|p| &p.data).collect();
+    let pin_data: Vec<&Json> = pins.iter().map(|p| &*p.data).collect();
     let pin_map = build_pin_map(pin_data);
     let refs_val: Vec<Value> = normalized.iter().map(|id| json!({ "pin": id })).collect();
     let refs: Vec<&Value> = refs_val.iter().collect();
@@ -117,7 +118,7 @@ fn synthetic_follow_up_ask_replenish_and_update_emit_valid_r4_pins() {
     let env = Env::with(&root, Box::new(common::Nobody));
     let ctx = env.app.ctx(Db::hold(&env.db));
     let repo = ctx.repo.as_ref().unwrap();
-    let pin_data: Vec<&Value> = repo.pins.iter().map(|p| &p.data).collect();
+    let pin_data: Vec<&Json> = repo.pins.iter().map(|p| &*p.data).collect();
     let pin_map = build_pin_map(pin_data);
     let assert_valid_r4_pins = |pins: &[String]| {
         assert_eq!(pins, &["PIN-R4-net-node", "PIN-EXT-liboqs"]);
@@ -213,11 +214,11 @@ fn follow_up_jaccard_dedup_and_sourced_graveyard_summary_screening() {
         title: title.into(),
         question: question.into(),
         why: "check".into(),
-        targets: targets.iter().map(|s| (*s).to_owned()).collect(),
+        targets: targets.iter().map(|s| (*s).into()).collect(),
         severity_guess: None,
         suggested_kind: "lead-research".into(),
-        credited: vec![1001],
-        agent: Value::Null,
+        credited: [1001].into(),
+        record: None,
         created: "2026-12-15T00:00:00.000Z".into(),
         state: "proposed".into(),
         promoted_to: None,

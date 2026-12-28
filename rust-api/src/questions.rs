@@ -5,9 +5,10 @@
 //! (`implementers::store_ask`): add-only storage, content and bidi lints, the untrusted envelope on every read, the public
 //! audit entry, the synthetic task, asker-cannot-claim and the daily cap. Credit follows ADR 0033: `follow_up_credit` only when
 //! someone else's finding from the task is accepted.
+use crate::checker::packed_json::{Fields, Json};
 use crate::{
     audit::{AuditInput, append_audit},
-    checker::{envelope::{envelope, new_boundary}, follow_ups::{PreparedSimilarity, follow_up_policy}},
+    checker::{envelope::{envelope, new_boundary}, follow_ups::{Asked, follow_up_policy}},
     context::Ctx,
     db::Args,
     implementers::{AskInput, AskKind, EntryRow, ask_policy, asks_today, contributor_text, is_implementer, open_ask_task, store_ask},
@@ -110,8 +111,8 @@ fn is_net_node_target(t: &str) -> bool {
         || (t.starts_with("PIN-R") && t.ends_with("-net-node"))
 }
 
-fn pin_manifest_contains(paths: &Object, path: &str) -> bool {
-    paths.contains_key(path) || paths.keys().any(|k| k.ends_with('/') && path.starts_with(k.as_str()))
+fn pin_manifest_contains(paths: Fields, path: &str) -> bool {
+    paths.contains_key(path) || paths.keys().any(|k| k.ends_with('/') && path.starts_with(k))
 }
 
 /// Reject questions targeting desktop Qt / GUI components (`src/qt/`, `src/gui/`, `*.ui`, `bitcoin-qt`,
@@ -144,7 +145,7 @@ pub fn check_net_node_question_paths(ctx: &Ctx, title: &str, question: &str, tar
         .find(|p| p.id() == wanted_id)
         .or_else(|| repo.pins.iter().find(|p| p.str("key") == Some("net-node")));
     let Some(net_pin) = net_pin else { return Ok(()) };
-    let Some(net_paths) = net_pin.get("paths").and_then(Value::as_object).filter(|p| !p.is_empty()) else {
+    let Some(net_paths) = net_pin.get("paths").and_then(Json::as_object).filter(|p| !p.is_empty()) else {
         return Ok(());
     };
     let net_pin_id = net_pin.id();
@@ -160,7 +161,7 @@ pub fn check_net_node_question_paths(ctx: &Ctx, title: &str, question: &str, tar
         }
         for &t in &non_net_targets {
             for p in &repo.pins {
-                let Some(paths) = p.get("paths").and_then(Value::as_object).filter(|m| !m.is_empty()) else { continue };
+                let Some(paths) = p.get("paths").and_then(Json::as_object).filter(|m| !m.is_empty()) else { continue };
                 let Some(key) = p.str("key") else { continue };
                 let matches_target = p.id() == t
                     || t.strip_prefix("IMP-") == Some(key)
@@ -172,15 +173,15 @@ pub fn check_net_node_question_paths(ctx: &Ctx, title: &str, question: &str, tar
                 }
             }
             if let Some(node) = repo.nodes.iter().find(|n| n.id() == t)
-                && let Some(arr) = node.get("pins").and_then(Value::as_array)
+                && let Some(arr) = node.get("pins").and_then(Json::as_array)
             {
                 for entry in arr {
-                    if entry.get("path").and_then(Value::as_str) == Some(cited_path) {
+                    if entry.get("path").and_then(Json::as_str) == Some(cited_path) {
                         return true;
                     }
-                    if let Some(pid) = entry.get("pin").and_then(Value::as_str)
+                    if let Some(pid) = entry.get("pin").and_then(Json::as_str)
                         && let Some(p) = repo.pins.iter().find(|p| p.id() == pid)
-                        && let Some(paths) = p.get("paths").and_then(Value::as_object).filter(|m| !m.is_empty())
+                        && let Some(paths) = p.get("paths").and_then(Json::as_object).filter(|m| !m.is_empty())
                         && pin_manifest_contains(paths, cited_path)
                     {
                         return true;
@@ -226,8 +227,8 @@ fn duplicate_in_entries(ctx: &Ctx, title: &str, question: &str, except: Option<&
     };
     // The comparison with every entry is the slow part, and needs no connection: the writer is free meanwhile.
     let similar_entries: Vec<(String, Option<String>)> = ctx.db.compute_released(|| {
-        let (pt, pq) = (PreparedSimilarity::new(title), PreparedSimilarity::new(question));
-        let hit = |texts: [&str; 2]| texts.iter().any(|t| pt.matches(t, &p) || pq.matches(t, &p));
+        let asked = Asked::new(title, question);
+        let hit = |texts: [&str; 2]| texts.iter().any(|t| asked.repeats(t, &p));
         entries
             .into_iter()
             .filter(|(id, body, _)| Some(id.as_str()) != except && { let (t, q) = split(body); hit([t, q]) })

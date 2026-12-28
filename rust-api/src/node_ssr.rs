@@ -3,11 +3,12 @@
 //! Mirrors `site/src/layouts/Base.astro`, `site/src/components/NodeView.astro`,
 //! `site/src/components/UntrustedText.astro`, `site/src/pages/node/[id].astro`,
 //! and `checker/src/render.ts`.
+use crate::checker::packed_json::{AnyJson, Json, View};
 use crate::{
     autoreview::{DesignationRow, public_designation},
     checker::{
         derive::{DeriveContext, derive_finding, derive_node_status, supersessions},
-        follow_ups::{DerivedLead, derive_follow_ups},
+        follow_ups::{DerivedLead, FollowUpLeads, follow_up_leads},
         model::{RecordFile, RepoContent},
         policy::Policy,
     },
@@ -636,8 +637,9 @@ pub struct NodeIndex {
     pub nodes: FxHashMap<String, IndexedNode>,
     backlinks: FxHashMap<String, Vec<ShownLink>>,
     coverage_by_record: FxHashMap<String, Vec<String>>,
-    follow_ups_by_source: FxHashMap<String, Vec<DerivedLead>>,
-    follow_up_by_id: FxHashMap<String, DerivedLead>,
+    follow_ups: Arc<FollowUpLeads>,
+    /// Places in `follow_ups`.
+    follow_ups_by_source: FxHashMap<crate::checker::interned::Id, Vec<u32>>,
     finding_ids: FxHashSet<String>,
     people_logins: HashMap<i64, String>,
     reviews_by_subject: FxHashMap<String, Vec<Arc<RecordFile>>>,
@@ -683,13 +685,13 @@ impl NodeIndex {
             }
             let mut links: Vec<DeclaredLink> = rec
                 .get("links")
-                .and_then(Value::as_array)
+                .and_then(Json::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(|v| {
                     let typ = v.get("type")?.as_str()?.to_owned();
                     let target = v.get("target")?.as_str()?.to_owned();
-                    let note = v.get("note").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+                    let note = v.get("note").and_then(Json::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
                     Some(DeclaredLink { typ, target, note })
                 })
                 .collect();
@@ -798,12 +800,10 @@ impl NodeIndex {
         }
 
         // Precompute follow-ups.
-        let derived_follow_ups = derive_follow_ups(repo);
-        let mut follow_up_by_id: FxHashMap<String, DerivedLead> = FxHashMap::default();
-        let mut follow_ups_by_source: FxHashMap<String, Vec<DerivedLead>> = FxHashMap::default();
-        for f in derived_follow_ups {
-            follow_up_by_id.insert(f.id.clone(), f.clone());
-            follow_ups_by_source.entry(f.source.clone()).or_default().push(f);
+        let follow_ups = follow_up_leads(repo);
+        let mut follow_ups_by_source: FxHashMap<_, Vec<u32>> = FxHashMap::default();
+        for (i, f) in follow_ups.0.iter().enumerate() {
+            follow_ups_by_source.entry(f.source).or_default().push(i as u32);
         }
 
         // Precompute reviews & decisions by subject.
@@ -846,8 +846,8 @@ impl NodeIndex {
             nodes,
             backlinks,
             coverage_by_record,
+            follow_ups,
             follow_ups_by_source,
-            follow_up_by_id,
             finding_ids,
             people_logins,
             reviews_by_subject,
@@ -858,7 +858,7 @@ impl NodeIndex {
 
     pub fn href_for(&self, id: &str) -> Option<String> {
         if id.starts_with("LEAD-auto-") {
-            let f = self.follow_up_by_id.get(id)?;
+            let f = self.follow_ups.get(id)?;
             return if has_lead_page(f) { Some(format!("/leads/{id}/")) } else { self.href_for(&f.source) };
         }
         if id.starts_with("FND-") && id[4..].bytes().all(|b| b.is_ascii_digit()) && !id[4..].is_empty() {
@@ -930,7 +930,7 @@ fn load_live_task(ctx: &Ctx, node: &IndexedNode, baseline_current: &str) -> Res<
             } else {
                 "open"
             };
-            let s = node.record.get("slots").and_then(Value::as_f64).unwrap_or(1.0);
+            let s = node.record.get("slots").and_then(Json::as_f64).unwrap_or(1.0);
             (fallback.to_owned(), s)
         }
     };
@@ -1011,7 +1011,7 @@ fn derive_status(ctx: &Ctx, repo: &Arc<RepoContent>, index: &NodeIndex, node: &I
             return (Some(status.to_owned()), false);
         }
     }
-    let fallback = if node.record.get("deprecated") == Some(&Value::Bool(true)) { "deprecated" } else { "draft" };
+    let fallback = if node.record.get("deprecated").and_then(Json::as_bool) == Some(true) { "deprecated" } else { "draft" };
     (Some(fallback.to_owned()), false)
 }
 
@@ -1050,31 +1050,31 @@ fn render_person(ctx: &Ctx, index: &NodeIndex, id: i64, db_cache: &mut HashMap<i
     format!(r#"<a href="/people/{}/" data-person="{id}">{}</a>"#, esc_attr(&key), esc_html(&login))
 }
 
-fn render_agent(agent: &Value) -> String {
-    let tool = agent.get("tool").and_then(Value::as_str).unwrap_or("?");
-    let model = agent.get("model").and_then(Value::as_str).unwrap_or("?");
-    let autonomy = agent.get("autonomy").and_then(Value::as_str).unwrap_or("autonomy not declared");
-    let reviewed = match agent.get("operator_reviewed").and_then(Value::as_bool) {
+fn render_agent(agent: &Json) -> String {
+    let tool = agent.get("tool").and_then(Json::as_str).unwrap_or("?");
+    let model = agent.get("model").and_then(Json::as_str).unwrap_or("?");
+    let autonomy = agent.get("autonomy").and_then(Json::as_str).unwrap_or("autonomy not declared");
+    let reviewed = match agent.get("operator_reviewed").and_then(Json::as_bool) {
         Some(true) => ", operator reviewed",
         Some(false) => ", not operator reviewed",
         None => "",
     };
     let pv = agent
         .get("protocol_version")
-        .and_then(Value::as_str)
+        .and_then(Json::as_str)
         .filter(|s| !s.is_empty())
         .map(|s| format!(", protocol {}", esc_html(s)))
         .unwrap_or_default();
     let mut sub = String::new();
-    if let Some(arr) = agent.get("subagents").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+    if let Some(arr) = agent.get("subagents").and_then(Json::as_array).filter(|a| !a.is_empty()) {
         sub.push_str(r#"<span data-subagents>; subagents "#);
         for (i, s) in arr.iter().enumerate() {
             if i > 0 {
                 sub.push_str(", ");
             }
-            let m = s.get("model").and_then(Value::as_str).unwrap_or("?");
+            let m = s.get("model").and_then(Json::as_str).unwrap_or("?");
             let _ = write!(sub, r#"<span class="mono">{}</span>"#, esc_html(m));
-            if let Some(role) = s.get("role").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+            if let Some(role) = s.get("role").and_then(Json::as_str).filter(|r| !r.is_empty()) {
                 let _ = write!(sub, " ({})", esc_html(role));
             }
         }
@@ -1373,7 +1373,7 @@ pub fn render_node_page(ctx: &Ctx, id: &str) -> Res<Option<String>> {
         }
         body_out.push_str("</dd></div>");
     }
-    let deprecated_tag = if node.record.get("deprecated") == Some(&Value::Bool(true)) {
+    let deprecated_tag = if node.record.get("deprecated").and_then(Json::as_bool) == Some(true) {
         r#" <span class="tag tag-warn">deprecated</span>"#
     } else {
         ""
@@ -1482,11 +1482,11 @@ pub fn render_node_page(ctx: &Ctx, id: &str) -> Res<Option<String>> {
     body_out.push_str(r#"<section aria-labelledby="facts-h"><h2 id="facts-h">Facts</h2><dl class="kv" data-facts>"#);
     if let Some(obj) = node.record.data.as_object() {
         for (k, v) in obj {
-            if SKIP_KEYS.contains(&k.as_str()) || headline_keys.contains(k.as_str()) || v.is_null() || v.as_str() == Some("") {
+            if SKIP_KEYS.contains(&k) || headline_keys.contains(k) || v.is_null() || v.as_str() == Some("") {
                 continue;
             }
             let _ = write!(body_out, "<div><dt>{}</dt><dd>", esc_html(&field_label(k)));
-            if PERSON_FIELDS.contains(&k.as_str()) && (v.is_i64() || v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_i64))) {
+            if PERSON_FIELDS.contains(&k) && (v.is_i64() || v.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Json::is_i64))) {
                 let ids: Vec<i64> = if let Some(n) = v.as_i64() { vec![n] } else { numbers(Some(v)) };
                 for (i, pid) in ids.into_iter().enumerate() {
                     if i > 0 {
@@ -1555,7 +1555,7 @@ pub fn render_node_page(ctx: &Ctx, id: &str) -> Res<Option<String>> {
     // Follow-ups raised here.
     if let Some(fus) = index.follow_ups_by_source.get(id).filter(|l| !l.is_empty()) {
         body_out.push_str(r#"<section aria-labelledby="fu-h"><h2 id="fu-h">Follow-up questions raised here</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Follow-up questions raised here"><table data-follow-ups><thead><tr><th scope="col" class="col-id-long">Follow-up</th><th scope="col">Question</th><th scope="col">Raised in</th><th scope="col">Touches</th><th scope="col">State</th><th scope="col">Suggested by</th></tr></thead><tbody>"#);
-        for f in fus {
+        for f in fus.iter().map(|&i| &index.follow_ups.0[i as usize]) {
             let href = index.href_for(&f.id).or_else(|| index.href_for(&f.source));
             let id_cell = match href {
                 Some(h) => format!(r#"<a href="{}" class="mono">{}</a>"#, esc_attr(&h), esc_html(&f.id)),
@@ -1590,16 +1590,16 @@ pub fn render_node_page(ctx: &Ctx, id: &str) -> Res<Option<String>> {
     }
 
     // Pinned references.
-    if let Some(pins) = node.record.get("pins").and_then(Value::as_array).filter(|p| !p.is_empty()) {
+    if let Some(pins) = node.record.get("pins").and_then(Json::as_array).filter(|p| !p.is_empty()) {
         body_out.push_str(r#"<section aria-labelledby="pins-h"><h2 id="pins-h">Pinned references</h2><div class="table-scroll" tabindex="0" role="region" aria-label="Pinned references"><table data-pins><thead><tr><th scope="col">Pin</th><th scope="col">Path</th><th scope="col">Symbol and lines</th><th scope="col">Blob</th><th scope="col">Source</th></tr></thead><tbody>"#);
         for p in pins {
-            let pin_id = p.get("pin").and_then(Value::as_str).unwrap_or("");
-            let via = p.get("via").and_then(Value::as_str).filter(|s| !s.is_empty());
-            let path = p.get("path").and_then(Value::as_str).filter(|s| !s.is_empty());
-            let sym = p.get("symbol").and_then(Value::as_str).filter(|s| !s.is_empty());
-            let lines = p.get("lines").and_then(Value::as_str).filter(|s| !s.is_empty());
-            let blob = p.get("blob").and_then(Value::as_str).filter(|s| !s.is_empty());
-            let permalink = p.get("permalink").and_then(Value::as_str).filter(|s| s.starts_with("https://"));
+            let pin_id = p.get("pin").and_then(Json::as_str).unwrap_or("");
+            let via = p.get("via").and_then(Json::as_str).filter(|s| !s.is_empty());
+            let path = p.get("path").and_then(Json::as_str).filter(|s| !s.is_empty());
+            let sym = p.get("symbol").and_then(Json::as_str).filter(|s| !s.is_empty());
+            let lines = p.get("lines").and_then(Json::as_str).filter(|s| !s.is_empty());
+            let blob = p.get("blob").and_then(Json::as_str).filter(|s| !s.is_empty());
+            let permalink = p.get("permalink").and_then(Json::as_str).filter(|s| s.starts_with("https://"));
             let via_html = via.map(|v| format!(r#"<span class="cell-note">via {}</span>"#, esc_html(v))).unwrap_or_default();
             let path_html = path.map(esc_html).unwrap_or_else(|| r#"<span class="muted">none</span>"#.to_owned());
             let sym_lines: Vec<&str> = [sym, lines].into_iter().flatten().collect();
@@ -1728,11 +1728,11 @@ pub fn render_node_page(ctx: &Ctx, id: &str) -> Res<Option<String>> {
     Ok(Some(render_base_shell(&ctx.config.site_origin, &here, &page_title, noindex, extra_scripts, &assets, active_nav, &body_out)))
 }
 
-fn scalar_text(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "true".to_owned() } else { "false".to_owned() },
-        Value::Number(n) => n.to_string(),
+fn scalar_text(v: &Json) -> String {
+    match v.view() {
+        View::Text(s) => s.to_owned(),
+        View::Bool(b) => b.to_string(),
+        View::Number(n) => n.to_string(),
         _ => String::new(),
     }
 }

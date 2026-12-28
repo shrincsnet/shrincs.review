@@ -937,6 +937,14 @@ impl ContentSync {
                 ctx.db.end_snapshot();
                 plan.ok().map(|p| (repo, p))
             });
+            // What follow-ups become tasks is worked out on a reader too. When that fails, the step does it all, and reports why.
+            if step == ImportStep::Synthesize && let Some(reader) = &self.opts.reader {
+                let ctx = self.app.ctx(Db::hold_reader(reader));
+                if let Some(repo) = ctx.repo.clone() {
+                    let _ = crate::tasks::plan_follow_ups(&ctx, &repo);
+                }
+                ctx.db.end_snapshot();
+            }
             // Settlement is worked out on a snapshot before the writer is taken (#132717); only its posting holds the writer.
             let plan = (step == ImportStep::Ledger).then_some(self.opts.reader.as_ref()).flatten().and_then(|reader| {
                 let ctx = self.app.ctx(Db::hold_reader(reader));
@@ -1018,6 +1026,10 @@ impl ContentSync {
             }
         }
         self.state.lock().steps_pending = false;
+        let repo = self.app.content.read().repo.clone();
+        if let Some(repo) = repo.as_deref() {
+            crate::tasks::forget_import_preparations(repo);
+        }
         done
     }
 

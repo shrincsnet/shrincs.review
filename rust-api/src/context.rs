@@ -318,6 +318,12 @@ impl Memo {
         }
     }
 
+    /// Lets go of a value that is needed no more. It is made again if somebody asks for it after all.
+    pub fn forget<T: Send + Sync + 'static>(&self) {
+        let slot = self.slots.lock().remove(&TypeId::of::<T>());
+        drop(slot);
+    }
+
     pub fn set<T: Send + Sync + 'static>(&self, v: T) {
         let slot = self.slot_for(TypeId::of::<T>());
         let next = SlotState::Ready(Arc::new(v));

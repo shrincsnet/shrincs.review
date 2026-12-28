@@ -48,7 +48,7 @@ fn an_unreadable_audit_payload_is_no_empty_one() {
 fn a_damaged_list_of_askers_stops_the_settlement() {
     let env = Env::new();
     let ctx = env.app.ctx(Db::hold(&env.db));
-    let finding = RecordFile { path: "findings/FND-000777/finding.md".into(), data: json!({ "id": "FND-000777", "task": "TASK-900777", "lease": "LSE-900777", "authors": [5] }), body: String::new() };
+    let finding = RecordFile { path: "findings/FND-000777/finding.md".into(), data: json!({ "id": "FND-000777", "task": "TASK-900777", "lease": "LSE-900777", "authors": [5] }).into(), body: "".into() };
     let bundle = FindingBundle { dir: "findings/FND-000777".into(), finding: finding.into(), reviews: vec![], decisions: vec![], withdrawal: None, evidence: vec![] };
     let outcome = FindingOutcome { id: "FND-000777".into(), state: "accepted".into(), ..Default::default() };
     ctx.db.batch("CREATE TEMP TABLE t AS SELECT * FROM tasks LIMIT 1; UPDATE t SET id = 'TASK-900777', synthetic = 1, kind = 'lead-research', subject = 'LEAD-auto-FND-000001-1', subject_round = 777;
