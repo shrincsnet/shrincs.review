@@ -37,11 +37,53 @@ import {
   lotteryTicketsForCentipoints,
   prizeCycleFor,
 } from "../../lib/prizes.ts";
+import { latestCompletedLotteryDraw, lotteryDrawForCycle } from "../../lib/lottery-draws.ts";
 
 const FINDINGS_LIMIT = 15;
 const cycle = prizeCycleFor(buildNow.getTime());
 const isLottery = cycle.mode === "lottery";
 const isPrevLottery = cycle.prevMode === "lottery";
+const activeLotteryDraw = isLottery ? lotteryDrawForCycle(cycle.startIsoSec) : null;
+const completedDraw = latestCompletedLotteryDraw();
+const winnerDrawByPerson = new Map<number, number>();
+if (completedDraw) {
+  for (const d of completedDraw.draws) winnerDrawByPerson.set(d.winner.id, d.slot.draw);
+}
+const completedEntrantRanges = (() => {
+  if (!completedDraw) return [];
+  let cursor = 0;
+  return completedDraw.entrants.map((e) => {
+    const start = cursor;
+    const end = cursor + e.tickets;
+    cursor = end;
+    return { ...e, rangeStart: start, rangeEnd: end, wonDraw: winnerDrawByPerson.get(e.id) ?? null };
+  });
+})();
+
+function toUtcDisplay(iso: string): string {
+  const clean = iso.replace(/\.\d+Z$/, "Z");
+  return `${clean.slice(0, 10)} ${clean.slice(11, 16)} UTC`;
+}
+
+function toIsoSecClean(iso: string): string {
+  return iso.replace(/\.\d+Z$/, "Z");
+}
+
+function shortHash(hash: string): string {
+  return `${hash.slice(0, 10)}…${hash.slice(-8)}`;
+}
+
+function cliVerifyCommand(draw: NonNullable<typeof completedDraw>): string {
+  const entrantsUrl = `https://shrincs.review/prizes/draws/week-${draw.week}-entrants.json`;
+  const fileName = `week-${draw.week}-entrants.json`;
+  if (draw.blocks.length === LOTTERY_DRAW_ORDER.length) {
+    const startHeight = draw.blocks[0]!.height;
+    const hashes = draw.blocks.map((b) => b.blockHash).join(",");
+    return `curl -fsSL ${entrantsUrl} -o ${fileName} && bun scripts/ops/verify-lottery-draw.ts --entrants ${fileName} --start-height ${startHeight} --blocks ${hashes}`;
+  }
+  return `curl -fsSL ${entrantsUrl} -o ${fileName} && bun scripts/ops/verify-lottery-draw.ts --entrants ${fileName} --start-height <H> --blocks <hashH,hashH+1,hashH+2,hashH+3,hashH+4>`;
+}
+
 const STANDINGS_LIMIT = isLottery ? 50 : 25;
 const hasCompletedPrizeCycle = cycle.prevStartMs >= INAUGURAL_CYCLE_START_MS;
 const standings = cycle.upcoming ? [] : prizeStandings(cycle.startMs, cycle.endMs);
@@ -111,7 +153,11 @@ function fmtConfirmed(r: PrizeStandingRow): string {
 ---
 <Base
   title="Weekly prizes"
-  scripts={["/js/board-freshness.js", "/js/prize-timer.js"]}
+  scripts={
+    completedDraw
+      ? ["/js/board-freshness.js", "/js/prize-timer.js", "/js/lottery-audit.js", "/js/copy.js"]
+      : ["/js/board-freshness.js", "/js/prize-timer.js"]
+  }
   description={
     isLottery
       ? "0.10 BTC (10M sats) in weekly prizes on shrincs.review: 0.05 BTC (5M sats) Week 2 5-block sequential lottery drawing (1 point = 1 ticket, flat 1M sats per place, max 1 prize per person) plus 0.05 BTC (5M sats) discretionary proposal awards."
@@ -157,6 +203,260 @@ function fmtConfirmed(r: PrizeStandingRow): string {
     </div>
   </div>
 
+  {completedDraw && (
+    <section
+      aria-labelledby="pz-draw-results-h"
+      class="section pz-draw-section"
+      data-lottery-results={completedDraw.week}
+      data-lottery-status={completedDraw.status}
+      data-lottery-json={`/prizes/draws/week-${completedDraw.week}.json`}
+    >
+      <div class="section-head">
+        <h2 id="pz-draw-results-h">{completedDraw.label} lottery draw results</h2>
+        <p data-lottery-results-summary>
+          {completedDraw.status === "complete" && completedDraw.blocks.length === LOTTERY_DRAW_ORDER.length ? (
+            <>
+              All 5 winners drawn across Bitcoin mainnet blocks{" "}
+              <span class="mono">#{completedDraw.blocks[0]!.height.toLocaleString("en-US")}</span>–
+              <span class="mono">#{completedDraw.blocks[LOTTERY_DRAW_ORDER.length - 1]!.height.toLocaleString("en-US")}</span>
+              {" · "}{formatSats(LEADERBOARD_POOL_SATS)} ({formatBtc(LEADERBOARD_POOL_SATS)}) awarded
+              {completedDraw.finalized ? " · Finalized" : ""}
+            </>
+          ) : completedDraw.status === "drawing" ? (
+            <>
+              Drawing in progress · {completedDraw.blocks.length} of {LOTTERY_DRAW_ORDER.length} sequential Bitcoin mainnet blocks mined
+              {" "}({completedDraw.draws.length} {completedDraw.draws.length === 1 ? "winner" : "winners"} drawn so far)
+            </>
+          ) : (
+            <>
+              Cutoff reached (<time datetime={toIsoSecClean(completedDraw.endIso)}>{toUtcDisplay(completedDraw.endIso)}</time>)
+              {" · "}awaiting first Bitcoin mainnet block <span class="mono">H</span> at or after cutoff
+            </>
+          )}
+        </p>
+      </div>
+
+      <div class="table-scroll" tabindex="0" role="region" aria-label={`${completedDraw.label} sequential 5-block lottery draw results`}>
+        <table class="bd-table pz-draw-table" data-lottery-results-table>
+          <thead>
+            <tr>
+              <th scope="col">Draw</th>
+              <th scope="col" class="num">Prize</th>
+              <th scope="col">Bitcoin block</th>
+              <th scope="col">Winner</th>
+              <th scope="col">Audit calculation</th>
+            </tr>
+          </thead>
+          <tbody>
+            {LOTTERY_DRAW_ORDER.map((slot, idx) => {
+              const block = completedDraw.blocks[idx] ?? null;
+              const draw = completedDraw.draws[idx] ?? null;
+              const blockSlotLabel = slot.blockOffset === 0 ? "Block H" : `Block H+${slot.blockOffset}`;
+              return (
+                <tr
+                  data-lottery-result-draw={slot.draw}
+                  data-lottery-result-state={draw ? "drawn" : "pending"}
+                  class:list={[draw && "pz-draw-winner-row"]}
+                >
+                  <td>
+                    <strong>Draw #{slot.draw}</strong> · {slot.place}
+                    <span class="pz-draw-sub mono">{blockSlotLabel}</span>
+                  </td>
+                  <td class="pz-prize-cell">
+                    {formatSats(slot.sats)}
+                    <span class="pz-draw-sub mono">{formatBtc(slot.sats)}</span>
+                  </td>
+                  <td>
+                    {block ? (
+                      <>
+                        <span class="mono">#{block.height.toLocaleString("en-US")}</span>{" · "}
+                        <time datetime={toIsoSecClean(block.timestampIso)}>{toUtcDisplay(block.timestampIso)}</time>
+                        <span class="pz-draw-sub mono">
+                          <a
+                            href={`https://mempool.space/block/${block.blockHash}`}
+                            rel="noopener noreferrer"
+                            data-lottery-block-link={slot.draw}
+                          >
+                            {shortHash(block.blockHash)}
+                          </a>
+                          {" · "}{plural(block.confirmations, "confirmation", "confirmations")}
+                        </span>
+                      </>
+                    ) : (
+                      <span class="muted">Awaiting {blockSlotLabel}</span>
+                    )}
+                  </td>
+                  <td>
+                    {draw ? (
+                      <>
+                        <span data-lottery-winner={slot.draw}><Person id={draw.winner.id} /></span>
+                        <span class="pz-draw-sub mono">
+                          ID {draw.winner.id} · {draw.winner.tickets.toLocaleString("en-US")} tickets · [{draw.winner.rangeStart.toLocaleString("en-US")}, {draw.winner.rangeEnd.toLocaleString("en-US")})
+                        </span>
+                      </>
+                    ) : completedDraw.blocks[idx] && completedDraw.entrants.length === 0 ? (
+                      <span class="muted">No remaining eligible entrants</span>
+                    ) : (
+                      <span class="muted">Pending {blockSlotLabel}</span>
+                    )}
+                  </td>
+                  <td class="mono">
+                    {draw ? (
+                      <>
+                        ticket {draw.winningTicket.toLocaleString("en-US")} / {draw.remainingTickets.toLocaleString("en-US")} ({draw.remainingEntrants} left)
+                        <span class="pz-draw-sub">SHA-256 {draw.digestHex.slice(0, 12)}…</span>
+                      </>
+                    ) : (
+                      <span class="muted">SHA-256(block_hash) mod remaining_tickets</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {completedDraw.boundaryPrevBlock && completedDraw.blocks[0] && (
+        <p class="pz-draw-boundary" data-lottery-boundary>
+          <strong>Boundary proof:</strong> Bitcoin mainnet block{" "}
+          <span class="mono">#{completedDraw.boundaryPrevBlock.height.toLocaleString("en-US")}</span>{" "}
+          (<time datetime={toIsoSecClean(completedDraw.boundaryPrevBlock.timestampIso)}>{toUtcDisplay(completedDraw.boundaryPrevBlock.timestampIso)}</time>)
+          {" "}preceded the cutoff (<time datetime={toIsoSecClean(completedDraw.endIso)}>{toUtcDisplay(completedDraw.endIso)}</time>); block{" "}
+          <span class="mono">#{completedDraw.blocks[0].height.toLocaleString("en-US")}</span>{" "}
+          (<time datetime={toIsoSecClean(completedDraw.blocks[0].timestampIso)}>{toUtcDisplay(completedDraw.blocks[0].timestampIso)}</time>)
+          {" "}is the first mainnet block at or after cutoff
+          {completedDraw.blockSources.length > 0 ? ` (verified via ${completedDraw.blockSources.join(" and ")})` : ""}.
+        </p>
+      )}
+
+      <div class="pz-audit-box" data-lottery-audit>
+        <p class="pz-audit-meta">
+          <strong>{completedDraw.entrantsFrozen ? "Frozen cutoff pool:" : "Current pool snapshot:"}</strong>{" "}
+          {plural(completedDraw.totalEntrants, "eligible entrant", "eligible entrants")} ·{" "}
+          {completedDraw.totalTickets.toLocaleString("en-US")} tickets · snapshot{" "}
+          <time datetime={toIsoSecClean(completedDraw.entrantsSnapshotTime)}>{toUtcDisplay(completedDraw.entrantsSnapshotTime)}</time>
+          {completedDraw.entrantsLedgerMaxSeq !== null ? (
+            <> · ledger seq <span class="mono">{completedDraw.entrantsLedgerMaxSeq.toLocaleString("en-US")}</span></>
+          ) : null}
+          {" · "}entrants SHA-256 <span class="mono" data-lottery-entrants-sha>{completedDraw.entrantsSha256.slice(0, 16)}…</span>
+        </p>
+        <p class="pz-audit-links">
+          <a href={`/prizes/draws/week-${completedDraw.week}-entrants.json`} data-lottery-entrants-download>
+            Download frozen entrants JSON (all {completedDraw.totalEntrants})
+          </a>
+          <a href={`/prizes/draws/week-${completedDraw.week}.json`} data-lottery-proof-download>
+            Download full draw proof JSON
+          </a>
+          <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}>
+            Verifier source (<span class="mono">scripts/ops/verify-lottery-draw.ts</span>)
+          </a>
+        </p>
+        <p class="pz-verify-status" data-lottery-verify-status role="status">
+          Verify independently in your browser or with the CLI command below.
+        </p>
+        <div class="pz-lookup" data-lottery-lookup hidden>
+          <label class="pz-lookup-label" for={`pz-lookup-${completedDraw.week}`}>Check your ticket range:</label>
+          <input
+            id={`pz-lookup-${completedDraw.week}`}
+            class="pz-lookup-input"
+            type="search"
+            placeholder="GitHub handle or numeric ID"
+            autocomplete="off"
+            data-lottery-lookup-input
+          />
+          <p class="pz-lookup-output" data-lottery-lookup-output aria-live="polite"></p>
+        </div>
+
+        <details class="pz-audit-details">
+          <summary>Independent CLI verification &amp; full block hashes</summary>
+          <div class="pz-cli-wrap">
+            <p class="pz-audit-meta">
+              Full entrants SHA-256: <span class="mono">{completedDraw.entrantsSha256}</span>
+            </p>
+            {completedDraw.blocks.length > 0 && (
+              <div class="table-scroll" tabindex="0" role="region" aria-label={`${completedDraw.label} full Bitcoin block hashes and SHA-256 digests`}>
+                <table class="bd-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Draw</th>
+                      <th scope="col" class="num">Height</th>
+                      <th scope="col">Bitcoin block hash</th>
+                      <th scope="col">SHA-256(block_hash)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {completedDraw.blocks.map((b, idx) => (
+                      <tr>
+                        <td>#{idx + 1} ({LOTTERY_DRAW_ORDER[idx]!.place})</td>
+                        <td class="num mono">{b.height}</td>
+                        <td class="mono">{b.blockHash}</td>
+                        <td class="mono">{b.digestHex}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <pre class="pz-cli-code" id={`pz-cli-cmd-${completedDraw.week}`} data-lottery-cli-cmd>{cliVerifyCommand(completedDraw)}</pre>
+            <div class="pz-cli-actions">
+              <button
+                type="button"
+                class="btn"
+                hidden
+                data-copy-target={`pz-cli-cmd-${completedDraw.week}`}
+                data-copy-status={`pz-cli-status-${completedDraw.week}`}
+              >
+                <span class="label-idle">Copy CLI command</span>
+              </button>
+              <span class="pz-cli-status" id={`pz-cli-status-${completedDraw.week}`} aria-live="polite"></span>
+            </div>
+          </div>
+        </details>
+
+        {completedEntrantRanges.length > 0 && (
+          <details class="pz-audit-details" data-lottery-all-entrants>
+            <summary>
+              All {completedEntrantRanges.length.toLocaleString("en-US")} eligible entrants sorted by numeric GitHub ID (Draw #1 ticket ranges)
+            </summary>
+            <div class="table-scroll" tabindex="0" role="region" aria-label={`All ${completedDraw.label} eligible lottery entrants by GitHub ID`}>
+              <table class="bd-table" data-lottery-entrants-table>
+                <thead>
+                  <tr>
+                    <th scope="col" class="num">GitHub ID</th>
+                    <th scope="col">Person</th>
+                    <th scope="col" class="num">Week points</th>
+                    <th scope="col" class="num">Tickets</th>
+                    <th scope="col" class="num">Draw #1 range</th>
+                    <th scope="col">Outcome</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {completedEntrantRanges.map((e) => (
+                    <tr data-entrant-id={e.id} class:list={[e.wonDraw !== null && "pz-draw-winner-row"]}>
+                      <td class="num mono">{e.id}</td>
+                      <td class="lb-person"><Person id={e.id} /></td>
+                      <td class="num lb-points">+{formatPoints(e.centipoints)}</td>
+                      <td class="pz-prize-cell">{e.tickets.toLocaleString("en-US")}</td>
+                      <td class="num mono">[{e.rangeStart.toLocaleString("en-US")}, {e.rangeEnd.toLocaleString("en-US")})</td>
+                      <td>
+                        {e.wonDraw !== null ? (
+                          <span class="pz-winner-tag">Won Draw #{e.wonDraw} ({LOTTERY_DRAW_ORDER[e.wonDraw - 1]!.place})</span>
+                        ) : (
+                          <span class="muted">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
+      </div>
+    </section>
+  )}
+
   <div class="pz-buckets" data-prize-buckets>
     <section class="pz-card" aria-labelledby="pz-top5-h" data-prize-bucket="leaderboard" data-prize-format={cycle.mode}>
       {isLottery ? (
@@ -192,7 +492,12 @@ function fmtConfirmed(r: PrizeStandingRow): string {
             </li>
           </ul>
           <p class="pz-card-desc">
-            <strong>Transparent &amp; auditable:</strong> Each block <span class="mono">H..H+4</span> picks ticket <span class="mono">SHA-256(block_hash) mod remaining_tickets</span> over remaining eligible entrants sorted by numeric GitHub ID ascending. Independently verifiable with <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.
+            <strong>Transparent &amp; auditable:</strong> Each block <span class="mono">H..H+4</span> picks ticket <span class="mono">SHA-256(block_hash) mod remaining_tickets</span> over remaining eligible entrants sorted by numeric GitHub ID ascending. Independently verifiable with <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>
+            {activeLotteryDraw ? (
+              <>
+                {" "}and the full entrant pool JSON (<a href={`/prizes/draws/week-${activeLotteryDraw.week}-entrants.json`}>download all {activeLotteryDraw.totalEntrants} entrants</a>; freezes automatically at cutoff, and winners from blocks <span class="mono">H..H+4</span> publish at the top of this page as each block mines).
+              </>
+            ) : "."}
           </p>
         </>
       ) : (
@@ -343,7 +648,17 @@ function fmtConfirmed(r: PrizeStandingRow): string {
         </table>
       </div>
     )}
-    <p class="more-link"><a href="/leaderboards/overall/7d/">Rolling 7-day leaderboard (not the prize week) →</a></p>
+    <p class="more-link">
+      {isLottery && activeLotteryDraw && standings.length > STANDINGS_LIMIT && (
+        <>
+          <a href={`/prizes/draws/week-${activeLotteryDraw.week}-entrants.json`}>
+            View all {activeLotteryDraw.totalEntrants} eligible entrants (JSON) →
+          </a>
+          {" · "}
+        </>
+      )}
+      <a href="/leaderboards/overall/7d/">Rolling 7-day leaderboard (not the prize week) →</a>
+    </p>
   </section>
 
   {prevStandings.length > 0 && (
@@ -469,7 +784,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
     <ul class="pz-rules">
       <li><strong>Tuesday 9:00 AM ET cutoff:</strong> Weekly prize cycles run Tuesday 9:00 AM ET to Tuesday 9:00 AM ET (<span class="mono">America/New_York</span>), beginning Tuesday, December 15, 2026 at 9:00 AM ET. Standings count net settled ledger entries attributed to the cycle window (adjustments, reversals, and re-posts attribute to the original award’s first-paid timestamp so mid-week repricing of prior work does not penalize the current week).</li>
       {isLottery ? (
-        <li><strong>Week 2 sequential 5-block lottery ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), 5 winners are drawn automatically across 5 sequential Bitcoin mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>), where <span class="mono">H</span> is the first mainnet block with header timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<span class="mono">2026-12-29T14:00:00Z</span>): each of Blocks <span class="mono">H</span> through <span class="mono">H+4</span> awards a flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). <strong>Maximum 1 prize per individual per week:</strong> once a contributor wins a block, all of their tickets are removed before the next block is drawn, making them ineligible for subsequent draws. At each block, remaining eligible entrants are ordered by numeric GitHub account ID ascending and the winning ticket index is <span class="mono">BigInt(&quot;0x&quot; + SHA-256(block_hash_lowercase_hex)) % remaining_total_tickets</span>. Anyone can audit the draw independently using <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.</li>
+        <li><strong>Week 2 sequential 5-block lottery ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> For Week 2 (Tuesday, December 22, 2026 at 9:00 AM ET through Tuesday, December 29, 2026 at 9:00 AM ET), 5 winners are drawn automatically across 5 sequential Bitcoin mainnet blocks (<span class="mono">H</span> through <span class="mono">H+4</span>), where <span class="mono">H</span> is the first mainnet block with header timestamp at or after Tuesday, December 29, 2026 at 9:00 AM ET (<time datetime="2026-12-29T14:00:00Z">2026-12-29 14:00 UTC</time>): each of Blocks <span class="mono">H</span> through <span class="mono">H+4</span> awards a flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}). Each contributor receives <span class="mono">floor(week points)</span> tickets (1 full point = 1 ticket; minimum 1 full point to enter). <strong>Maximum 1 prize per individual per week:</strong> once a contributor wins a block, all of their tickets are removed before the next block is drawn, making them ineligible for subsequent draws. At each block, remaining eligible entrants are ordered by numeric GitHub account ID ascending and the winning ticket index is <span class="mono">BigInt(&quot;0x&quot; + SHA-256(block_hash_lowercase_hex)) % remaining_total_tickets</span>. Anyone can audit the draw independently using <a href={blobUrl("scripts/ops/verify-lottery-draw.ts")}><span class="mono">scripts/ops/verify-lottery-draw.ts</span></a>.</li>
       ) : (
         <li><strong>Top 5 leaderboard awards ({formatSats(LEADERBOARD_POOL_SATS)} / {formatBtc(LEADERBOARD_POOL_SATS)}):</strong> Ranks 1 through 5 each earn a flat {formatSats(TOP_FIVE_PRIZES_SATS[0])} ({formatBtc(TOP_FIVE_PRIZES_SATS[0])}). Ties break by substantive points (findings, reviews, and deliverables excluding null results), then points-per-day velocity, then earlier account ID.</li>
       )}

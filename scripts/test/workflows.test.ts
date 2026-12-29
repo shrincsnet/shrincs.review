@@ -360,6 +360,8 @@ describe("workflow files", () => {
       "bun.lock",
       "scripts/site/**",
       "scripts/ops/site-snapshot-source.ts",
+      "scripts/ops/lottery-draw-source.ts",
+      "scripts/ops/verify-lottery-draw.ts",
       "scripts/ops/check-site-archive-limits.ts",
       ".github/workflows/site.yml",
     ]);
@@ -367,7 +369,11 @@ describe("workflow files", () => {
       schedule: [
         { cron: "23 */4 * * *" },
         { cron: "05 13 * * 2" },
+        { cron: "35 13 * * 2" },
         { cron: "05 14 * * 2" },
+        { cron: "35 14 * * 2" },
+        { cron: "05 15 * * 2" },
+        { cron: "45 15 * * 2" },
       ],
     });
     // Manual dispatch can target any branch, so both jobs refuse non-main refs.
@@ -433,8 +439,14 @@ describe("workflow files", () => {
     expect(idx("resolve API snapshot (fresh, else last good, else fail)")).toBeLessThan(idx("install"));
     expect(idx("build")).toBeLessThan(idx("embed the API snapshot this build used"));
     expect(idx("embed the API snapshot this build used")).toBeLessThan(idx("pack site.tgz"));
+    expect(idx("install")).toBeLessThan(idx("resolve lottery draw state (frozen entrants & Bitcoin blocks H..H+4)"));
+    expect(idx("resolve lottery draw state (frozen entrants & Bitcoin blocks H..H+4)")).toBeLessThan(idx("build"));
+    expect(idx("build")).toBeLessThan(idx("embed the lottery draw state this build used"));
+    expect(idx("embed the lottery draw state this build used")).toBeLessThan(idx("pack site.tgz"));
     const { EMBEDDED_SNAPSHOT } = await import("../ops/site-snapshot-source.ts");
+    const { EMBEDDED_LOTTERY_DRAWS } = await import("../ops/lottery-draw-source.ts");
     expect(steps[idx("embed the API snapshot this build used")]!.run).toContain(`site/dist/${EMBEDDED_SNAPSHOT}`);
+    expect(steps[idx("embed the lottery draw state this build used")]!.run).toContain(`site/dist/${EMBEDDED_LOTTERY_DRAWS}`);
     expect(raw.get("site.yml")).not.toContain("building with the empty API snapshot");
   });
 

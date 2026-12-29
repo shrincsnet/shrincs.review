@@ -18,15 +18,19 @@ import {
   WEEK_2_CYCLE_END_MS,
   WEEK_2_CYCLE_START_MS,
   WEEKLY_PRIZE_POOL_SATS,
+  canonicalizeLotteryEntrants,
   formatBtc,
   formatSats,
   formatTicketShare,
+  lotteryCyclesAsOf,
   lotteryTicketsForCentipoints,
   prizeCycleFor,
   prizeCycleModeForStart,
+  resolvePartialSequentialBlockLottery,
   resolveSequentialBlockLottery,
   rolloverProposalPool,
   selectLotteryTicketIndex,
+  serializeCanonicalEntrantsJson,
 } from "../src/lib/prizes.ts";
 
 describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET reset", () => {
@@ -210,6 +214,22 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(shortResults).toHaveLength(2);
     expect(new Set(shortResults.map((r) => r.winner.id)).size).toBe(2);
     expect(shortResults.map((r) => r.slot.rank)).toEqual([5, 4]);
+
+    // Partial progressive draw resolution (0, 2, 5 blocks) matches full 5-block prefix identically
+    expect(resolvePartialSequentialBlockLottery(entrants, [])).toEqual([]);
+    expect(resolvePartialSequentialBlockLottery(entrants, blocks.slice(0, 2))).toEqual(results.slice(0, 2));
+    expect(resolvePartialSequentialBlockLottery(entrants, blocks)).toEqual(results);
+
+    // Canonical entrant sorting & deterministic JSON serialization
+    const canon = canonicalizeLotteryEntrants(entrants);
+    expect(canon.map((e) => e.id)).toEqual([100, 200, 300, 400, 500, 600]);
+    expect(serializeCanonicalEntrantsJson(canon).endsWith("\n")).toBe(true);
+
+    // Lottery cycle enumeration before, during, and after Week 2
+    expect(lotteryCyclesAsOf(Date.parse("2026-12-20T00:00:00Z"))).toEqual([]);
+    expect(lotteryCyclesAsOf(Date.parse("2026-12-25T00:00:00Z")).map((c) => c.week)).toEqual([2]);
+    expect(lotteryCyclesAsOf(Date.parse("2026-12-25T00:00:00Z"), { completedOnly: true })).toEqual([]);
+    expect(lotteryCyclesAsOf(Date.parse("2026-12-29T14:00:00Z"), { completedOnly: true }).map((c) => c.week)).toEqual([2]);
   });
 });
 
