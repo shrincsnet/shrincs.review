@@ -335,6 +335,16 @@ export function lowFindingDecayMultiplier(priorOnTarget: number, pp: Partial<Poi
   return tiers[tiers.length - 1]?.multiplier ?? 1;
 }
 
+/** Per-author, per-anchor-target multiplier on accepted `medium` findings (`points-14`, #218630). */
+export function mediumFindingDecayMultiplier(priorOnTarget: number, pp: Partial<PointsPolicy>): number {
+  const tiers = pp.medium_finding_target_decay;
+  if (!Array.isArray(tiers) || tiers.length === 0) return 1;
+  for (const t of tiers) {
+    if (t.max_prior === null || priorOnTarget < t.max_prior) return t.multiplier;
+  }
+  return tiers[tiers.length - 1]?.multiplier ?? 1;
+}
+
 export interface FindingPointsOptions {
   ctx: Pick<DeriveContext, "people" | "reviewRecordedAt"> & {
     policy?: DeriveContext["policy"];
@@ -348,6 +358,8 @@ export interface FindingPointsOptions {
   locusIndex?: LocusIndex;
   /** Shared per-(author|anchorTarget) counter of prior accepted informational/low findings (`points-9`). */
   priorLowByAuthorAnchor?: Map<string, number>;
+  /** Shared per-(author|anchorTarget) counter of prior accepted medium findings (`points-14`, #218630). */
+  priorMediumByAuthorAnchor?: Map<string, number>;
   /** Shared per-(author|utcAcceptanceDay) counter of paid accepted informational findings (`points-12`, #102289). */
   usedInfoFindingToday?: Map<string, number>;
   /** Shared sliding 30-day `(reviewer|author)` payout timestamps (`points-10`). */
@@ -768,13 +780,21 @@ function collectFindingPayoutSlots(
       const infoCapSince = typeof pp.informational_finding_daily_cap_since === "string" && ISO_DAY_ONLY_RE.test(pp.informational_finding_daily_cap_since)
         ? pp.informational_finding_daily_cap_since
         : undefined;
-      const acceptedDay = s === "informational" && opts.usedInfoFindingToday
+      const mediumDecaySince = typeof pp.medium_finding_target_decay_since === "string" && ISO_DAY_ONLY_RE.test(pp.medium_finding_target_decay_since)
+        ? pp.medium_finding_target_decay_since
+        : undefined;
+      const acceptedDay = ((s === "informational" && opts.usedInfoFindingToday) || (s === "medium" && opts.priorMediumByAuthorAnchor))
         ? findingAcceptedDay(bundle, outcome, supporters, reviewCreatedById, opts.ctx)
         : undefined;
       const applyInfoDailyCap = Boolean(
         s === "informational"
         && opts.usedInfoFindingToday
         && (infoCapSince === undefined || (acceptedDay !== undefined && acceptedDay >= infoCapSince)),
+      );
+      const applyMediumDecay = Boolean(
+        s === "medium"
+        && opts.priorMediumByAuthorAnchor
+        && (mediumDecaySince === undefined || (acceptedDay !== undefined && acceptedDay >= mediumDecaySince)),
       );
       const metaExcluded = pp.exclude_meta_graveyard_findings === true
         && isPointsExcludedMetaGraveyardFinding(f as unknown as Record<string, unknown>, s);
@@ -791,6 +811,16 @@ function collectFindingPayoutSlots(
               priorMap.set(key, (priorMap.get(key) ?? 0) + 1);
             }
             cp = roundHalfEven(baseCp * lowFindingDecayMultiplier(prior, pp));
+          } else if (s === "medium" && opts.priorMediumByAuthorAnchor) {
+            const priorMap = opts.priorMediumByAuthorAnchor;
+            const prior = Math.max(0, ...anchors.map((anc) => priorMap.get(`${person}|${anc}`) ?? 0));
+            for (const anc of anchors) {
+              const key = `${person}|${anc}`;
+              priorMap.set(key, (priorMap.get(key) ?? 0) + 1);
+            }
+            if (applyMediumDecay) {
+              cp = roundHalfEven(baseCp * mediumFindingDecayMultiplier(prior, pp));
+            }
           }
           if (cp > 0 && applyInfoDailyCap && opts.usedInfoFindingToday) {
             const dayKey = `${person}|${acceptedDay ?? ""}`;
@@ -1872,6 +1902,7 @@ export function pointsForOutcomes(
   const sp = strataPolicy(opts.ctx.policy);
   const locusIndex = opts.locusIndex ?? (opts.repo ? buildLocusIndex(opts.repo, sp) : undefined);
   const priorLowByAuthorAnchor = opts.priorLowByAuthorAnchor ?? new Map<string, number>();
+  const priorMediumByAuthorAnchor = opts.priorMediumByAuthorAnchor ?? new Map<string, number>();
   const usedInfoFindingToday = opts.usedInfoFindingToday ?? new Map<string, number>();
   const explicitPaidInCall = paid;
   const explicitPaidTimestamps = opts.paidTimestamps;
@@ -1902,7 +1933,7 @@ export function pointsForOutcomes(
         return base + recent;
       },
     };
-    findingSlots.push(collectFindingPayoutSlots(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, usedInfoFindingToday, paidTimestamps, canonicalReceivedAt: canon }, candidates));
+    findingSlots.push(collectFindingPayoutSlots(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, priorMediumByAuthorAnchor, usedInfoFindingToday, paidTimestamps, canonicalReceivedAt: canon }, candidates));
     if (o.state === "duplicate") {
       const finder = f.authors?.[0];
       const corroborates = canon !== undefined &&

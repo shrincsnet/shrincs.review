@@ -64,6 +64,8 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
         accept_review_pool_max_multiples: 0,
         misalignment_finding_origin_share: 1.5,
         low_finding_target_decay: [{ max_prior: 2, multiplier: 1.5 }],
+        medium_finding_target_decay: [{ max_prior: 2, multiplier: 1.5 }],
+        medium_finding_target_decay_since: "not-a-date",
         breadth_bonus: { ...policy.points.breadth_bonus, min_finding_severity: "extreme" as never },
       },
     });
@@ -73,7 +75,9 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       "points.policy-shape",
       "points.policy-shape",
       "points.policy-shape",
+      "points.policy-shape",
       "points.low-finding-decay",
+      "points.medium-finding-decay",
       "points.breadth-bonus",
     ]);
   });

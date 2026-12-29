@@ -641,6 +641,10 @@ export interface PointsPolicy {
   null_result_target_decay?: NullResultDecayTier[];
   /** Per-author, per-anchor-target saturation decay on accepted informational & low findings (points-9). Optional. */
   low_finding_target_decay?: LowFindingDecayTier[];
+  /** Per-author, per-anchor-target saturation decay on accepted medium findings (points-14, #218630). Optional. */
+  medium_finding_target_decay?: LowFindingDecayTier[];
+  /** Optional `YYYY-MM-DD` UTC acceptance-day cutoff before which `medium_finding_target_decay` does not apply (points-14). */
+  medium_finding_target_decay_since?: string;
   /** Per-person, per-UTC-acceptance-day cap on accepted `informational` findings (points-12, #102289). Optional. */
   informational_finding_daily_cap?: number;
   /** Optional `YYYY-MM-DD` UTC acceptance-day cutoff before which `informational_finding_daily_cap` does not apply (points-12). */

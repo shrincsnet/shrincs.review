@@ -317,6 +317,11 @@ pub fn low_finding_decay_multiplier(prior_on_target: f64, pp: &PointsPolicy) -> 
     decayed(pp, "low_finding_target_decay", "multiplier", prior_on_target, 1.0).unwrap_or(1.0)
 }
 
+/// Per-author, per-anchor-target multiplier on accepted `medium` findings (`points-14`, #218630).
+pub fn medium_finding_decay_multiplier(prior_on_target: f64, pp: &PointsPolicy) -> f64 {
+    decayed(pp, "medium_finding_target_decay", "multiplier", prior_on_target, 1.0).unwrap_or(1.0)
+}
+
 // ---- findings -------------------------------------------------------------------------------------------------------
 
 /// Finder shares from co_finder_shares (REQ-907) or equal. Falls back to equal shares if weights degenerate to <= 0.
@@ -712,6 +717,8 @@ struct FindingPointsOptions<'a> {
     cls: &'a MissionClassification,
     /// Counter of prior accepted informational/low findings by (author, anchor target) (`points-9`).
     prior_low: &'a mut HashMap<(i64, String), f64>,
+    /// Counter of prior accepted medium findings by (author, anchor target) (`points-14`, #218630).
+    prior_medium: &'a mut HashMap<(i64, String), f64>,
     /// Counter of paid accepted informational finding centipoints by (author, UTC acceptance day) (`points-12`, #102289).
     used_info_today: &'a mut HashMap<(i64, String), f64>,
 }
@@ -832,13 +839,22 @@ fn collect_finding_slots(
                 .get("informational_finding_daily_cap_since")
                 .and_then(Value::as_str)
                 .filter(|s| is_iso_day_only(s));
-            let accepted_day = if s == "informational" {
+            let medium_decay_since = pp
+                .get("medium_finding_target_decay_since")
+                .and_then(Value::as_str)
+                .filter(|s| is_iso_day_only(s));
+            let accepted_day = if s == "informational" || s == "medium" {
                 finding_accepted_day(bundle, outcome, &supporters, &created, opts.dctx)?
             } else {
                 None
             };
             let apply_info_daily_cap = s == "informational"
                 && match info_cap_since {
+                    None => true,
+                    Some(since) => accepted_day.as_deref().is_some_and(|d| d >= since),
+                };
+            let apply_medium_decay = s == "medium"
+                && match medium_decay_since {
                     None => true,
                     Some(since) => accepted_day.as_deref().is_some_and(|d| d >= since),
                 };
@@ -860,6 +876,16 @@ fn collect_finding_slots(
                             *n += 1.0;
                         }
                         cp = round_half_even(base * low_finding_decay_multiplier(prior, pp));
+                    } else if s == "medium" {
+                        let mut prior = 0.0;
+                        for anchor in anchors(opts.cls) {
+                            let n = opts.prior_medium.entry((person, anchor.clone())).or_default();
+                            prior = f64::max(prior, *n);
+                            *n += 1.0;
+                        }
+                        if apply_medium_decay {
+                            cp = round_half_even(base * medium_finding_decay_multiplier(prior, pp));
+                        }
                     }
                     if cp > 0.0 && apply_info_daily_cap {
                         let day_key = accepted_day.clone().unwrap_or_default();
@@ -977,6 +1003,7 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
     };
     let missions = MissionClassifier { sp: &sp, pp, locus, prepared };
     let mut prior_low = HashMap::new();
+    let mut prior_medium = HashMap::new();
     let mut used_info_today = HashMap::new();
     let mut duplicates: HashMap<i64, Vec<f64>> = HashMap::new();
     let created = |id: &str| by_id.get(id).and_then(|b| b.finding.str("created")).unwrap_or("");
@@ -1001,6 +1028,7 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
             corroborates,
             cls: &cls,
             prior_low: &mut prior_low,
+            prior_medium: &mut prior_medium,
             used_info_today: &mut used_info_today,
         }, &mut candidates)?);
         if o.state == "duplicate" && !corroborates && let Some(finder) = raw_authors(&b.finding).first() {
@@ -2295,5 +2323,26 @@ mod tests {
         assert_eq!(null_result_daily_curve_award(1200.0, 75.0, &curve, 1500.0), 8.0);
         assert_eq!(null_result_daily_curve_award(1496.0, 75.0, &curve, 1500.0), 4.0);
         assert_eq!(null_result_daily_curve_award(1500.0, 75.0, &curve, 1500.0), 0.0);
+    }
+
+    #[test]
+    fn points_14_medium_finding_target_decay_tiers() {
+        use serde_json::json;
+
+        let pp = json!({
+            "version": "points-14",
+            "medium_finding_target_decay": [
+                { "max_prior": 2, "multiplier": 1.0 },
+                { "max_prior": 4, "multiplier": 0.5 },
+                { "max_prior": null, "multiplier": 0.25 }
+            ]
+        });
+        assert_eq!(medium_finding_decay_multiplier(0.0, &pp), 1.0);
+        assert_eq!(medium_finding_decay_multiplier(1.0, &pp), 1.0);
+        assert_eq!(medium_finding_decay_multiplier(2.0, &pp), 0.5);
+        assert_eq!(medium_finding_decay_multiplier(3.0, &pp), 0.5);
+        assert_eq!(medium_finding_decay_multiplier(4.0, &pp), 0.25);
+        assert_eq!(medium_finding_decay_multiplier(10.0, &pp), 0.25);
+        assert_eq!(medium_finding_decay_multiplier(5.0, &json!({})), 1.0);
     }
 }

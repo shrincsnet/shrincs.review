@@ -1,4 +1,9 @@
 # All values in centipoints (1 pt = 100 cp). 01 §9.2.
+# points-14 (2026-12-29):
+# - Extends per-author, per-anchor-target saturation decay to accepted `medium` findings starting from
+#   `medium_finding_target_decay_since: "2026-12-30"` (`medium_finding_target_decay`: 1st-2nd on target 100%,
+#   3rd-4th 50%, 5th+ 25%; High/Critical remain undecayed; #218630). Prior accepted Mediums on an anchor count
+#   toward post-cutoff saturation without retroactively repricing pre-cutoff payouts.
 # points-13 (2026-12-27):
 # - Replaces the hard 6.00 pts/day null-result cliff (from `null_result_daily_curve_since: "2026-12-27"` onward, keeping
 #   pre-cutoff days untouched at legacy `null_result_daily_cap: 600`) with an evidence-tiered diminishing-returns curve:
@@ -32,7 +37,7 @@
 # overclaims (0.70x on 2+ tiers), scales Core refutation penalties symmetrically by max(1, mission), makes rejected-object
 # refutations strictly zero-sum, excludes curated graph nodes and 0-share co-authors from +45 pt breadth milestones, keys
 # target saturation decay on the most-saturated cited anchor, and sets guardrail_release to 0.
-version: points-13
+version: points-14
 
 # Base finding & review schedules (1.0x reference before mission-tier multipliers on positive awards).
 finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 }
@@ -66,7 +71,7 @@ scale_refutation_penalty_by_mission: true
 review_calibration_bonus: 75
 review_match_aligned_with_penalties: true
 
-# Per-author, per-anchor-target saturation decay on accepted Informational & Low findings only (Medium/High/Critical never decay):
+# Per-author, per-anchor-target saturation decay on accepted Informational & Low findings (`points-9`):
 # 1st-2nd on target: 100%, 3rd-4th: 50%, 5th+: 25%. Prevents splitting one routine observation into a dozen micro-findings.
 # Accepted Informational findings are additionally bounded per person per UTC acceptance day at `informational_finding_daily_cap`
 # (6.00 pts/day, matching `null_result_daily_cap`) starting from `informational_finding_daily_cap_since` (#102289).
@@ -74,6 +79,14 @@ low_finding_target_decay:
   - { max_prior: 2, multiplier: 1.0 }
   - { max_prior: 4, multiplier: 0.5 }
   - { max_prior: null, multiplier: 0.25 }
+# Per-author, per-anchor-target saturation decay on accepted Medium findings starting from
+# `medium_finding_target_decay_since` (`points-14`, #218630; High/Critical never decay):
+# 1st-2nd on target: 100%, 3rd-4th: 50%, 5th+: 25%.
+medium_finding_target_decay:
+  - { max_prior: 2, multiplier: 1.0 }
+  - { max_prior: 4, multiplier: 0.5 }
+  - { max_prior: null, multiplier: 0.25 }
+medium_finding_target_decay_since: "2026-12-30"
 informational_finding_daily_cap: 600
 informational_finding_daily_cap_since: "2026-12-19"
 

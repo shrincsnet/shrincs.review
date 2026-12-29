@@ -150,7 +150,7 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
 };
 
 export const DEFAULT_POINTS_POLICY: PointsPolicy = {
-  version: "points-13",
+  version: "points-14",
   finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 },
   finding_refuted: { informational: -200, low: -400, medium: -1000, high: -3000, critical: -6000 },
   duplicate_spam_penalty: -200,
@@ -173,6 +173,12 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
     { max_prior: 4, multiplier: 0.5 },
     { max_prior: null, multiplier: 0.25 },
   ],
+  medium_finding_target_decay: [
+    { max_prior: 2, multiplier: 1.0 },
+    { max_prior: 4, multiplier: 0.5 },
+    { max_prior: null, multiplier: 0.25 },
+  ],
+  medium_finding_target_decay_since: "2026-12-30",
   informational_finding_daily_cap: 600,
   informational_finding_daily_cap_since: "2026-12-19",
   review_match_aligned_with_penalties: true,
@@ -521,6 +527,12 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
       out.push(err(pPath, "points.policy-shape", "informational_finding_daily_cap_since: must be a YYYY-MM-DD UTC date string"));
     }
   }
+  if (raw.medium_finding_target_decay_since !== undefined) {
+    const v = raw.medium_finding_target_decay_since;
+    if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      out.push(err(pPath, "points.policy-shape", "medium_finding_target_decay_since: must be a YYYY-MM-DD UTC date string"));
+    }
+  }
   if (raw.null_result_daily_curve_since !== undefined) {
     const v = raw.null_result_daily_curve_since;
     if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
@@ -683,6 +695,26 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
         }
         if (typeof t.multiplier !== "number" || !Number.isFinite(t.multiplier) || t.multiplier <= 0 || t.multiplier > 1) {
           out.push(err(pPath, "points.low-finding-decay", `low_finding_target_decay[${i}].multiplier: must be a finite number in (0, 1]`));
+        }
+      }
+    }
+  }
+  if (raw.medium_finding_target_decay !== undefined) {
+    const tiers = raw.medium_finding_target_decay;
+    if (!Array.isArray(tiers) || tiers.length === 0) {
+      out.push(err(pPath, "points.medium-finding-decay", "medium_finding_target_decay: must be a non-empty list of { max_prior, multiplier }"));
+    } else {
+      for (let i = 0; i < tiers.length; i++) {
+        const t = tiers[i] as Record<string, unknown> | null;
+        if (!t || typeof t !== "object") {
+          out.push(err(pPath, "points.medium-finding-decay", `medium_finding_target_decay[${i}]: must be an object`));
+          continue;
+        }
+        if (t.max_prior !== null && (typeof t.max_prior !== "number" || !Number.isInteger(t.max_prior) || t.max_prior < 1)) {
+          out.push(err(pPath, "points.medium-finding-decay", `medium_finding_target_decay[${i}].max_prior: must be a positive integer or null`));
+        }
+        if (typeof t.multiplier !== "number" || !Number.isFinite(t.multiplier) || t.multiplier <= 0 || t.multiplier > 1) {
+          out.push(err(pPath, "points.medium-finding-decay", `medium_finding_target_decay[${i}].multiplier: must be a finite number in (0, 1]`));
         }
       }
     }

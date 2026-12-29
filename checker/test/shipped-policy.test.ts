@@ -45,16 +45,22 @@ describe("the shipped policy", () => {
       per_person_area_cooldown_hours: 24, area_kinds: ["SPC", "COD", "IMP", "CON"], min_area_lines: 5, recycle_productive_areas: true,
     });
     expect(policy.points).toMatchObject({
-      version: "points-13",
+      version: "points-14",
       question_batch_full: 125,
       informational_finding_daily_cap: 600,
       informational_finding_daily_cap_since: "2026-12-19",
+      medium_finding_target_decay: [
+        { max_prior: 2, multiplier: 1.0 },
+        { max_prior: 4, multiplier: 0.5 },
+        { max_prior: null, multiplier: 0.25 },
+      ],
+      medium_finding_target_decay_since: "2026-12-30",
       review_match_aligned_with_penalties: true,
       misalignment_verify_matched: 25,
       exclude_meta_graveyard_findings: true,
       exclude_misalignment_receipt_graveyard: true,
     });
-    expect(policy.severity.version).toBe("severity-4");
+    expect(policy.severity.version).toBe("severity-5");
   });
 
   it("gives every kind with one answer to one person, and no kind that needs several independent people", () => {

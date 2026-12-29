@@ -27,7 +27,7 @@ describe("replenish policy", () => {
     });
     // The knob this block replaces is gone; no code ever read it.
     expect(policy.dispatch).not.toHaveProperty("seed_autospawn_when_general_slots_below");
-    expect(policy.points).toMatchObject({ version: "points-13", question_batch_full: 125 });
+    expect(policy.points).toMatchObject({ version: "points-14", question_batch_full: 125 });
     expect(policy.points.question_batch_full).toBeLessThan(policy.points.answer_accepted as number);
   });
   it("ranks a sourcing task under asked questions and implementer focus, and keeps it a directed question (dispatch-19)", () => {

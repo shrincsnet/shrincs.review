@@ -237,10 +237,16 @@ describe("finding points (§9.2)", () => {
   });
 });
 
-describe("mission-aligned & adversarial-audit hardened policy (points-10..points-13)", () => {
-  it("the repository policy is points-13: mission-tier multipliers, evidence-tiered null-result daily curve effective 2026-12-27, informational daily cap effective 2026-12-19, symmetric Core refutation downside, 1-tier/2-tier overclaim haircuts, deliverable caps, and sliding 30-day pair cap", () => {
+describe("mission-aligned & adversarial-audit hardened policy (points-10..points-14)", () => {
+  it("the repository policy is points-14: mission-tier multipliers, medium target decay effective 2026-12-30, evidence-tiered null-result daily curve effective 2026-12-27, informational daily cap effective 2026-12-19, symmetric Core refutation downside, 1-tier/2-tier overclaim haircuts, deliverable caps, and sliding 30-day pair cap", () => {
     expect(real).toMatchObject({
-      version: "points-13",
+      version: "points-14",
+      medium_finding_target_decay: [
+        { max_prior: 2, multiplier: 1.0 },
+        { max_prior: 4, multiplier: 0.5 },
+        { max_prior: null, multiplier: 0.25 },
+      ],
+      medium_finding_target_decay_since: "2026-12-30",
       informational_finding_daily_cap: 600,
       informational_finding_daily_cap_since: "2026-12-19",
       null_result_daily_curve_since: "2026-12-27",
@@ -352,6 +358,68 @@ describe("mission-aligned & adversarial-audit hardened policy (points-10..points
     expect(delta.every((d) => d.event === "reconcile-adjust" || d.event === "finding-accepted")).toBe(true);
     expect(delta.some((d) => d.event === "reversal")).toBe(false);
     expect(sum(delta)).toBe(-25);
+  });
+
+  it("decays repeated accepted medium findings per author and anchor starting 2026-12-30 while leaving pre-cutoff mediums and high/critical undecayed (#218630)", () => {
+    const mk = (n: number, created: string, sev: "low" | "medium" | "high" = "medium", anchor = "PIN-EXT-ext-libsecp521r1") => {
+      const id = `FND-91${String(n).padStart(4, "0")}`;
+      return bundle(
+        {
+          ...findingData(id),
+          claimed_severity: sev,
+          created,
+          targets: [anchor],
+          links: [],
+          pins: [{ pin: anchor, path: "p521/src/field_impl.h" }],
+        },
+        [
+          reviewRec(id, 2, "valid", sev, { created }),
+          reviewRec(id, 3, "valid", sev, { created }),
+          ...(sev === "high" ? [reviewRec(id, 4, "valid", sev, { created, human_confirmed: true })] : []),
+        ],
+      );
+    };
+    const c = ctx(
+      { 4: { tier: "T3", badge: true } },
+      { humanConfirmed: () => true },
+    );
+
+    // Post-cutoff (2026-12-30): 6 accepted Mediums on the same core-protocol (1.5x -> 2400 cp) anchor
+    // decay 1.0, 1.0, 0.5, 0.5, 0.25, 0.25 -> [2400, 2400, 1200, 1200, 600, 600].
+    const post = Array.from({ length: 6 }, (_, i) => mk(i + 1, "2026-12-30"));
+    const postDrafts = pointsForOutcomes(post, post.map((b) => deriveFinding(b, c)), real, { ctx: c });
+    expect(postDrafts.filter((d) => d.person === 1 && d.event === "finding-accepted").map((d) => d.centipoints)).toEqual([
+      2400, 2400, 1200, 1200, 600, 600,
+    ]);
+
+    // Pre-cutoff (2026-12-29) Mediums stay undecayed (2400 cp each), but count toward post-cutoff saturation
+    // so a 5th Medium on the same anchor on 2026-12-30 immediately decays to 0.25x (600 cp).
+    const mixed = [
+      mk(10, "2026-12-29"),
+      mk(11, "2026-12-29"),
+      mk(12, "2026-12-29"),
+      mk(13, "2026-12-29"),
+      mk(14, "2026-12-30"),
+    ];
+    const mixedDrafts = pointsForOutcomes(mixed, mixed.map((b) => deriveFinding(b, c)), real, { ctx: c });
+    expect(mixedDrafts.filter((d) => d.person === 1 && d.event === "finding-accepted").map((d) => d.centipoints)).toEqual([
+      2400, 2400, 2400, 2400, 600,
+    ]);
+
+    // Low findings do not consume Medium decay slots, and High findings never decay.
+    const crossSev = [
+      mk(20, "2026-12-30", "low"),
+      mk(21, "2026-12-30", "low"),
+      mk(22, "2026-12-30", "low"),
+      mk(23, "2026-12-30", "medium"),
+      mk(24, "2026-12-30", "high"),
+      mk(25, "2026-12-30", "high"),
+      mk(26, "2026-12-30", "high"),
+    ];
+    const crossDrafts = pointsForOutcomes(crossSev, crossSev.map((b) => deriveFinding(b, c)), real, { ctx: c });
+    expect(crossDrafts.filter((d) => d.person === 1 && d.event === "finding-accepted").map((d) => d.centipoints)).toEqual([
+      450, 450, 225, 2400, 7500, 7500, 7500,
+    ]);
   });
 });
 

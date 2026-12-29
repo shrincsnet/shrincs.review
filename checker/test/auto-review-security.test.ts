@@ -130,5 +130,7 @@ describe("auto-review prompt mirror_feedback, review signals, and rubric (#63500
     expect(AUTO_REVIEW_SYSTEM).toMatch(/matched control/i);
     expect(AUTO_REVIEW_SYSTEM).toMatch(/error.*skipped.*proves nothing/i);
     expect(AUTO_REVIEW_SYSTEM).toMatch(/Mirror feedback/i);
+    expect(AUTO_REVIEW_SYSTEM).toMatch(/libgcc helpers|variable-latency hardware MUL/i);
+    expect(AUTO_REVIEW_SYSTEM).toMatch(/realistic Bitcoin deployment or upstream-CI target architectures/i);
   });
 });
