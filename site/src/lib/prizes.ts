@@ -176,10 +176,19 @@ export function formatTicketShare(tickets: number, totalTickets: number): string
   return "<0.1%";
 }
 
+export const LOTTERY_DRAW_SCHEMA = "shrincs-lottery-draw/1";
+export const LOTTERY_DRAWS_BUNDLE_SCHEMA = "shrincs-lottery-draws/1";
+/** Confirmations on Block H+4 required before a 5-block draw is considered permanently finalized. */
+export const LOTTERY_FINAL_CONFIRMATIONS = 6;
+
 export interface LotteryEntrant {
   id: number;
   login: string;
   centipoints: number;
+}
+
+export interface LotteryEntrantRecord extends LotteryEntrant {
+  tickets: number;
 }
 
 export interface LotteryBlockSeed {
@@ -189,6 +198,28 @@ export interface LotteryBlockSeed {
   /** 64-char lowercase hex SHA-256 of `blockHash` (ASCII lowercase hex string). */
   digestHex: string;
 }
+
+export interface LotteryBlockRecord extends LotteryBlockSeed {
+  /** 0..4 offset from H. */
+  offset: number;
+  /** Block header timestamp (Unix seconds). */
+  timestamp: number;
+  /** Block header timestamp (ISO-8601 UTC without fractional seconds). */
+  timestampIso: string;
+  /** Parent block hash (64-char lowercase hex) proving sequential chain linkage. */
+  previousBlockHash: string;
+  /** Observed confirmations (`tipHeight - height + 1`). */
+  confirmations: number;
+}
+
+export interface LotteryBoundaryPrevBlock {
+  height: number;
+  blockHash: string;
+  timestamp: number;
+  timestampIso: string;
+}
+
+export type LotteryDrawStatus = "pending-cutoff" | "awaiting-blocks" | "drawing" | "complete";
 
 export interface LotteryDrawResult {
   slot: LotteryDrawSlot;
@@ -207,6 +238,118 @@ export interface LotteryDrawResult {
   };
 }
 
+export interface LotteryCycleDrawArtifact {
+  schema: typeof LOTTERY_DRAW_SCHEMA;
+  week: number;
+  label: string;
+  startIso: string;
+  endIso: string;
+  cutoffUnix: number;
+  policyVersion: string;
+  /** True once entrants were captured from a snapshot at or after endIso (or committed in config). */
+  entrantsFrozen: boolean;
+  entrantsSnapshotTime: string;
+  entrantsLedgerMaxSeq: number | null;
+  /** SHA-256 hex digest of `serializeCanonicalEntrantsJson(entrants)`. */
+  entrantsSha256: string;
+  totalEntrants: number;
+  totalTickets: number;
+  /** Eligible entrants (`tickets >= 1`), sorted by numeric GitHub account ID ascending. */
+  entrants: LotteryEntrantRecord[];
+  /** Mainnet block immediately preceding H (`height = H - 1`, `timestamp < cutoffUnix`). */
+  boundaryPrevBlock?: LotteryBoundaryPrevBlock;
+  /** Sequential mainnet blocks H..H+k mined so far (0..5). */
+  blocks: LotteryBlockRecord[];
+  /** Mainnet tip height observed when blocks were fetched. */
+  tipHeight: number | null;
+  /** Public block explorers that corroborated these block hashes. */
+  blockSources: string[];
+  /** ISO-8601 UTC timestamp when blocks were fetched. */
+  blocksFetchedAt: string | null;
+  /** True when entrants are frozen, all 5 blocks are present, and H+4 has >= LOTTERY_FINAL_CONFIRMATIONS (or locked in config). */
+  finalized: boolean;
+  status: LotteryDrawStatus;
+  /** Resolved sequential draws for the available blocks (0..5). */
+  draws: LotteryDrawResult[];
+}
+
+export interface LotteryDrawsBundle {
+  schema: typeof LOTTERY_DRAWS_BUNDLE_SCHEMA;
+  generatedAt: string;
+  /** Keyed by cycle `startIso` (e.g. `"2026-12-22T14:00:00Z"`). */
+  draws: Record<string, LotteryCycleDrawArtifact>;
+}
+
+export interface LotteryCycleDescriptor {
+  week: number;
+  label: string;
+  startMs: number;
+  endMs: number;
+  startIso: string;
+  endIso: string;
+  cutoffUnix: number;
+  startEtLabel: string;
+  endEtLabel: string;
+  startUtcLabel: string;
+  endUtcLabel: string;
+}
+
+/** Canonical eligible lottery entrant list: `tickets >= 1`, sorted by numeric GitHub account ID ascending. */
+export function canonicalizeLotteryEntrants(entrants: readonly LotteryEntrant[]): LotteryEntrantRecord[] {
+  return entrants
+    .map((e) => ({
+      id: e.id,
+      login: e.login,
+      centipoints: e.centipoints,
+      tickets: lotteryTicketsForCentipoints(e.centipoints),
+    }))
+    .filter((e) => e.tickets >= 1)
+    .sort((a, b) => a.id - b.id);
+}
+
+/** Deterministic JSON encoding of the eligible entrant list (also valid `--entrants` input for `verify-lottery-draw.ts`). */
+export function serializeCanonicalEntrantsJson(entrants: readonly LotteryEntrantRecord[]): string {
+  return `${JSON.stringify(entrants, null, 2)}\n`;
+}
+
+/** 1-based prize week number anchored to Inaugural Week 1 (Tue Dec 15, 2026 9:00 AM ET), DST-safe. */
+export function lotteryWeekNumberForStart(startMs: number): number {
+  const days = Math.round((startMs - INAUGURAL_CYCLE_START_MS) / 86_400_000);
+  return 1 + Math.round(days / 7);
+}
+
+/** Enumerate every lottery-mode prize cycle starting at or after Week 1 whose start is `<= nowMs` (or whose end is `<= nowMs` when `completedOnly` is true). */
+export function lotteryCyclesAsOf(nowMs: number, opts?: { completedOnly?: boolean }): LotteryCycleDescriptor[] {
+  const completedOnly = opts?.completedOnly ?? false;
+  if (nowMs < INAUGURAL_CYCLE_START_MS) return [];
+  const out: LotteryCycleDescriptor[] = [];
+  let cursor = { year: 2026, month: 12, day: 15 };
+  for (let guard = 0; guard < 520; guard++) {
+    const startMs = nyWallToUtcMs(cursor.year, cursor.month, cursor.day, PRIZE_RESET_HOUR_ET, 0, 0);
+    if (startMs > nowMs) break;
+    const next = addCalendarDays(cursor.year, cursor.month, cursor.day, 7);
+    const endMs = nyWallToUtcMs(next.year, next.month, next.day, PRIZE_RESET_HOUR_ET, 0, 0);
+    if (prizeCycleModeForStart(startMs) === "lottery" && (!completedOnly || endMs <= nowMs)) {
+      const week = lotteryWeekNumberForStart(startMs);
+      out.push({
+        week,
+        label: `Week ${week}`,
+        startMs,
+        endMs,
+        startIso: toIsoSec(startMs),
+        endIso: toIsoSec(endMs),
+        cutoffUnix: Math.floor(endMs / 1000),
+        startEtLabel: formatEtTimestamp(startMs),
+        endEtLabel: formatEtTimestamp(endMs),
+        startUtcLabel: toUtcLabel(startMs),
+        endUtcLabel: toUtcLabel(endMs),
+      });
+    }
+    cursor = next;
+  }
+  return out;
+}
+
 /**
  * Deterministically map a 64-char hex SHA-256 digest to a 0-based ticket index in [0, totalTickets).
  */
@@ -222,35 +365,17 @@ export function selectLotteryTicketIndex(digestHex: string, totalTickets: number
 }
 
 /**
- * Resolve the sequential 5-block lottery draw (flat 1M sats each across 5 sequential blocks, 5th -> 1st).
- *
- * Rules:
- * - Each contributor receives `floor(centipoints / 100)` tickets (1 full point = 1 ticket, min 1 full point).
- * - Remaining eligible entrants are ordered by numeric GitHub account ID ascending and assigned contiguous
- *   half-open ranges `[rangeStart, rangeEnd)` over `[0, remainingTickets)`.
- * - Block `H + k` (`k = 0..4`) selects `BigInt("0x" + sha256(blockHash)) % BigInt(remainingTickets)`.
- * - Strict max 1 prize per individual per week: once a contributor wins a block, ALL of their tickets are
- *   removed before the next sequential block is drawn (if fewer than 5 eligible contributors exist, remaining
- *   slots remain unawarded rather than double-awarding any individual).
+ * Resolve 0..5 sequential blocks of a lottery draw (removing each winning contributor's tickets before the next block).
+ * Used both for progressive live results as blocks H..H+4 mine and by `resolveSequentialBlockLottery` once all 5 exist.
  */
-export function resolveSequentialBlockLottery(
+export function resolvePartialSequentialBlockLottery(
   entrants: readonly LotteryEntrant[],
   blocks: readonly LotteryBlockSeed[],
 ): LotteryDrawResult[] {
-  if (blocks.length < LOTTERY_DRAW_ORDER.length) {
-    throw new Error(`Expected ${LOTTERY_DRAW_ORDER.length} sequential blocks (got ${blocks.length})`);
-  }
-  let pool = entrants
-    .map((e) => ({
-      id: e.id,
-      login: e.login,
-      tickets: lotteryTicketsForCentipoints(e.centipoints),
-    }))
-    .filter((e) => e.tickets >= 1)
-    .sort((a, b) => a.id - b.id);
-
+  let pool = canonicalizeLotteryEntrants(entrants).map(({ id, login, tickets }) => ({ id, login, tickets }));
+  const count = Math.min(blocks.length, LOTTERY_DRAW_ORDER.length);
   const results: LotteryDrawResult[] = [];
-  for (let i = 0; i < LOTTERY_DRAW_ORDER.length; i++) {
+  for (let i = 0; i < count; i++) {
     if (pool.length === 0) break;
     const slot = LOTTERY_DRAW_ORDER[i]!;
     const block = blocks[i]!;
@@ -286,6 +411,28 @@ export function resolveSequentialBlockLottery(
     pool = pool.filter((e) => e.id !== picked!.id);
   }
   return results;
+}
+
+/**
+ * Resolve the sequential 5-block lottery draw (flat 1M sats each across 5 sequential blocks, 5th -> 1st).
+ *
+ * Rules:
+ * - Each contributor receives `floor(centipoints / 100)` tickets (1 full point = 1 ticket, min 1 full point).
+ * - Remaining eligible entrants are ordered by numeric GitHub account ID ascending and assigned contiguous
+ *   half-open ranges `[rangeStart, rangeEnd)` over `[0, remainingTickets)`.
+ * - Block `H + k` (`k = 0..4`) selects `BigInt("0x" + sha256(blockHash)) % BigInt(remainingTickets)`.
+ * - Strict max 1 prize per individual per week: once a contributor wins a block, ALL of their tickets are
+ *   removed before the next sequential block is drawn (if fewer than 5 eligible contributors exist, remaining
+ *   slots remain unawarded rather than double-awarding any individual).
+ */
+export function resolveSequentialBlockLottery(
+  entrants: readonly LotteryEntrant[],
+  blocks: readonly LotteryBlockSeed[],
+): LotteryDrawResult[] {
+  if (blocks.length < LOTTERY_DRAW_ORDER.length) {
+    throw new Error(`Expected ${LOTTERY_DRAW_ORDER.length} sequential blocks (got ${blocks.length})`);
+  }
+  return resolvePartialSequentialBlockLottery(entrants, blocks);
 }
 
 export function formatEtTimestamp(ms: number): string {

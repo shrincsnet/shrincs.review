@@ -142,6 +142,7 @@ function runAstroWorker(opts: {
   heapMb: number;
   preloadedJson: string;
   apiSnapshot?: string;
+  lotteryDrawsFile?: string;
   children: Set<ChildProcess>;
 }): Promise<void> {
   return new Promise((done, fail) => {
@@ -152,6 +153,7 @@ function runAstroWorker(opts: {
       SITE_SHARD_COUNT: String(opts.shardCount),
       SITE_SHARD_INDEX: String(opts.shardIndex),
       ...(opts.apiSnapshot ? { API_SNAPSHOT: opts.apiSnapshot } : {}),
+      ...(opts.lotteryDrawsFile ? { LOTTERY_DRAWS_FILE: opts.lotteryDrawsFile } : {}),
     };
     // Prevent an outer NODE_OPTIONS=--max-old-space-size=12288 from multiplying across N parallel workers on 16 GB runners.
     delete env.NODE_OPTIONS;
@@ -323,6 +325,17 @@ async function main(): Promise<void> {
       }
     }
 
+    let workerLotteryDrawsFile: string | undefined;
+    const rawLotteryEnv = process.env.LOTTERY_DRAWS_FILE?.trim();
+    if (rawLotteryEnv) {
+      const fromCwd = resolveFromCwd(rawLotteryEnv, "");
+      workerLotteryDrawsFile = existsSync(fromCwd)
+        ? fromCwd
+        : !isAbsolute(rawLotteryEnv) && existsSync(resolve(SITE_DIR, rawLotteryEnv))
+          ? resolve(SITE_DIR, rawLotteryEnv)
+          : fromCwd;
+    }
+
     const totalRecords =
       repo.tasks.length +
       repo.graveyard.length +
@@ -378,6 +391,7 @@ async function main(): Promise<void> {
         heapMb: k === 0 ? primaryHeapMb : workerHeapMb,
         preloadedJson,
         apiSnapshot: workerApiSnapshot,
+        lotteryDrawsFile: workerLotteryDrawsFile,
         children,
       }),
     );

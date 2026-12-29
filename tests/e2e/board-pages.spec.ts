@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -632,6 +633,166 @@ test.describe("leaderboard", () => {
     await page.setContent(readFileSync(join(out, "leaderboards/index.html"), "utf8"));
     await expect(page.locator("[data-lb-rules]")).toContainText("Week 2 5-block sequential lottery drawing (1 full point = 1 ticket, flat 1M sats per place, max 1 prize per person)");
     await expect(page.locator("[data-lb-prizes]")).toContainText("Week 2 lottery: 5M sats drawn across 5 sequential Bitcoin blocks (flat 1M sats each");
+  });
+
+  test("/prizes/ displays self-evident auditable Week 2 draw results, static JSON proofs, and passes in-browser WebCrypto audit", async ({ page }) => {
+    test.skip(test.info().project.name !== "chromium", "one isolated fixture build for post-cutoff Week 2 draw results");
+    test.setTimeout(240_000);
+    const snapshot = JSON.parse(readFileSync(resolve("tests/fixtures/api-snapshot.json"), "utf8"));
+    snapshot.generated_at = "2026-12-29T15:30:00Z";
+    const baseSeq = (snapshot.ledger as Array<{ seq: number }>).reduce((m, e) => Math.max(m, e.seq), 0);
+    const mkEntry = (offset: number, person: number, centipoints: number, event: string, subject: string, at: string) => ({
+      seq: baseSeq + offset,
+      person,
+      centipoints,
+      event,
+      subject,
+      policy_version: "points-12",
+      at,
+      agent: null,
+      reverses: null,
+    });
+    snapshot.ledger.push(
+      mkEntry(1, 9000002, 3075, "finding-accepted", "FND-900002", "2026-12-23T12:00:00Z"),
+      mkEntry(2, 9000003, 1525, "review-matched", "FND-900002", "2026-12-24T12:00:00Z"),
+      mkEntry(3, 9000004, 800, "review-matched", "FND-900002", "2026-12-25T12:00:00Z"),
+      mkEntry(4, 9000005, 500, "null-result-accepted", "GRV-900001", "2026-12-26T12:00:00Z"),
+      mkEntry(5, 9000007, 250, "review-matched", "FND-900002", "2026-12-27T12:00:00Z"),
+    );
+
+    const entrants = [
+      { id: 9000002, login: "bob-fixture", centipoints: 3075, tickets: 30 },
+      { id: 9000003, login: "carol-fixture", centipoints: 1525, tickets: 15 },
+      { id: 9000004, login: "dave-fixture", centipoints: 800, tickets: 8 },
+      { id: 9000005, login: "erin-fixture", centipoints: 500, tickets: 5 },
+      { id: 9000007, login: "grace-fixture", centipoints: 250, tickets: 2 },
+    ];
+    const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    const entrantsSha256 = sha(`${JSON.stringify(entrants, null, 2)}\n`);
+    const prevHash = sha("fixture-block-982111");
+    const blocks = [0, 1, 2, 3, 4].map((offset) => {
+      const height = 982112 + offset;
+      const blockHash = sha(`fixture-block-${height}`);
+      const previousBlockHash = offset === 0 ? prevHash : sha(`fixture-block-${height - 1}`);
+      const timestamp = 1798552800 + 300 + offset * 600;
+      return {
+        offset,
+        height,
+        blockHash,
+        timestamp,
+        timestampIso: new Date(timestamp * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+        previousBlockHash,
+        digestHex: sha(blockHash),
+        confirmations: 10 - offset,
+      };
+    });
+    const bundle = {
+      schema: "shrincs-lottery-draws/1",
+      generatedAt: "2026-12-29T15:30:00Z",
+      draws: {
+        "2026-12-22T14:00:00Z": {
+          schema: "shrincs-lottery-draw/1",
+          week: 2,
+          label: "Week 2",
+          startIso: "2026-12-22T14:00:00Z",
+          endIso: "2026-12-29T14:00:00Z",
+          cutoffUnix: 1798552800,
+          policyVersion: "points-12",
+          entrantsFrozen: true,
+          entrantsSnapshotTime: "2026-12-29T14:05:00Z",
+          entrantsLedgerMaxSeq: baseSeq + 5,
+          entrantsSha256,
+          totalEntrants: entrants.length,
+          totalTickets: 60,
+          entrants,
+          boundaryPrevBlock: {
+            height: 982111,
+            blockHash: prevHash,
+            timestamp: 1798552500,
+            timestampIso: new Date(1798552500 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"),
+          },
+          blocks,
+          tipHeight: 982121,
+          blockSources: ["mempool.space", "blockstream.info"],
+          blocksFetchedAt: "2026-12-29T15:30:00Z",
+          finalized: true,
+          status: "complete",
+          draws: [],
+        },
+      },
+    };
+
+    const inputSnap = test.info().outputPath("week2-drawn-snap.json");
+    const inputDraws = test.info().outputPath("week2-drawn-bundle.json");
+    const out = test.info().outputPath("dist-week2-drawn");
+    writeFileSync(inputSnap, JSON.stringify(snapshot));
+    writeFileSync(inputDraws, JSON.stringify(bundle));
+    buildIsolatedFixtureSite(test.info().outputPath("site-week2-drawn"), out, {
+      API_SNAPSHOT: inputSnap,
+      LOTTERY_DRAWS_FILE: inputDraws,
+    });
+
+    // Verify emitted static JSON audit files
+    const drawJsonRaw = readFileSync(join(out, "prizes/draws/week-2.json"), "utf8");
+    const entrantsJsonRaw = readFileSync(join(out, "prizes/draws/week-2-entrants.json"), "utf8");
+    const drawJson = JSON.parse(drawJsonRaw);
+    expect(drawJson.status).toBe("complete");
+    expect(drawJson.draws).toHaveLength(5);
+    expect(new Set(drawJson.draws.map((d: { winner: { id: number } }) => d.winner.id)).size).toBe(5);
+    expect(sha(entrantsJsonRaw)).toBe(entrantsSha256);
+
+    // Serve the built HTML + JSON + JS over Playwright routing on the test origin so WebCrypto runs in a secure context
+    const html = readFileSync(join(out, "prizes/index.html"), "utf8");
+    const auditJs = readFileSync(resolve("site/public/js/lottery-audit.js"), "utf8");
+    await page.route("**/prizes/draws/week-2.json", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: drawJsonRaw }),
+    );
+    await page.route("**/js/lottery-audit.js", (route) =>
+      route.fulfill({ status: 200, contentType: "application/javascript", body: auditJs }),
+    );
+    await page.route("**/prizes/", (route) =>
+      route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: html }),
+    );
+
+    await page.goto("/prizes/");
+    const resultsSection = page.locator("[data-lottery-results='2']");
+    await expect(resultsSection).toHaveAttribute("data-lottery-status", "complete");
+    await expect(resultsSection.locator("h2")).toHaveText("Week 2 lottery draw results");
+    await expect(resultsSection.locator("[data-lottery-results-summary]")).toContainText("All 5 winners drawn");
+    await expect(resultsSection.locator("[data-lottery-result-draw]")).toHaveCount(5);
+    for (const n of [1, 2, 3, 4, 5]) {
+      const row = resultsSection.locator(`[data-lottery-result-draw='${n}']`);
+      await expect(row).toHaveAttribute("data-lottery-result-state", "drawn");
+      await expect(row.locator(`[data-lottery-block-link='${n}']`)).toHaveAttribute(
+        "href",
+        `https://mempool.space/block/${blocks[n - 1]!.blockHash}`,
+      );
+      await expect(row.locator(`[data-lottery-winner='${n}'] a[data-person]`)).toHaveCount(1);
+    }
+    await expect(resultsSection.locator("[data-lottery-boundary]")).toContainText("#982,111");
+    await expect(resultsSection.locator("[data-lottery-boundary]")).toContainText("mempool.space and blockstream.info");
+    await expect(resultsSection.locator("[data-lottery-entrants-download]")).toHaveAttribute(
+      "href",
+      "/prizes/draws/week-2-entrants.json",
+    );
+    await expect(resultsSection.locator("[data-lottery-cli-cmd]")).toContainText("verify-lottery-draw.ts --entrants week-2-entrants.json --start-height 982112");
+
+    // In-browser WebCrypto verifier confirms all 5 draws and unlocks interactive entrant lookup
+    await expect(resultsSection.locator("[data-lottery-verify-status]")).toHaveAttribute("data-verify-state", "verified");
+    await expect(resultsSection.locator("[data-lottery-verify-status]")).toContainText("Browser audit passed");
+    await resultsSection.locator("[data-lottery-lookup-input]").fill("bob-fixture");
+    await expect(resultsSection.locator("[data-lottery-lookup-output]")).toContainText("@bob-fixture (ID 9000002, 30 tickets)");
+    await expect(resultsSection.locator("[data-lottery-lookup-output]")).toContainText("WON");
+
+    // No raw ISO timestamps outside <time>, no $, no emojis
+    expect(await page.locator("main").innerText()).not.toContain("$");
+    expect(await page.locator("main").innerText()).not.toMatch(/[\p{Extended_Pictographic}★☆]/u);
+    const bareIso = await page.evaluate(() => {
+      const clone = document.querySelector("main")!.cloneNode(true) as HTMLElement;
+      for (const el of clone.querySelectorAll("[data-snapshot-time], time")) el.remove();
+      return clone.textContent ?? "";
+    });
+    expect(bareIso).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
   });
 });
 
