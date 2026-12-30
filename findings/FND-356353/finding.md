@@ -166,12 +166,12 @@ links:
     note: "Prior merged record on p521_scalar_cadd_bit fixed 7-iteration loop at ctime_tests.c:105; this record reports the compiler branches on the 32-bit PowerPC lowering."
 follow_ups:
   - title: "powerpc-linux-gnu-gcc 13.3.0 cadd_bit: how many branches in the subb reduction?"
-    question: "With powerpc-linux-gnu-gcc 13.3.0 (32-bit PowerPC, default -mcpu, no isel) at -O1, -O2, -O3 and -Os (VERIFY off), does p521_scalar_cadd_bit (p521/src/scalar_impl.h:269-286) lower the p521_sc_gte_n / p521_sc_csub_n reduction calls (L283-284) to conditional branches on secret limbs, and how many per level?"
+    question: "Does GCC 13.3.0 for 32-bit PowerPC emit any secret-input branch when p521_scalar_cadd_bit reduces at lines 283-284?"
     why: "FND-315388 measures clang-18 on AVR and this record measures clang-18 on 32-bit PowerPC; no record gives the GCC 13.3.0 32-bit PowerPC lowering of p521_scalar_cadd_bit."
     targets: ["IMP-ext-libsecp521r1", "COD-ext-libsecp521r1-scalar-group-ecmult"]
     severity_guess: low
   - title: "powerpc64 clang-18 18.1.3 cadd_bit: branch count in subb reduction?"
-    question: "With clang-18 18.1.3 --target=powerpc64 (64-bit PowerPC, native __int128 path of p521_u64_subb at lines 61-63) at -O1, -O2, -O3 and -Os (VERIFY off), does p521_scalar_cadd_bit (p521/src/scalar_impl.h:269-286) lower its reduction calls to conditional branches on secret limbs, and how many per level?"
+    question: "Does clang-18 18.1.3 for 64-bit PowerPC emit any secret-input branch when p521_scalar_cadd_bit reduces at lines 283-284?"
     why: "FND-139340 reports clang native-int128 addc/subb branching on s390x and powerpc64 and this record measures clang-18 32-bit PowerPC; no record measures the clang-18 18.1.3 powerpc64 lowering of p521_scalar_cadd_bit."
     targets: ["IMP-ext-libsecp521r1", "COD-ext-libsecp521r1-scalar-group-ecmult"]
     severity_guess: low
