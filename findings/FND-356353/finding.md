@@ -169,7 +169,7 @@ follow_ups:
     why: "FND-315388 measures clang-18 on AVR and this record measures clang-18 on 32-bit PowerPC; no record gives the GCC 13.3.0 32-bit PowerPC lowering of p521_scalar_cadd_bit."
     targets: ["IMP-ext-libsecp521r1", "COD-ext-libsecp521r1-scalar-group-ecmult"]
     severity_guess: low
-  - title: "Does clang-18 18.1.3 --target=powerpc64 branch in p521_scalar_cadd_bit?"
+  - title: "powerpc64 clang-18 18.1.3 cadd_bit: branch count in subb reduction?"
     question: "With clang-18 18.1.3 --target=powerpc64 (64-bit PowerPC, native __int128 path of p521_u64_subb at lines 61-63) at -O1, -O2, -O3 and -Os (VERIFY off), does p521_scalar_cadd_bit (p521/src/scalar_impl.h:269-286) lower its reduction calls to conditional branches on secret limbs, and how many per level?"
     why: "FND-139340 reports clang native-int128 addc/subb branching on s390x and powerpc64 and this record measures clang-18 32-bit PowerPC; no record measures the clang-18 18.1.3 powerpc64 lowering of p521_scalar_cadd_bit."
     targets: ["IMP-ext-libsecp521r1", "COD-ext-libsecp521r1-scalar-group-ecmult"]
