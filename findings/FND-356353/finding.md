@@ -164,7 +164,7 @@ links:
     target: "GRV-092108"
     note: "Prior merged record on p521_scalar_cadd_bit fixed 7-iteration loop at ctime_tests.c:105; this record reports the compiler branches on the 32-bit PowerPC lowering."
 follow_ups:
-  - title: "Does powerpc-linux-gnu-gcc 13.3.0 branch in p521_scalar_cadd_bit on secret borrows?"
+  - title: "powerpc-linux-gnu-gcc 13.3.0 cadd_bit: how many branches in the subb reduction?"
     question: "With powerpc-linux-gnu-gcc 13.3.0 (32-bit PowerPC, default -mcpu, no isel) at -O1, -O2, -O3 and -Os (VERIFY off), does p521_scalar_cadd_bit (p521/src/scalar_impl.h:269-286) lower the p521_sc_gte_n / p521_sc_csub_n reduction calls (L283-284) to conditional branches on secret limbs, and how many per level?"
     why: "FND-315388 measures clang-18 on AVR and this record measures clang-18 on 32-bit PowerPC; no record gives the GCC 13.3.0 32-bit PowerPC lowering of p521_scalar_cadd_bit."
     targets: ["IMP-ext-libsecp521r1", "COD-ext-libsecp521r1-scalar-group-ecmult"]
