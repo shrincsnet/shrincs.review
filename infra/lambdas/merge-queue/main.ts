@@ -15,11 +15,13 @@ import { GitHubClient, GitHubError, RateLimitedError } from "../lib/github.ts";
 import { retryDelay, runHttpClient } from "../lib/http-attempt.ts";
 import type { FetchLike, FunctionInvoker, ObjectStore, TokenSource } from "../lib/ports.ts";
 import { MergeQueue, type MergeQueueEvent, type MergeQueueResult } from "./handler.ts";
-import { CheckRunsTruncatedError, type CheckRun, type MergeQueueConfig, type MergeQueueGithubPort, type OpenPull, type PullDetail, type PullSummary, type QueueGroup, type ScanCursorState } from "./ports.ts";
+import { CheckRunsTruncatedError, type CheckRun, type MergeQueueConfig, type MergeQueueGithubPort, type OpenPull, type PrGateBackoffState, type PullDetail, type PullSummary, type QueueGroup, type ScanCursorState } from "./ports.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 
 export const REQUIRED_ENV = ["AWS_REGION", "CONTENT_REPO", "BROKER_FUNCTION_NAME"] as const; // broker-merge
 export const SCAN_CURSOR_KEY = "merge-queue/scan-cursor.json";
+/** The scan's missing-gate request history per PR head (handler.ts PR_GATE_BACKOFF_BASE_MS), next to the cursor. */
+export const PR_GATE_BACKOFF_KEY = "merge-queue/pr-gate-backoff.json";
 export const DIRECT_MERGE_RETRY_DELAYS_MS: readonly number[] = [250, 500, 900, 1500, 2200];
 export const DIRECT_MERGE_RETRY_JITTER_MS = 200;
 export const POLICY_CACHE_MS = 5 * 60_000;
@@ -301,24 +303,45 @@ export function githubPort(
   return {
     listOpenPulls: (q) => runHttpClient(Effect.gen(function* () {
       type Page = { repository: { pullRequests: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: (OpenPullNode | null)[] | null } | null } | null } | undefined;
-      const ciGate = Boolean(q.ciMergeGroupCheck);
-      const maxWithChecks = ciGate ? 20 : 50;
-      const read = (gateEnabled = withGate) => Effect.tryPromise({
-        try: () => gh.graphql<Page>(openPullsQuery(gateEnabled, ciGate, Boolean(q.recordFiles)), {
-          owner, name, base: q.base, first: gateEnabled ? Math.min(q.first, maxWithChecks) : q.first, after: q.after ?? null,
-          ...(gateEnabled ? { gate: q.gateCheckName, ...(ciGate ? { ciGate: q.ciMergeGroupCheck } : {}) } : {}),
-        }),
+      // When recordFiles is enabled (handOffRecordsToTrain), decouple missing-gate detection from ciMergeGroupRuns
+      // so the listing retains page size 50 and full checkRuns(first: 10) for shrincs-gate without tripping GraphQL
+      // RESOURCE_LIMITS_EXCEEDED; non-record candidates still verify ciMergeGroup over REST in consider().
+      const ciGate = Boolean(q.ciMergeGroupCheck) && !q.recordFiles;
+      let usedCiGate = withGate && ciGate;
+      const read = (gateEnabled = withGate, ciGateEnabled = ciGate) => Effect.tryPromise({
+        try: () => {
+          usedCiGate = gateEnabled && ciGateEnabled;
+          const maxWithChecks = ciGateEnabled ? 20 : 50;
+          return gh.graphql<Page>(openPullsQuery(gateEnabled, ciGateEnabled, Boolean(q.recordFiles)), {
+            owner, name, base: q.base, first: gateEnabled ? Math.min(q.first, maxWithChecks) : q.first, after: q.after ?? null,
+            ...(gateEnabled ? { gate: q.gateCheckName, ...(ciGateEnabled ? { ciGate: q.ciMergeGroupCheck } : {}) } : {}),
+          });
+        },
         catch: (e) => e,
       });
+      const fallbackWithoutGate = (e: GitHubError) => {
+        // A transient GraphQL resource ceiling falls back for this page only; permission refusals latch `withGate = false`.
+        const resourceLimit = typeof e.detail === "string" && e.detail.includes("RESOURCE_LIMITS_EXCEEDED");
+        if (!resourceLimit) withGate = false;
+        warn("merge-queue.listing-without-gate", { detail: e.detail });
+        return read(false, false);
+      };
       const page = yield* read().pipe(
         Effect.catchIf(
           (e): e is GitHubError => withGate && e instanceof GitHubError && e.status === 200,
           (e) => {
-            // A transient GraphQL resource ceiling falls back for this page only; permission refusals latch `withGate = false`.
             const resourceLimit = typeof e.detail === "string" && e.detail.includes("RESOURCE_LIMITS_EXCEEDED");
-            if (!resourceLimit) withGate = false;
-            warn("merge-queue.listing-without-gate", { detail: e.detail });
-            return read(false);
+            if (ciGate && resourceLimit) {
+              // Drop only the optional ciRuns alias first so gateRuns and page size 50 survive RESOURCE_LIMITS_EXCEEDED.
+              warn("merge-queue.listing-without-ci-gate", { detail: e.detail });
+              return read(true, false).pipe(
+                Effect.catchIf(
+                  (e2): e2 is GitHubError => e2 instanceof GitHubError && e2.status === 200,
+                  fallbackWithoutGate,
+                ),
+              );
+            }
+            return fallbackWithoutGate(e);
           },
         ),
       );
@@ -335,7 +358,7 @@ export function githubPort(
           queued: !!n.mergeQueueEntry,
           removed: (n.timelineItems?.nodes ?? []).filter((e): e is { createdAt: string; reason?: string | null } => e !== null && e !== undefined).map((e) => ({ at: e.createdAt, reason: e.reason ?? null })),
           updated_at: n.updatedAt, gateRuns: gateRuns(n),
-          ...(ciGate && withGate ? { ciMergeGroupRuns: ciMergeGroupRuns(n) } : {}),
+          ...(usedCiGate ? { ciMergeGroupRuns: ciMergeGroupRuns(n) } : {}),
           ...(n.files && n.changedFiles !== undefined && (n.files.nodes ?? []).filter((f) => f !== null && f !== undefined).length === n.changedFiles
             ? { files: (n.files.nodes ?? []).filter((f): f is { path: string; changeType: string } => f !== null && f !== undefined).map((f) => ({ filename: f.path, status: f.changeType === "ADDED" ? "added" : f.changeType.toLowerCase() })) } : {}),
         })),
@@ -501,6 +524,29 @@ export function makeMergeQueueHandlerEffect(env: Record<string, string | undefin
       )),
     } : {}),
   };
+  // Missing or unreadable: undefined (an empty map), so every gate-missing head is asked as if never asked.
+  const prGateBackoff = cursorBucket && cursorStore ? {
+    load: (): Promise<PrGateBackoffState | undefined> => Effect.runPromise(Effect.gen(function* () {
+      const raw = yield* Effect.tryPromise({ try: () => cursorStore.get(cursorBucket, PR_GATE_BACKOFF_KEY), catch: (err) => err });
+      if (!raw) return undefined;
+      const parsed = yield* Effect.try({ try: () => JSON.parse(raw.toString("utf8")) as unknown, catch: (err) => err });
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return yield* Effect.fail(new Error("pr-gate backoff state is not an object"));
+      return parsed as PrGateBackoffState;
+    }).pipe(
+      Effect.catch((err) => Effect.sync(() => {
+        log.warn("merge-queue.pr-gate-backoff-load-failed", { error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) });
+        return undefined;
+      })),
+    )),
+    save: (state: PrGateBackoffState): Promise<void> => Effect.runPromise(Effect.tryPromise({
+      try: () => cursorStore.put(cursorBucket, PR_GATE_BACKOFF_KEY, JSON.stringify(state), { contentType: "application/json" }),
+      catch: (err) => err,
+    }).pipe(
+      Effect.catch((err) => Effect.sync(() => {
+        log.warn("merge-queue.pr-gate-backoff-save-failed", { error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) });
+      })),
+    )),
+  } : undefined;
   let cachedPolicy: { at: number; globs: string[] } | undefined;
   const loadPlatformGlobs = Effect.fnUntraced(function* (gh: GitHubClient) {
     const now = yield* Clock.currentTimeMillis;
@@ -550,6 +596,7 @@ export function makeMergeQueueHandlerEffect(env: Record<string, string | undefin
       requestGroupGate,
       requestPrGate,
       scanCursor,
+      ...(prGateBackoff ? { prGateBackoff } : {}),
       onRateLimited,
     });
     return yield* queue.runEffect(event ?? {});

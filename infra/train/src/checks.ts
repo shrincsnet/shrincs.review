@@ -65,6 +65,15 @@ const ALLOWED_CHECK_ENV_KEYS = new Set([
   "XDG_CONFIG_HOME",
   "NO_COLOR",
   "CI",
+  // Checker validate SQLite/worker caches and Vitest disk module cache (shrincs-train-checker.service & checker-main.ts).
+  // Stripping these broke both caches on 2026-12-25: validate ran ~105-126s and seed-baseline ~48s (319s checks/cycle).
+  "SHRINCS_VALIDATE_CACHE",
+  "SHRINCS_VALIDATE_CACHE_DIR",
+  "SHRINCS_VALIDATE_WORKERS",
+  "SHRINCS_VALIDATE_BATCH_DIR",
+  "SHRINCS_VITEST_CACHE_DIR",
+  "SHRINCS_VITEST_MAX_WORKERS",
+  "VITEST_FS_MODULE_CACHE_PATH",
 ]);
 
 /** Build an explicit non-secret child environment so untrusted PR trees never inherit operator tokens (e.g. GH_TOKEN, AWS_*). */
@@ -149,7 +158,8 @@ const ERROR_LINE = /^error ([^\s:]+): (.*)$/gm;
 const RECORD_ID_IN_PATH = /(?:^|\/)((?:GRV|FND|LEAD|REV|COV)-\d+)(?:\/|\.md$)/;
 const FOLLOW_UP_DUP_ID = /\[follow-up\.duplicate\].*\bduplicates\s+(?:LEAD-auto-)?((?:GRV|FND|LEAD|REV|COV)-\d+)/;
 const FOLLOW_UP_PROMOTED_TWICE_ID = /\[follow-up\.promoted-twice\].*\balready promoted by\s+((?:GRV|FND|LEAD|REV|COV)-\d+)/;
-const PRIOR_WORK_CITED_IDS = /\[prior-work\.citation-required\].*\(([^)]+)\)/;
+/** The IDs after "prior swarm records". The message has more brackets later ("type cites or refines"). */
+export const PRIOR_WORK_CITED_IDS = /\[prior-work\.citation-required\].*? prior swarm records \(([^)]+)\)/;
 const SINGLE_RECORD_ID = /^(?:GRV|FND|COV)-\d+$/;
 
 /**

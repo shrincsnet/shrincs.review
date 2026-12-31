@@ -13,7 +13,9 @@ import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import type { Designation } from "../../../checker/src/auto-review.ts";
 import { loadGovernance, loadRepo } from "../../../checker/src/loader.ts";
 import { loadPolicy } from "../../../checker/src/policy.ts";
+import { ArchiveCheckout } from "../hygiene/archive-checkout.ts";
 import {
+  BaseArchiveCache,
   DesignationsCache,
   DOWNLOAD_RETRY_DELAYS_MS,
   HeadTrees,
@@ -38,6 +40,7 @@ import {
   validateMergeTreeEffect,
   type TrustedConfig,
 } from "../hygiene/adapters.ts";
+import { makeLogger } from "../lib/env.ts";
 import { BudgetExhaustedError, GitHubError, RateLimitedError, type GitHubClient } from "../lib/github.ts";
 import { TaskApiError, type TaskApiClient } from "../lib/task-api.ts";
 import type { NormalizedEvent } from "../webhook-ingest/core.ts";
@@ -216,6 +219,97 @@ describe("StepTimes.timeEffect", () => {
 
     expect(times.report()).toEqual({ ok: 15, fail: 25, interrupted: 30, total: 70 });
   }));
+});
+
+describe("BaseArchiveCache full-reload timing", () => {
+  it("times the snapshot and index builds of a cold load and logs before and after them; a hit builds and logs nothing", async () => {
+    // 2026-12-28: ensurePrepared was about 89% of full-reload:cold time (median ~286 s) and recorded no step, and the
+    // 600 s timeouts never print hygiene.done, so nothing showed where a timed-out reload was.
+    const scratch = makeScratch();
+    const lines: Record<string, unknown>[] = [];
+    const log = makeLogger({ fn: "hygiene" }, (line) => lines.push(JSON.parse(line) as Record<string, unknown>));
+    const cache = new BaseArchiveCache(() => false, log);
+    const policy = makeTrusted().policy;
+    const secret = "SECRET-RECORD-BODY";
+    const files: Record<string, string> = {
+      "baseline/CURRENT": "R4\n",
+      "tasks/TASK-000001.md": `---\nid: TASK-000001\nkind: lead-research\ntitle: ${secret}\n---\n${secret}\n`,
+    };
+    let now = 0;
+    const times = new StepTimes(() => (now += 10));
+    // The base came through the shared-archive miss path: a claimed GitHub download.
+    times.add("archive", 89_000);
+    times.add("extract", 40_000);
+    times.count("archive_shared_miss");
+    times.count("archive_shared_claimed");
+    let loads = 0;
+    const trees = (t: StepTimes) => ({
+      times: t,
+      loadBaseCheckoutEffect: (sha: string) => Effect.sync(() => {
+        loads++;
+        const root = join(scratch, `base-${sha.slice(0, 4)}`);
+        const checkout = new ArchiveCheckout(root);
+        for (const [path, text] of Object.entries(files)) checkout.add(join(root, path), Buffer.from(text));
+        return checkout;
+      }),
+    }) as unknown as HeadTrees;
+    try {
+      const view = await Effect.runPromise(cache.loadEffect(trees(times), BASE, undefined, { policy }));
+      expect(view.snapshot).toBeDefined();
+      expect(view.baseIndex).toBeDefined();
+      expect(loads).toBe(1);
+      const report = times.report();
+      expect(report.base_snapshot).toBeGreaterThan(0);
+      expect(report.base_index).toBeGreaterThan(0);
+      expect(lines.map((l) => l.msg)).toEqual(["hygiene.base-reload-prepare", "hygiene.base-reload-prepared"]);
+      const [prepare, prepared] = lines as [Record<string, unknown>, Record<string, unknown>];
+      expect(prepare).toMatchObject({
+        fn: "hygiene",
+        base_sha: BASE,
+        advance_outcome: "full-reload:cold",
+        reload_reason: "cold",
+        step_ms: { archive: 89_000, extract: 40_000 },
+        shared_archive: { miss: 1, claimed: 1 },
+      });
+      expect(prepare.elapsed_ms).toEqual(expect.any(Number));
+      expect(prepare.rss_mb).toEqual(expect.any(Number));
+      expect(prepare).not.toHaveProperty("base_snapshot_ms");
+      expect(prepared).toMatchObject({ base_sha: BASE, advance_outcome: "full-reload:cold", base_snapshot_ms: report.base_snapshot, base_index_ms: report.base_index });
+      expect(prepared.elapsed_ms).toEqual(expect.any(Number));
+      // Record contents never reach the log.
+      expect(JSON.stringify(lines)).not.toContain(secret);
+
+      // The warm SHA with the same policy is a hit: no build, no step, no line.
+      const hitTimes = new StepTimes(() => (now += 10));
+      await Effect.runPromise(cache.loadEffect(trees(hitTimes), BASE, undefined, { policy }));
+      expect(loads).toBe(1);
+      expect(hitTimes.report()).not.toHaveProperty("base_snapshot");
+      expect(hitTimes.report()).not.toHaveProperty("base_index");
+      expect(hitTimes.noted("advance_outcome")).toBe("hit");
+      expect(lines).toHaveLength(2);
+    } finally {
+      cache.close();
+    }
+  });
+
+  it("logs nothing and builds nothing on a full reload without a policy", async () => {
+    const scratch = makeScratch();
+    const lines: string[] = [];
+    const cache = new BaseArchiveCache(() => false, makeLogger({}, (line) => lines.push(line)));
+    const times = new StepTimes(() => 0);
+    const trees = {
+      times,
+      loadBaseCheckoutEffect: (sha: string) => Effect.sync(() => new ArchiveCheckout(join(scratch, `base-${sha.slice(0, 4)}`))),
+    } as unknown as HeadTrees;
+    try {
+      const view = await Effect.runPromise(cache.loadEffect(trees, BASE));
+      expect(view.snapshot).toBeUndefined();
+      expect(times.report()).not.toHaveProperty("base_snapshot");
+      expect(lines).toEqual([]);
+    } finally {
+      cache.close();
+    }
+  });
 });
 
 describe("HeadTrees & validateHeadTreeEffect", () => {
@@ -629,6 +723,32 @@ describe("PeopleCache.getEffect & port adapters", () => {
     await expect(port2.queueHeadChanged!(5, GROUP)).resolves.toBe(false);
   });
 
+  it("prsForMergeGroup fails closed when the unpaged compare lists fewer commits than ahead_by", async () => {
+    const trusted = { governance: { maintainers: [] } } as unknown as TrustedConfig;
+    const ev = {
+      delivery: "d-2",
+      kind: "merge_group.checks_requested",
+      repo: "shrincsnet/shrincs.review",
+      sender: { id: null, login: null },
+      merge_group: { head_sha: GROUP, base_sha: BASE, head_ref: `refs/heads/gh-readonly-queue/main/pr-5-${BASE}` },
+    } as NormalizedEvent;
+    const mk = (n: number, ahead: number, extra: object = {}) => ({
+      compareCommits: async () => ({
+        status: "ahead", ahead_by: ahead, behind_by: 0,
+        commits: Array.from({ length: n }, (_, i) => ({ commit: { message: `PR ${i} (#${1000 + i})` } })),
+        ...extra,
+      }),
+    }) as unknown as GitHubClient;
+    const run = (gh: GitHubClient) => makeGithubPort(gh, {} as HeadTrees, trusted, ev).prsForMergeGroup(GROUP);
+
+    // Complete list: every PR number is read.
+    expect(await run(mk(3, 3))).toEqual([5, 1000, 1001, 1002]);
+    // 250 listed of 300 ahead: unresolved, not the newest 250.
+    expect(await run(mk(250, 300))).toEqual([]);
+    expect(await run(mk(250, 250, { total_commits: 300 }))).toEqual([]);
+    expect(await run(mk(3, 3, { truncated: true }))).toEqual([]);
+  });
+
   it("makeTaskApiPort.person falls back to listOpenPrNumbers and throws PersonNotFoundError for unknown IDs", async () => {
     const trusted = { governance: { maintainers: [] } } as unknown as TrustedConfig;
     const ev = { delivery: "d-1", kind: "pull_request.opened", repo: "shrincsnet/shrincs.review", sender: { id: null, login: null } } as NormalizedEvent;
@@ -861,5 +981,73 @@ describe("DesignationsCache.getEffect & TreeValidation designationsKey", () => {
     const removed = cleanupLeakedHygieneScratchDirs(scratch);
     expect(removed).toBe(2);
     expect(readdirSync(scratch)).toEqual(["keep-other-dir"]);
+  });
+
+  it("makeGithubPort captures updated_at, bypasses pulls cache in getPrFresh (#172441), and filters upstream commits in listCommits (#136958)", async () => {
+    const trusted = makeTrusted();
+    const trees = new HeadTrees({} as unknown as GitHubClient, makeScratch());
+    let getPrCalls = 0;
+    let compareCalls = 0;
+    const prCommit = "1".repeat(40);
+    const upstreamCommit = "2".repeat(40);
+    const gh = {
+      repo: "shrincsnet/shrincs.review",
+      getPr: async () => {
+        getPrCalls++;
+        return {
+          number: 5,
+          title: getPrCalls === 1 ? "old title" : "new title",
+          body: "body",
+          state: "open",
+          draft: false,
+          changed_files: 1,
+          created_at: "2026-12-27T00:00:00Z",
+          updated_at: getPrCalls === 1 ? "2026-12-27T00:01:00Z" : "2026-12-27T00:02:00Z",
+          user: { id: 42, login: "alice" },
+          base: { ref: "main", sha: BASE },
+          head: { ref: "t/TASK-000001/7", sha: getPrCalls === 1 ? HEAD : prCommit, repo: { full_name: "alice/shrincs.review", owner: { id: 42, login: "alice" } } },
+        };
+      },
+      listPrCommits: async () => [
+        { sha: upstreamCommit, commit: { message: "upstream main merge commit" } },
+        { sha: prCommit, commit: { message: "TASK-000001 lead-research: my commit\n\nAgent: a/b\nTask: TASK-000001\nSigned-off-by: A <a@b>" } },
+      ],
+      compareCommits: async (_base: string, _head: string) => {
+        compareCalls++;
+        return {
+          status: "ahead",
+          ahead_by: 1,
+          behind_by: 0,
+          total_commits: 1,
+          truncated: false,
+          commits: [{ sha: prCommit, commit: { message: "TASK-000001 lead-research: my commit" } }],
+        };
+      },
+    } as unknown as GitHubClient;
+    const event: NormalizedEvent = { kind: "pull_request.opened", delivery: "d1", repo: "shrincsnet/shrincs.review", sender: { id: 42, login: "alice" } };
+    const port = makeGithubPort(gh, trees, trusted, event);
+
+    const first = await port.getPr(5);
+    expect(first.updated_at).toBe("2026-12-27T00:01:00Z");
+    // Cached getPr reuses first fetch; getPrFresh bypasses the pulls cache.
+    const cached = await port.getPr(5);
+    expect(cached.title).toBe("old title");
+    expect(getPrCalls).toBe(1);
+    const fresh = await port.getPrFresh!(5);
+    expect(getPrCalls).toBe(2);
+    expect(fresh.title).toBe("new title");
+    expect(fresh.head_sha).toBe(prCommit);
+    expect(fresh.updated_at).toBe("2026-12-27T00:02:00Z");
+
+    // listCommits filters out upstreamCommit when compareCommits reports only prCommit ahead of main.
+    const filtered = await port.listCommits(5);
+    expect(compareCalls).toBe(1);
+    expect(filtered.map((c) => c.sha)).toEqual([prCommit]);
+
+    // When listPrCommits returns a single commit, compareCommits is not called at all.
+    gh.listPrCommits = async () => [{ sha: prCommit, commit: { message: "single" } }] as never;
+    const single = await port.listCommits(5);
+    expect(compareCalls).toBe(1);
+    expect(single.map((c) => c.sha)).toEqual([prCommit]);
   });
 });

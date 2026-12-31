@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vitest";
-import { failingRecordPaths, failureLine, recordGroupSteps, runStep } from "../src/checks.ts";
+import { failingRecordPaths, failureLine, recordGroupSteps, runStep, sanitizeCheckEnv } from "../src/checks.ts";
 
 describe("failingRecordPaths", () => {
   const added = ["graveyard/GRV-000001.md", "graveyard/GRV-000002.md", "graveyard/GRV-000003.md", "findings/FND-000001/finding.md"];
@@ -27,7 +27,7 @@ describe("failingRecordPaths", () => {
   it("attributes reverse-order cross-record errors on an existing main path back to the batch's added record", () => {
     const tail = [
       "error graveyard/GRV-082242.md: [follow-up.duplicate] follow_ups[1] (LEAD-auto-GRV-082242-2) duplicates LEAD-auto-GRV-000001-1; link to it in your notes instead",
-      "error findings/FND-130000/finding.md: [prior-work.citation-required] target IMP-ext-fiat already has prior swarm records (GRV-000003, FND-000001); cite at least one",
+      "error findings/FND-130000/finding.md: [prior-work.citation-required] target IMP-ext-fiat already has prior swarm records (GRV-000003, FND-000001); cite at least one in front-matter links (type cites or refines) or prior_art and state how your check extends or differs from it (keep project IDs out of a finding's first four plain-writing sections)",
       "error leads/LEAD-000500.md: [follow-up.promoted-twice] from_follow_ups: LEAD-auto-GRV-010000-1 is already promoted by LEAD-000400",
     ].join("\n");
     const named = failingRecordPaths({ name: "validate", tail }, [...added, "leads/LEAD-000400.md", "findings/FND-000001/evidence/repro.txt"]);
@@ -56,7 +56,7 @@ describe("failingRecordPaths", () => {
     expect([...promoNamed.keys()]).toEqual(["findings/FND-000001/finding.md"]);
 
     const citeTail =
-      "error findings/FND-131469/finding.md: [prior-work.citation-required] target SPC-1 already has prior swarm records (GRV-000001); cite at least one";
+      "error findings/FND-131469/finding.md: [prior-work.citation-required] target SPC-1 already has prior swarm records (GRV-000001); cite at least one in front-matter links (type cites or refines) or prior_art and state how your check extends or differs from it (keep project IDs out of a finding's first four plain-writing sections)";
     const citeNamed = failingRecordPaths({ name: "validate", tail: citeTail }, added);
     expect([...citeNamed.keys()]).toEqual(["graveyard/GRV-000001.md"]);
 
@@ -194,6 +194,91 @@ describe("runStep process group cleanup", () => {
         }
       }
       expect(alive).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("sanitizeCheckEnv", () => {
+  it("allows checker validate and Vitest cache/worker env vars while stripping secrets and unlisted vars", () => {
+    const allowedCacheEnv = {
+      PATH: "/opt/shrincs-train/current/bin:/usr/bin:/bin",
+      HOME: "/var/lib/shrincs-validate",
+      NODE_ENV: "test",
+      XDG_CACHE_HOME: "/var/lib/shrincs-validate/.cache",
+      SHRINCS_VALIDATE_CACHE: "1",
+      SHRINCS_VALIDATE_CACHE_DIR: "/var/lib/shrincs-validate/validate-cache",
+      SHRINCS_VALIDATE_WORKERS: "4",
+      SHRINCS_VALIDATE_BATCH_DIR: "/var/lib/shrincs-validate/validate-batches",
+      SHRINCS_VITEST_CACHE_DIR: "/var/lib/shrincs-validate/vitest-cache",
+      SHRINCS_VITEST_MAX_WORKERS: "4",
+      VITEST_FS_MODULE_CACHE_PATH: "/var/lib/shrincs-validate/vitest-cache/fs-module-cache",
+    };
+
+    const sanitized = sanitizeCheckEnv({
+      ...allowedCacheEnv,
+      CHECKER_SOCKET: "/run/shrincs-train/checker.sock",
+      WORK_DIR: "/var/lib/shrincs-train/work",
+      CONTEXT_DIR: "/var/lib/shrincs-train/context",
+      GH_TOKEN: "ghs_secret",
+      GITHUB_TOKEN: "ghp_secret",
+      AWS_ACCESS_KEY_ID: "AKIAEXAMPLE",
+      AWS_SECRET_ACCESS_KEY: "super-secret",
+      AWS_SESSION_TOKEN: "session-secret",
+      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+      UNLISTED_VAR: "drop-me",
+      UNDEF_VAR: undefined,
+    });
+
+    expect(sanitized).toEqual(allowedCacheEnv);
+  });
+
+  it("keeps every non-daemon Environment= entry configured in shrincs-train-checker.service", () => {
+    const unitPath = join(import.meta.dirname, "../../train-host/systemd/shrincs-train-checker.service");
+    const unit = readFileSync(unitPath, "utf8");
+    const daemonOnly = new Set(["CHECKER_SOCKET", "WORK_DIR", "CONTEXT_DIR"]);
+    const unitEnv: Record<string, string> = {};
+    for (const m of unit.matchAll(/^Environment=([A-Z0-9_]+)=(.+)$/gm)) {
+      unitEnv[m[1]!] = m[2]!;
+    }
+
+    const sanitized = sanitizeCheckEnv(unitEnv);
+    for (const [key, value] of Object.entries(unitEnv)) {
+      if (daemonOnly.has(key)) {
+        expect(sanitized[key], key).toBeUndefined();
+      } else {
+        expect(sanitized[key], key).toBe(value);
+      }
+    }
+  });
+
+  it("forwards allowed cache env vars to spawned check steps while withholding secrets", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "train-checks-env-"));
+    try {
+      const res = await Effect.runPromise(
+        runStep(
+          {
+            name: "validate",
+            argv: [
+              "sh",
+              "-c",
+              "printf '%s|%s|%s|%s' \"$SHRINCS_VALIDATE_CACHE\" \"$SHRINCS_VALIDATE_CACHE_DIR\" \"$VITEST_FS_MODULE_CACHE_PATH\" \"$GH_TOKEN\"",
+            ],
+          },
+          dir,
+          {
+            PATH: process.env.PATH ?? "/usr/bin:/bin",
+            SHRINCS_VALIDATE_CACHE: "1",
+            SHRINCS_VALIDATE_CACHE_DIR: "/var/lib/shrincs-validate/validate-cache",
+            VITEST_FS_MODULE_CACHE_PATH: "/var/lib/shrincs-validate/vitest-cache/fs-module-cache",
+            GH_TOKEN: "ghs_must_not_leak",
+          },
+          5_000,
+        ),
+      );
+      expect(res.ok).toBe(true);
+      expect(res.tail).toBe("1|/var/lib/shrincs-validate/validate-cache|/var/lib/shrincs-validate/vitest-cache/fs-module-cache|");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

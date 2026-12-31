@@ -13,7 +13,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { BudgetExhaustedError, GitHubError, RateLimitedError } from "../lib/github.ts";
-import { CheckRunsTruncatedError, type CheckRun, type MergeQueueDeps, type OpenPull, type PullDetail, type PullSummary, type QueueRemoval } from "./ports.ts";
+import { CheckRunsTruncatedError, type CheckRun, type MergeQueueDeps, type OpenPull, type PrGateBackoffEntry, type PullDetail, type PullSummary, type QueueRemoval } from "./ports.ts";
 
 // Matches merge_queue_schedule in infra/modules/github-app-broker/variables.tf (a test compares the two). It only
 // paces the scan rotation: one turn per scheduled scan.
@@ -22,6 +22,40 @@ export const SCAN_INTERVAL_MS = 5 * 60_000;
 export const MAX_SCAN_PAGES = 20;
 /** Max orphaned open `gate-missing` PRs sent to hygiene per scheduled scan. */
 export const PR_GATE_BACKSTOP_MAX = 100;
+/**
+ * A PR's gate is re-requested only once its last update is older than this: hygiene keeps an asynchronous event for
+ * up to 6 hours (Lambda's default maximum event age; no retries), so before then the original event is waiting, not
+ * lost. With a 5-minute grace, on 2026-12-26 hygiene's events waited about 2.5 h on average, every waiting PR looked
+ * lost, and 53% of hygiene's runs were these re-requests, which lengthened the wait further.
+ */
+export const PR_GATE_BACKSTOP_GRACE_MS = 6 * 3600_000 + 10 * 60_000;
+/**
+ * After a missing-gate request, the same PR head is asked again only after this wait, doubling with each request up
+ * to PR_GATE_BACKOFF_MAX_MS. Hygiene cannot post a gate on some heads (it polls `mergeable` for about 21 s and gives
+ * up without a check), so the next scan found the gate missing again: on 2026-12-28, 9 PRs were asked 24-25 times
+ * each in 3 hours, 458 requests in all, each about 26 s of a 10 GB hygiene run and about 43 GitHub calls. A push is
+ * a new head and is asked at once; there is no final cap, so every gate-missing head is still asked every 6 hours.
+ */
+export const PR_GATE_BACKOFF_BASE_MS = 15 * 60_000;
+export const PR_GATE_BACKOFF_MAX_MS = 6 * 3600_000;
+/** Backoff entries whose last request is older than this are dropped. */
+export const PR_GATE_BACKOFF_TTL_MS = 24 * 3600_000;
+
+/** How long after its `count`-th request a PR head waits before it is asked again. */
+export function prGateBackoffWindowMs(count: number): number {
+  if (!(count >= 1)) return 0;
+  return Math.min(PR_GATE_BACKOFF_BASE_MS * 2 ** Math.min(count - 1, 30), PR_GATE_BACKOFF_MAX_MS);
+}
+
+const prGateBackoffKey = (p: { number: number; head: { sha: string } }) => `${p.number}:${p.head.sha}`;
+
+const isBackoffEntry = (v: unknown): v is PrGateBackoffEntry => {
+  if (!v || typeof v !== "object") return false;
+  const e = v as Record<string, unknown>;
+  return Number.isFinite(e.first) && Number.isFinite(e.last) && Number.isSafeInteger(e.count) && (e.count as number) >= 1;
+};
+/** Max ambiguous `train` PRs (undefined GraphQL `gateRuns`) probed via REST per scheduled scan. */
+export const AMBIGUOUS_TRAIN_GATE_PROBE_MAX = 20;
 /** Hard maximum entries GitHub's native merge queue accepts on a branch before `enqueuePullRequest` returns UNPROCESSABLE. */
 export const GITHUB_QUEUE_CAPACITY = 1000;
 /** Stop scan admission after this many consecutive UNPROCESSABLE enqueue responses so a full queue does not burn the REST budget. */
@@ -30,6 +64,12 @@ export const MAX_SCAN_CONSECUTIVE_UNPROCESSABLE = 5;
 export const MAX_SCAN_CONSECUTIVE_PR_ERRORS = 5;
 /** Stop starting new work before Lambda's 300 s hard timeout so the scan commits its cursor cleanly. */
 export const MAX_RUN_DURATION_MS = 240_000;
+/**
+ * Stop reading open-PR pages once the run is this old, so the missing-gate backstop, admission and the cursor save
+ * still fit in the run. With MAX_SCAN_PAGES=50 at about 5 s a page, scans reached 268.6 s of the 300 s timeout
+ * (2026-12-25), and a timeout skips both the backstop and the cursor save.
+ */
+export const MAX_SCAN_DURATION_MS = MAX_RUN_DURATION_MS / 2;
 // Port calls consider() makes for one PR: gate, queue history and the PR when it stops at an uncomputed
 // `mergeable`; those three plus files and the enqueue when it goes all the way. With handOffRecordsToTrain the files
 // are read first, so a PR that stops at an uncomputed `mergeable` costs one more.
@@ -79,6 +119,8 @@ export interface MergeQueueResult {
   gate_requested?: number[];
   /** Open PRs missing an initial gate run for which the scan asked hygiene to evaluate them. */
   pr_gate_requested?: number[];
+  /** Open gate-missing PRs not asked again this scan because their head was asked recently (PR_GATE_BACKOFF_BASE_MS). */
+  pr_gate_backoff?: number[];
 }
 
 export interface MergeQueueEvent {
@@ -223,6 +265,10 @@ export class MergeQueue {
   private startCursor: string | undefined;
   private pendingNextCursor: string | undefined;
   private hasPendingCursor = false;
+  private startedAt = 0;
+  /** This scan's copy of the persisted missing-gate backoff map; undefined when there is no store (no backoff). */
+  private prGateBackoff: Map<string, PrGateBackoffEntry> | undefined;
+  private prGateBackoffChanged = false;
   /** PRs whose mergeability GitHub had not computed on the first look. */
   private unknown: QueueCandidate[] = [];
   constructor(private readonly d: MergeQueueDeps) {}
@@ -302,6 +348,12 @@ export class MergeQueue {
     const maxPages = c.maxScanPages ?? MAX_SCAN_PAGES;
     const ciMergeGroupCheck = c.requireCiMergeGroup ? (c.ciMergeGroupCheck ?? "ci-merge-group") : undefined;
     for (let page = 0; page < maxPages; page++) {
+      // Like a rate limit: process the pages read and resume at this one on the next scan.
+      if (open.length > 0 && (yield* Clock.currentTimeMillis) - this.startedAt >= MAX_SCAN_DURATION_MS) {
+        this.d.log("merge-queue.scan-time-budget", { pages: page, collected: open.length, budget_ms: MAX_SCAN_DURATION_MS });
+        res.truncated = true;
+        break;
+      }
       const step = yield* Effect.result(
         this.call(() => github.listOpenPulls({
           base: c.baseRef, gateCheckName: c.gateCheckName, first: c.pageSize, after, ...(c.handOffRecordsToTrain ? { recordFiles: true } : {}),
@@ -323,6 +375,14 @@ export class MergeQueue {
           res.truncated = true;
           break;
         }
+        // A 5xx on a later page, likewise: the pages read are processed and the next scan resumes at the failed page.
+        // Failing the run instead stopped the missing-gate backstop for as long as GitHub answered 500s and 502s, while
+        // about 3,000 open PRs still had no gate (2026-12-24).
+        if (err instanceof GitHubError && err.status >= 500 && open.length > 0) {
+          this.d.log("merge-queue.scan-server-error", { pages: page, collected: open.length, status: err.status });
+          res.truncated = true;
+          break;
+        }
         return yield* Effect.fail(err);
       }
       open.push(...step.success.pulls);
@@ -333,7 +393,10 @@ export class MergeQueue {
     this.hasPendingCursor = true;
     if (after !== undefined) res.truncated = true;
     const missingGate: OpenPull[] = [];
+    const ambiguousTrainGate: OpenPull[] = [];
     const now = yield* Clock.currentTimeMillis;
+    // A listing that started at the first page and reached the last saw every open PR on the base.
+    if (this.d.requestPrGate) yield* this.loadPrGateBackoff(now, this.startCursor === undefined && after === undefined ? open : undefined);
     const candidates = open.filter((p) => {
       const why = this.screen(p, now);
       if (why) {
@@ -341,21 +404,69 @@ export class MergeQueue {
         // Record-only PRs handed off to the merge train still need the scheduled missing-gate backstop when their
         // initial opened/synchronize hygiene webhook was lost (issues #74231, #68966, #97582). Keep skipped='train'
         // so merge-queue never spends per-PR admission calls or enqueues record PRs.
+        const pastGrace = !p.updated_at || now - Date.parse(p.updated_at) >= PR_GATE_BACKSTOP_GRACE_MS;
         const missingPrGate =
           why === "gate-missing" ||
           (why === "train" && p.gateRuns !== undefined && p.gateRuns.length === 0);
-        if (missingPrGate && (!p.updated_at || now - Date.parse(p.updated_at) >= 5 * 60_000)) {
+        if (missingPrGate && pastGrace) {
           missingGate.push(p);
+        } else if (why === "train" && p.gateRuns === undefined && pastGrace) {
+          ambiguousTrainGate.push(p);
         }
       }
       return !why;
     });
     const turn = time ? Math.floor(Date.parse(time) / SCAN_INTERVAL_MS) || 0 : 0;
     const stride = this.d.scanCursor?.cycle !== undefined ? this.d.scanCursor.cycle : turn;
+    if (this.d.requestPrGate && ambiguousTrainGate.length > 0 && missingGate.length < PR_GATE_BACKSTOP_MAX) {
+      const remainingBudget = Math.max(0, c.maxApiCalls - this.calls);
+      const probeBudget = candidates.length > 0 ? Math.floor(remainingBudget / 2) : remainingBudget;
+      const probeLimit = Math.min(AMBIGUOUS_TRAIN_GATE_PROBE_MAX, probeBudget);
+      if (probeLimit > 0) {
+        const probeOffset = (stride * AMBIGUOUS_TRAIN_GATE_PROBE_MAX) % ambiguousTrainGate.length;
+        const probeBatch = ambiguousTrainGate.slice(probeOffset).concat(ambiguousTrainGate.slice(0, probeOffset)).slice(0, probeLimit);
+        for (const p of probeBatch) {
+          if ((yield* Clock.currentTimeMillis) - this.startedAt >= MAX_RUN_DURATION_MS) {
+            res.truncated = true;
+            break;
+          }
+          const probed = yield* Effect.result(
+            this.call(() => github.listCheckRunsForRef(p.head.sha, { check_name: c.gateCheckName })),
+          );
+          if (Result.isFailure(probed)) {
+            const err = probed.failure;
+            if (err instanceof BudgetExhaustedError) {
+              res.truncated = true;
+              break;
+            }
+            if (err instanceof RateLimitedError) {
+              this.d.onRateLimited?.(err);
+              this.d.log("merge-queue.train-gate-probe-rate-limited", { pr: p.number, wait_ms: err.waitMs });
+              res.truncated = true;
+              break;
+            }
+            this.d.log("merge-queue.train-gate-probe-failed", {
+              pr: p.number,
+              head_sha: p.head.sha,
+              error: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200),
+            });
+            continue;
+          }
+          const gate = this.gateOf(probed.success, p.head.sha);
+          if (!gate || (gate.external_id && gate.external_id !== `pr:${p.number}`)) {
+            missingGate.push(p);
+          }
+        }
+      }
+    }
     if (this.d.requestPrGate && missingGate.length > 0) {
-      const offset = (stride * PR_GATE_BACKSTOP_MAX) % missingGate.length;
-      const batch = missingGate.slice(offset).concat(missingGate.slice(0, offset)).slice(0, PR_GATE_BACKSTOP_MAX);
-      yield* Effect.forEach(batch, (p) => this.requestMissingPrGate(p, res), { concurrency: 5 });
+      // Heads asked recently leave the batch before it is cut, so they take none of PR_GATE_BACKSTOP_MAX's slots.
+      const due = missingGate.filter((p) => !this.prGateBackedOff(p, now, res));
+      if (due.length > 0) {
+        const offset = (stride * PR_GATE_BACKSTOP_MAX) % due.length;
+        const batch = due.slice(offset).concat(due.slice(0, offset)).slice(0, PR_GATE_BACKSTOP_MAX);
+        yield* Effect.forEach(batch, (p) => this.requestMissingPrGate(p, res), { concurrency: 5 });
+      }
     }
     if (!candidates.length) return [];
     const window = Math.max(1, Math.floor((c.maxApiCalls - this.calls) / (CALLS_TO_UNKNOWN + (c.handOffRecordsToTrain ? 1 : 0) + CALLS_TO_ENQUEUE)));
@@ -431,9 +542,12 @@ export class MergeQueue {
     this.startCursor = undefined;
     this.pendingNextCursor = undefined;
     this.hasPendingCursor = false;
+    this.prGateBackoff = undefined;
+    this.prGateBackoffChanged = false;
     this.isScan = !ev.kind && !ev.check && !ev.pr && !ev.review;
     this.unknown = [];
     const startedAt = yield* Clock.currentTimeMillis;
+    this.startedAt = startedAt;
     const res: MergeQueueResult = { enqueued: [], skipped: {}, calls: 0, truncated: false };
     const stopFullQueue = () => {
       res.truncated = true;
@@ -572,6 +686,8 @@ export class MergeQueue {
           if (this.isScan && this.hasPendingCursor && this.attempts === 0) this.pendingNextCursor = this.startCursor;
         }),
       ),
+      // Requests already sent count even when the run then fails.
+      Effect.ensuring(this.savePrGateBackoff()),
     );
     if (this.hasPendingCursor && this.d.scanCursor) {
       const scanCursor = this.d.scanCursor;
@@ -690,13 +806,84 @@ export class MergeQueue {
     });
   }
 
+  /**
+   * Read the backoff map for this scan. Unreadable or malformed: an empty map, so every head is asked as before.
+   * Drops entries older than PR_GATE_BACKOFF_TTL_MS and, when `allOpen` lists every open PR, entries for heads that
+   * are no longer the head of an open PR.
+   */
+  private readonly loadPrGateBackoff = Effect.fnUntraced({ self: this }, function* (now: number, allOpen: OpenPull[] | undefined) {
+    const store = this.d.prGateBackoff;
+    if (!store) return;
+    const loaded = yield* Effect.result(Effect.tryPromise({ try: () => store.load(), catch: (e) => e }));
+    const map = new Map<string, PrGateBackoffEntry>();
+    this.prGateBackoff = map;
+    if (Result.isFailure(loaded)) {
+      const e = loaded.failure;
+      this.d.log("merge-queue.pr-gate-backoff-load-failed", { error: e instanceof Error ? e.message.slice(0, 200) : String(e).slice(0, 200) });
+      return;
+    }
+    const raw = loaded.success;
+    if (raw === undefined) return;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      this.d.log("merge-queue.pr-gate-backoff-load-failed", { error: "not an object" });
+      return;
+    }
+    const current = allOpen ? new Set(allOpen.map(prGateBackoffKey)) : undefined;
+    let dropped = 0;
+    for (const [key, entry] of Object.entries(raw)) {
+      const stale = !isBackoffEntry(entry) || now - entry.last >= PR_GATE_BACKOFF_TTL_MS || entry.last > now + 60_000;
+      if (stale || (current && !current.has(key))) {
+        dropped++;
+        continue;
+      }
+      map.set(key, { first: entry.first, last: entry.last, count: entry.count });
+    }
+    if (dropped > 0) this.prGateBackoffChanged = true;
+  });
+
+  private savePrGateBackoff() {
+    return Effect.suspend(() => {
+      const store = this.d.prGateBackoff;
+      const map = this.prGateBackoff;
+      if (!store || !map || !this.prGateBackoffChanged) return Effect.void;
+      this.prGateBackoffChanged = false;
+      return Effect.ignore(Effect.tryPromise({ try: () => store.save(Object.fromEntries(map)), catch: (e) => e }));
+    });
+  }
+
+  /**
+   * True when this PR head was asked recently enough to wait (PR_GATE_BACKOFF_BASE_MS, doubling). A head never asked,
+   * or an entry stamped in the future, is never held back.
+   */
+  private prGateBackedOff(p: PullSummary, now: number, res: MergeQueueResult): boolean {
+    const entry = this.prGateBackoff?.get(prGateBackoffKey(p));
+    if (!entry) return false;
+    const elapsed = now - entry.last;
+    const wait = prGateBackoffWindowMs(entry.count);
+    if (elapsed < 0 || elapsed >= wait) return false;
+    (res.pr_gate_backoff ??= []).push(p.number);
+    this.d.log("merge-queue.pr-gate-backoff", { pr: p.number, head_sha: p.head.sha, count: entry.count, next_at: new Date(entry.last + wait).toISOString() });
+    return true;
+  }
+
   private readonly requestMissingPrGate = Effect.fnUntraced({ self: this }, function* (p: PullSummary & { updated_at?: string }, res: MergeQueueResult) {
-    if (!this.d.requestPrGate || this.prGatesRequested >= PR_GATE_BACKSTOP_MAX) return;
-    if (p.updated_at && (yield* Clock.currentTimeMillis) - Date.parse(p.updated_at) < 5 * 60_000) return;
+    if (!this.d.requestPrGate) return;
+    const now = yield* Clock.currentTimeMillis;
+    if (p.updated_at && now - Date.parse(p.updated_at) < PR_GATE_BACKSTOP_GRACE_MS) return;
+    // Before the cap: a head that is waiting takes no slot from the others.
+    if (this.prGateBackedOff(p, now, res)) return;
+    if (this.prGatesRequested >= PR_GATE_BACKSTOP_MAX) return;
     this.prGatesRequested++;
     const requested = yield* Effect.result(Effect.tryPromise({ try: () => this.d.requestPrGate!(p as OpenPull), catch: (e) => e }));
     if (Result.isSuccess(requested)) {
       (res.pr_gate_requested ??= []).push(p.number);
+      // A failed invoke leaves the backoff where it was, so the next scan asks again.
+      if (this.prGateBackoff) {
+        const key = prGateBackoffKey(p);
+        const prev = this.prGateBackoff.get(key);
+        this.prGateBackoff.set(key, { first: prev?.first ?? now, last: now, count: (prev?.count ?? 0) + 1 });
+        this.prGateBackoffChanged = true;
+      }
       this.d.log("merge-queue.pr-gate-requested", { pr: p.number, head_sha: p.head.sha });
     } else {
       const e = requested.failure;

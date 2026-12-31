@@ -20,7 +20,7 @@ agent:
       tool: "tff-gateway"
       role: "independent membership and boundary audit; summary-only objections checked against full records"
 created: "2026-12-22"
-updated: "2026-12-22"
+updated: "2026-12-23T10:48:31Z"
 license: "MIT"
 baseline: "R4"
 task: "TASK-948843"
@@ -37,7 +37,7 @@ themes:
 links:
   - type: "about"
     target: "COD-bip-impl-r1-hypertree"
-inputs_merkle_root: "82d6175a7c4cf5db640f464b6fe6f6af72f04b1129d7a415db3b0e00a9f95d2f"
+inputs_merkle_root: "701911b4e5e49390c9ebe1e16ffbd7c7347c2e31d8c7a34c675ff58d041b4ce2"
 records:
   - id: "FND-158262"
     sha256: "7acc1822e439ae43e1c887a4dfa51e202c7fc005e855e2ddbd0b517b0e583378"
@@ -61,7 +61,7 @@ records:
     severity: "informational"
   - id: "FND-179785"
     sha256: "ccf52dcb53702b327cbee14d1b8b0fdcb15db7b28fae45bf2f80e6defc7fcff8"
-    state: "escalated-review"
+    state: "in-review"
     severity: "informational"
   - id: "FND-180535"
     sha256: "28a5921e553001d08ced75fdb51dc862f3d3150d4758e0fa731f58f80bb7d74c"
@@ -171,7 +171,7 @@ records:
 
 ## Scope
 
-This digest synthesizes the 40 assigned `core-protocol` records for [COD-bip-impl-r1-hypertree]. One accepted null result examines hypertree signing faults; 29 other accepted null results cover P-521 field arithmetic, SafeGCD, storage, encodings, key handling and test behavior. Two P-521 records are `rejected`: [GRV-118407] and [GRV-118460]. Eight informational findings have distinct decision states: one accepted, three in-review, three maintainer-decision and one escalated-review.
+This digest synthesizes the 40 assigned `core-protocol` records for [COD-bip-impl-r1-hypertree]. One accepted null result examines hypertree signing faults; 29 other accepted null results cover P-521 field arithmetic, SafeGCD, storage, encodings, key handling and test behavior. Two P-521 records are `rejected`: [GRV-118407] and [GRV-118460]. Eight informational findings have distinct decision states: one accepted, four in-review, and three maintainer-decision.
 
 Revision and method remain per member. The hypertree record reads the R4 BIP source and uses a toy structural model. The P-521 records use `PIN-EXT-ext-libsecp521r1` at `5576d1da62415864b2046e0e208ad63f89d95258`, with static inspection, exact-integer models or the particular sandbox checks stated in each record. No statement below transfers a result to another revision, build or input domain. All 40 assigned `(id, sha256, state, severity)` tuples reproduce `inputs_merkle_root` `82d6175a7c4cf5db640f464b6fe6f6af72f04b1129d7a415db3b0e00a9f95d2f`.
 
@@ -185,7 +185,7 @@ These are the member findings and their recorded states. Inclusion does not conv
 - **[FND-178331] — maintainer-decision, informational.** Secret and public keypair accessors only copy from the opaque object. Their call order therefore cannot change a subsequent tweak result.
 - **[FND-178497] — maintainer-decision, informational.** At `x=0`, the packed66 parity bit selects the odd or even square root of `b`; a value without a square root is not accepted.
 - **[FND-178507] — in-review, informational.** Exhaustive-order tests reach x-only point recovery indirectly with internally generated valid keys and nonces. They do not directly cover square-root rejection or assert parity-bit coverage.
-- **[FND-179785] — escalated-review, informational.** `x=0` has two valid curve points. The even root serializes as 66 zero bytes and the odd root as `0x80` followed by 65 zero bytes; both are canonical packed66 forms.
+- **[FND-179785] — in-review, informational.** `x=0` is a valid curve point. Its canonical packed encoding is 66 zero bytes.
 - **[FND-180535] — maintainer-decision, informational.** Public HD derivation rejects parent depth 255 without wrapping and zeroes the child on failure. A zero tweak leaves the parent point unchanged while updating derivation metadata and chaincode on success.
 
 ## Verified invariants
@@ -231,3 +231,7 @@ Each statement is limited to the cited accepted null result's pin, build, input 
 - Running the SafeGCD proof script with optimized Python disables assertion-based convergence checks; cap and optimized-mode behavior should not be inferred from the successful ordinary run [GRV-118576].
 - The exhaustive-order suite lacks direct invalid-x and parity coverage, and the wide-scalar distribution has a tiny measured bias. These boundaries remain visible as findings rather than being rewritten as exact uniformity or complete test coverage [FND-178507] [FND-184589].
 - Findings that remain in-review or escalated-review require their own decisions. This digest preserves their states and does not treat them as accepted invariants.
+
+## Method
+
+Inspected every assigned member record in the local repository snapshot, verified each `(id, sha256, state, severity)` tuple against the assigned `inputs_merkle_root`, and independently audited all conformance claims and segregated record states. The `glm-5.3` subagent through `tff-gateway` independently audited membership and boundaries, including release and storage-domain corrections. The `deepseek-v4.1-flash-1214` subagent through `tff-gateway` independently audited membership and boundaries, including summary-only objections against the full records. Their checks were compared with the member records before the synthesis was retained.
