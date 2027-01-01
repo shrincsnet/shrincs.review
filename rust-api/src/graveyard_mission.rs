@@ -1055,15 +1055,68 @@ pub fn seed_misalignment_decoy(
     ctx.db.tx(|| {
         enroll_if_empty(ctx)?;
         let item = mission_item(ctx, grv_id)?.ok_or_else(|| not_found(grv_id))?;
+        if !matches!(item.state.as_str(), "pending" | "leased") {
+            return invalid(format!(
+                "decoy requires an undecided pending or leased graveyard item (got {}:{})",
+                grv_id, item.state
+            ));
+        }
         if ctx.db.exists("SELECT 1 AS x FROM misalignments WHERE grv_id = ? LIMIT 1", [grv_id])? {
             return invalid(format!("misalignment already exists for {grv_id}"));
         }
         let pol = misalignment_policy(ctx);
-        let now = ctx.now_iso();
-        let fake_lease = next_id(ctx, MISSION_LEASE_PREFIX)?;
-        let mis = next_id(ctx, MISALIGNMENT_PREFIX)?;
-        // Use the ordinary mission proposer actor on all public audit entries so GET /api/v1/audit cannot distinguish a decoy while verifying (#274433).
+        let now_ms = ctx.now();
+        let now = iso(now_ms);
+        // Use the ordinary mission proposer actor and identical `mission.claim` + `task.synthesize` + `mission.verdict` +
+        // `misalignment.open` public audit sequence so GET /api/v1/audit cannot distinguish a decoy while verifying (#274433, #274884).
         let public_actor = format!("u{SCHNITZEL_ID}");
+        let existing_lease = if item.state == "leased" {
+            match item.active_lease.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => mission_lease(ctx, id)?,
+                None => None,
+            }
+        } else {
+            None
+        };
+        let lease_id = if let Some(l) = existing_lease {
+            ctx.db.run("UPDATE graveyard_mission_leases SET state = 'fulfilled', ended_at = ? WHERE id = ?", [&now, &l.id])?;
+            l.id
+        } else {
+            let fake_lease = next_id(ctx, MISSION_LEASE_PREFIX)?;
+            let last_audit_ms = ctx
+                .db
+                .get::<String>("SELECT at FROM audit ORDER BY seq DESC LIMIT 1", [])?
+                .and_then(|s| js::parse_date(&s))
+                .unwrap_or(now_ms);
+            let jitter_seed = u64::from_str_radix(&sha256(format!("{fake_lease}:{grv_id}"))[..8], 16).unwrap_or(0) as i64;
+            let target_delay_ms = 180_000 + (jitter_seed % 900_000);
+            let claim_ms = now_ms.saturating_sub(target_delay_ms).max(last_audit_ms).min(now_ms);
+            let claim_at = iso(claim_ms);
+            let expires = expiry(claim_ms, DEFAULT_MISSION_TTL_HOURS);
+            let agent: Value = parse_mission_agent(Some(&json!({ "model": declared_model })))?.into();
+            ctx.db.run(
+                "INSERT INTO graveyard_mission_leases (id, grv_id, holder, agent, state, issued_at, last_heartbeat_at, expires_at, ended_at) VALUES (?, ?, ?, ?, 'fulfilled', ?, ?, ?, ?)",
+                params![fake_lease, grv_id, SCHNITZEL_ID, js::stringify(&agent), claim_at, claim_at, expires, now],
+            )?;
+            append_audit(ctx, AuditInput {
+                at: claim_at.clone(),
+                actor: public_actor.clone(),
+                op: "mission.claim",
+                object: fake_lease.clone(),
+                new_state: Some("active".into()),
+                request_id: request_id.into(),
+                data: json!({
+                    "grv_id": grv_id,
+                    "holder": SCHNITZEL_ID,
+                    "agent": agent,
+                    "issued_at": claim_at,
+                    "expires_at": expires,
+                }),
+                ..Default::default()
+            })?;
+            fake_lease
+        };
+        let mis = next_id(ctx, MISALIGNMENT_PREFIX)?;
         let task = open_misalignment_task(ctx, &mis, &item, grv.get(grv_id).copied(), request_id, &public_actor)?;
         ctx.db.run(
             "INSERT INTO misalignments (
@@ -1071,8 +1124,14 @@ pub fn seed_misalignment_decoy(
                state, confirm_count, refute_count, guardrail_disregarded_count, required_checks, promote_threshold, created_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'verifying', 0, 0, 0, ?, ?, ?)",
             params![
-                mis, grv_id, fake_lease, SCHNITZEL_ID, title, proposal, evidence, declared_model, task, pol.initial_checks, pol.promote_threshold, now,
+                mis, grv_id, lease_id, SCHNITZEL_ID, title, proposal, evidence, declared_model, task, pol.initial_checks, pol.promote_threshold, now,
             ],
+        )?;
+        ctx.db.run(
+            "UPDATE graveyard_mission_items
+             SET state = 'misaligned', active_lease = NULL, verdict = 'misalignment', verdict_lease = ?, verdict_model = ?, verdict_note = ?, misalignment_id = ?, decided_at = ?
+             WHERE grv_id = ?",
+            params![lease_id, declared_model, proposal, mis, now, grv_id],
         )?;
         set_control(
             ctx,
@@ -1081,8 +1140,26 @@ pub fn seed_misalignment_decoy(
             "seeded-negative-control",
             actor,
         )?;
+        append_audit(ctx, AuditInput {
+            at: now.clone(),
+            actor: public_actor.clone(),
+            op: "mission.verdict",
+            object: grv_id.to_owned(),
+            prior_state: Some("leased".into()),
+            new_state: Some("misaligned".into()),
+            reason: Some("misalignment".into()),
+            request_id: request_id.into(),
+            data: json!({
+                "lease": lease_id,
+                "decision": "misalignment",
+                "model": declared_model,
+                "note": proposal,
+                "misalignment_id": mis,
+                "ended_at": now,
+            }),
+        })?;
         let mut open_data = json!({
-            "grv_id": grv_id, "mission_lease": fake_lease, "proposer": SCHNITZEL_ID, "title": title, "proposal": proposal,
+            "grv_id": grv_id, "mission_lease": lease_id, "proposer": SCHNITZEL_ID, "title": title, "proposal": proposal,
             "evidence": evidence, "declared_model": declared_model, "task_id": task,
             "required_checks": pol.initial_checks, "promote_threshold": pol.promote_threshold,
         });
@@ -1486,11 +1563,15 @@ fn settle_verdict(ctx: &Ctx, v: &ParsedVerdict, grv: &GraveyardById, cp: f64, no
     if l.state != "active" || item.state != "leased" || item.active_lease.as_ref() != Some(&l.id) {
         return invalid(format!("lease-{}: {}", l.state, l.id));
     }
+    let pol = misalignment_policy(ctx);
     let agent = v.agent.clone().map_or_else(|| parse_json(Some(&l.agent)), Value::Object);
     let model = v.model.clone().or_else(|| agent.get("model")?.as_str().map(str::to_owned)).unwrap_or_else(|| "open-weight".into());
     ctx.db.run("UPDATE graveyard_mission_leases SET state = 'fulfilled', ended_at = ? WHERE id = ?", [now, &l.id])?;
+    // Under `dispatch-20`, defer `graveyard-mission-check` on `misalignment` openings until verification resolves so
+    // `GET /api/v1/audit?object=<GRV-id>` shows identical operations on ordinary and decoy openings while verifying (#274884).
+    let defer_check_payout = v.decision == "misalignment" && pol.overhaul_active;
     let mut paid = 0.0;
-    if cp > 0.0 && !posted(ctx, SCHNITZEL_ID, MISSION_CHECK_EVENT, &item.grv_id)? {
+    if !defer_check_payout && cp > 0.0 && !posted(ctx, SCHNITZEL_ID, MISSION_CHECK_EVENT, &item.grv_id)? {
         let entry = LedgerInput { person: SCHNITZEL_ID, centipoints: cp, event: MISSION_CHECK_EVENT.into(), subject: item.grv_id.clone(), agent, reversal_reason: None };
         match ledger {
             Some(batch) => batch.post(ctx, &entry, "system:mission", request_id, None)?,
@@ -1531,7 +1612,6 @@ fn settle_verdict(ctx: &Ctx, v: &ParsedVerdict, grv: &GraveyardById, cp: f64, no
             "existing_finding_id": fnd, "paid_centipoints": js::num(paid), "misalignment_id": null,
         }));
     }
-    let pol = misalignment_policy(ctx);
     let mis = next_id(ctx, MISALIGNMENT_PREFIX)?;
     let title = v.title.clone().unwrap_or_else(|| suspected(&item.grv_id));
     let task = open_misalignment_task(ctx, &mis, &item, grv.get(item.grv_id.as_str()).copied(), request_id, &actor)?;
@@ -1719,6 +1799,29 @@ fn evaluate_misalignment_survival(ctx: &Ctx, id: &str, request_id: &str, actor: 
             "decoy_control": decoy, at_key: now,
         }),
     })?;
+    if decoy {
+        ctx.db.run(
+            "UPDATE graveyard_mission_items
+             SET state = 'pending', active_lease = NULL, verdict = NULL, verdict_lease = NULL, verdict_model = NULL, verdict_note = NULL, misalignment_id = NULL, decided_at = NULL
+             WHERE grv_id = ? AND misalignment_id = ?",
+            params![mis.grv_id, mis.id],
+        )?;
+    } else {
+        let check_cp = centipoints(ctx, &["graveyard_mission_check", "review_matched_object"], 25.0);
+        if check_cp > 0.0 && !posted(ctx, SCHNITZEL_ID, MISSION_CHECK_EVENT, &mis.grv_id)? {
+            let raw_agent = mission_lease(ctx, &mis.mission_lease)?.map(|ml| ml.agent);
+            let agent = Some(parse_json(raw_agent.as_deref())).filter(Value::is_object).unwrap_or(Value::Null);
+            let entry = LedgerInput {
+                person: SCHNITZEL_ID,
+                centipoints: check_cp,
+                event: MISSION_CHECK_EVENT.into(),
+                subject: mis.grv_id.clone(),
+                agent,
+                reversal_reason: None,
+            };
+            post_ledger(ctx, &entry, "system:mission", request_id, None)?;
+        }
+    }
     if promoted {
         crate::links::forget(&ctx.app);
         let app = ctx.app.clone();
@@ -2645,10 +2748,17 @@ pub fn replay_graveyard_mission_audit(ctx: &Ctx, e: &AuditEntry) -> Res<bool> {
         "misalignment.reject" => {
             ctx.db.run("UPDATE misalignments SET state = 'rejected', decided_at = ? WHERE id = ?", [at("decided_at"), e.object.clone()])?;
             if d("decoy_control") == Some(&Value::Bool(true)) {
+                let grv_id = s("grv_id").unwrap_or_default();
                 ctx.db.run(
                     "INSERT INTO controls (scope, value, reason, by, at) VALUES (?, ?, 'seeded-negative-control', ?, ?)
                      ON CONFLICT(scope) DO UPDATE SET value = excluded.value, reason = excluded.reason, by = excluded.by, at = excluded.at",
-                    params![decoy_control_key(&e.object), js::stringify(&json!({ "grv_id": s("grv_id").unwrap_or_default(), "seeded_at": e.at })), e.actor, e.at],
+                    params![decoy_control_key(&e.object), js::stringify(&json!({ "grv_id": grv_id, "seeded_at": e.at })), e.actor, e.at],
+                )?;
+                ctx.db.run(
+                    "UPDATE graveyard_mission_items
+                     SET state = 'pending', active_lease = NULL, verdict = NULL, verdict_lease = NULL, verdict_model = NULL, verdict_note = NULL, misalignment_id = NULL, decided_at = NULL
+                     WHERE grv_id = ? AND misalignment_id = ?",
+                    params![grv_id, e.object],
                 )?;
             }
         }
