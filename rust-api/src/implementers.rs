@@ -19,7 +19,7 @@ use indexmap::{IndexMap, IndexSet};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 pub const IMPLEMENTER_LABEL: &str = "Implementer";
 
@@ -556,14 +556,42 @@ pub fn ask_policy(ctx: &Ctx, k: AskKind) -> AskPolicy {
     }
 }
 
-/// Pin IDs cited by a record's own `pins` front matter.
-fn pin_ids_of_record(r: &RecordFile) -> Vec<String> {
-    r.get("pins").and_then(Json::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect()
-}
+/// Memoized per-`RepoContent` map from record ID to its cited pin IDs (preserving first-seen record priority:
+/// `pins` -> `nodes` -> `findings` -> `graveyard` -> `leads` -> `tasks` -> `reviews` -> `decisions` -> `coverage`),
+/// turning `ask_target_pins_for_baseline` from an `O(|repo|)` 425k-record scan into an `O(|targets|)` lookup.
+struct TargetPinsIndex(rustc_hash::FxHashMap<crate::checker::interned::Id, Box<[crate::checker::interned::Id]>>);
 
-fn collect_target_pins(by_id: &mut HashMap<String, Vec<String>>, wanted: &HashSet<&str>, r: &RecordFile) {
-    if wanted.contains(r.id()) && !by_id.contains_key(r.id()) {
-        by_id.insert(r.id().to_owned(), pin_ids_of_record(r));
+impl TargetPinsIndex {
+    fn of(repo: &crate::checker::model::RepoContent) -> TargetPinsIndex {
+        use crate::checker::interned::Id;
+        let mut by_id: rustc_hash::FxHashMap<Id, Box<[Id]>> = rustc_hash::FxHashMap::default();
+        for p in &repo.pins {
+            let id = Id::new(p.id());
+            by_id.insert(id, Box::new([id]));
+        }
+        let mut add = |r: &RecordFile| {
+            let id = Id::new(r.id());
+            if let std::collections::hash_map::Entry::Vacant(e) = by_id.entry(id) {
+                let pins: Vec<Id> = r
+                    .get("pins")
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p.get("pin")?.as_str().map(Id::new))
+                    .collect();
+                e.insert(pins.into_boxed_slice());
+            }
+        };
+        for r in &repo.nodes {
+            add(r);
+        }
+        for b in &repo.findings {
+            add(&b.finding);
+        }
+        for r in repo.graveyard.iter().chain(&repo.leads).chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage) {
+            add(r);
+        }
+        TargetPinsIndex(by_id)
     }
 }
 
@@ -576,26 +604,11 @@ pub fn ask_target_pins(ctx: &Ctx, targets: &[String]) -> Vec<String> {
 /// Same as [`ask_target_pins`], normalizing derived pins against `baseline` (or `repo.baseline_current` when `None`).
 pub fn ask_target_pins_for_baseline(ctx: &Ctx, targets: &[String], baseline: Option<&str>) -> Vec<String> {
     let Some(repo) = ctx.repo.as_ref().filter(|_| !targets.is_empty()) else { return vec![] };
-    let wanted: HashSet<&str> = targets.iter().map(String::as_str).collect();
-    let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
-    for p in &repo.pins {
-        if wanted.contains(p.id()) {
-            by_id.insert(p.id().to_owned(), vec![p.id().to_owned()]);
-        }
-    }
-    for r in &repo.nodes {
-        collect_target_pins(&mut by_id, &wanted, r);
-    }
-    for b in &repo.findings {
-        collect_target_pins(&mut by_id, &wanted, &b.finding);
-    }
-    for r in repo.graveyard.iter().chain(&repo.leads).chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage) {
-        collect_target_pins(&mut by_id, &wanted, r);
-    }
+    let index = repo.memo.get(|| TargetPinsIndex::of(repo));
     let mut pins = vec![];
     for t in targets {
-        if let Some(found) = by_id.get(t) {
-            pins.extend(found.iter().cloned());
+        if let Some(found) = index.0.get(t.as_str()) {
+            pins.extend(found.iter().map(|id| id.to_string()));
         }
     }
     let target_baseline = baseline.filter(|b| !b.is_empty()).unwrap_or(&repo.baseline_current);

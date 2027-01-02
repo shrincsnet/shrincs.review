@@ -259,6 +259,32 @@ pub fn designation_lookup(ctx: &Ctx, include_promoted_misalignments: bool, repo:
     })
 }
 
+/// Scoped `DesignationLookup` for an explicit list of finding IDs (`FND-*`), avoiding a full-table
+/// `SELECT * FROM designations` scan when evaluating task-answer invalidation for specific findings.
+pub(crate) fn finding_designation_lookup_for_ids(
+    ctx: &Ctx,
+    finding_ids: &[&str],
+    repo: Option<&Arc<RepoContent>>,
+) -> Res<DesignationLookup> {
+    let mut rows = HashMap::with_capacity(finding_ids.len());
+    for chunk in finding_ids.chunks(500) {
+        let mut a = crate::db::Args::default();
+        let sql = format!(
+            "SELECT * FROM designations WHERE object IN {}",
+            a.list(chunk.iter().map(|s| (*s).to_owned()))
+        );
+        for r in ctx.db.all::<DesignationRow>(&sql, a.params())? {
+            rows.insert(r.object.clone(), r);
+        }
+    }
+    Ok(DesignationLookup {
+        rows,
+        promoted: IndexMap::new(),
+        execution_verified: HashSet::new(),
+        repo: repo.cloned(),
+    })
+}
+
 /// Merged effective checker designations from `designations` plus non-overridden promoted misalignments.
 pub fn effective_designations(ctx: &Ctx) -> Res<Vec<Designation>> {
     let rows = ctx.db.all::<DesignationRow>("SELECT * FROM designations ORDER BY object", [])?;

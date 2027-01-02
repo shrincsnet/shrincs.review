@@ -526,5 +526,21 @@ fn punitive_hijack_reversal_task_reopening_source_task_context_and_review_debt_g
             fnd_res_err_str.contains("review-debt"),
             "reserving extra FND on lead-research under review_debt must be refused: {fnd_res_err_str}"
         );
+
+        // 7. Verify `ask_target_pins_for_baseline` and `links::kept` rebuild stay O(1) memoized across 5,000 lookups.
+        let t0 = std::time::Instant::now();
+        let sample_targets = vec!["SPC-bip-1".to_owned(), "PIN-R0-bip".to_owned()];
+        for _ in 0..5_000 {
+            let pins = shrincs_api::implementers::ask_target_pins_for_baseline(ctx, &sample_targets, Some("R0"));
+            assert_eq!(pins, vec!["PIN-R0-bip".to_owned()]);
+        }
+        links::forget(&ctx.app);
+        let rebuilt = links::kept(ctx).unwrap().unwrap();
+        assert!(!rebuilt.answered.contains("TASK-917319"));
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed.as_millis() < 500,
+            "memoized ask_target_pins_for_baseline x5000 + links::kept rebuild took too long: {elapsed:?}"
+        );
     }
 }

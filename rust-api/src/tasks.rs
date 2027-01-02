@@ -982,12 +982,21 @@ fn disqualified_findings_among(ctx: &Ctx, fnd_ids: Option<&[Id]>) -> Res<FxHashS
     let mut after_hijack = Vec::with_capacity(non_withdrawn.len());
     if penalize_hijacks {
         let since = ctx.policy.str(&["points", "penalize_hijacked_findings_since"]).unwrap_or("2026-12-27");
+        let has_valid_since = since.len() == 10 && since.as_bytes()[4] == b'-' && since.as_bytes()[7] == b'-';
         let repo_fams = crate::checker::finding_scope::repo_lead_task_coarse_pin_families(repo);
-        let repo_task_ids: FxHashSet<&str> = repo.tasks.iter().filter_map(|t| t.str("id")).collect();
+        let repo_task_ids = crate::checker::finding_scope::repo_task_ids_cached(repo);
         let mut sql_task_ids: Vec<&str> = non_withdrawn
             .iter()
+            .filter(|b| {
+                if has_valid_since {
+                    let created = b.finding.str("created").unwrap_or("");
+                    created.len() >= 10 && &created[..10] >= since
+                } else {
+                    true
+                }
+            })
             .filter_map(|b| b.finding.str("task"))
-            .filter(|t| t.starts_with("TASK-") && !repo_task_ids.contains(t))
+            .filter(|t| t.starts_with("TASK-") && !repo_task_ids.contains(*t))
             .collect();
         sql_task_ids.sort_unstable();
         sql_task_ids.dedup();
@@ -1040,7 +1049,16 @@ fn disqualified_findings_among(ctx: &Ctx, fnd_ids: Option<&[Id]>) -> Res<FxHashS
         })
         .collect();
     if !derive_candidates.is_empty() {
-        let dctx = memoized_reads(derive_ctx(ctx, Some(repo_arc))?);
+        let dctx = if derive_candidates.len() <= 64 {
+            scoped_finding_derive_ctx(ctx, repo_arc, &derive_candidates)?
+        } else {
+            let candidate_ids: Vec<&str> = derive_candidates.iter().map(|b| b.finding.id()).collect();
+            let designations = crate::autoreview::finding_designation_lookup_for_ids(ctx, &candidate_ids, Some(repo_arc))?;
+            memoized_reads(DeriveContext {
+                designation: Some(Rc::new(move |id| Ok(designations.get(id)))),
+                ..derive_ctx_without_designations(ctx, Some(repo_arc))
+            })
+        };
         for b in derive_candidates {
             if matches!(derive_finding(b, &dctx)?.state.as_str(), "refuted" | "redacted") {
                 out.insert(Id::new(b.finding.id()));
@@ -1839,11 +1857,157 @@ pub fn derive_ctx_without_designations(ctx: &Ctx, repo: Option<&Arc<RepoContent>
     }
 }
 
+/// `O(|bundles|)` scoped `DeriveContext` for single-task / small-slice finding derivations, querying SQLite by primary/covering
+/// indexes only for `bundles`' finding IDs, review IDs, and reviewers instead of full-table scans over `designations`,
+/// `lease_ids`, and `review_history`.
+fn scoped_finding_derive_ctx(
+    ctx: &Ctx,
+    repo: &Arc<RepoContent>,
+    bundles: &[&crate::checker::model::FindingBundle],
+) -> Res<DeriveContext> {
+    let finding_ids: Vec<&str> = bundles.iter().map(|b| b.finding.id()).collect();
+    let designations = crate::autoreview::finding_designation_lookup_for_ids(ctx, &finding_ids, Some(repo))?;
+    let mut rev_ids: Vec<String> = Vec::new();
+    let mut reviewer_ids: Vec<i64> = Vec::new();
+    for b in bundles {
+        for r in &b.reviews {
+            let rid = r.id();
+            if !rid.is_empty() {
+                rev_ids.push(rid.to_owned());
+            }
+            reviewer_ids.extend(r.authors());
+        }
+    }
+    rev_ids.sort_unstable();
+    rev_ids.dedup();
+    reviewer_ids.sort_unstable();
+    reviewer_ids.dedup();
+    let fnd_owned: Vec<String> = finding_ids.iter().map(|s| (*s).to_owned()).collect();
+
+    let own = || ctx.clone();
+    let rev_ids_for_times = rev_ids.clone();
+    let fnd_for_times = fnd_owned.clone();
+    let rev_authors_for_times = reviewer_ids;
+    let base = DeriveContext {
+        policy: ctx.policy.clone(),
+        now: ctx.now(),
+        people: {
+            let ctx = own();
+            Rc::new(move |id| {
+                let row = person_row(&ctx, id)?;
+                let conflicted = match &row {
+                    Some(p) => is_conflicted(&ctx, p)?,
+                    None => is_implementer_id(&ctx, id)?,
+                };
+                Ok(ReviewerInfo {
+                    tier: row.map_or_else(|| "T1".into(), |p| p.tier),
+                    badge: is_badge(&ctx, id),
+                    conflicted,
+                })
+            })
+        },
+        designation: Some(Rc::new(move |id| Ok(designations.get(id)))),
+        not_counted: Some(linked_account_not_counted(ctx, Some(repo))),
+        require_final_auto_review: require_final_auto_review(ctx),
+        review_recorded_at: Some({
+            let (ctx, times) = (own(), OnceCell::new());
+            Rc::new(move |review, reviewer, subject| {
+                let times = once(&times, || {
+                    let mut out = ReviewTimes::default();
+                    if !rev_ids_for_times.is_empty() {
+                        let mut a = Args::default();
+                        let sql = format!(
+                            "SELECT i.id, COALESCE(MAX(s.at), l.ended_at) AS recorded_at
+                             FROM lease_ids i JOIN leases l ON l.id = i.lease LEFT JOIN submissions s ON s.lease = l.id
+                             WHERE i.id IN {} GROUP BY i.id, l.id, l.ended_at",
+                            a.list(rev_ids_for_times.iter().cloned())
+                        );
+                        for (id, at) in ctx.db.all::<(String, Option<String>)>(&sql, a.params())? {
+                            if let Some(at) = at.filter(|at| crate::snapshot::is_snapshot_instant(at)) {
+                                let slot = out.by_review.entry(id).or_default();
+                                if at > *slot {
+                                    *slot = at;
+                                }
+                            }
+                        }
+                    }
+                    if !rev_authors_for_times.is_empty() && !fnd_for_times.is_empty() {
+                        let mut a = Args::default();
+                        let rev_list = a.list(rev_authors_for_times.iter().copied());
+                        let fnd_list = a.list(fnd_for_times.iter().cloned());
+                        let sql = format!(
+                            "SELECT reviewer, subject, at FROM review_history
+                             WHERE reviewer IN {rev_list} AND subject IN {fnd_list} AND at LIKE '%T%' AND source != 'repo'"
+                        );
+                        for (rev, subj, at) in ctx.db.all::<(i64, String, String)>(&sql, a.params())? {
+                            if crate::snapshot::is_snapshot_instant(&at) {
+                                let slot = out.by_pair.entry((rev, subj)).or_default();
+                                if at > *slot {
+                                    *slot = at;
+                                }
+                            }
+                        }
+                    }
+                    Ok(out)
+                })?;
+                Ok(times
+                    .by_review
+                    .get(review)
+                    .or_else(|| times.by_pair.get(&(reviewer, subject.to_owned())))
+                    .cloned())
+            })
+        }),
+        human_confirmed: Some({
+            let (ctx, known) = (own(), OnceCell::new());
+            Rc::new(move |review, reviewer| {
+                if rev_ids.is_empty() {
+                    return Ok(false);
+                }
+                let known: &HashMap<String, i64> = once(&known, || {
+                    let mut a = Args::default();
+                    let sql = format!(
+                        "SELECT review, person FROM human_confirmations WHERE review IN {}",
+                        a.list(rev_ids.iter().cloned())
+                    );
+                    Ok(ctx.db.all::<(String, i64)>(&sql, a.params())?.into_iter().collect())
+                })?;
+                Ok(known.get(review) == Some(&reviewer))
+            })
+        }),
+        active_review_leases: Some({
+            let ctx = own();
+            let counts: OnceCell<FxHashMap<String, i64>> = OnceCell::new();
+            Rc::new(move |finding| {
+                if fnd_owned.is_empty() {
+                    return Ok(0);
+                }
+                let counts = once(&counts, || {
+                    let mut a = Args::default();
+                    let sql = format!(
+                        "SELECT t.subject, COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task
+                         WHERE l.state = 'active' AND t.subject IN {} GROUP BY t.subject",
+                        a.list(fnd_owned.iter().cloned())
+                    );
+                    Ok(ctx.db.all::<(String, i64)>(&sql, a.params())?.into_iter().collect())
+                })?;
+                Ok(counts.get(finding).copied().unwrap_or(0))
+            })
+        }),
+        escalation_closed: Some({
+            let ctx = own();
+            Rc::new(move |finding, round| escalation_closed(&ctx, ctx.repo.as_deref(), finding, round))
+        }),
+        escalation_opened: None,
+        echo_review: None,
+    };
+    Ok(memoized_reads(base))
+}
+
 /// `dctx` with its per-person and per-finding reads remembered. Only for a pass that writes nothing between its first and
 /// last derivation: settlement and the auto-review enqueue derive every finding and asked for the same few hundred people
 /// tens of thousands of times per import.
 pub fn memoized_reads(dctx: DeriveContext) -> DeriveContext {
-    let (people, leases) = (dctx.people, dctx.active_review_leases);
+    let (people, leases, esc) = (dctx.people, dctx.active_review_leases, dctx.escalation_closed);
     let known_people: RefCell<HashMap<i64, ReviewerInfo>> = RefCell::default();
     let remembered: Rc<dyn Fn(i64) -> Res<ReviewerInfo>> = Rc::new(move |id| {
         if let Some(p) = known_people.borrow().get(&id) {
@@ -1865,7 +2029,20 @@ pub fn memoized_reads(dctx: DeriveContext) -> DeriveContext {
         });
         f
     });
-    DeriveContext { people: remembered, active_review_leases: leases, ..dctx }
+    let esc = esc.map(|read| {
+        let known: RefCell<HashMap<(String, i64), bool>> = RefCell::default();
+        let f: crate::checker::derive::ByRound = Rc::new(move |finding, round| {
+            let k = (finding.to_owned(), round);
+            if let Some(&b) = known.borrow().get(&k) {
+                return Ok(b);
+            }
+            let b = read(finding, round)?;
+            known.borrow_mut().insert(k, b);
+            Ok(b)
+        });
+        f
+    });
+    DeriveContext { people: remembered, active_review_leases: leases, escalation_closed: esc, ..dctx }
 }
 
 // ---- generated tasks ----------------------------------------------------------------------------------------------
@@ -2604,23 +2781,30 @@ fn import_task_rows(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<ImportRes
         prev_pins: String,
         prev_scope: String,
         backlog: i64,
+        eff_slots: f64,
     }
     let bypass = bypass_window_campaign_ids(&repo.campaigns);
-    let mut reopened_slots: FxHashMap<String, f64> = FxHashMap::default();
-    for (obj, slots) in ctx.db.all::<(String, Option<f64>)>(
-        "SELECT object, json_extract(data, '$.slots') FROM audit WHERE op = 'task.state' AND reason = ? AND data IS NOT NULL ORDER BY seq",
-        [ANSWER_REVERTED],
-    )? {
-        if let Some(s) = slots.filter(|s| s.is_finite() && *s > 0.0) {
-            reopened_slots.entry(obj).and_modify(|cur| *cur = cur.max(s)).or_insert(s);
+    // Avoid scanning 600k+ `op = 'task.state'` rows in the multi-million-row `audit` table on every sync:
+    // only check `audit_object_op_seq` (`WHERE object = ? AND op = 'task.state'`) for the rare repo task whose
+    // stored `tasks.slots` exceeds its front-matter `fields.slots` due to an `answer-reverted` slot bump.
+    let reopened_slots: RefCell<FxHashMap<String, Option<f64>>> = RefCell::default();
+    let effective_repo_slots = |id: &str, file_slots: f64, stored_slots: f64| -> Res<f64> {
+        if file_slots <= 0.0 || stored_slots <= file_slots {
+            return Ok(file_slots);
         }
-    }
-    let effective_repo_slots = |id: &str, file_slots: f64| -> f64 {
-        if file_slots > 0.0 {
-            reopened_slots.get(id).copied().map_or(file_slots, |s| file_slots.max(s))
-        } else {
-            file_slots
+        if let Some(&cached) = reopened_slots.borrow().get(id) {
+            return Ok(cached.map_or(file_slots, |s| file_slots.max(s)));
         }
+        let max_reopened = ctx
+            .db
+            .get::<Option<f64>>(
+                "SELECT MAX(CAST(json_extract(data, '$.slots') AS REAL)) FROM audit WHERE object = ?1 AND op = 'task.state' AND reason = ?2 AND data IS NOT NULL",
+                params![id, ANSWER_REVERTED],
+            )?
+            .flatten()
+            .filter(|s| s.is_finite() && *s > 0.0);
+        reopened_slots.borrow_mut().insert(id.to_owned(), max_reopened);
+        Ok(max_reopened.map_or(file_slots, |s| file_slots.max(s)))
     };
     let mut matched = vec![false; repo.tasks.len()];
     let mut updates: FxHashMap<usize, PendingRepoUpdate> = FxHashMap::default();
@@ -2650,13 +2834,14 @@ fn import_task_rows(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<ImportRes
                 };
                 let base = if js::truthy(f.get("retired")) { "retired" } else if js::truthy(f.get("paused")) { "paused" }
                     else if base_state.as_ref() == "done" { "done" } else if stale { "stale-baseline" } else { "open" };
+                let stored_slots: f64 = row.get(11)?;
                 let backlog: i64 = row.get(17)?;
                 let bypass_window = fields.campaign.as_deref().is_some_and(|c| bypass.contains(c));
-                let eff_slots = effective_repo_slots(id.as_ref(), fields.slots);
+                let eff_slots = effective_repo_slots(id.as_ref(), fields.slots, stored_slots)?;
                 if (bypass_window && base == "open" && backlog == 1) || !repo_task_row_matches(row, fields, base, eff_slots)? {
                     updates.insert(idx, PendingRepoUpdate {
                         base, prev_base_state: base_state.into_owned(), prev_baseline: row.text(6)?.into_owned(),
-                        prev_pins: row.text(7)?.into_owned(), prev_scope: row.text(3)?.into_owned(), backlog,
+                        prev_pins: row.text(7)?.into_owned(), prev_scope: row.text(3)?.into_owned(), backlog, eff_slots,
                     });
                 }
                 matched[idx] = true;
@@ -2723,8 +2908,7 @@ fn import_task_rows(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<ImportRes
         let base = update.base;
         let bypass_window = fields.campaign.as_deref().is_some_and(|c| bypass.contains(c));
         let promote_bypass = bypass_window && base == "open" && update.backlog == 1;
-        let eff_slots = effective_repo_slots(id, fields.slots);
-        fields.update(ctx, id, &now, base, if promote_bypass { 0 } else { update.backlog }, eff_slots)?;
+        fields.update(ctx, id, &now, base, if promote_bypass { 0 } else { update.backlog }, update.eff_slots)?;
         if update.prev_base_state != base {
             by.audit_state(ctx, now.clone(), id, &update.prev_base_state, base, "reimport", Value::Null)?;
             res.changed += 1;

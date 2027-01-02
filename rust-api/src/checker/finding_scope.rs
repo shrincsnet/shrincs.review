@@ -355,13 +355,15 @@ pub fn is_punitively_disqualified_finding(
     false
 }
 
-struct MemoLeadTaskPinFamilies(HashMap<String, IndexSet<String>>);
+struct MemoLeadTaskPinFamilies {
+    families: Arc<HashMap<String, IndexSet<String>>>,
+    task_ids: Arc<rustc_hash::FxHashSet<crate::checker::interned::Id>>,
+    lead_task_index: Arc<rustc_hash::FxHashMap<crate::checker::interned::Id, usize>>,
+}
 
-/// Memoized `TASK-id -> IndexSet<coarsePinFamily>` for `kind == "lead-research"` tasks in `repo.tasks`,
-/// combining explicit `task.pins` and pin-backed non-`CON-*` `task.targets` (`repo.nodes`).
-/// Kept 100% identical to TS `buildRepoLeadTaskCoarsePinFamilies`.
-pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<String, IndexSet<String>>> {
-    let memo = repo.memo.get(|| {
+fn memo_lead_task_pin_families(repo: &RepoContent) -> Arc<MemoLeadTaskPinFamilies> {
+    repo.memo.get(|| {
+        use crate::checker::interned::Id;
         let mut node_fams: HashMap<&str, IndexSet<String>> = HashMap::new();
         for n in &repo.nodes {
             let id = n.str("id").unwrap_or("");
@@ -379,11 +381,19 @@ pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<Str
             }
         }
         let mut out: HashMap<String, IndexSet<String>> = HashMap::new();
-        for t in &repo.tasks {
+        let mut task_ids: rustc_hash::FxHashSet<Id> = rustc_hash::FxHashSet::default();
+        let mut lead_task_index: rustc_hash::FxHashMap<Id, usize> = rustc_hash::FxHashMap::default();
+        for (idx, t) in repo.tasks.iter().enumerate() {
             let tid = t.str("id").unwrap_or("");
-            if tid.is_empty() || t.str("kind") != Some("lead-research") {
+            if tid.is_empty() {
                 continue;
             }
+            let id_intern = Id::new(tid);
+            task_ids.insert(id_intern);
+            if t.str("kind") != Some("lead-research") {
+                continue;
+            }
+            lead_task_index.insert(id_intern, idx);
             let mut fams = IndexSet::new();
             if let Some(arr) = t.data.field("pins").and_then(AnyJson::list) {
                 for item in arr {
@@ -408,9 +418,30 @@ pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<Str
                 out.insert(tid.to_owned(), fams);
             }
         }
-        MemoLeadTaskPinFamilies(out)
-    });
-    Arc::new(memo.0.clone())
+        MemoLeadTaskPinFamilies {
+            families: Arc::new(out),
+            task_ids: Arc::new(task_ids),
+            lead_task_index: Arc::new(lead_task_index),
+        }
+    })
+}
+
+/// Memoized `TASK-id -> IndexSet<coarsePinFamily>` for `kind == "lead-research"` tasks in `repo.tasks`,
+/// combining explicit `task.pins` and pin-backed non-`CON-*` `task.targets` (`repo.nodes`).
+/// Kept 100% identical to TS `buildRepoLeadTaskCoarsePinFamilies`, returning a zero-copy `Arc`.
+pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<String, IndexSet<String>>> {
+    Arc::clone(&memo_lead_task_pin_families(repo).families)
+}
+
+/// Zero-copy memoized set of all `TASK-*` IDs present in `repo.tasks`.
+pub fn repo_task_ids_cached(repo: &RepoContent) -> Arc<rustc_hash::FxHashSet<crate::checker::interned::Id>> {
+    Arc::clone(&memo_lead_task_pin_families(repo).task_ids)
+}
+
+/// `O(1)` lookup of a `kind == "lead-research"` task record in `repo.tasks` by `TASK-*` ID.
+pub fn repo_lead_task_at<'a>(repo: &'a RepoContent, task_id: &str) -> Option<&'a super::model::RecordFile> {
+    let idx = *memo_lead_task_pin_families(repo).lead_task_index.get(task_id)?;
+    repo.tasks.get(idx).map(|r| &**r)
 }
 
 fn resolve_excluded_pin_keys(policy: Option<&Policy>) -> IndexSet<String> {

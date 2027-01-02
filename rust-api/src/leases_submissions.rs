@@ -4,7 +4,7 @@ use super::*;
 /// Source `lead-research` task context attached to `finding-review` packets so peer reviewers see the question/locus (#284083).
 pub(super) fn finding_source_lead_task_context(ctx: &Ctx, finding_id: &str, boundary: Option<&str>) -> Res<Option<Value>> {
     let Some(repo) = ctx.repo.as_deref() else { return Ok(None) };
-    let Some(bundle) = repo.findings.iter().find(|b| b.finding.id() == finding_id) else { return Ok(None) };
+    let Some(bundle) = finding_bundle(repo, finding_id) else { return Ok(None) };
     let Some(task_id) = bundle.finding.str("task").filter(|t| t.starts_with("TASK-")) else { return Ok(None) };
     let resolved: Option<(String, String, Option<String>, Vec<String>, Vec<String>)> =
         if let Some((kind, title, scope, subject, targets_json, baseline, pins_json)) = ctx.db.get::<(String, String, String, Option<String>, String, String, String)>(
@@ -28,7 +28,7 @@ pub(super) fn finding_source_lead_task_context(ctx: &Ctx, finding_id: &str, boun
             }
             let _ = baseline;
             Some((title, full_scope, subject, targets, pins))
-        } else if let Some(rt) = repo.tasks.iter().find(|t| t.id() == task_id && t.str("kind") == Some("lead-research")) {
+        } else if let Some(rt) = crate::checker::finding_scope::repo_lead_task_at(repo, task_id) {
             let targets = rt.strings("targets");
             let mut pins: Vec<String> = rt
                 .get("pins")

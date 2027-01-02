@@ -17,7 +17,7 @@ use crate::{
         },
         finding_scope::{
             coarse_pin_family_from_pin_id, is_points_excluded_meta_graveyard_finding,
-            is_punitively_disqualified_finding, repo_lead_task_coarse_pin_families,
+            is_punitively_disqualified_finding, repo_lead_task_coarse_pin_families, repo_task_ids_cached,
         },
         follow_ups::FOLLOW_UP_SUBJECT_PREFIX,
         governance::bug_credit_subject,
@@ -386,19 +386,35 @@ pub(crate) fn sqlite_lead_task_pin_families_for_ids(
 
 /// Resolve SQLite-only `kind == 'lead-research'` task coarse pin families (`TASK-9xxxxx+` / `ASK-*` / `LEAD-auto-*`)
 /// for findings whose `task` is absent from `repo.tasks` (`points-15`, #284083).
+/// When `penalize_hijacked_findings_since` is configured (`YYYY-MM-DD`), pre-cutoff findings never consult
+/// `task_coarse_pin_families` in `is_punitively_disqualified_finding`, so only post-cutoff finding tasks need lookup.
 pub(crate) fn sqlite_lead_task_pin_families(
     ctx: &Ctx,
     repo: &RepoContent,
 ) -> Res<HashMap<String, indexmap::IndexSet<String>>> {
-    let repo_task_ids: HashSet<&str> = repo.tasks.iter().filter_map(|t| t.str("id")).collect();
+    let since_day = points_policy(ctx)
+        .get("penalize_hijacked_findings_since")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-');
+    let repo_task_ids = repo_task_ids_cached(repo);
     let mut ids: Vec<&str> = repo
         .findings
         .iter()
+        .filter(|b| match since_day {
+            Some(since) => {
+                let created = b.finding.str("created").unwrap_or("");
+                created.len() >= 10 && &created[..10] >= since
+            }
+            None => true,
+        })
         .filter_map(|b| b.finding.str("task"))
-        .filter(|t| t.starts_with("TASK-") && !repo_task_ids.contains(t))
+        .filter(|t| t.starts_with("TASK-") && !repo_task_ids.contains(*t))
         .collect();
     ids.sort_unstable();
     ids.dedup();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
     sqlite_lead_task_pin_families_for_ids(ctx, &ids)
 }
 
@@ -616,11 +632,20 @@ pub struct ReversalCauseHelper<'a> {
     sup: OnceCell<IndexMap<String, Vec<String>>>,
     bundles: OnceCell<HashMap<&'a str, &'a FindingBundle>>,
     outcomes: RefCell<HashMap<String, FindingOutcome>>,
+    extra_lead_fams: OnceCell<HashMap<String, indexmap::IndexSet<String>>>,
 }
 
 impl<'a> ReversalCauseHelper<'a> {
     pub fn new(ctx: &'a Ctx, repo: &'a Arc<RepoContent>) -> ReversalCauseHelper<'a> {
-        ReversalCauseHelper { ctx, repo, dctx: OnceCell::new(), sup: OnceCell::new(), bundles: OnceCell::new(), outcomes: RefCell::new(HashMap::new()) }
+        ReversalCauseHelper {
+            ctx,
+            repo,
+            dctx: OnceCell::new(),
+            sup: OnceCell::new(),
+            bundles: OnceCell::new(),
+            outcomes: RefCell::new(HashMap::new()),
+            extra_lead_fams: OnceCell::new(),
+        }
     }
 
     fn dctx(&self) -> Res<&DeriveContext> {
@@ -672,7 +697,10 @@ impl<'a> ReversalCauseHelper<'a> {
                 let pp = points_policy(self.ctx);
                 let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
                 let repo_fams = repo_lead_task_coarse_pin_families(self.repo);
-                let extra_fams = sqlite_lead_task_pin_families(self.ctx, self.repo)?;
+                if self.extra_lead_fams.get().is_none() {
+                    let _ = self.extra_lead_fams.set(sqlite_lead_task_pin_families(self.ctx, self.repo)?);
+                }
+                let extra_fams = self.extra_lead_fams.get().unwrap();
                 let task_id = bundle.finding.str("task").unwrap_or("");
                 let task_fams = if !task_id.is_empty() {
                     repo_fams.get(task_id).or_else(|| extra_fams.get(task_id))

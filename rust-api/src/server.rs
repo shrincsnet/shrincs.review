@@ -1069,7 +1069,7 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
             let ctx = app.ctx(Db::hold(&writer));
             let settle = !syncs && !is_superseded_boot_sha(&ctx, s.boot.sha.as_deref()).map_err(shown)?;
             import_repo(&ctx, "startup", "system:import", Some(repo.into()), settle).map_err(shown)?;
-            let _ = links::kept(&ctx);
+            let _ = links::kept(&ctx.current());
         }
         drop(startup);
         let readers = (0..readers).map(|_| reader()).collect::<Result<_, _>>()?;
