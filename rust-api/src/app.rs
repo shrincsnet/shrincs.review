@@ -259,6 +259,7 @@ fn needs_session(route: &Route) -> bool {
             "/api/v1/admin/controls"
                 | "/api/v1/admin/ops/live"
                 | "/api/v1/admin/questions/intake"
+                | "/api/v1/leases/:id/presubmit"
                 | "/api/v1/questions/precheck"
                 | "/api/v1/questions/draft"
                 | "/api/v1/questions/standing"

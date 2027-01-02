@@ -301,6 +301,11 @@ export class ArchiveCheckout implements RecordCheckout {
   /** Called by the tar reader with normalized, contained absolute paths only. */
   add(path: string, data: Buffer): void {
     if (this.sealed) throw new Error("archive checkout: sealed");
+    // Spool-backed callers allow more decompressed bytes than fit on /tmp. A contributor-controlled long path or
+    // entry count must not turn that compressed store into an unbounded loose-file extraction of the whole tree.
+    if (this.resolvedSpoolDir && (this.files.size + this.dirs.size >= this.entryLimit || path.length > 512)) {
+      throw new Error("archive checkout: spool metadata limit exceeded");
+    }
     const keep = needsBytes(path);
     const raw = keep && data.length > 0 ? data : EMPTY;
     const spool = raw.length > 0 && !this.spilled ? this.ensureOwnSpool() : undefined;

@@ -27,6 +27,7 @@ const PINS: Record<string, { sha: string; version: string }> = {
 const ELEVATED: Record<string, Record<string, string>> = {
   "site.yml#site-publish": { contents: "write", "id-token": "write", attestations: "write" },
   "release.yml#backend-publish": { contents: "write", "id-token": "write", attestations: "write" },
+  "release.yml#verify-ci": { actions: "read" },
   "issue-hygiene-guard.yml#enforce": { contents: "read", issues: "write" },
   // Read-only: lists runs of site.yml and ci.yml and downloads site build logs (scripts/ops/limits-report.ts).
   "limits.yml#report": { contents: "read", actions: "read" },
@@ -528,7 +529,7 @@ describe("workflow files", () => {
     const on = wf.on as Record<string, { branches?: string[]; paths?: string[] }>;
     expect(Object.keys(on).sort()).toEqual(["push", "workflow_dispatch"]);
     expect(on.push!.branches).toEqual(["main"]);
-    for (const id of ["build", "backend-publish"]) {
+    for (const id of ["build", "verify-ci", "backend-publish"]) {
       expect(wf.jobs![id]!.if, id).toBe("github.ref == 'refs/heads/main'");
     }
     const build = wf.jobs!.build!;
@@ -536,7 +537,7 @@ describe("workflow files", () => {
     expect(build.concurrency).toEqual({ group: "backend-build", "cancel-in-progress": "${{ github.event_name == 'push' }}" });
 
     const pub = wf.jobs!["backend-publish"]!;
-    expect(pub.needs).toBe("build");
+    expect(pub.needs).toEqual(["build", "verify-ci"]);
     expect(pub.environment).toBe("production");
     expect(pub.concurrency).toEqual({ group: "backend-publish", "cancel-in-progress": false });
     const steps = pub.steps ?? [];

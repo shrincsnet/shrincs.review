@@ -94,8 +94,51 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  backend-publish:
+  verify-ci:
     needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+    steps:
+      # Keep this gate free of checkout/repository code, just like the publisher.
+      - name: require complete platform CI for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            gh api --method GET "repos/$REPO/actions/workflows/ci.yml/runs" \
+              -f head_sha="$GITHUB_SHA" -f event=push -f branch=main -f per_page=100 > ci-runs.json
+            jq --arg sha "$GITHUB_SHA" --arg repo "$REPO" '
+              [.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and
+                .event == "push" and .path == ".github/workflows/ci.yml" and
+                .head_repository.full_name == $repo)] | sort_by(.id) | last' ci-runs.json > ci-run.json
+            if jq -e '.status == "completed"' ci-run.json > /dev/null; then
+              jq -e '.conclusion == "success"' ci-run.json > /dev/null ||
+                { echo "::error::Latest exact-commit platform CI did not succeed"; exit 1; }
+              run=$(jq -er '.id | select(type == "number" and . > 0 and . == floor)' ci-run.json)
+              run_attempt=$(jq -er '.run_attempt | select(type == "number" and . > 0 and . == floor)' ci-run.json)
+              gh api --paginate --slurp "repos/$REPO/actions/runs/$run/attempts/$run_attempt/jobs?per_page=100" > ci-jobs.json
+              jq -e '
+                [.[].jobs[]] as $jobs |
+                ($jobs | length) == .[0].total_count and
+                all(["check-unit", "check-rust", "check-e2e", "infra", "check"][];
+                  . as $lane | [$jobs[] | select(.name == $lane or (.name | startswith($lane + " (")))] |
+                  length > 0 and all(.[]; .status == "completed" and .conclusion == "success"))' ci-jobs.json > /dev/null ||
+                { echo "::error::Platform CI has missing, skipped, or unsuccessful required lanes"; exit 1; }
+              echo "Verified complete platform CI run $run attempt $run_attempt for $GITHUB_SHA"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::Timed out waiting for complete exact-commit platform CI"
+          exit 1
+
+  backend-publish:
+    needs: [build, verify-ci]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20

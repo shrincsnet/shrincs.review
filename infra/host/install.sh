@@ -174,6 +174,9 @@ if [ ! -e "${CFG[DB_PATH]}" ] && [ "${SHRINCS_SKIP_RESTORE:-0}" != 1 ]; then
     || die "litestream restore failed; refusing to start with an empty database (set SHRINCS_SKIP_RESTORE=1 only for a deliberate fresh start)"
   if [ -f "$restore_db" ]; then
     runuser -u shrincs-maint -- "$DEST/bin/bun" "$DEST/app/hostctl.js" invalidate-restored-auth "$restore_db"
+    # db/ intentionally has no setgid bit: a restore starts in the maintenance user's private group.
+    # Give the API's shared database group access before publishing the recovered inode.
+    runuser -u shrincs-maint -- chgrp shrincs-db "$restore_db"
     runuser -u shrincs-maint -- chmod 0660 "$restore_db"
     runuser -u shrincs-maint -- ln -T -- "$restore_db" "${CFG[DB_PATH]}"
     log "restored ${CFG[DB_PATH]} from the replica"

@@ -57,6 +57,7 @@ fn mine_list(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let Some(a) = auth::authenticate(ctx, c.header("authorization").as_deref(), c.header("cookie").as_deref())? else {
         return Ok(Reply::json(401, &json!({ "error": "unauthenticated" })));
     };
+    attempt(auth::check_channel_scope(&a, &c.raw.method, &c.path))?;
     let now = ctx.now_iso();
     let leases = active_holder_lease_ids(ctx, a.person, &now)?
         .into_iter().map(|id| json!({ "id": id })).collect::<Vec<Value>>();
@@ -86,6 +87,7 @@ fn holder_notes(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let Some(a) = auth::authenticate(ctx, c.header("authorization").as_deref(), c.header("cookie").as_deref())? else {
         return Ok(Reply::json(401, &json!({ "error": "unauthenticated" })));
     };
+    attempt(auth::check_channel_scope(&a, &c.raw.method, &c.path))?;
     let id = c.param("id");
     let Some(row) = lease_row(ctx, id)?.filter(|l| l.holder == a.person) else {
         return Ok(Reply::json(404, &json!({ "error": "invalid-input", "reason": "not-found: lease" })));
@@ -116,6 +118,7 @@ fn holder_packet(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let Some(a) = auth::authenticate(ctx, c.header("authorization").as_deref(), c.header("cookie").as_deref())? else {
         return Ok(Reply::json(401, &json!({ "error": "unauthenticated" })));
     };
+    attempt(auth::check_channel_scope(&a, &c.raw.method, &c.path))?;
     let now = ctx.now_iso();
     let Some(lease) = lease_row(ctx, c.param("id"))?.filter(|l| {
         l.holder == a.person && l.state == "active" && l.expires_at > now && l.hard_deadline > now
@@ -144,6 +147,7 @@ fn presubmit(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
         }
         Err(e) => return Err(e),
     };
+    attempt(auth::check_channel_scope(&auth, &c.raw.method, &c.path))?;
     let Some(lease) = lease_row(ctx, c.param("id"))?.filter(|l| l.holder == auth.person) else {
         return Ok(Reply::json(404, &json!({ "error": "invalid-input", "reason": "not-found: lease" })));
     };
