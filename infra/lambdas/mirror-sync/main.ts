@@ -180,6 +180,14 @@ export interface MirrorRepoSlice {
 }
 
 /**
+ * Time for the whole tarball download. The signal also covers reading the body, so it bounds download and extraction
+ * together. On 2026-12-30 to 2027-01-01 that took 78-114 s in all 79 runs; with a 60 s limit every run from
+ * 2027-01-01 20:34Z on failed. 300 s is what `GitHubClient` gives the same tarball and leaves ten of the Lambda's
+ * fifteen minutes for the sync.
+ */
+export const TARBALL_TIMEOUT_MS = 300_000;
+
+/**
  * Fetch the content tarball into `/tmp` and extract only the mirror-relevant slice. A warm container sends
  * `If-None-Match`; on `304 Not Modified` it reuses the previously extracted directory without downloading or
  * gunzipping (validating required sentinels first). Fresh extractions with an `ETag` replace and clean up the
@@ -196,7 +204,7 @@ export async function fetchMirrorRepoSlice(
   const headers: Record<string, string> = { "User-Agent": "shrincs-mirror-sync" };
   if (cached) headers["If-None-Match"] = cached.etag;
   log.info("fetching content tarball", { runId, tarUrl, conditional: Boolean(cached) });
-  let tarRes = await fetchFn(tarUrl, { headers, signal: AbortSignal.timeout(60_000) });
+  let tarRes = await fetchFn(tarUrl, { headers, signal: AbortSignal.timeout(TARBALL_TIMEOUT_MS) });
   if (tarRes.status === 304) {
     if (isValidCachedSlice(cached, tarUrl)) {
       log.info("reused content slice", { runId, etag: cached.etag });
@@ -204,7 +212,7 @@ export async function fetchMirrorRepoSlice(
     }
     // Cached dir vanished/corrupted mid-request or server sent unexpected 304: refetch unconditionally.
     cachedRepoSlice = undefined;
-    tarRes = await fetchFn(tarUrl, { headers: { "User-Agent": "shrincs-mirror-sync" }, signal: AbortSignal.timeout(60_000) });
+    tarRes = await fetchFn(tarUrl, { headers: { "User-Agent": "shrincs-mirror-sync" }, signal: AbortSignal.timeout(TARBALL_TIMEOUT_MS) });
   }
   if (!tarRes.ok || !tarRes.body) {
     throw new Error(`mirror-sync: tarball fetch ${tarUrl} failed (${tarRes.status})`);

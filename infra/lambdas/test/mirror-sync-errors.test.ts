@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { MirrorsConfig } from "../../../checker/src/mirrors.ts";
 import { makeLogger } from "../lib/env.ts";
 import {
@@ -9,6 +9,7 @@ import {
   fetchMirrorRepoSlice,
   logMirrorSyncErrors,
   resetMirrorSyncRepoCacheForTests,
+  TARBALL_TIMEOUT_MS,
 } from "../mirror-sync/main.ts";
 import { runMirrorSyncCycle, type MirrorGitHubAdapter } from "../../mirror-worker/src/sync.ts";
 
@@ -260,6 +261,27 @@ describe("mirror-sync warm-container tarball slice cache", () => {
       expect(slice).toMatchObject({ cached: false, reused: false });
       expect(existsSync(slice.dir)).toBe(true);
     } finally {
+      if (sliceDir) rmSync(sliceDir, { recursive: true, force: true });
+      resetMirrorSyncRepoCacheForTests();
+    }
+  });
+
+  it("gives the whole download more time than the 78-114 s it takes in production (2027-01-01)", async () => {
+    resetMirrorSyncRepoCacheForTests();
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    let sliceDir = "";
+    try {
+      const log = makeLogger({ lambda: "mirror-sync" }, () => {});
+      let calls = 0;
+      // An unexpected 304 exercises the unconditional refetch too.
+      const fetchFn = (async () => (++calls === 1 ? new Response(null, { status: 304 }) : new Response(archiveV1, { status: 200 }))) as typeof fetch;
+      sliceDir = (await fetchMirrorRepoSlice(cfg, fetchFn, log, "run-1")).dir;
+      expect(timeout.mock.calls).toEqual([[TARBALL_TIMEOUT_MS], [TARBALL_TIMEOUT_MS]]);
+      expect(TARBALL_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
+      // Two downloads must still fit in the Lambda's 900 s.
+      expect(2 * TARBALL_TIMEOUT_MS).toBeLessThan(900_000);
+    } finally {
+      timeout.mockRestore();
       if (sliceDir) rmSync(sliceDir, { recursive: true, force: true });
       resetMirrorSyncRepoCacheForTests();
     }
