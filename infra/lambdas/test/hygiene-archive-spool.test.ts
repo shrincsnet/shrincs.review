@@ -9,7 +9,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ArchiveCheckout } from "../hygiene/archive-checkout.ts";
 
 v8.setFlagsFromString("--expose-gc");
-const gc = runInNewContext("gc") as () => void;
+const bunGc = (globalThis as unknown as { Bun?: { gc: (sync?: boolean) => void } }).Bun?.gc;
+const gc = (bunGc ? () => bunGc(true) : runInNewContext("gc")) as () => void;
 
 const dirs: string[] = [];
 afterEach(() => {
