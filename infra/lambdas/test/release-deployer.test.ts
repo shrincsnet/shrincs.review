@@ -8,6 +8,7 @@ import {
   BACKEND_ASSET,
   BACKEND_UNTAR_LIMITS,
   BUNDLE_ASSET,
+  MAX_HOST_INSTALL_ATTEMPTS,
   POINTER_ASSET,
   deployBackendRelease,
   targetFunctionsForZip,
@@ -522,6 +523,118 @@ describe("release-deployer", () => {
       roots: ROOTS,
     });
     expect(behind).toMatchObject({ outcome: "rejected", code: "not-ahead" });
+  });
+
+  describe("host install attempts", () => {
+    const ATTEMPTS_KEY = "releases/_deploy/attempts.json";
+    const release = (sha: string, runId: number) => {
+      const built = buildBackendArchive({ version: sha.slice(0, 12), commit: sha });
+      const bundle = makeSigstoreBundle({ digest: built.digest, sha, runId });
+      return fakeGithub({ sha, runId, archive: built.archive, bundle });
+    };
+    const setup = () => {
+      const s3 = new MemoryObjectStore();
+      const store = releaseStorePort(s3, "artifacts-bucket");
+      const calls: string[] = [];
+      const ctl = { failing: true };
+      const deps = {
+        store,
+        lambdas: {
+          listFunctionsByPrefix: async () => ({}),
+          updateFunctionCode: async () => ({ codeSha256: "" }),
+        } satisfies LambdaCodePort,
+        hosts: {
+          async installRelease(_id: string, version: string) {
+            calls.push(version);
+            if (ctl.failing) throw new Error("install failed");
+          },
+        } satisfies HostInstallPort,
+        roots: ROOTS,
+      };
+      const run = (github: GithubPort, over: Partial<ReleaseDeployConfig> = {}) =>
+        deployBackendRelease(baseCfg(over), { ...deps, github }, () => T0);
+      return { s3, store, calls, ctl, run };
+    };
+    const exhaust = async (t: ReturnType<typeof setup>, github: GithubPort) => {
+      for (let i = 0; i < MAX_HOST_INSTALL_ATTEMPTS; i++) await expect(t.run(github)).rejects.toThrow("install failed");
+    };
+
+    it("stops installing a release after the limit, without downloading it again", async () => {
+      const t = setup();
+      const github = release(SHA1, 500);
+      await exhaust(t, github);
+      expect((await t.store.getAttempts(ATTEMPTS_KEY))?.state).toMatchObject({
+        sha: SHA1,
+        run_id: 500,
+        attempts: MAX_HOST_INSTALL_ATTEMPTS,
+        last_attempt_at: T0.toISOString(),
+      });
+
+      const fetched: string[] = [];
+      const watched: GithubPort = {
+        ...github,
+        downloadAsset: (asset, max) => {
+          fetched.push(asset.name);
+          return github.downloadAsset(asset, max);
+        },
+      };
+      expect(await t.run(watched)).toMatchObject({ outcome: "rejected", code: "attempts-exhausted" });
+      expect(fetched).toEqual([POINTER_ASSET]);
+      expect(t.calls).toHaveLength(MAX_HOST_INSTALL_ATTEMPTS);
+      expect(await t.store.getState("releases/_deploy/state.json")).toBeUndefined();
+    });
+
+    it("finishes a release whose retry succeeds", async () => {
+      const t = setup();
+      const github = release(SHA1, 500);
+      await expect(t.run(github)).rejects.toThrow("install failed");
+      t.ctl.failing = false;
+      expect(await t.run(github)).toMatchObject({ outcome: "deployed" });
+      expect(await t.run(github)).toMatchObject({ outcome: "up-to-date" });
+    });
+
+    it("starts over for a newer release", async () => {
+      const t = setup();
+      await exhaust(t, release(SHA1, 500));
+      await expect(t.run(release(SHA2, 501))).rejects.toThrow("install failed");
+      expect((await t.store.getAttempts(ATTEMPTS_KEY))?.state).toMatchObject({ sha: SHA2, run_id: 501, attempts: 1 });
+    });
+
+    it("starts over once the attempts record is deleted", async () => {
+      const t = setup();
+      const github = release(SHA1, 500);
+      await exhaust(t, github);
+      await t.s3.delete("artifacts-bucket", ATTEMPTS_KEY);
+      t.ctl.failing = false;
+      expect(await t.run(github)).toMatchObject({ outcome: "deployed" });
+    });
+
+    it("does not touch a host when the attempt cannot be recorded", async () => {
+      const t = setup();
+      t.store.putAttempts = async () => {
+        throw new Error("write refused");
+      };
+      await expect(t.run(release(SHA1, 500))).rejects.toThrow("write refused");
+      expect(t.calls).toEqual([]);
+    });
+
+    it("finds a missing attempts record by listing, without reading it", async () => {
+      const t = setup();
+      const read = t.s3.getVersioned.bind(t.s3);
+      t.s3.getVersioned = async (bucket, key) => {
+        const obj = await read(bucket, key);
+        if (!obj && key === ATTEMPTS_KEY) throw new Error("AccessDenied");
+        return obj;
+      };
+      t.ctl.failing = false;
+      expect(await t.run(release(SHA1, 500))).toMatchObject({ outcome: "deployed" });
+    });
+
+    it("counts nothing when hosts are not installed", async () => {
+      const t = setup();
+      expect(await t.run(release(SHA1, 500), { deployHosts: false })).toMatchObject({ outcome: "deployed" });
+      expect(await t.store.getAttempts(ATTEMPTS_KEY)).toBeUndefined();
+    });
   });
 
   it("validates loadConfig and broker zip fan-out mapping", () => {

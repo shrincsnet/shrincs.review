@@ -28,6 +28,17 @@ sudo /usr/local/sbin/shrincs-install-release <version> <sha256>
   warning the release runs, but no `ALERT` alarm of the host can fire: find the cause the same day
   ([host README](../../host/README.md#api-worker-and-shutdown-alarms)).
 
+## When the automatic deployer gives up
+The `release-deployer` Lambda installs a release published by `.github/workflows/release.yml`. It tries the hosts at most
+twice for one published release. After that it changes nothing and logs `release-deployer.rejected` with the code
+`attempts-exhausted` on every poll, which raises the alarm `shrincs-review-release-deployer-rejected`. The Lambdas of that
+release are already updated, and the API host may run it if only the merge train failed.
+
+- Read why the install failed in the log group `/aws/lambda/shrincs-review-release-deployer`.
+- **To go on with a fix,** merge it and approve the next release. A newer release starts with a fresh count.
+- **To try the same release again** after repairing the host, delete `releases/_deploy/attempts.json` in the artifacts
+  bucket. The next poll, within 15 minutes, installs it. Leave `releases/_deploy/state.json` alone.
+
 ## Go back
 ```sh
 sudo shrincs-release status

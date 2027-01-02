@@ -13,6 +13,8 @@
 //          excluded);
 //        - invokes `sudo /usr/local/sbin/shrincs-install-release <version> <sha256>` over SSM on `api-host` and
 //          `merge-train` when their archive digest changed (preserving on-host 300s `/healthz` auto-rollback);
+//        - counts each host install attempt in CAS `releases/_deploy/attempts.json` before it starts, and rejects a
+//          release after `MAX_HOST_INSTALL_ATTEMPTS` unfinished attempts;
 //        - writes CAS `releases/_deploy/state.json` (`If-Match` / `If-None-Match: *`).
 import { createHash } from "node:crypto";
 import { AttestationError, verifyAttestation, type LoadedRoots } from "../site-deployer/attestation.ts";
@@ -31,6 +33,14 @@ export const POINTER_ASSET = "backend-current.json";
 export const BACKEND_ASSET = "backend-release.tgz";
 export const BUNDLE_ASSET = "backend-release.tgz.sigstore.json";
 export const STATE_KEY_SUFFIX = "_deploy/state.json";
+export const ATTEMPTS_KEY_SUFFIX = "_deploy/attempts.json";
+
+/**
+ * Host install attempts for one published release. Each failed attempt can keep the API down for up to ten minutes,
+ * and both Lambda's async retries and the 15-minute schedule would otherwise repeat it until a newer release appears.
+ * Two leaves one retry for a passing fault.
+ */
+export const MAX_HOST_INSTALL_ATTEMPTS = 2;
 
 const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -88,9 +98,17 @@ export interface ReleaseDeployState {
   deployed_at: string;
 }
 
+/** Host install attempts started for the newest release that needed one. Written before the install, so a timeout counts. */
+export interface ReleaseAttempts extends BackendPointer {
+  attempts: number;
+  last_attempt_at: string;
+}
+
 export interface ReleaseStorePort {
   getState(key: string): Promise<{ state: ReleaseDeployState; etag: string } | undefined>;
   putState(key: string, state: ReleaseDeployState, ifMatch: string | undefined): Promise<void>;
+  getAttempts(key: string): Promise<{ state: ReleaseAttempts; etag: string } | undefined>;
+  putAttempts(key: string, state: ReleaseAttempts, ifMatch: string | undefined): Promise<void>;
   putArchive(key: string, body: Uint8Array): Promise<void>;
 }
 
@@ -338,6 +356,24 @@ export async function deployBackendRelease(
     }
   }
 
+  const attemptsKey = `${cfg.releasePrefix}${ATTEMPTS_KEY_SUFFIX}`;
+  const recorded = cfg.deployHosts ? await deps.store.getAttempts(attemptsKey) : undefined;
+  const sameRelease =
+    recorded !== undefined &&
+    recorded.state.run_id === pointer.run_id &&
+    recorded.state.sha === pointer.sha &&
+    recorded.state.digest === pointer.digest;
+  const attempts = sameRelease ? recorded.state.attempts : 0;
+  if (!Number.isInteger(attempts) || attempts < 0) {
+    throw new Error(`release-deployer: invalid attempts count in ${attemptsKey}`);
+  }
+  if (attempts >= MAX_HOST_INSTALL_ATTEMPTS) {
+    return reject(
+      "attempts-exhausted",
+      `run ${pointer.run_id} (${pointer.sha}) did not finish after ${attempts} host install attempts; publish a newer release or delete ${attemptsKey} to retry`,
+    );
+  }
+
   const limits = cfg.limits ?? BACKEND_UNTAR_LIMITS;
   let downloaded: DownloadedArchive | undefined;
   let archiveSource: TarGzInput;
@@ -478,6 +514,13 @@ export async function deployBackendRelease(
 
     // 3. Roll host releases sequentially (`api-host` then `merge-train`); on-host installer auto-rolls back on failure.
     const updatedHosts: ("api-host" | "merge-train")[] = [];
+    if (needApiHost || needTrainHost) {
+      await deps.store.putAttempts(
+        attemptsKey,
+        { ...pointer, attempts: attempts + 1, last_attempt_at: now().toISOString() },
+        recorded?.etag,
+      );
+    }
     if (needApiHost) {
       await deps.hosts.installRelease(cfg.apiHostInstanceId, manifest.version, manifest.api_host.sha256);
       updatedHosts.push("api-host");

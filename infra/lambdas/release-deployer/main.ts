@@ -33,6 +33,7 @@ import {
   validateReleasePrefix,
   type HostInstallPort,
   type LambdaCodePort,
+  type ReleaseAttempts,
   type ReleaseDeployConfig,
   type ReleaseDeployResult,
   type ReleaseDeployState,
@@ -137,24 +138,32 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 }
 
 export function releaseStorePort(store: VersionedObjectStore, bucket: string): ReleaseStorePort {
+  async function getJson<T>(key: string): Promise<{ state: T; etag: string } | undefined> {
+    const obj = await store.getVersioned(bucket, key);
+    if (!obj) return undefined;
+    const state = JSON.parse(Buffer.from(obj.body).toString("utf8")) as T;
+    return { state, etag: obj.etag };
+  }
+  async function putJson(key: string, state: unknown, ifMatch: string | undefined): Promise<void> {
+    const payload = Buffer.from(`${JSON.stringify(state, null, 2)}\n`, "utf8");
+    const ok =
+      ifMatch === undefined
+        ? await store.putIfAbsent(bucket, key, payload, { contentType: "application/json" })
+        : await store.putIfMatch(bucket, key, payload, ifMatch, {
+            contentType: "application/json",
+            cacheControl: "no-cache",
+          });
+    if (!ok) throw new Error(`release-deployer: ${key} changed concurrently during deploy`);
+  }
   return {
-    async getState(key) {
-      const obj = await store.getVersioned(bucket, key);
-      if (!obj) return undefined;
-      const state = JSON.parse(Buffer.from(obj.body).toString("utf8")) as ReleaseDeployState;
-      return { state, etag: obj.etag };
+    getState: (key) => getJson<ReleaseDeployState>(key),
+    putState: putJson,
+    async getAttempts(key) {
+      // The role may list only under `releases/`. Asking with that prefix keeps a missing record from reading as 403.
+      const found = await store.list(bucket, key, 1);
+      return found.some((o) => o.key === key) ? getJson<ReleaseAttempts>(key) : undefined;
     },
-    async putState(key, state, ifMatch) {
-      const payload = Buffer.from(`${JSON.stringify(state, null, 2)}\n`, "utf8");
-      const ok =
-        ifMatch === undefined
-          ? await store.putIfAbsent(bucket, key, payload, { contentType: "application/json" })
-          : await store.putIfMatch(bucket, key, payload, ifMatch, {
-              contentType: "application/json",
-              cacheControl: "no-cache",
-            });
-      if (!ok) throw new Error(`release-deployer: ${key} changed concurrently during deploy`);
-    },
+    putAttempts: putJson,
     async putArchive(key, body) {
       await store.put(bucket, key, Buffer.from(body.buffer, body.byteOffset, body.byteLength), {
         contentType: "application/gzip",
