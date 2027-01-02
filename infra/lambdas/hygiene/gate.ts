@@ -43,6 +43,10 @@ export interface LeaseVerification {
   reserved_ids?: string[];
   /** Targets of the leased task (issue #51238); empty or undefined when the task has no targets or on an older API. */
   task_targets?: string[];
+  /** Baseline pin IDs declared on or derived from the leased task (#284083). */
+  task_pins?: string[];
+  /** Explicit `{ pin, path? }` entries declared on a `lead-research` task file, when present (#284083). */
+  task_pin_loci?: { pin: string; path?: string }[];
   /** Optional per-task follow-up upper bound from the Task API (e.g. 0 on terminal SQLite `LEAD-auto-*` tasks; #222637). */
   task_follow_up_max?: number;
 }
@@ -837,7 +841,8 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
   const r = checkPr(
     {
       branch: input.pr.branch, title: input.pr.title, body: input.pr.body, commits: input.commits, files: input.files,
-      form: input.form, taskKind: input.lease.task_kind, taskSubject: input.lease.task_subject, taskTargets: input.lease.task_targets, taskKindUnverified: input.lease.status === "unreachable",
+      form: input.form, taskKind: input.lease.task_kind, taskSubject: input.lease.task_subject, taskTargets: input.lease.task_targets,
+      taskPins: input.lease.task_pins, taskPinLoci: input.lease.task_pin_loci, taskKindUnverified: input.lease.status === "unreachable",
       filesIncomplete: input.filesIncomplete, contents: input.contents, repo: input.repo, knownTargets: input.knownTargets,
     },
     policy,
@@ -1072,9 +1077,11 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
 
 const NON_IN_PLACE_SCOPE_RULES: ReadonlySet<string> = new Set([
   "finding.meta-graveyard-informational",
+  "finding.meta-record-defect",
   "finding.out-of-scope-qt",
   "finding.out-of-scope-excluded-pin",
   "finding.out-of-scope-excluded-path",
+  "finding.out-of-scope-comparative-oracle",
   "finding.out-of-scope-generic-node",
   "finding.out-of-scope-rpc",
   "finding.unsolicited-aux-informational",

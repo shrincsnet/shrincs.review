@@ -15,24 +15,28 @@ use crate::{
             CountedReview, DeriveContext, FindingOutcome, classify_reviews, derive_finding, derive_node_assessment, is_amnesty_promoted_graveyard, latest_round,
             node_decision_outcome, raw_authors, supersessions,
         },
-        finding_scope::is_points_excluded_meta_graveyard_finding,
+        finding_scope::{
+            coarse_pin_family_from_pin_id, is_points_excluded_meta_graveyard_finding,
+            is_punitively_disqualified_finding, repo_lead_task_coarse_pin_families,
+        },
         follow_ups::FOLLOW_UP_SUBJECT_PREFIX,
         governance::bug_credit_subject,
         model::{FindingBundle, RecordFile, RepoContent},
         points::{
             BREADTH_BONUS_EVENT, BUG_REPORT_ACCEPTED_EVENT, LedgerDraft, OBJECT_POINT_EVENTS, OBJECT_REJECTED_EVENT, OBJECT_REVIEW_MATCHED_EVENT,
             OBJECT_REVIEW_MISMATCHED_EVENT, ObjectPointsFacts, OutcomePointsOptions, PaidSoFar, PointsHistory, PointsPolicy, REVERSAL_EVENT,
-            SECURITY_REPORT_ACCEPTED_EVENT, finder_shares, is_reversal_event, object_points_with_task_kinds, points_for_outcomes, reconcile_ledger, split_half_even,
+            SECURITY_REPORT_ACCEPTED_EVENT, finder_shares, is_reversal_event, object_points_with_task_kinds_and_pins, points_for_outcomes_with_task_pins,
+            reconcile_ledger, split_half_even,
         },
         policy::Policy,
     },
     context::Ctx, db::Args,
     graveyard_mission::{
         excluded_misalignment_receipt_graveyard_ids, misalignment_deferred_promoted_drafts,
-        misalignment_finding_origin_credit, misalignment_origin_bonus_drafts,
+        misalignment_finding_origin_credit_with_task_pins, misalignment_origin_bonus_drafts,
     },
-    implementers::QUESTION_SUFFIX, js, linked_accounts::linked_accounts,
-    ops::{LedgerInput, post_ledger}, tasks::{derive_ctx_without_designations, memoized_reads}, util::{Error, Res, numbers, parse_json},
+    implementers::{QUESTION_SUFFIX, ask_target_pins_for_baseline}, js, linked_accounts::linked_accounts,
+    ops::{LedgerInput, post_ledger}, tasks::{derive_ctx_without_designations, memoized_reads}, util::{Error, Res, numbers, parse_json, strings},
 };
 use indexmap::IndexMap;
 use parking_lot::Mutex;
@@ -214,13 +218,35 @@ pub fn standing_keys(ctx: &Ctx, repo: &Arc<RepoContent>) -> Res<HashSet<String>>
         }
     }
     let links = OnceCell::new();
+    let penalize_hijacks = pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true));
+    let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
+    let repo_lead_fams = if penalize_hijacks { Some(repo_lead_task_coarse_pin_families(repo)) } else { None };
+    let extra_lead_fams = if penalize_hijacks { Some(sqlite_lead_task_pin_families(ctx, repo)?) } else { None };
     // A positive share can round to zero after repricing. Keep its acceptance for ADR 4004
     // classification only. The ledger still receives no zero-value payment.
+    // Findings punitively disqualified under points-15 (#284083) intentionally omit `finding-accepted` from
+    // `standing_keys` so any prior payout is clawed back via a punitive `reversal` rather than `reconcile-adjust`.
     for (bundle, outcome) in repo.findings.iter().zip(outcomes) {
         if outcome.state == "accepted" {
-            for (person, weight) in finder_shares(&bundle.finding) {
-                if weight > 0.0 {
-                    keys.insert(key(person, "finding-accepted", &outcome.id));
+            let punitively_disqualified = if penalize_hijacks {
+                let task_id = bundle.finding.str("task").unwrap_or("");
+                let task_fams = if !task_id.is_empty() {
+                    repo_lead_fams
+                        .as_deref()
+                        .and_then(|m| m.get(task_id))
+                        .or_else(|| extra_lead_fams.as_ref().and_then(|m| m.get(task_id)))
+                } else {
+                    None
+                };
+                is_punitively_disqualified_finding(&bundle.finding.data, hijack_since, task_fams)
+            } else {
+                false
+            };
+            if !punitively_disqualified {
+                for (person, weight) in finder_shares(&bundle.finding) {
+                    if weight > 0.0 {
+                        keys.insert(key(person, "finding-accepted", &outcome.id));
+                    }
                 }
             }
         } else if (outcome.state == "refuted" || (outcome.state == "withdrawn" && outcome.withdrawn_after_refutation == Some(true)))
@@ -315,6 +341,67 @@ fn sqlite_failed_refutation_task_kinds(ctx: &Ctx, repo: &RepoContent) -> Res<Has
     Ok(out)
 }
 
+/// Resolve SQLite `kind == 'lead-research'` task coarse pin families for an explicit sorted/deduped list of `TASK-*` IDs.
+pub(crate) fn sqlite_lead_task_pin_families_for_ids(
+    ctx: &Ctx,
+    ids: &[&str],
+) -> Res<HashMap<String, indexmap::IndexSet<String>>> {
+    let mut out: HashMap<String, indexmap::IndexSet<String>> = HashMap::new();
+    for chunk in ids.chunks(500) {
+        let mut a = Args::default();
+        let sql = format!(
+            "SELECT id, targets, baseline, pins FROM tasks WHERE id IN {} AND kind = 'lead-research' ORDER BY id",
+            a.list(chunk.iter().map(|s| (*s).to_owned()))
+        );
+        for (id, targets_json, baseline, pins_json) in ctx.db.all::<(String, String, String, String)>(&sql, a.params())? {
+            let mut fams = indexmap::IndexSet::new();
+            for pid in strings(Some(&parse_json(Some(&pins_json)))) {
+                if let Some(fam) = coarse_pin_family_from_pin_id(Some(&pid)) {
+                    fams.insert(fam);
+                }
+            }
+            let non_con: Vec<String> = strings(Some(&parse_json(Some(&targets_json))))
+                .into_iter()
+                .filter(|t| !t.starts_with("CON-"))
+                .collect();
+            for tg in &non_con {
+                if let Some(direct) = coarse_pin_family_from_pin_id(Some(tg)) {
+                    fams.insert(direct);
+                }
+            }
+            if !non_con.is_empty() {
+                for pid in ask_target_pins_for_baseline(ctx, &non_con, (!baseline.is_empty()).then_some(baseline.as_str())) {
+                    if let Some(fam) = coarse_pin_family_from_pin_id(Some(&pid)) {
+                        fams.insert(fam);
+                    }
+                }
+            }
+            if !fams.is_empty() {
+                out.insert(id, fams);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Resolve SQLite-only `kind == 'lead-research'` task coarse pin families (`TASK-9xxxxx+` / `ASK-*` / `LEAD-auto-*`)
+/// for findings whose `task` is absent from `repo.tasks` (`points-15`, #284083).
+pub(crate) fn sqlite_lead_task_pin_families(
+    ctx: &Ctx,
+    repo: &RepoContent,
+) -> Res<HashMap<String, indexmap::IndexSet<String>>> {
+    let repo_task_ids: HashSet<&str> = repo.tasks.iter().filter_map(|t| t.str("id")).collect();
+    let mut ids: Vec<&str> = repo
+        .findings
+        .iter()
+        .filter_map(|b| b.finding.str("task"))
+        .filter(|t| t.starts_with("TASK-") && !repo_task_ids.contains(t))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    sqlite_lead_task_pin_families_for_ids(ctx, &ids)
+}
+
 fn desired_for(ctx: &Ctx, repo: &Arc<RepoContent>, pp: &PointsPolicy) -> Res<(Vec<LedgerDraft>, Vec<FindingOutcome>)> {
     let dctx = settlement_derive_ctx(ctx, repo)?;
     let outcomes = repo.findings.iter().map(|b| derive_finding(b, &dctx)).collect::<Res<Vec<_>>>()?;
@@ -331,17 +418,28 @@ fn desired_for(ctx: &Ctx, repo: &Arc<RepoContent>, pp: &PointsPolicy) -> Res<(Ve
     )?.into_iter().collect();
     let locked = points_locked(ctx)?;
     let extra_task_kinds = sqlite_failed_refutation_task_kinds(ctx, repo)?;
+    let extra_lead_task_pins = if pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true)) {
+        Some(sqlite_lead_task_pin_families(ctx, repo)?)
+    } else {
+        None
+    };
     let excluded_grvs = if pp.get("exclude_misalignment_receipt_graveyard") == Some(&Value::Bool(true)) {
         Some(excluded_misalignment_receipt_graveyard_ids(ctx, repo)?)
     } else {
         None
     };
-    let mut out = points_for_outcomes(&repo.findings, &outcomes, pp, OutcomePointsOptions { dctx: &dctx, history: &history, repo: Some(repo), locus_index: None, paid: &paid })?;
-    out.extend(follow_up_credit(ctx, &repo.findings, &outcomes, pp)?);
+    let mut out = points_for_outcomes_with_task_pins(
+        &repo.findings,
+        &outcomes,
+        pp,
+        OutcomePointsOptions { dctx: &dctx, history: &history, repo: Some(repo), locus_index: None, paid: &paid },
+        extra_lead_task_pins.as_ref(),
+    )?;
+    out.extend(follow_up_credit_with_task_pins(ctx, Some(repo), &repo.findings, &outcomes, pp, extra_lead_task_pins.as_ref())?);
     out.extend(misalignment_origin_bonus_drafts(ctx, repo, pp)?);
-    out.extend(misalignment_finding_origin_credit(ctx, repo, &outcomes, pp)?);
+    out.extend(misalignment_finding_origin_credit_with_task_pins(ctx, repo, &outcomes, pp, extra_lead_task_pins.as_ref())?);
     out.extend(misalignment_deferred_promoted_drafts(ctx, repo, &outcomes, pp)?);
-    out.extend(object_points_with_task_kinds(
+    out.extend(object_points_with_task_kinds_and_pins(
         repo,
         &dctx,
         pp,
@@ -354,6 +452,7 @@ fn desired_for(ctx: &Ctx, repo: &Arc<RepoContent>, pp: &PointsPolicy) -> Res<(Ve
             excluded_graveyard_subjects: excluded_grvs.as_ref(),
         },
         Some(&extra_task_kinds),
+        extra_lead_task_pins.as_ref(),
     )?);
     out.retain(is_settled);
     Ok((out, outcomes))
@@ -564,6 +663,29 @@ impl<'a> ReversalCauseHelper<'a> {
     /// The cause of a reversal of `event` on `subject`. `outcome` may be passed by settlement, which already derived
     /// all findings; other callers derive it from the content when the finding is present.
     pub fn reason(&self, event: &str, subject: &str, person: i64, outcome: Option<&FindingOutcome>) -> Res<String> {
+        if subject.starts_with("FND-")
+            && matches!(event, "finding-accepted" | "follow-up-credit" | "misalignment-finding-origin-credit")
+            && points_policy(self.ctx).get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true))
+        {
+            let bundles = self.bundles.get_or_init(|| self.repo.findings.iter().map(|b| (b.finding.id(), b)).collect());
+            if let Some(bundle) = bundles.get(subject).copied() {
+                let pp = points_policy(self.ctx);
+                let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
+                let repo_fams = repo_lead_task_coarse_pin_families(self.repo);
+                let extra_fams = sqlite_lead_task_pin_families(self.ctx, self.repo)?;
+                let task_id = bundle.finding.str("task").unwrap_or("");
+                let task_fams = if !task_id.is_empty() {
+                    repo_fams.get(task_id).or_else(|| extra_fams.get(task_id))
+                } else {
+                    None
+                };
+                if is_punitively_disqualified_finding(&bundle.finding.data, hijack_since, task_fams) {
+                    return Ok(format!(
+                        "Disqualified under points-15 (off-task lead-research hijack or meta-record spam; #284083); {event} revoked"
+                    ));
+                }
+            }
+        }
         if let Some(outcome) = outcome {
             return Ok(finding_reversal_reason(event, outcome));
         }
@@ -1127,9 +1249,16 @@ fn settlement_rest_key(ctx: &Ctx, repo: &Arc<RepoContent>) -> Res<Digest32> {
     task_ids.dedup();
     for chunk in task_ids.chunks(500) {
         let mut a = Args::default();
-        let sql = format!("SELECT id, subject, subject_authors FROM tasks WHERE id IN {} AND synthetic = 1 AND kind = 'lead-research' ORDER BY id", a.list(chunk.iter().map(|s| (*s).to_owned())));
-        for (id, subject, authors) in ctx.db.all::<(String, Option<String>, String)>(&sql, a.params())? {
-            hstr(&mut h, &id); hopt(&mut h, subject.as_deref()); hstr(&mut h, &authors);
+        let sql = format!("SELECT id, subject, subject_authors, synthetic, targets, baseline, pins FROM tasks WHERE id IN {} AND kind = 'lead-research' ORDER BY id", a.list(chunk.iter().map(|s| (*s).to_owned())));
+        for (id, subject, authors, synthetic, targets, baseline, pins) in ctx.db.all::<(String, Option<String>, String, i64, String, String, String)>(&sql, a.params())? {
+            hstr(&mut h, &id);
+            if synthetic == 1 {
+                hopt(&mut h, subject.as_deref());
+                hstr(&mut h, &authors);
+            }
+            hstr(&mut h, &targets);
+            hstr(&mut h, &baseline);
+            hstr(&mut h, &pins);
         }
     }
     for chunk in failed_refutation_graveyard_task_ids(repo).chunks(500) {
@@ -1370,6 +1499,25 @@ fn settlement_pass(ctx: &Ctx, repo: &Arc<RepoContent>, emit: &mut dyn FnMut(&Led
 /// Credit is paid only when the finding's `lease` names a lease issued for that same task and held by one of the
 /// finding's authors; otherwise any accepted finding could name an unrelated follow-up or question task and pay its asker.
 pub fn follow_up_credit(ctx: &Ctx, bundles: &[FindingBundle], outcomes: &[FindingOutcome], pp: &PointsPolicy) -> Res<Vec<LedgerDraft>> {
+    let extra = if pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true)) {
+        match ctx.repo.as_deref() {
+            Some(repo) => Some(sqlite_lead_task_pin_families(ctx, repo)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    follow_up_credit_with_task_pins(ctx, ctx.repo.as_deref(), bundles, outcomes, pp, extra.as_ref())
+}
+
+fn follow_up_credit_with_task_pins(
+    ctx: &Ctx,
+    repo: Option<&RepoContent>,
+    bundles: &[FindingBundle],
+    outcomes: &[FindingOutcome],
+    pp: &PointsPolicy,
+    extra_lead_task_pins: Option<&HashMap<String, indexmap::IndexSet<String>>>,
+) -> Res<Vec<LedgerDraft>> {
     let credit = pp.get("follow_up_credit").and_then(Value::as_f64).unwrap_or(0.0);
     let mut out = vec![];
     if credit <= 0.0 {
@@ -1377,6 +1525,9 @@ pub fn follow_up_credit(ctx: &Ctx, bundles: &[FindingBundle], outcomes: &[Findin
     }
     let version = pp.get("version").and_then(Value::as_str).unwrap_or("");
     let exclude_meta = pp.get("exclude_meta_graveyard_findings") == Some(&Value::Bool(true));
+    let penalize_hijacks = pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true));
+    let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
+    let repo_lead_fams = if penalize_hijacks { repo.map(repo_lead_task_coarse_pin_families) } else { None };
     let by_id: FxHashMap<&str, &RecordFile> = bundles.iter().map(|b| (b.finding.id(), &*b.finding)).collect();
     let mut candidates: Vec<(&RecordFile, &str, &str, Vec<i64>)> = Vec::new();
     for o in outcomes.iter().filter(|o| o.state == "accepted") {
@@ -1384,6 +1535,20 @@ pub fn follow_up_credit(ctx: &Ctx, bundles: &[FindingBundle], outcomes: &[Findin
         let eff_sev = o.verified_severity.as_deref().or_else(|| f.str("claimed_severity")).unwrap_or("");
         if exclude_meta && is_points_excluded_meta_graveyard_finding(&f.data, eff_sev) {
             continue;
+        }
+        if penalize_hijacks {
+            let task_id = f.str("task").unwrap_or("");
+            let task_fams = if !task_id.is_empty() {
+                repo_lead_fams
+                    .as_deref()
+                    .and_then(|m| m.get(task_id))
+                    .or_else(|| extra_lead_task_pins.and_then(|m| m.get(task_id)))
+            } else {
+                None
+            };
+            if is_punitively_disqualified_finding(&f.data, hijack_since, task_fams) {
+                continue;
+            }
         }
         let (Some(task), Some(lease)) = (f.str("task"), f.str("lease")) else { continue };
         candidates.push((f, task, lease, f.authors()));

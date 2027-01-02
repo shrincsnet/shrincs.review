@@ -25,6 +25,10 @@ export interface LeaseVerifyResult {
   subject_round?: number | null;
   /** Declared targets of the lease's task, when present (#51238, #118625). */
   task_targets?: string[];
+  /** Baseline pin IDs declared on or derived from the lease's task (#284083). */
+  task_pins?: string[];
+  /** Explicit `{ pin, path? }` entries declared on a `lead-research` task file, when present (#284083). */
+  task_pin_loci?: { pin: string; path?: string }[];
 }
 
 export interface HeldIdsResult {

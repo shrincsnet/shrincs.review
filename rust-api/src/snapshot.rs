@@ -1090,7 +1090,11 @@ fn replay_entry(ctx: &Ctx, row: &AuditRow) -> Res<bool> {
                 }
             }
             Some(r) if r == ANSWERED_RETIRED || r == ANSWER_REVERTED || r == "misalignment-decided" || SOURCING_CLOSE_REASONS.contains(&r) => {
-                db.run("UPDATE tasks SET base_state = ? WHERE id = ?", params![e.new_state, e.object])?;
+                if r == ANSWER_REVERTED && let Some(slots) = data.get("slots").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0) {
+                    db.run("UPDATE tasks SET base_state = ?, slots = ? WHERE id = ?", params![e.new_state, number(slots), e.object])?;
+                } else {
+                    db.run("UPDATE tasks SET base_state = ? WHERE id = ?", params![e.new_state, e.object])?;
+                }
             }
             _ => return Ok(false),
         },

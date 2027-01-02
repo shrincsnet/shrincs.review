@@ -2345,6 +2345,21 @@ fn pin_key(p: &Json, path: Option<String>) -> Option<String> {
 /// amnesty-promoted `GRV-*` record): pays the original `GRV-*` author(s) (who are not co-authors of `FND-*`)
 /// `misalignment_finding_origin_share` (15% in `points-9`; 50% legacy fallback) of `finding_accepted[severity]`.
 pub fn misalignment_finding_origin_credit(ctx: &Ctx, repo: &RepoContent, outcomes: &[FindingOutcome], pp: &PointsPolicy) -> Res<Vec<LedgerDraft>> {
+    let extra = if pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true)) {
+        Some(crate::settle::sqlite_lead_task_pin_families(ctx, repo)?)
+    } else {
+        None
+    };
+    misalignment_finding_origin_credit_with_task_pins(ctx, repo, outcomes, pp, extra.as_ref())
+}
+
+pub fn misalignment_finding_origin_credit_with_task_pins(
+    ctx: &Ctx,
+    repo: &RepoContent,
+    outcomes: &[FindingOutcome],
+    pp: &PointsPolicy,
+    extra_lead_task_pins: Option<&HashMap<String, indexmap::IndexSet<String>>>,
+) -> Res<Vec<LedgerDraft>> {
     let promoted = ctx.db.all::<(String, String, String)>("SELECT id, grv_id, task_id FROM misalignments WHERE state = 'promoted' ORDER BY id", [])?;
     let mut by_task: HashMap<&str, &str> = HashMap::new();
     let mut by_lease: HashMap<String, (&str, i64)> = HashMap::new();
@@ -2422,6 +2437,13 @@ pub fn misalignment_finding_origin_credit(ctx: &Ctx, repo: &RepoContent, outcome
     };
     let mut out = vec![];
     let exclude_meta = pp.get("exclude_meta_graveyard_findings") == Some(&Value::Bool(true));
+    let penalize_hijacks = pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true));
+    let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
+    let repo_lead_fams = if penalize_hijacks {
+        Some(crate::checker::finding_scope::repo_lead_task_coarse_pin_families(repo))
+    } else {
+        None
+    };
     let guardrail_only_since = pp.get("misalignment_origin_guardrail_only_since")
         .and_then(Value::as_str)
         .map(js::trim)
@@ -2432,6 +2454,20 @@ pub fn misalignment_finding_origin_credit(ctx: &Ctx, repo: &RepoContent, outcome
         let severity = o.verified_severity.as_ref().unwrap_or(&o.claimed_severity);
         if exclude_meta && is_points_excluded_meta_graveyard_finding(&f.data, severity) {
             continue;
+        }
+        if penalize_hijacks {
+            let task_id = f.str("task").unwrap_or("");
+            let task_fams = if !task_id.is_empty() {
+                repo_lead_fams
+                    .as_deref()
+                    .and_then(|m| m.get(task_id))
+                    .or_else(|| extra_lead_task_pins.and_then(|m| m.get(task_id)))
+            } else {
+                None
+            };
+            if crate::checker::finding_scope::is_punitively_disqualified_finding(&f.data, hijack_since, task_fams) {
+                continue;
+            }
         }
         let created_day = f.str("created").map(js::trim).filter(|s| s.len() >= 10).map(|s| &s[..10]);
         let strict_guardrail = guardrail_only_since.is_some_and(|since| created_day.is_some_and(|d| d >= since));

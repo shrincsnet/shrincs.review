@@ -91,6 +91,24 @@ pub fn reserve_ids_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id
             if l.state != "active" {
                 return lease_state_error(&l);
             }
+            if l.kind == "lead-research" && !is_schnitzel(ctx, person)? {
+                if !patron_bot
+                    && ctx.policy.on(&["dispatch", "lead_research_finding_guard", "block_extra_fnd_on_review_debt"])
+                    && review_debt(ctx, &p)? > 0.0
+                {
+                    return fail(Category::NotEligible, "review-debt");
+                }
+                if let Some(max_24h) = ctx.policy.num(&["dispatch", "lead_research_finding_guard", "max_findings_per_person_24h"]).filter(|n| *n > 0.0) {
+                    let since_24h = iso(ctx.now() - DAY);
+                    let recent = ctx.db.count(
+                        "SELECT COUNT(DISTINCT s.finding_id) AS n FROM submissions s JOIN leases l2 ON l2.id = s.lease WHERE l2.holder = ? AND l2.kind = 'lead-research' AND s.finding_id IS NOT NULL AND s.at >= ?",
+                        params![person, since_24h],
+                    )?;
+                    if (recent + count) as f64 > max_24h {
+                        return Err(ApiError::new(Category::LimitReached, "lead-research-findings-per-24h").retry(3600.0).into());
+                    }
+                }
+            }
             let extra = ctx.db.count("SELECT COUNT(*) AS n FROM lease_ids WHERE lease = ? AND prefix = 'FND' AND preallocated = 0", [&l.id])?;
             if (extra + count) as f64 > js::number_of(ctx.policy.at(&["leases", "extra_fnd_ids_per_lease"])) {
                 return fail(Category::LimitReached, "extra-fnd-ids-per-lease");

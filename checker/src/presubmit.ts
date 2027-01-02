@@ -13,7 +13,7 @@ import { PIN_ID } from "./ids.ts";
 import { err, type Issue } from "./issues.ts";
 import { TASK_KINDS, type TaskKind } from "./model.ts";
 import type { Policy } from "./policy.ts";
-import { checkPr, MAX_PR_COMMITS, parseBranch, parsePrForm, type CommitInput, type PrFile } from "./pr.ts";
+import { checkPr, gatePinKeyOf, MAX_PR_COMMITS, parseBranch, parsePrForm, type CommitInput, type PrFile, type TaskPinLocus } from "./pr.ts";
 import { WITNESS_PATH_RE } from "./schema.ts";
 
 /** Fail-fast upper bound on commits in `mergeBase..HEAD` before walking commit logs or blobs (#54206). */
@@ -42,6 +42,10 @@ export interface PresubmitInput {
   taskSubject?: string;
   /** The task's declared targets, when known (#118625). */
   taskTargets?: readonly string[];
+  /** Baseline pin IDs declared on the task, when known (#284083). */
+  taskPins?: readonly string[];
+  /** Explicit `{ pin, path? }` entries declared on a `lead-research` task, when known (#284083). */
+  taskPinLoci?: readonly TaskPinLocus[];
   /** Clock (ISO 8601) for the follow-up `created` bound; defaults to the current time. */
   now?: string;
 }
@@ -59,7 +63,8 @@ export function presubmit(input: PresubmitInput, policy: Policy): PresubmitResul
   if (input.body.trim() === "") errors.push(err("PR body", "pr.no-form", "the PR body is blank; fill in the PR form of your task-kind template"));
   const r = checkPr({
     branch: input.branch, title: input.title, body: input.body, commits: input.commits, files: input.files,
-    form: parsePrForm(input.body), taskKind: input.taskKind, taskSubject: input.taskSubject, taskTargets: input.taskTargets, taskKindUnverified: input.taskKind === undefined,
+    form: parsePrForm(input.body), taskKind: input.taskKind, taskSubject: input.taskSubject, taskTargets: input.taskTargets,
+    taskPins: input.taskPins, taskPinLoci: input.taskPinLoci, taskKindUnverified: input.taskKind === undefined,
     contents: input.contents, validPins: input.validPins, evidenceFiles: input.evidenceFiles,
   }, policy);
   errors.push(
@@ -211,11 +216,13 @@ export function presubmitFromGit(o: PresubmitGitOptions, policy: Policy): Presub
     taskKind: (o.kind as TaskKind | undefined) ?? localTask.kind,
     taskSubject: localTask.subject,
     taskTargets: localTask.targets,
+    taskPins: localTask.pins,
+    taskPinLoci: localTask.pinLoci,
   }, policy);
 }
 
-/** The kind, subject, and targets of the branch's task, when the repository holds `tasks/<TASK-id>.md`. */
-function taskMetaOf(root: string, branch: string): { kind?: TaskKind; subject?: string; targets?: string[] } {
+/** The kind, subject, targets, and pins of the branch's task, when the repository holds `tasks/<TASK-id>.md`. */
+function taskMetaOf(root: string, branch: string): { kind?: TaskKind; subject?: string; targets?: string[]; pins?: string[]; pinLoci?: TaskPinLocus[] } {
   const task = parseBranch(branch)?.task;
   const path = task ? join(root, "tasks", `${task}.md`) : undefined;
   if (!path || !existsSync(path)) return {};
@@ -226,7 +233,27 @@ function taskMetaOf(root: string, branch: string): { kind?: TaskKind; subject?: 
     const targets = Array.isArray(data.targets)
       ? data.targets.filter((t): t is string => typeof t === "string" && t.length > 0)
       : undefined;
-    return { kind, subject, ...(targets && targets.length > 0 ? { targets } : {}) };
+    const pins: string[] = [];
+    const pinLoci: TaskPinLocus[] = [];
+    if (Array.isArray(data.pins)) {
+      for (const p of data.pins) {
+        if (typeof p === "string" && gatePinKeyOf(p)) {
+          pins.push(p);
+        } else if (p && typeof p === "object" && typeof (p as { pin?: unknown }).pin === "string" && gatePinKeyOf((p as { pin: string }).pin)) {
+          const pid = (p as { pin: string }).pin.trim();
+          const ppath = typeof (p as { path?: unknown }).path === "string" ? (p as { path: string }).path.trim() : undefined;
+          pins.push(pid);
+          pinLoci.push({ pin: pid, ...(ppath ? { path: ppath } : {}) });
+        }
+      }
+    }
+    return {
+      kind,
+      subject,
+      ...(targets && targets.length > 0 ? { targets } : {}),
+      ...(pins.length > 0 ? { pins: [...new Set(pins)] } : {}),
+      ...(kind === "lead-research" && pinLoci.length > 0 ? { pinLoci } : {}),
+    };
   } catch {
     return {};
   }

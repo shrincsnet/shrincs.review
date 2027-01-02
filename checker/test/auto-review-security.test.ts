@@ -146,6 +146,7 @@ describe("auto-review prompt mirror_feedback, review signals, and rubric (#63500
       "unmodified-non-shrincs-rpc",
       "generic-upstream-core-without-nexus",
       "standalone-inventory-only-pins",
+      "off-task-lead-hijack",
     ]);
 
     expect(AUTO_REVIEW_SYSTEM).toContain("finding-scope.ts Rule A");

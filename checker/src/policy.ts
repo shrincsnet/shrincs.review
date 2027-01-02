@@ -18,6 +18,7 @@ export interface StrataPolicy {
   strata: Record<Stratum, StratumRule>;
   core_library_pin_keys?: string[];
   inventory_only_pin_keys?: string[];
+  comparative_oracle_pin_keys?: string[];
   overrides: {
     concept_strata: Record<string, Stratum>;
     net_node_non_consensus_cod_patterns: string[];
@@ -55,6 +56,28 @@ export const DEFAULT_EXCLUDED_PIN_KEYS: readonly string[] = [
   "famB-lock",
   "famB-ledger",
   "impl-bench",
+];
+
+/**
+ * Non-designated third-party comparative ECC oracle pin keys (protocol §10.2,
+ * `policy/severity.yaml` `third-party-zero-days`, `policy/strata.yaml` `comparative_oracle_pin_keys`).
+ */
+export const DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS: readonly string[] = [
+  "ext-fiat-crypto",
+  "ext-aws-lc-p521",
+  "ext-openssl-ecc",
+  "ext-botan-p521",
+  "ext-s2n-bignum-p521",
+  "ext-libdecaf",
+  "ext-boringssl-p521",
+  "ext-go-p521",
+  "ext-rustcrypto-p521",
+  "ext-noble-curves-p521",
+  "ext-pyca-cryptography-p521",
+  "ext-mbedtls-p521",
+  "ext-wolfssl-p521",
+  "ext-bc-java-p521",
+  "ext-ring-ecc",
 ];
 
 /**
@@ -117,6 +140,7 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
   },
   core_library_pin_keys: ["net-wallet", "net-miniscript"],
   inventory_only_pin_keys: [...DEFAULT_EXCLUDED_PIN_KEYS],
+  comparative_oracle_pin_keys: [...DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS],
   overrides: {
     concept_strata: { "CON-p2mr": "core-consensus" },
     net_node_non_consensus_cod_patterns: [
@@ -150,7 +174,7 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
 };
 
 export const DEFAULT_POINTS_POLICY: PointsPolicy = {
-  version: "points-14",
+  version: "points-15",
   finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 },
   finding_refuted: { informational: -200, low: -400, medium: -1000, high: -3000, critical: -6000 },
   duplicate_spam_penalty: -200,
@@ -180,6 +204,8 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
   misalignment_verify_matched: 25,
   exclude_meta_graveyard_findings: true,
   exclude_misalignment_receipt_graveyard: true,
+  penalize_hijacked_and_meta_findings: true,
+  penalize_hijacked_findings_since: "2026-12-27",
   mission_multipliers: {
     "core-protocol": 1.5,
     "core-consensus": 1.5,

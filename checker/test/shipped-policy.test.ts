@@ -28,13 +28,15 @@ describe("the shipped policy", () => {
 
   it("offers work: the window, the pool of questions, review debt, and who repeats what", () => {
     expect(policy.dispatch).toMatchObject({
-      version: "dispatch-20", allow_backlog_claim: true, question_pick_delay_minutes: 120, already_reported_retire_after: 3, deprioritize_already_reported: true,
+      version: "dispatch-21", allow_backlog_claim: true, question_pick_delay_minutes: 120, already_reported_retire_after: 3, deprioritize_already_reported: true,
       mcp_validate_draft_task_targets: true,
       active_window: {
         enabled: true, size: 1000, refill_below: 500, kinds: ["lead-research"], check_interval_seconds: 15,
         stratum_weights: { "core-protocol": 50, "core-consensus": 22, "core-node": 18, "auxiliary-apps": 10 },
       },
-      review_debt: { applies_to_tiers: ["T1", "T2", "T3", "T4", "T5"] },
+      review_debt: { applies_to_tiers: ["T1", "T2", "T3", "T4", "T5"], enforced_on_directed_self_pick: true },
+      lead_research_finding_guard: { max_findings_per_person_24h: 15, block_extra_fnd_on_review_debt: true },
+      reopen_disqualified_or_refuted_questions: true,
       misalignment: {
         initial_checks: 2, max_checks: 3, promote_threshold: 2,
         api_verify_only: true, require_explicit_verdict: true, exclude_verification_receipts: true,
@@ -56,7 +58,7 @@ describe("the shipped policy", () => {
       per_person_area_cooldown_hours: 24, area_kinds: ["SPC", "COD", "IMP", "CON"], min_area_lines: 5, recycle_productive_areas: true,
     });
     expect(policy.points).toMatchObject({
-      version: "points-14",
+      version: "points-15",
       question_batch_full: 125,
       informational_finding_daily_cap: 600,
       informational_finding_daily_cap_since: "2026-12-19",
@@ -65,6 +67,8 @@ describe("the shipped policy", () => {
       misalignment_verify_mismatched: -75,
       exclude_meta_graveyard_findings: true,
       exclude_misalignment_receipt_graveyard: true,
+      penalize_hijacked_and_meta_findings: true,
+      penalize_hijacked_findings_since: "2026-12-27",
     });
     expect(policy.severity.version).toBe("severity-4");
   });

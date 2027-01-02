@@ -91,6 +91,10 @@ export interface LeaseVerifyResponse {
   subject_round?: number | null;
   /** The lease task's targets (issue #51238; absent or empty when the task has no targets or on an older API). */
   task_targets?: string[];
+  /** Baseline pin IDs declared on or derived from the lease's task (#284083). */
+  task_pins?: string[];
+  /** Explicit `{ pin, path? }` entries declared on a `lead-research` task file, when present (#284083). */
+  task_pin_loci?: { pin: string; path?: string }[];
   /** Optional per-task follow-up upper bound from the Task API (e.g. 0 on terminal SQLite `LEAD-auto-*` tasks; #222637). */
   task_follow_up_max?: number | null;
 }
@@ -235,12 +239,20 @@ const verify = Effect.fnUntraced(function* (deps: HygieneDeps, pr: PrDetails, co
   const kind = r.kind as TaskKind | undefined;
   const taskSubject = typeof r.subject === "string" ? r.subject : undefined;
   const taskTargets = Array.isArray(r.task_targets) && r.task_targets.length > 0 ? r.task_targets.filter((t): t is string => typeof t === "string" && t.length > 0) : undefined;
+  const taskPins = Array.isArray(r.task_pins) && r.task_pins.length > 0 ? r.task_pins.filter((p): p is string => typeof p === "string" && p.length > 0) : undefined;
+  const taskPinLoci = Array.isArray(r.task_pin_loci) && r.task_pin_loci.length > 0
+    ? r.task_pin_loci
+        .filter((x): x is { pin: string; path?: string } => Boolean(x && typeof x === "object" && typeof (x as { pin?: unknown }).pin === "string" && (x as { pin: string }).pin.length > 0))
+        .map((x) => ({ pin: x.pin, ...(typeof x.path === "string" && x.path.length > 0 ? { path: x.path } : {}) }))
+    : undefined;
   const taskFollowUpMax =
     typeof r.task_follow_up_max === "number" && Number.isInteger(r.task_follow_up_max) && r.task_follow_up_max >= 0
       ? r.task_follow_up_max
       : undefined;
   const leaseBounds = {
     ...(taskTargets ? { task_targets: taskTargets } : {}),
+    ...(taskPins ? { task_pins: taskPins } : {}),
+    ...(taskPinLoci && taskPinLoci.length > 0 ? { task_pin_loci: taskPinLoci } : {}),
     ...(taskFollowUpMax !== undefined ? { task_follow_up_max: taskFollowUpMax } : {}),
   };
   if (r.reason === "finding-id-not-reserved") return { status: "active", lease_state: leaseStateOf(r), lease: b.lease, owns_finding_id: false, task_kind: kind, task_subject: taskSubject, ...leaseBounds, reserved_ids: reservedFor(r) };

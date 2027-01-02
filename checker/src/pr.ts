@@ -507,6 +507,11 @@ export function checkFileSizes(files: PrFile[], policy: Policy, opts: { platform
   return out;
 }
 
+export interface TaskPinLocus {
+  pin: string;
+  path?: string;
+}
+
 export interface PrInput {
   branch: string;
   title: string;
@@ -520,6 +525,10 @@ export interface PrInput {
   taskSubject?: string;
   /** The leased task's targets (issue #51238), when verified via the Task API or read from `tasks/`. */
   taskTargets?: readonly string[];
+  /** Baseline pin IDs declared on or derived from the leased task (#284083). */
+  taskPins?: readonly string[];
+  /** Explicit `{ pin, path? }` entries declared on a `lead-research` task file (#284083). */
+  taskPinLoci?: readonly TaskPinLocus[];
   /**
    * True when the task kind could not be fetched because lease verification was unavailable (Task API unreachable).
    * Suppresses the `paths.kind` contributor error so the gate reports `lease-unverified` cleanly (issue 3913).
@@ -590,26 +599,101 @@ function covLease(s: string): string | undefined {
   return m ? leaseId(m[1] ?? "") : undefined;
 }
 
-function recordReferencesAnyTarget(data: Record<string, unknown>, taskTargets: ReadonlySet<string>): boolean {
-  if (typeof data.subject === "string" && taskTargets.has(data.subject)) return true;
+const PIN_KEY_RE = /^PIN-(?:R\d+|EXT)-(.+)$/i;
+const C_FAMILY_EXT_RE = /\.(?:c|cc|cpp|cxx|h|hh|hpp|inc)$/i;
+
+export function gatePinKeyOf(pinId: string | undefined): string | undefined {
+  if (typeof pinId !== "string") return undefined;
+  const m = PIN_KEY_RE.exec(pinId.trim());
+  return m?.[1] ? m[1].toLowerCase() : undefined;
+}
+
+export function canonicalGatePinFamily(rawKey: string): string {
+  const k = rawKey.trim().toLowerCase().replace(/-r\d+$/, "");
+  if (/^bip-(?:impl|src|pr|vectors|snapshot)$/.test(k)) return "bip";
+  if (/^libshrincs-(?:full|hgrind|tutorial)$/.test(k)) return "libshrincs";
+  return k;
+}
+
+function normalizeGatePinPath(rawPath: string | undefined): string {
+  return (rawPath ?? "").trim().replace(/^\.?\//, "");
+}
+
+function gateLocusPathMatches(findingPath: string, taskPath: string): boolean {
+  const fp = normalizeGatePinPath(findingPath).toLowerCase();
+  const tp = normalizeGatePinPath(taskPath).toLowerCase();
+  if (!fp || !tp) return false;
+  if (fp === tp) return true;
+  if (tp.endsWith("/") && fp.startsWith(tp)) return true;
+  if (C_FAMILY_EXT_RE.test(fp) && C_FAMILY_EXT_RE.test(tp)) {
+    return fp.replace(C_FAMILY_EXT_RE, "") === tp.replace(C_FAMILY_EXT_RE, "");
+  }
+  return false;
+}
+
+const CONCRETE_PIN_BACKED_TARGET_RE = /^(?:PIN-|IMP-|COD-|SPC-|PRF-|TVS-|ADP-)/;
+
+function resolveTargetPinFamilies(target: string, repo?: RepoContent): Set<string> | undefined {
+  if (!CONCRETE_PIN_BACKED_TARGET_RE.test(target)) return undefined;
+  const direct = gatePinKeyOf(target);
+  if (direct) return new Set([canonicalGatePinFamily(direct)]);
+  if (!repo) return undefined;
+  const fams = new Set<string>();
+  for (const n of repo.nodes) {
+    if (n.data.id !== target) continue;
+    const rawPins = (n.data as unknown as { pins?: unknown }).pins;
+    if (Array.isArray(rawPins)) {
+      for (const p of rawPins) {
+        if (p && typeof p === "object") {
+          const k = gatePinKeyOf((p as { pin?: string }).pin);
+          if (k) fams.add(canonicalGatePinFamily(k));
+        }
+      }
+    }
+  }
+  return fams.size > 0 ? fams : undefined;
+}
+
+function extractRecordPinEntries(data: Record<string, unknown>): { pin: string; family: string; path: string }[] {
+  if (!Array.isArray(data.pins)) return [];
+  const out: { pin: string; family: string; path: string }[] = [];
+  for (const p of data.pins) {
+    if (!p || typeof p !== "object" || Array.isArray(p)) continue;
+    const pin = typeof (p as { pin?: unknown }).pin === "string" ? (p as { pin: string }).pin.trim() : "";
+    const key = gatePinKeyOf(pin);
+    if (!key) continue;
+    const path = normalizeGatePinPath(typeof (p as { path?: unknown }).path === "string" ? (p as { path: string }).path : "");
+    out.push({ pin, family: canonicalGatePinFamily(key), path });
+  }
+  return out;
+}
+
+function matchedRecordTargets(data: Record<string, unknown>, allowedTargets: ReadonlySet<string>, isFinding: boolean): string[] {
+  const matched = new Set<string>();
+  if (!isFinding && typeof data.subject === "string" && allowedTargets.has(data.subject)) matched.add(data.subject);
   if (Array.isArray(data.targets)) {
-    for (const t of data.targets) if (typeof t === "string" && taskTargets.has(t)) return true;
+    for (const t of data.targets) if (typeof t === "string" && allowedTargets.has(t)) matched.add(t);
   }
   if (Array.isArray(data.links)) {
     for (const l of data.links) {
-      if (l && typeof l === "object" && typeof (l as { target?: unknown }).target === "string" && taskTargets.has((l as { target: string }).target)) {
-        return true;
-      }
+      if (!l || typeof l !== "object") continue;
+      const target = (l as { target?: unknown }).target;
+      const linkType = (l as { type?: unknown }).type;
+      if (typeof target !== "string" || !allowedTargets.has(target)) continue;
+      // #284083: on findings, `cites` / `refines` / `derived-from` links are prior-work or background references,
+      // never task-target bindings; only `about` links count alongside `targets` and `pins`.
+      if (isFinding && linkType !== "about") continue;
+      matched.add(target);
     }
   }
   if (Array.isArray(data.pins)) {
     for (const p of data.pins) {
-      if (p && typeof p === "object" && typeof (p as { pin?: unknown }).pin === "string" && taskTargets.has((p as { pin: string }).pin)) {
-        return true;
+      if (p && typeof p === "object" && typeof (p as { pin?: unknown }).pin === "string" && allowedTargets.has((p as { pin: string }).pin)) {
+        matched.add((p as { pin: string }).pin);
       }
     }
   }
-  return false;
+  return [...matched];
 }
 
 /**
@@ -618,17 +702,20 @@ function recordReferencesAnyTarget(data: Record<string, unknown>, taskTargets: R
  * to the task's asker and marks single-answer tasks answered from these fields, so pointing them at any other open
  * task would retire it or mint credit for it. When the record also names a `lease`, that must be the branch's lease:
  * the prior-work citation check exempts records of the same lease, so naming an earlier record's lease would switch
- * that requirement off. When the leased task declares `taskTargets`, newly added findings, graveyard records, and
- * coverage notes must overlap at least one target (#51238). The `lease` field is optional on graveyard and dossier
- * records, so an omitted value is left to the schema; only added records are checked, keeping merged legacy records
- * valid.
+ * that requirement off. When the leased task declares `taskTargets` / `taskPins` / `taskPinLoci`, newly added records
+ * must bind to concrete task targets, pins, and (for path-pinned `lead-research` tasks) source loci (#51238, #284083).
+ * The `lease` field is optional on graveyard and dossier records, so an omitted value is left to the schema; only
+ * added records are checked, keeping merged legacy records valid.
  */
 export function checkRecordTaskBinding(
   branch: BranchInfo | undefined,
   files: PrFile[],
   contents: Record<string, string> | undefined,
   opts: {
+    taskKind?: TaskKind;
     taskTargets?: readonly string[];
+    taskPins?: readonly string[];
+    taskPinLoci?: readonly TaskPinLocus[];
     repo?: RepoContent;
     knownTargets?: ReadonlySet<string> | { has(id: string): boolean };
   } = {},
@@ -658,6 +745,57 @@ export function checkRecordTaskBinding(
           ),
         )
       : undefined;
+  const concreteTaskTargets =
+    taskTargets && taskTargets.size > 0
+      ? (() => {
+          const nonCon = [...taskTargets].filter((t) => !t.startsWith("CON-"));
+          return nonCon.length > 0 ? new Set(nonCon) : taskTargets;
+        })()
+      : undefined;
+  const repoTask =
+    branch.task !== UNSOLICITED_TASK && opts.repo
+      ? opts.repo.tasks.find((t) => t.data.id === branch.task)
+      : undefined;
+  const effectiveTaskKind = opts.taskKind ?? (typeof repoTask?.data.kind === "string" ? (repoTask.data.kind as TaskKind) : undefined);
+  const resolvedTaskPinIds: string[] = [];
+  if (branch.task !== UNSOLICITED_TASK) {
+    if (opts.taskPins && opts.taskPins.length > 0) {
+      for (const p of opts.taskPins) if (typeof p === "string" && gatePinKeyOf(p)) resolvedTaskPinIds.push(p);
+    } else if (repoTask && Array.isArray((repoTask.data as unknown as { pins?: unknown }).pins)) {
+      for (const p of (repoTask.data as unknown as { pins: unknown[] }).pins) {
+        const pid = typeof p === "string" ? p : p && typeof p === "object" ? (p as { pin?: string }).pin : undefined;
+        if (pid && gatePinKeyOf(pid)) resolvedTaskPinIds.push(pid);
+      }
+    }
+  }
+  const taskPinFamilies = new Set<string>(
+    resolvedTaskPinIds.map((id) => gatePinKeyOf(id)).filter((k): k is string => Boolean(k)).map(canonicalGatePinFamily),
+  );
+  if (branch.task !== UNSOLICITED_TASK && taskPinFamilies.size === 0 && concreteTaskTargets && concreteTaskTargets.size > 0) {
+    for (const t of concreteTaskTargets) {
+      const fams = resolveTargetPinFamilies(t, opts.repo);
+      if (fams) for (const fam of fams) taskPinFamilies.add(fam);
+    }
+  }
+  const rawLoci: TaskPinLocus[] =
+    branch.task !== UNSOLICITED_TASK && effectiveTaskKind === "lead-research"
+      ? opts.taskPinLoci && opts.taskPinLoci.length > 0
+        ? [...opts.taskPinLoci]
+        : repoTask && Array.isArray((repoTask.data as unknown as { pins?: unknown }).pins)
+          ? (repoTask.data as unknown as { pins: unknown[] }).pins
+              .filter((p): p is { pin: string; path?: string } => Boolean(p && typeof p === "object" && typeof (p as { pin?: unknown }).pin === "string"))
+              .map((p) => ({ pin: p.pin, ...(typeof p.path === "string" ? { path: p.path } : {}) }))
+          : []
+      : [];
+  const validLoci = rawLoci
+    .map((l) => {
+      const key = gatePinKeyOf(l.pin);
+      const path = normalizeGatePinPath(l.path);
+      return key ? { pin: l.pin, family: canonicalGatePinFamily(key), path } : undefined;
+    })
+    .filter((l): l is { pin: string; family: string; path: string } => Boolean(l));
+  const strictTaskPinLoci =
+    validLoci.length > 0 && validLoci.every((l) => l.path.length > 0 && l.path !== ".") ? validLoci : [];
   const out: Issue[] = [];
   for (const f of files) {
     if (f.status !== "added" || !TASK_BOUND_RECORD_RE.test(f.path)) continue;
@@ -712,14 +850,98 @@ export function checkRecordTaskBinding(
         }
       }
     }
-    if (taskTargets && taskTargets.size > 0 && !f.path.startsWith("web/dossiers/") && !recordReferencesAnyTarget(data, taskTargets)) {
+    const isFinding = f.path.startsWith("findings/FND-") && f.path.endsWith("/finding.md");
+    const isGraveyard = f.path.startsWith("graveyard/");
+    const recordPins = extractRecordPinEntries(data);
+    const concreteRecordPinFamilies = new Set(
+      recordPins.filter((p) => !isFinding || p.path.length > 0).map((p) => p.family),
+    );
+    const targetPool = isFinding ? concreteTaskTargets : taskTargets;
+    let matchedTargets: string[] = [];
+    if (targetPool && targetPool.size > 0 && !f.path.startsWith("web/dossiers/")) {
+      matchedTargets = matchedRecordTargets(data, targetPool, isFinding);
+      if (matchedTargets.length === 0) {
+        out.push(
+          err(
+            f.path,
+            "record.target-mismatch",
+            isFinding
+              ? `finding shares no concrete target, about-link or pin with task ${branch.task} targets (${[...targetPool].join(", ")}); \`cites\`/\`refines\` links and umbrella CON-* concepts do not satisfy task target binding`
+              : `this record shares no target, subject, link or pin with task ${branch.task} targets (${[...targetPool].join(", ")})`,
+          ),
+        );
+      }
+    }
+    if (isFinding && concreteRecordPinFamilies.size > 0) {
+      // #284083: block decoy `targets:` stuffing where none of the matched concrete task targets (or none of the
+      // finding's pin-resolvable concrete targets) is backed by any `pins:` entry on the finding.
+      if (matchedTargets.length > 0) {
+        const matchedWithKnownPins = matchedTargets
+          .map((t) => ({ target: t, fams: resolveTargetPinFamilies(t, opts.repo) }))
+          .filter((x): x is { target: string; fams: Set<string> } => x.fams !== undefined);
+        if (
+          matchedWithKnownPins.length > 0 &&
+          !matchedWithKnownPins.some((x) => [...x.fams].some((fam) => concreteRecordPinFamilies.has(fam)))
+        ) {
+          out.push(
+            err(
+              f.path,
+              "finding.unbacked-target",
+              `matched task target(s) (${matchedWithKnownPins.map((x) => x.target).join(", ")}) for ${branch.task} are not backed by any pin in frontmatter \`pins:\` (#284083)`,
+            ),
+          );
+        }
+      } else if (Array.isArray(data.targets)) {
+        const ownWithKnownPins = data.targets
+          .filter((t): t is string => typeof t === "string")
+          .map((t) => ({ target: t, fams: resolveTargetPinFamilies(t, opts.repo) }))
+          .filter((x): x is { target: string; fams: Set<string> } => x.fams !== undefined);
+        if (
+          ownWithKnownPins.length > 0 &&
+          !ownWithKnownPins.some((x) => [...x.fams].some((fam) => concreteRecordPinFamilies.has(fam)))
+        ) {
+          out.push(
+            err(
+              f.path,
+              "finding.unbacked-target",
+              `concrete target(s) (${ownWithKnownPins.map((x) => x.target).join(", ")}) in frontmatter \`targets:\` are not backed by any pin in frontmatter \`pins:\` (#284083)`,
+            ),
+          );
+        }
+      }
+    }
+    if (
+      branch.task !== UNSOLICITED_TASK &&
+      taskPinFamilies.size > 0 &&
+      (isFinding || isGraveyard) &&
+      concreteRecordPinFamilies.size > 0 &&
+      ![...concreteRecordPinFamilies].some((fam) => taskPinFamilies.has(fam))
+    ) {
+      const shown = resolvedTaskPinIds.length > 0 ? resolvedTaskPinIds.join(", ") : [...taskPinFamilies].join(", ");
       out.push(
         err(
           f.path,
-          "record.target-mismatch",
-          `this record shares no target, subject, link or pin with task ${branch.task} targets (${[...taskTargets].join(", ")})`,
+          "record.pin-mismatch",
+          `record pins share no baseline pin family with task ${branch.task} (${shown}) (#284083)`,
         ),
       );
+    }
+    if (isFinding && strictTaskPinLoci.length > 0 && recordPins.some((p) => p.path.length > 0)) {
+      const matchesLocus = recordPins.some(
+        (rp) =>
+          rp.path.length > 0 &&
+          strictTaskPinLoci.some((tl) => rp.family === tl.family && gateLocusPathMatches(rp.path, tl.path)),
+      );
+      if (!matchesLocus) {
+        const shown = [...new Set(strictTaskPinLoci.map((l) => `${l.pin}:${l.path}`))].join(", ");
+        out.push(
+          err(
+            f.path,
+            "lead-research.locus-pin-required",
+            `finding for lead-research task ${branch.task} must cite at least one of the task's pinned source loci (${shown}) in frontmatter \`pins:\` (#284083)`,
+          ),
+        );
+      }
     }
   }
   return out;
@@ -870,7 +1092,10 @@ export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
   );
   issues.push(
     ...checkRecordTaskBinding(branch, files, input.contents, {
+      taskKind: input.taskKind,
       taskTargets: input.taskTargets,
+      taskPins: input.taskPins,
+      taskPinLoci: input.taskPinLoci,
       repo: input.repo,
       knownTargets: input.knownTargets,
     }),

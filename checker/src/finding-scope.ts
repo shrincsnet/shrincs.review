@@ -6,8 +6,14 @@
 import { parseFrontMatter } from "./frontmatter.ts";
 import { err, type Issue } from "./issues.ts";
 import { classifyRecordMission } from "./knowledge-web.ts";
-import type { PointsPolicy } from "./model.ts";
-import { DEFAULT_EXCLUDED_PIN_KEYS, DEFAULT_EXCLUDED_PIN_PATH_PREFIXES, DEFAULT_STRATA_POLICY, type Policy } from "./policy.ts";
+import type { PointsPolicy, RepoContent } from "./model.ts";
+import {
+  DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS,
+  DEFAULT_EXCLUDED_PIN_KEYS,
+  DEFAULT_EXCLUDED_PIN_PATH_PREFIXES,
+  DEFAULT_STRATA_POLICY,
+  type Policy,
+} from "./policy.ts";
 import type { BranchInfo, PrFile } from "./pr.ts";
 
 const FINDING_MD_RE = /^findings\/FND-[^/]+\/finding\.md$/;
@@ -18,7 +24,14 @@ const NET_NODE_PIN_ID_RE = /^PIN-[A-Za-z0-9_-]+-net-node$/i;
 const DEFAULT_CORE_LIBRARY_PIN_KEYS = ["net-wallet", "net-miniscript"];
 const LINE_PIN_RE = /^\d+(?:-\d+)?$/;
 const GRV_TARGET_ID_RE = /^GRV-[0-9]+$/;
+const NON_GRV_META_TARGET_ID_RE = /^(?:REV-[0-9]+|COV-[A-Za-z0-9-]+|DEC-[0-9]+|TASK-[0-9]+)$/;
 const META_GRV_LINK_TYPES = new Set(["refutes", "supersedes"]);
+const META_CONTRIB_LEAD_RE =
+  /^(?:(?:in|for|on|at)[\s]+(?:[^,\n\r\u2028\u2029]+,[\s]+)?)?(?:(?:a|the)[\s]+)?(?:(?:merged|accepted|archived|prior|earlier)[\s]+)?(?:(?:round-[0-9]+[\s]+)?(?:(?:valid|invalid|counted)[\s]+)?(?:review|coverage)(?:[\s]+(?:record|note))?[\s]+)?(?:findings\/[^/\s]+\/reviews\/|reviews\/|findings\/coverage\/)?(?:rev-[0-9]+|cov-(?:lse-)?[0-9]+)(?:\.md)?\b|^(?:(?:a|the)[\s]+)?(?:merged|accepted|archived)[\s]+(?:round-[0-9]+[\s]+)?(?:review|coverage[\s]+note)\b/i;
+const META_PIN_CITATION_CRITIQUE_RE =
+  /\b(?:(?:review|finding|coverage|graveyard)[\s]+pins?[\s]+(?:for\b|[0-9]+[\s]+lines\b|(?:[a-z]+[\s]+){0,3}ranges?[\s]+that[\s]+stop\b)|pin[\s]+for[\s]+\S+[\s]+stops[\s]+at[\s]+[0-9]+;[\s]+the[\s]+(?:closing[\s]+)?brace\b|(?:accepted|merged|archived)[\s]+[^\n\r\u2028\u2029]{0,40}\bfinding[\s]+cites\b[^\n\r\u2028\u2029]{0,80}\bon[\s]+a[\s]+[0-9]+-line[\s]+(?:file|blob)\b|citation[\s]+range[\s]+of[\s]+(?:a[\s]+|the[\s]+)?(?:merged|accepted|archived|prior)?[\s]*(?:review|finding|coverage|graveyard)|(?:rev-[0-9]+|fnd-[0-9]+|cov-(?:lse-)?[0-9]+|grv-[0-9]+)[^\n\r\u2028\u2029]{0,160}\b(?:lists[\s]+(?:a|as[\s]+its)[\s]+pins?[\s]+entry|pins?[\s]+entry[\s]+(?:reads|gives|lists|stops)|stop(?:s)?[\s]+one[\s]+line[\s]+before[\s]+the[\s]+(?:closing[\s]+)?braces?|lines?[\s]+[0-9]+-[0-9]+[\s]+are[\s]+[0-9]+[\s]+lines?[\s]+past[\s]+eof)|defect[\s]+is[\s]+(?:the[\s]+)?(?:past-eof[\s]+range|citation[\s]+range|pin[\s]+range))\b/i;
+const COARSE_PIN_PREFIX_RE = /^PIN-(?:R[0-9]+|EXT)-/i;
+const ISO_DAY_PREFIX_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const META_GRV_CLAIM_RE =
   /^(?:(?:in|for|on|at)\s+(?:[^,\n\r\u2028\u2029]+,\s+)?)?(?:(?:the\s+)?(?:merged|archived|prior|earlier)\s+)?(?:(?:(?:graveyard|null-result|audit|review)\s+)?(?:record|note)\s+)?(?:graveyard\/)?grv-[0-9]+(?:\.md)?\b|^(?:the\s+)?(?:merged|archived|prior|earlier)\s+(?:graveyard|null-result)\s+(?:record|note)\b/i;
 const META_GRV_TITLE_RE =
@@ -37,8 +50,10 @@ const AMENDMENT_EXEMPT_RULES = new Set([
   "finding.out-of-scope-rpc",
   "finding.out-of-scope-excluded-pin",
   "finding.out-of-scope-excluded-path",
+  "finding.out-of-scope-comparative-oracle",
   "finding.unsolicited-aux-informational",
   "finding.meta-graveyard-informational",
+  "finding.meta-record-defect",
 ]);
 
 /**
@@ -190,6 +205,166 @@ function resolveExcludedPinKeys(policy?: Policy): Set<string> {
     for (const k of fromDispatch) keys.add(k);
   }
   return keys;
+}
+
+function resolveComparativeOraclePinKeys(policy?: Policy): Set<string> {
+  const fromStrata = policy?.strata?.comparative_oracle_pin_keys;
+  if (fromStrata === undefined) {
+    return new Set<string>(DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS);
+  }
+  return new Set<string>(fromStrata.filter((k): k is string => typeof k === "string" && k.length > 0));
+}
+
+/**
+ * Pure meta-contributor-record predicate (kept 100% identical in Rust `finding_scope::is_meta_contributor_record_finding`):
+ * detects findings critiquing merged `REV-*`, `FND-*`, `COV-*`, or `GRV-*` contributor record pin ranges, closing braces,
+ * past-EOF line spans, or review/coverage metadata rather than a defect in the upstream repository (#284083).
+ */
+export function isMetaContributorRecordFinding(data: Record<string, unknown>): boolean {
+  const targets = Array.isArray(data.targets)
+    ? data.targets.filter((t): t is string => typeof t === "string")
+    : [];
+  if (targets.some((t) => NON_GRV_META_TARGET_ID_RE.test(t))) return true;
+  const parsedLinks = extractLinks(data.links);
+  if (
+    parsedLinks.some(
+      (l) =>
+        l.type !== undefined &&
+        META_GRV_LINK_TYPES.has(l.type) &&
+        l.target !== undefined &&
+        NON_GRV_META_TARGET_ID_RE.test(l.target),
+    )
+  ) {
+    return true;
+  }
+  const title = typeof data.title === "string" ? data.title : "";
+  const summary = typeof data.summary === "string" ? data.summary : "";
+  const claim = typeof data.claim === "string" ? data.claim : "";
+  const sevArg = typeof data.severity_argument === "string" ? data.severity_argument : "";
+  for (const field of [title, summary, claim]) {
+    const trimmed = field.trim();
+    if (trimmed.length > 0 && META_CONTRIB_LEAD_RE.test(trimmed)) return true;
+  }
+  const combined = `${title}\n${summary}\n${claim}\n${sevArg}`;
+  return META_PIN_CITATION_CRITIQUE_RE.test(combined);
+}
+
+/**
+ * Coarse repository pin family used for punitive cross-pin `lead-research` hijack detection (`points-15`, #284083).
+ * Kept 100% identical in Rust `finding_scope::coarse_repo_pin_family`.
+ * Collapses multi-pin variants of the same logical specification or project (`bip*` + `ext-bip363` -> `bip`,
+ * `libshrincs*` -> `libshrincs`, `sa-lean-*` -> `sa-lean`, `anthropic-*` -> `anthropic`,
+ * `ext-waystone-*` -> `ext-waystone`, `ext-hashstone-*` -> `ext-hashstone`, `ext-bdk-hashcover*` -> `ext-bdk-hashcover`).
+ */
+export function coarseRepoPinFamily(pinIdOrKey: string | undefined): string | null {
+  if (typeof pinIdOrKey !== "string") return null;
+  const trimmed = pinIdOrKey.trim();
+  if (!trimmed) return null;
+  const raw = COARSE_PIN_PREFIX_RE.test(trimmed) ? trimmed.replace(COARSE_PIN_PREFIX_RE, "") : trimmed;
+  if (!raw) return null;
+  const k = raw.toLowerCase().replace(/-r[0-9]+$/, "");
+  if (!k) return null;
+  if (k === "ext-bip363" || /^bip-(?:impl|src|pr|vectors|snapshot)$/.test(k)) return "bip";
+  if (/^libshrincs-(?:full|hgrind|tutorial)$/.test(k)) return "libshrincs";
+  if (/^sa-lean-[0-9]+$/.test(k)) return "sa-lean";
+  if (/^anthropic-[0-9]+$/.test(k)) return "anthropic";
+  if (k.startsWith("ext-waystone-")) return "ext-waystone";
+  if (k.startsWith("ext-hashstone-")) return "ext-hashstone";
+  if (k.startsWith("ext-bdk-hashcover")) return "ext-bdk-hashcover";
+  return k;
+}
+
+export function coarsePinFamilyFromPinId(pinId: string | undefined): string | null {
+  if (typeof pinId !== "string") return null;
+  const trimmed = pinId.trim();
+  if (!COARSE_PIN_PREFIX_RE.test(trimmed)) return null;
+  return coarseRepoPinFamily(trimmed);
+}
+
+/**
+ * Pure punitive-disqualification predicate (`points-15`, #284083), kept 100% identical in Rust
+ * `finding_scope::is_punitively_disqualified_finding`:
+ * matches findings created on/after `sinceDay` (when a valid `YYYY-MM-DD` cutoff is set) that either:
+ * 1. critique another contributor record's pin range / closing brace / line count (`isMetaContributorRecordFinding`), OR
+ * 2. were filed under a `lead-research` task whose resolved coarse pin families (`taskCoarsePinFamilies`) are non-empty
+ *    while the finding's `pins[]` are non-empty and share zero coarse pin families with that task.
+ */
+export function isPunitivelyDisqualifiedFinding(
+  data: Record<string, unknown>,
+  sinceDay?: string,
+  taskCoarsePinFamilies?: ReadonlySet<string>,
+): boolean {
+  if (typeof sinceDay === "string" && ISO_DAY_PREFIX_RE.test(sinceDay)) {
+    const created = typeof data.created === "string" ? data.created : "";
+    const day = created.slice(0, 10);
+    if (!ISO_DAY_PREFIX_RE.test(day) || day < sinceDay) return false;
+  }
+  if (isMetaContributorRecordFinding(data)) return true;
+  if (taskCoarsePinFamilies && taskCoarsePinFamilies.size > 0) {
+    const pins = extractPins(data.pins);
+    const findingFams = new Set<string>();
+    for (const p of pins) {
+      const fam = coarsePinFamilyFromPinId(p.pin);
+      if (fam) findingFams.add(fam);
+    }
+    if (findingFams.size > 0) {
+      let overlap = false;
+      for (const fam of findingFams) {
+        if (taskCoarsePinFamilies.has(fam)) {
+          overlap = true;
+          break;
+        }
+      }
+      if (!overlap) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Build a map of `TASK-id -> Set<coarsePinFamily>` for `kind === "lead-research"` tasks in `repo.tasks`,
+ * combining explicit `task.pins` and pin-backed non-`CON-*` `task.targets` (`repo.nodes`).
+ * Kept 100% identical in Rust `finding_scope::repo_lead_task_coarse_pin_families`.
+ */
+export function buildRepoLeadTaskCoarsePinFamilies(repo?: RepoContent): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  if (!repo) return out;
+  const nodeFams = new Map<string, Set<string>>();
+  for (const n of repo.nodes) {
+    const id = typeof n.data.id === "string" ? n.data.id : "";
+    if (!id || id.startsWith("CON-")) continue;
+    const fams = new Set<string>();
+    for (const p of extractPins((n.data as unknown as Record<string, unknown>).pins)) {
+      const fam = coarsePinFamilyFromPinId(p.pin);
+      if (fam) fams.add(fam);
+    }
+    if (fams.size > 0) nodeFams.set(id, fams);
+  }
+  for (const t of repo.tasks) {
+    const td = t.data as unknown as Record<string, unknown>;
+    const tid = typeof td.id === "string" ? td.id : "";
+    if (!tid || td.kind !== "lead-research") continue;
+    const fams = new Set<string>();
+    const rawPins = td.pins;
+    if (Array.isArray(rawPins)) {
+      for (const item of rawPins) {
+        const pid = typeof item === "string" ? item : item && typeof item === "object" ? (item as { pin?: string }).pin : undefined;
+        const fam = coarsePinFamilyFromPinId(pid);
+        if (fam) fams.add(fam);
+      }
+    }
+    if (Array.isArray(td.targets)) {
+      for (const tg of td.targets) {
+        if (typeof tg !== "string" || tg.startsWith("CON-")) continue;
+        const direct = coarsePinFamilyFromPinId(tg);
+        if (direct) fams.add(direct);
+        const nf = nodeFams.get(tg);
+        if (nf) for (const fam of nf) fams.add(fam);
+      }
+    }
+    if (fams.size > 0) out.set(tid, fams);
+  }
+  return out;
 }
 
 function resolveExcludedPinPathPrefixes(policy?: Policy): Map<string, { key: string; prefixes: string[] }> {
@@ -606,6 +781,27 @@ export function checkFindingRecordScope(
     }
   }
 
+  // Rule C3 (#284083): Reject standalone findings targeting only non-designated comparative third-party ECC oracle pins
+  // (`policy/strata.yaml` `comparative_oracle_pin_keys`, protocol §10.2, `policy/severity.yaml` `third-party-zero-days`).
+  // Cross-comparisons that also pin an in-scope SHRINCS, specification, or designated Bitcoin campaign artifact stay allowed.
+  if (!opts.amendment && concretePinKeys.length > 0 && !allPinsExcluded) {
+    const oraclePins = resolveComparativeOraclePinKeys(opts.policy);
+    const oraclePinHits = concretePinKeys
+      .map((k) => matchExcludedPinKey(k, oraclePins))
+      .filter((k): k is string => k !== null);
+    const nonOracleInScopeHits = inScopePinHits.filter((k) => matchExcludedPinKey(k, oraclePins) === null);
+    if (oraclePinHits.length > 0 && nonOracleInScopeHits.length === 0) {
+      const matchedKeys = [...new Set(oraclePinHits)].sort();
+      issues.push(
+        err(
+          filePath,
+          "finding.out-of-scope-comparative-oracle",
+          `standalone findings targeting only comparative third-party ECC oracle pin(s) [${matchedKeys.join(", ")}] are out of scope under protocol §10.2 / policy/severity.yaml third-party-zero-days; cross-comparisons must also pin an in-scope SHRINCS, specification, or designated Bitcoin campaign artifact`,
+        ),
+      );
+    }
+  }
+
   // Rule U1: Reject unsolicited informational findings targeting external/inventory-only software
   // while keeping core-protocol, core-consensus, core-node, and core-libraries (bdk-dev, rust-miniscript-dev) allowed (#47003).
   // Amendments are exempt, so an author can still correct a merged finding or lower it to informational.
@@ -662,6 +858,14 @@ export function checkFindingRecordScope(
           filePath,
           "finding.meta-graveyard-informational",
           "informational findings disputing merged GRV-* graveyard/null-result prose are out of scope on non-misalignment tasks (#102289); report real upstream code/spec defects as low+ findings, or supersede/cite graveyard records via a linked graveyard/GRV-* record (supersedes/cites) or platform errata issue",
+        ),
+      );
+    } else if (isMetaContributorRecordFinding(data)) {
+      issues.push(
+        err(
+          filePath,
+          "finding.meta-record-defect",
+          "findings critiquing merged REV-*/FND-*/COV-*/GRV-* contributor record pin ranges, line counts, or prose rather than an upstream code or specification defect are out of scope (#284083)",
         ),
       );
     }

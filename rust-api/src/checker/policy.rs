@@ -49,6 +49,14 @@ pub const DEFAULT_EXCLUDED_PIN_KEYS: [&str; 11] = [
     "famC-quip", "famC-hashsig", "famB-lock", "famB-ledger", "impl-bench",
 ];
 
+/// Non-designated third-party comparative ECC oracle pin keys (protocol §10.2,
+/// `policy/severity.yaml` `third-party-zero-days`, `policy/strata.yaml` `comparative_oracle_pin_keys`).
+pub const DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS: [&str; 15] = [
+    "ext-fiat-crypto", "ext-aws-lc-p521", "ext-openssl-ecc", "ext-botan-p521", "ext-s2n-bignum-p521",
+    "ext-libdecaf", "ext-boringssl-p521", "ext-go-p521", "ext-rustcrypto-p521", "ext-noble-curves-p521",
+    "ext-pyca-cryptography-p521", "ext-mbedtls-p521", "ext-wolfssl-p521", "ext-bc-java-p521", "ext-ring-ecc",
+];
+
 /// Canonical per-pin excluded non-consensus path prefixes (#146301),
 /// synchronized with `policy/dispatch.yaml` `excluded_pin_path_prefixes`.
 pub const DEFAULT_EXCLUDED_PIN_PATH_PREFIXES: &[(&str, &[&str])] = &[(
@@ -117,6 +125,11 @@ pub static DEFAULT_STRATA_POLICY: LazyLock<Value> = LazyLock::new(|| json!({
     "core_library_pin_keys": ["net-wallet", "net-miniscript"],
     "inventory_only_pin_keys": [
         "net-explorer", "impl-rue", "impl-chialisp", "rel-golf", "rel-camus", "rel-ff", "famC-quip", "famC-hashsig", "famB-lock", "famB-ledger", "impl-bench",
+    ],
+    "comparative_oracle_pin_keys": [
+        "ext-fiat-crypto", "ext-aws-lc-p521", "ext-openssl-ecc", "ext-botan-p521", "ext-s2n-bignum-p521",
+        "ext-libdecaf", "ext-boringssl-p521", "ext-go-p521", "ext-rustcrypto-p521", "ext-noble-curves-p521",
+        "ext-pyca-cryptography-p521", "ext-mbedtls-p521", "ext-wolfssl-p521", "ext-bc-java-p521", "ext-ring-ecc",
     ],
     "overrides": {
         "concept_strata": { "CON-p2mr": "core-consensus" },

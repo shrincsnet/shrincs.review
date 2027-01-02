@@ -13,8 +13,8 @@ use crate::{
     guardrail::{guardrail_held_task_ids, held_from_agent, is_guardrail_held}, implementers::{is_focus_lab_task, is_focus_symposium_task}, js, latch::OneMaker,
     leases::{
         ABANDONED_LEASE_SQL, Capability, EligibilityPreload, ORG_ADMIN_REFUSAL, allow_backlog_claim, blocking_obligations, capability_of, capability_reason_code, check_cooldown, claim_command, declined_tasks, dispatchable_tasks, duplicate_withheld,
-        ineligible, ineligible_with_agent, is_counted_self_pick_task, is_directed, is_exclusive_lease_task, is_finding_kind, is_review_kind, open_review_slots_for, org_admin_entry, pick_cooldown,
-        preflight, preload_eligibility, review_debt_withholds, seconds_left, tool_key,
+        ineligible, ineligible_with_agent, is_counted_self_pick_task, is_exclusive_lease_task, is_finding_kind, is_review_kind, open_review_slots_for, org_admin_entry, pick_cooldown,
+        preflight, preload_eligibility, review_debt_withholds, seconds_left, self_pick_exempt_from_review_debt, tool_key,
     },
     people::{PersonRow, effective_tier, is_conflicted, limits, new_account_allowance, on_probation, person_row}, replenish::{SOURCED_SUBJECT_PREFIX, is_sourcing},
     tasks::{
@@ -1148,7 +1148,11 @@ fn caller_verdict(ctx: &Ctx, item: &IndexedOpenTask, live: &LiveOverlay, caller:
     if k.cooldown_tasks.contains(id) {
         return because("same-task-pick-cooldown");
     }
-    if !caller.patron_bot && k.review_debt_blocks_findings && listed(ctx, "finding_producing_kinds", &item.row.kind) && !is_directed(ctx, Some(id), &item.row.kind, item.row.priority)? {
+    if !caller.patron_bot
+        && k.review_debt_blocks_findings
+        && listed(ctx, "finding_producing_kinds", &item.row.kind)
+        && !self_pick_exempt_from_review_debt(ctx, Some(id), &item.row.kind, item.row.priority, item.row.subject.as_deref())?
+    {
         return because("review-debt");
     }
     match fast_ineligible(ctx, item, k, caller, cap)? {
@@ -2012,7 +2016,11 @@ pub fn check_task_claimability(ctx: &Ctx, task: &str, input: &CallerFilterInput,
         if counted && k.cooldown_tasks.contains(&row.id) {
             reasons.push("same-task-pick-cooldown".into());
         }
-        if !caller.patron_bot && is_finding_kind(ctx, &row.kind)? && !is_directed(ctx, Some(&row.id), &row.kind, row.priority)? && k.review_debt_blocks_findings {
+        if !caller.patron_bot
+            && is_finding_kind(ctx, &row.kind)?
+            && !self_pick_exempt_from_review_debt(ctx, Some(&row.id), &row.kind, row.priority, row.subject.as_deref())?
+            && k.review_debt_blocks_findings
+        {
             reasons.push("review-debt".into());
         }
         if let Some(why) = ineligible(ctx, &k.person, &row, cap, k.on_probation, k.conflicted, &k.preload)? {

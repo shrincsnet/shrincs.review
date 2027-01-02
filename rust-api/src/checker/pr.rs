@@ -139,24 +139,139 @@ pub fn check_graveyard_task_required(branch: &BranchInfo, path: &str, data: &Val
 /// the prior-work citation check exempts records of the same lease, so naming an earlier record's lease would switch
 /// that requirement off. The `lease` field is optional on graveyard and dossier records, so an omitted value is left
 /// to the schema; task-only draft context has no branch lease to bind against.
-fn record_references_any_target(data: &Value, task_targets: &indexmap::IndexSet<&str>) -> bool {
-    if data.get("subject").and_then(Value::as_str).is_some_and(|s| task_targets.contains(s)) {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskPinLocus {
+    pub pin: String,
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TaskBindingContext<'a> {
+    pub task_kind: Option<&'a str>,
+    pub task_targets: &'a [String],
+    pub task_pins: &'a [String],
+    pub task_pin_loci: &'a [TaskPinLocus],
+    pub repo: Option<&'a RepoContent>,
+    pub target_exists: Option<&'a dyn Fn(&str) -> bool>,
+}
+
+pub fn pin_key_of(pin_id: &str) -> Option<String> {
+    static PIN_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^PIN-(?:R[0-9]+|EXT)-(.+)$").unwrap());
+    PIN_KEY.captures(pin_id.trim()).map(|m| m[1].to_ascii_lowercase())
+}
+
+pub fn canonical_gate_pin_family(raw_key: &str) -> String {
+    static R_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-r[0-9]+$").unwrap());
+    static BIP_VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^bip-(?:impl|src|pr|vectors|snapshot)$").unwrap());
+    static LIB_VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^libshrincs-(?:full|hgrind|tutorial)$").unwrap());
+    let lowered = raw_key.trim().to_ascii_lowercase();
+    let k = R_SUFFIX.replace(&lowered, "");
+    if BIP_VARIANT.is_match(&k) {
+        return "bip".into();
+    }
+    if LIB_VARIANT.is_match(&k) {
+        return "libshrincs".into();
+    }
+    k.into_owned()
+}
+
+fn normalize_gate_pin_path(raw_path: &str) -> &str {
+    let s = raw_path.trim();
+    s.strip_prefix("./").or_else(|| s.strip_prefix('/')).unwrap_or(s)
+}
+
+fn gate_locus_path_matches(finding_path: &str, task_path: &str) -> bool {
+    static C_EXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|inc)$").unwrap());
+    let fp = normalize_gate_pin_path(finding_path).to_ascii_lowercase();
+    let tp = normalize_gate_pin_path(task_path).to_ascii_lowercase();
+    if fp.is_empty() || tp.is_empty() {
+        return false;
+    }
+    if fp == tp || (tp.ends_with('/') && fp.starts_with(&tp)) {
         return true;
     }
-    if data.get("targets").and_then(Value::as_array).is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(|t| task_targets.contains(t))) {
-        return true;
+    C_EXT.is_match(&fp) && C_EXT.is_match(&tp) && C_EXT.replace(&fp, "") == C_EXT.replace(&tp, "")
+}
+
+fn resolve_target_pin_families(target: &str, repo: Option<&RepoContent>) -> Option<indexmap::IndexSet<String>> {
+    if !["PIN-", "IMP-", "COD-", "SPC-", "PRF-", "TVS-", "ADP-"].iter().any(|p| target.starts_with(p)) {
+        return None;
     }
-    if data.get("links").and_then(Value::as_array).is_some_and(|arr| {
-        arr.iter().filter_map(|l| l.as_object()?.get("target")?.as_str()).any(|t| task_targets.contains(t))
-    }) {
-        return true;
+    if let Some(direct) = pin_key_of(target) {
+        let mut s = indexmap::IndexSet::new();
+        s.insert(canonical_gate_pin_family(&direct));
+        return Some(s);
     }
-    if data.get("pins").and_then(Value::as_array).is_some_and(|arr| {
-        arr.iter().filter_map(|p| p.as_object()?.get("pin")?.as_str()).any(|p| task_targets.contains(p))
-    }) {
-        return true;
+    let repo = repo?;
+    let mut fams = indexmap::IndexSet::new();
+    for n in &repo.nodes {
+        if n.id() != target {
+            continue;
+        }
+        if let Some(arr) = n.get("pins").and_then(crate::checker::packed_json::Json::as_array) {
+            for p in arr {
+                if let Some(pid) = p.get("pin").and_then(crate::checker::packed_json::Json::as_str)
+                    && let Some(k) = pin_key_of(pid)
+                {
+                    fams.insert(canonical_gate_pin_family(&k));
+                }
+            }
+        }
     }
-    false
+    (!fams.is_empty()).then_some(fams)
+}
+
+fn extract_record_pin_entries(data: &Value) -> Vec<(String, String, String)> {
+    let Some(arr) = data.get("pins").and_then(Value::as_array) else { return vec![] };
+    arr.iter()
+        .filter_map(|p| {
+            let obj = p.as_object()?;
+            let pin = obj.get("pin")?.as_str()?.trim();
+            let key = pin_key_of(pin)?;
+            let path = normalize_gate_pin_path(obj.get("path").and_then(Value::as_str).unwrap_or("")).to_owned();
+            Some((pin.to_owned(), canonical_gate_pin_family(&key), path))
+        })
+        .collect()
+}
+
+fn matched_record_targets<'a>(data: &'a Value, allowed_targets: &indexmap::IndexSet<&str>, is_finding: bool) -> Vec<&'a str> {
+    let mut matched: indexmap::IndexSet<&'a str> = indexmap::IndexSet::new();
+    if !is_finding
+        && let Some(s) = data.get("subject").and_then(Value::as_str)
+        && allowed_targets.contains(s)
+    {
+        matched.insert(s);
+    }
+    if let Some(arr) = data.get("targets").and_then(Value::as_array) {
+        for t in arr.iter().filter_map(Value::as_str) {
+            if allowed_targets.contains(t) {
+                matched.insert(t);
+            }
+        }
+    }
+    if let Some(arr) = data.get("links").and_then(Value::as_array) {
+        for l in arr {
+            let Some(obj) = l.as_object() else { continue };
+            let Some(target) = obj.get("target").and_then(Value::as_str) else { continue };
+            if !allowed_targets.contains(target) {
+                continue;
+            }
+            if is_finding && obj.get("type").and_then(Value::as_str) != Some("about") {
+                continue;
+            }
+            matched.insert(target);
+        }
+    }
+    if let Some(arr) = data.get("pins").and_then(Value::as_array) {
+        for p in arr {
+            if let Some(pid) = p.as_object().and_then(|o| o.get("pin")).and_then(Value::as_str)
+                && allowed_targets.contains(pid)
+            {
+                matched.insert(pid);
+            }
+        }
+    }
+    matched.into_iter().collect()
 }
 
 struct KnownRepoTargets(FxHashSet<Id>);
@@ -211,13 +326,31 @@ pub fn check_record_task_binding_in_repo(
     task_targets: &[String],
     repo: Option<&RepoContent>,
 ) -> Vec<Issue> {
-    match repo {
-        Some(r) => {
+    check_record_task_binding_full(
+        branch,
+        path,
+        data,
+        TaskBindingContext {
+            task_targets,
+            repo,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn check_record_task_binding_full(
+    branch: &BranchInfo,
+    path: &str,
+    data: &Value,
+    ctx: TaskBindingContext<'_>,
+) -> Vec<Issue> {
+    match ctx.repo {
+        Some(r) if ctx.target_exists.is_none() => {
             let own_id = data.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
             let exists = |t: &str| own_id == Some(t) || repo_has_target(r, t);
-            check_record_task_binding_with_known_targets(branch, path, data, task_targets, Some(&exists))
+            check_record_task_binding_inner(branch, path, data, TaskBindingContext { target_exists: Some(&exists), ..ctx })
         }
-        None => check_record_task_binding_with_known_targets(branch, path, data, task_targets, None),
+        _ => check_record_task_binding_inner(branch, path, data, ctx),
     }
 }
 
@@ -227,6 +360,24 @@ pub fn check_record_task_binding_with_known_targets(
     data: &Value,
     task_targets: &[String],
     target_exists: Option<&dyn Fn(&str) -> bool>,
+) -> Vec<Issue> {
+    check_record_task_binding_inner(
+        branch,
+        path,
+        data,
+        TaskBindingContext {
+            task_targets,
+            target_exists,
+            ..Default::default()
+        },
+    )
+}
+
+fn check_record_task_binding_inner(
+    branch: &BranchInfo,
+    path: &str,
+    data: &Value,
+    ctx: TaskBindingContext<'_>,
 ) -> Vec<Issue> {
     static TASK_BOUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:findings/FND-[^/]+/finding\.md|findings/coverage/COV-[^/]+\.md|graveyard/GRV-[^/]+\.md|web/dossiers/DOS-[^/]+\.md)$").unwrap());
     let Some(task) = branch.task.as_deref().filter(|_| TASK_BOUND.is_match(path)) else { return vec![] };
@@ -273,15 +424,194 @@ pub fn check_record_task_binding_with_known_targets(
             }
         }
     }
+    let is_finding = path.starts_with("findings/FND-") && path.ends_with("/finding.md");
+    let is_graveyard = path.starts_with("graveyard/");
+    let record_pins = extract_record_pin_entries(data);
+    let concrete_record_pin_families: indexmap::IndexSet<String> = record_pins
+        .iter()
+        .filter(|(_, _, p)| !is_finding || !p.is_empty())
+        .map(|(_, fam, _)| fam.clone())
+        .collect();
     if task != "unsolicited-finding" && !path.starts_with("web/dossiers/") {
-        let target_set: indexmap::IndexSet<&str> = task_targets
+        let target_set: indexmap::IndexSet<&str> = ctx
+            .task_targets
             .iter()
             .map(String::as_str)
-            .filter(|t| !t.is_empty() && target_exists.is_none_or(|exists| exists(t)))
+            .filter(|t| !t.is_empty() && ctx.target_exists.is_none_or(|exists| exists(t)))
             .collect();
-        if !target_set.is_empty() && !record_references_any_target(data, &target_set) {
-            let joined = target_set.iter().copied().collect::<Vec<_>>().join(", ");
-            out.push(err(path, "record.target-mismatch", format!("this record shares no target, subject, link or pin with task {task} targets ({joined})")));
+        let concrete_targets: indexmap::IndexSet<&str> = if is_finding {
+            let non_con: indexmap::IndexSet<&str> = target_set.iter().copied().filter(|t| !t.starts_with("CON-")).collect();
+            if non_con.is_empty() { target_set.clone() } else { non_con }
+        } else {
+            target_set.clone()
+        };
+        let mut matched_targets: Vec<&str> = Vec::new();
+        if !concrete_targets.is_empty() {
+            matched_targets = matched_record_targets(data, &concrete_targets, is_finding);
+            if matched_targets.is_empty() {
+                let joined = concrete_targets.iter().copied().collect::<Vec<_>>().join(", ");
+                let msg = if is_finding {
+                    format!("finding shares no concrete target, about-link or pin with task {task} targets ({joined}); `cites`/`refines` links and umbrella CON-* concepts do not satisfy task target binding")
+                } else {
+                    format!("this record shares no target, subject, link or pin with task {task} targets ({joined})")
+                };
+                out.push(err(path, "record.target-mismatch", msg));
+            }
+        }
+        if is_finding && !concrete_record_pin_families.is_empty() {
+            if !matched_targets.is_empty() {
+                let matched_with_pins: Vec<(&str, indexmap::IndexSet<String>)> = matched_targets
+                    .iter()
+                    .filter_map(|&t| Some((t, resolve_target_pin_families(t, ctx.repo)?)))
+                    .collect();
+                if !matched_with_pins.is_empty()
+                    && !matched_with_pins
+                        .iter()
+                        .any(|(_, fams)| fams.iter().any(|fam| concrete_record_pin_families.contains(fam)))
+                {
+                    let names = matched_with_pins.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ");
+                    out.push(err(
+                        path,
+                        "finding.unbacked-target",
+                        format!("matched task target(s) ({names}) for {task} are not backed by any pin in frontmatter `pins:` (#284083)"),
+                    ));
+                }
+            } else if let Some(arr) = data.get("targets").and_then(Value::as_array) {
+                let own_with_pins: Vec<(&str, indexmap::IndexSet<String>)> = arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|t| Some((t, resolve_target_pin_families(t, ctx.repo)?)))
+                    .collect();
+                if !own_with_pins.is_empty()
+                    && !own_with_pins
+                        .iter()
+                        .any(|(_, fams)| fams.iter().any(|fam| concrete_record_pin_families.contains(fam)))
+                {
+                    let names = own_with_pins.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ");
+                    out.push(err(
+                        path,
+                        "finding.unbacked-target",
+                        format!("concrete target(s) ({names}) in frontmatter `targets:` are not backed by any pin in frontmatter `pins:` (#284083)"),
+                    ));
+                }
+            }
+        }
+        let repo_task = ctx.repo.and_then(|r| r.tasks.iter().find(|t| t.id() == task));
+        let eff_kind = ctx.task_kind.or_else(|| repo_task.and_then(|t| t.str("kind")));
+        let mut resolved_task_pin_ids: Vec<String> = Vec::new();
+        if !ctx.task_pins.is_empty() {
+            for p in ctx.task_pins {
+                if pin_key_of(p).is_some() {
+                    resolved_task_pin_ids.push(p.clone());
+                }
+            }
+        } else if let Some(rt) = repo_task
+            && let Some(arr) = rt.get("pins").and_then(crate::checker::packed_json::Json::as_array)
+        {
+            for p in arr {
+                if let Some(pid) = p.as_str().or_else(|| p.get("pin").and_then(crate::checker::packed_json::Json::as_str))
+                    && pin_key_of(pid).is_some()
+                {
+                    resolved_task_pin_ids.push(pid.trim().to_owned());
+                }
+            }
+        }
+        let mut task_pin_families: indexmap::IndexSet<String> = resolved_task_pin_ids
+            .iter()
+            .filter_map(|id| pin_key_of(id))
+            .map(|k| canonical_gate_pin_family(&k))
+            .collect();
+        if task_pin_families.is_empty() && !concrete_targets.is_empty() {
+            for t in &concrete_targets {
+                if let Some(fams) = resolve_target_pin_families(t, ctx.repo) {
+                    task_pin_families.extend(fams);
+                }
+            }
+        }
+        if !task_pin_families.is_empty()
+            && (is_finding || is_graveyard)
+            && !concrete_record_pin_families.is_empty()
+            && !concrete_record_pin_families.iter().any(|fam| task_pin_families.contains(fam))
+        {
+            let shown = if !resolved_task_pin_ids.is_empty() {
+                resolved_task_pin_ids.join(", ")
+            } else {
+                task_pin_families.iter().cloned().collect::<Vec<_>>().join(", ")
+            };
+            out.push(err(
+                path,
+                "record.pin-mismatch",
+                format!("record pins share no baseline pin family with task {task} ({shown}) (#284083)"),
+            ));
+        }
+        let raw_loci: Vec<TaskPinLocus> = if eff_kind == Some("lead-research") {
+            if !ctx.task_pin_loci.is_empty() {
+                ctx.task_pin_loci.to_vec()
+            } else if let Some(rt) = repo_task
+                && let Some(arr) = rt.get("pins").and_then(crate::checker::packed_json::Json::as_array)
+            {
+                arr.iter()
+                    .filter_map(|p| {
+                        let pin = p.get("pin")?.as_str()?.trim();
+                        if pin.is_empty() {
+                            return None;
+                        }
+                        let ppath = p.get("path").and_then(crate::checker::packed_json::Json::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+                        Some(TaskPinLocus { pin: pin.to_owned(), path: ppath })
+                    })
+                    .collect()
+            } else {
+                vec![]
+            }
+        } else {
+            vec![]
+        };
+        let valid_loci: Vec<(String, String, String)> = raw_loci
+            .iter()
+            .filter_map(|l| {
+                let key = pin_key_of(&l.pin)?;
+                let ppath = normalize_gate_pin_path(l.path.as_deref().unwrap_or("")).to_owned();
+                Some((l.pin.clone(), canonical_gate_pin_family(&key), ppath))
+            })
+            .collect();
+        if is_finding
+            && !valid_loci.is_empty()
+            && valid_loci.iter().all(|(_, _, p)| !p.is_empty() && p != ".")
+            && record_pins.iter().any(|(_, _, p)| !p.is_empty())
+        {
+            let matches_locus = record_pins.iter().any(|(_, rfam, rpath)| {
+                !rpath.is_empty() && valid_loci.iter().any(|(_, tfam, tpath)| rfam == tfam && gate_locus_path_matches(rpath, tpath))
+            });
+            if !matches_locus {
+                let mut shown: indexmap::IndexSet<String> = indexmap::IndexSet::new();
+                for (pin, _, ppath) in &valid_loci {
+                    shown.insert(format!("{pin}:{ppath}"));
+                }
+                let joined = shown.into_iter().collect::<Vec<_>>().join(", ");
+                out.push(err(
+                    path,
+                    "lead-research.locus-pin-required",
+                    format!("finding for lead-research task {task} must cite at least one of the task's pinned source loci ({joined}) in frontmatter `pins:` (#284083)"),
+                ));
+            }
+        }
+    } else if is_finding && !concrete_record_pin_families.is_empty() && let Some(arr) = data.get("targets").and_then(Value::as_array) {
+        let own_with_pins: Vec<(&str, indexmap::IndexSet<String>)> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|t| Some((t, resolve_target_pin_families(t, ctx.repo)?)))
+            .collect();
+        if !own_with_pins.is_empty()
+            && !own_with_pins
+                .iter()
+                .any(|(_, fams)| fams.iter().any(|fam| concrete_record_pin_families.contains(fam)))
+        {
+            let names = own_with_pins.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ");
+            out.push(err(
+                path,
+                "finding.unbacked-target",
+                format!("concrete target(s) ({names}) in frontmatter `targets:` are not backed by any pin in frontmatter `pins:` (#284083)"),
+            ));
         }
     }
     out

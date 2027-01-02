@@ -1,7 +1,12 @@
 // Points (01 §9.1–9.3, REQ-901–909, policy/points.yaml). Pure: outcomes in, ledger entry drafts out.
 // All amounts are integer centipoints. The API assigns seq/time and appends; nothing is edited (REQ-903).
 import { acceptanceInstant, classifyReviews, deriveFinding, deriveNodeStatus, isAmnestyPromotedGraveyard, nodeAcceptedAt, nodeDecisionOutcome, supersessions, type CountedReview, type DeriveContext, type FindingOutcome } from "./derive.ts";
-import { isMisalignmentReceiptGraveyard, isPointsExcludedMetaGraveyardFinding } from "./finding-scope.ts";
+import {
+  buildRepoLeadTaskCoarsePinFamilies,
+  isMisalignmentReceiptGraveyard,
+  isPointsExcludedMetaGraveyardFinding,
+  isPunitivelyDisqualifiedFinding,
+} from "./finding-scope.ts";
 import { activeTrustedReporter, bugCreditSubject } from "./governance.ts";
 import {
   buildLocusIndex,
@@ -352,6 +357,10 @@ export interface FindingPointsOptions {
   usedInfoFindingToday?: Map<string, number>;
   /** Shared sliding 30-day `(reviewer|author)` payout timestamps (`points-10`). */
   paidTimestamps?: Map<string, number[]>;
+  /** Optional precomputed `lead-research` task coarse pin-family map (`points-15`, #284083). */
+  leadTaskPinFamilies?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Optional extra SQLite `lead-research` task coarse pin-family map (`points-15`, #284083). */
+  extraLeadTaskPinFamilies?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 const UNPARSEABLE_ACCEPTANCE_INSTANT = "9999-12-31T23:59:59.999Z";
@@ -691,13 +700,35 @@ function collectFindingPayoutSlots(
   const counted = outcome.reviews.filter((r) => r.counted);
   const supporters = counted.filter((x) => x.verdict === "valid" || x.verdict === "valid-narrower");
   const refuters = counted.filter((r) => r.verdict === "invalid" || r.verdict === "not-reproducible" || r.verdict === "out-of-scope" || r.verdict === "trivial");
+  const taskId = typeof f.task === "string" ? f.task : "";
+  const taskFams = taskId
+    ? opts.leadTaskPinFamilies?.get(taskId)
+      ?? opts.extraLeadTaskPinFamilies?.get(taskId)
+    : undefined;
+  const punitivelyDisqualified = pp.penalize_hijacked_and_meta_findings === true
+    && isPunitivelyDisqualifiedFinding(
+      f as unknown as Record<string, unknown>,
+      typeof pp.penalize_hijacked_findings_since === "string" ? pp.penalize_hijacked_findings_since : undefined,
+      taskFams,
+    );
 
   // Only low and informational claims close without a penalty: a trivial observation claimed at medium or above is an
   // overclaim and settles like any other refutation.
   const trivialIsFree = outcome.refutation_kind === "trivial" && (f.claimed_severity === "informational" || f.claimed_severity === "low");
 
+  const submitterRefutationPenalty = (claimed: Severity) => {
+    const refScale = pp.scale_refutation_penalty_by_mission ? Math.max(1, mMult) : 1;
+    const penalty = roundHalfEven(pp.finding_refuted[claimed] * refScale);
+    const submitter = f.authors?.[0];
+    if (submitter !== undefined && penalty !== 0) {
+      pushDraft({ person: submitter, centipoints: penalty, event: "finding-refuted", subject: f.id, policy_version: v });
+    }
+  };
+
   const trivialRefutation = () => {
-    // Non-punitive closure for non-actionable nits: 0 finder penalty, flat pair-capped review-matched pay for trivial voters.
+    // Non-punitive closure for non-actionable nits: 0 finder penalty (unless punitively disqualified under points-15),
+    // flat pair-capped review-matched pay for trivial voters.
+    if (punitivelyDisqualified) submitterRefutationPenalty(f.claimed_severity);
     const pay = pp.review_matched_trivial ?? 50;
     if (pay <= 0) return;
     for (const r of counted.filter((x) => x.verdict === "trivial")) {
@@ -781,7 +812,9 @@ function collectFindingPayoutSlots(
       );
       const metaExcluded = pp.exclude_meta_graveyard_findings === true
         && isPointsExcludedMetaGraveyardFinding(f as unknown as Record<string, unknown>, s);
-      if (!metaExcluded) {
+      if (punitivelyDisqualified) {
+        submitterRefutationPenalty(f.claimed_severity);
+      } else if (!metaExcluded) {
         splitHalfEven(finderAward, shares.map((sh) => sh.weight)).forEach((baseCp, i) => {
           const person = shares[i]?.person;
           if (person === undefined || baseCp === 0) return;
@@ -817,7 +850,7 @@ function collectFindingPayoutSlots(
           pushReview(r, "review-matched", { person: r.reviewer, centipoints: reviewAward, event: "review-matched", subject: f.id, policy_version: v, note: r.id });
         });
       }
-      const wrongRefutePenalty = pp.review_mismatched_refute?.[s] ?? 0;
+      const wrongRefutePenalty = !punitivelyDisqualified ? (pp.review_mismatched_refute?.[s] ?? 0) : 0;
       if (wrongRefutePenalty < 0) {
         for (const r of refuters) {
           pushDraft({ person: r.reviewer, centipoints: wrongRefutePenalty, event: "review-mismatched", subject: f.id, policy_version: v, note: r.id });
@@ -1279,6 +1312,8 @@ export interface ObjectPointsFacts {
   excludedGraveyardSubjects?: ReadonlySet<string>;
   /** Optional SQLite task-kind lookup (`TASK-*` -> `TaskKind`) for synthetic tasks absent from `repo.tasks` (#225725). */
   extraTaskKinds?: ReadonlyMap<string, string> | Record<string, string>;
+  /** Optional SQLite `lead-research` task coarse pin-family lookup (`points-15`, #284083). */
+  extraLeadTaskPinFamilies?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 /** One accepted object and what `objectPoints` makes of it (for the public explanation and the dry run). */
@@ -1434,6 +1469,7 @@ export function breadthBonusPoints(
   acceptedProofSubjects?: ReadonlySet<string>,
   objectClass?: ReadonlyMap<string, MissionClassification>,
   sup: ReadonlyMap<string, string[]> = supersessions(repo, ctx),
+  extraLeadTaskPinFamilies?: ReadonlyMap<string, ReadonlySet<string>>,
 ): LedgerDraft[] {
   const cfg = pp.breadth_bonus;
   if (!cfg) return [];
@@ -1533,6 +1569,10 @@ export function breadthBonusPoints(
 
   const minFindingRank = cfg.min_finding_severity ? (SEV_RANK[cfg.min_finding_severity] ?? 0) : 0;
   const outcomesById = findingOutcomes ? new Map(findingOutcomes.map((o) => [o.id, o])) : null;
+  const leadTaskPinFamilies = pp.penalize_hijacked_and_meta_findings === true
+    ? buildRepoLeadTaskCoarsePinFamilies(repo)
+    : undefined;
+  const hijackSince = typeof pp.penalize_hijacked_findings_since === "string" ? pp.penalize_hijacked_findings_since : undefined;
   for (const b of repo.findings) {
     const o = outcomesById ? outcomesById.get(b.finding.data.id) : deriveFinding(b, ctx);
     if (o?.state !== "accepted") continue;
@@ -1540,6 +1580,11 @@ export function breadthBonusPoints(
     const verifiedSev = o.verified_severity ?? f.claimed_severity;
     if ((SEV_RANK[verifiedSev] ?? 0) < minFindingRank) continue;
     if (pp.exclude_meta_graveyard_findings === true && isPointsExcludedMetaGraveyardFinding(f as unknown as Record<string, unknown>, verifiedSev)) continue;
+    if (pp.penalize_hijacked_and_meta_findings === true) {
+      const taskId = typeof f.task === "string" ? f.task : "";
+      const taskFams = taskId ? (leadTaskPinFamilies?.get(taskId) ?? extraLeadTaskPinFamilies?.get(taskId)) : undefined;
+      if (isPunitivelyDisqualifiedFinding(f as unknown as Record<string, unknown>, hijackSince, taskFams)) continue;
+    }
     const cls = classifyRecordMission(
       {
         id: f.id,
@@ -1805,7 +1850,7 @@ export function objectPoints(repo: RepoContent, ctx: DeriveContext, pp: PointsPo
 
   out.push(...bugCreditPoints(repo.governance?.bug_credits ?? [], pp, repo.governance?.trusted_reporters));
 
-  out.push(...breadthBonusPoints(repo, ctx, pp, accepted, locusIndex, objectStrata, facts.findingOutcomes, facts.acceptedProofSubjects, objectClass, sup));
+  out.push(...breadthBonusPoints(repo, ctx, pp, accepted, locusIndex, objectStrata, facts.findingOutcomes, facts.acceptedProofSubjects, objectClass, sup, facts.extraLeadTaskPinFamilies));
   return out;
 }
 
@@ -1892,6 +1937,8 @@ export function pointsForOutcomes(
   const byId = new Map(bundles.map((b) => [b.finding.data.id, b]));
   const sp = strataPolicy(opts.ctx.policy);
   const locusIndex = opts.locusIndex ?? (opts.repo ? buildLocusIndex(opts.repo, sp) : undefined);
+  const leadTaskPinFamilies = opts.leadTaskPinFamilies
+    ?? (pp.penalize_hijacked_and_meta_findings === true && opts.repo ? buildRepoLeadTaskCoarsePinFamilies(opts.repo) : undefined);
   const priorLowByAuthorAnchor = opts.priorLowByAuthorAnchor ?? new Map<string, number>();
   const usedInfoFindingToday = opts.usedInfoFindingToday ?? new Map<string, number>();
   const explicitPaidInCall = paid;
@@ -1923,7 +1970,7 @@ export function pointsForOutcomes(
         return base + recent;
       },
     };
-    findingSlots.push(collectFindingPayoutSlots(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, usedInfoFindingToday, paidTimestamps, canonicalReceivedAt: canon }, candidates));
+    findingSlots.push(collectFindingPayoutSlots(b, o, pp, { ...opts, history, locusIndex, leadTaskPinFamilies, priorLowByAuthorAnchor, usedInfoFindingToday, paidTimestamps, canonicalReceivedAt: canon }, candidates));
     if (o.state === "duplicate") {
       const finder = f.authors?.[0];
       const corroborates = canon !== undefined &&

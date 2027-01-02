@@ -4,7 +4,7 @@ import { GITHUB_ACCOUNT_LOGIN_RE, GITHUB_LOGIN_RE, profileKeys } from "./profile
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  STRATA, buildLocusIndex, classifyRecordMission, deriveFinding, deriveFollowUps, hasUnverifiedExecutionCaveat, isReversalEvent, missionMultiplier, normalizeModelCompany, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, escalationClosedFromSnapshot, loadPolicy, loadRepo, requireFinalAutoReviewFromSnapshot, reviewRecordedAtFromSnapshot, supersessions,
+  STRATA, buildLocusIndex, buildRepoLeadTaskCoarsePinFamilies, classifyRecordMission, coarsePinFamilyFromPinId, deriveFinding, deriveFollowUps, hasUnverifiedExecutionCaveat, isPunitivelyDisqualifiedFinding, isReversalEvent, missionMultiplier, normalizeModelCompany, parseFrontMatter, deriveGraveyard, deriveNodeStatus, emptySnapshot, escalationClosedFromSnapshot, loadPolicy, loadRepo, requireFinalAutoReviewFromSnapshot, reviewRecordedAtFromSnapshot, supersessions,
   type ApiSnapshot, type DecisionFrontMatter, type DerivedLead, type CommonFrontMatter, type DeriveContext, type DerivedGraveyardEntry, type FindingBundle,
   type FindingOutcome, type FindingState, type GraveyardFrontMatter, type Link, type MisalignmentOrigin, type MissionTier, type NodeStatus, type PinRef, type PointsPolicy, type Policy, type RecordFile, type RepoContent,
   type ReviewFrontMatter, type ReviewerInfo, type Severity, type SnapshotDesignation, type SnapshotExecutionAttestation, type SnapshotImplementerEntry, type SnapshotIntake, type SnapshotPerson, type SnapshotQuestion, type SnapshotTaskLive, type Stratum, type TaskFrontMatter,
@@ -811,10 +811,53 @@ const syntheticTaskIds = new Set<string>(
     .filter((id): id is string => typeof id === "string" && id.startsWith("TASK-")),
 );
 const graveyardIdSet = new Set<string>(graveyard.map((g) => g.id));
+const siteLeadTaskPinFamilies = (() => {
+  const map = buildRepoLeadTaskCoarsePinFamilies(repo);
+  const repoTaskIds = new Set<string>(repo.tasks.map((t) => t.data.id));
+  const addTargetsForTask = (taskId: string, targets: readonly string[]) => {
+    if (!taskId || repoTaskIds.has(taskId)) return;
+    const fams = map.get(taskId) ?? new Set<string>();
+    for (const tg of targets) {
+      if (typeof tg !== "string" || tg.startsWith("CON-")) continue;
+      const direct = coarsePinFamilyFromPinId(tg);
+      if (direct) {
+        fams.add(direct);
+        continue;
+      }
+      for (const pid of pinIdsOf(nodeIndex.get(tg)?.data.pins)) {
+        const fam = coarsePinFamilyFromPinId(pid);
+        if (fam) fams.add(fam);
+      }
+    }
+    if (fams.size > 0) map.set(taskId, fams);
+  };
+  for (const x of askedQuestions) {
+    if (x.q.task) addTargetsForTask(x.q.task, x.q.targets ?? []);
+  }
+  for (const t of snapshot.tasks ?? []) {
+    if (t && t.kind === "lead-research" && typeof t.id === "string") {
+      addTargetsForTask(t.id, Array.isArray(t.targets) ? t.targets : []);
+    }
+  }
+  return map;
+})();
+const penalizeHijackedFindings = policy.points.penalize_hijacked_and_meta_findings === true;
+const penalizeHijackedSince = policy.points.penalize_hijacked_findings_since ?? "2026-12-27";
 const findingsByTask = new Map<string, string[]>();
 for (const b of repo.findings) {
+  if (b.withdrawal) continue;
   const t = b.finding.data.task;
   if (!t) continue;
+  if (
+    penalizeHijackedFindings &&
+    isPunitivelyDisqualifiedFinding(
+      b.finding.data as unknown as Record<string, unknown>,
+      penalizeHijackedSince,
+      siteLeadTaskPinFamilies.get(t),
+    )
+  ) {
+    continue;
+  }
   let list = findingsByTask.get(t);
   if (!list) {
     list = [];

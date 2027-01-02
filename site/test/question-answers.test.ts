@@ -36,6 +36,7 @@ const snapshot = {
     question(5),
     question(6),
     question(7),
+    question(8, { targets: ["PIN-EXT-ext-waystone-protocol"], state: "open", task_state: "open" }),
   ],
   people: [{ id: 7, login: "asker-seven", tier: "T1", tier_inputs: {}, badge: false, maintainer: false, probation: false }] as SnapshotPerson[],
   leases: [{ id: "LSE-000006", task: "TASK-000006", slot: 1, holder: 7, holder_login: "asker-seven", kind: "lead-research", issued_at: NOW, state: "fulfilled" }] as unknown as SnapshotLease[],
@@ -46,6 +47,16 @@ const repo = emptyRepo({
     bundle(findingData("FND-000002", { task: "TASK-000001", links: [] })),
     bundle(findingData("FND-000001", { task: "TASK-000001", links: [] })),
     bundle(findingData("FND-000009", { task: "TASK-000099", links: [] })),
+    // Off-task hijacked finding on ASK-000008 (Waystone question hijacked with Mbed TLS pin after 2026-12-27): omitted from answers.
+    bundle(
+      findingData("FND-000018", {
+        task: "TASK-000008",
+        created: "2026-12-30",
+        targets: ["PIN-EXT-ext-mbedtls-p521"],
+        pins: [{ pin: "PIN-EXT-ext-mbedtls-p521", path: "library/ecp.c" }],
+        links: [],
+      }),
+    ),
   ],
   graveyard: [
     grv("GRV-000003", { task: "TASK-000001", kind: "abandoned-approach", reason_code: "time-exhausted" }),
@@ -112,8 +123,8 @@ describe("the answer to a question", () => {
     expect(data.mentionsOfAsk("ASK-000007").graveyard).toEqual(["GRV-000015", "GRV-000016"]);
   });
 
-  it("is empty for a question with no task, no record, or a task that is not a question's", () => {
-    for (const task of [null, "TASK-000005", "TASK-000077"]) expect(data.answersOfQuestion(task)).toEqual([]);
+  it("is empty for a question with no task, no record, a disqualified off-task hijack, or a task that is not a question's", () => {
+    for (const task of [null, "TASK-000005", "TASK-000008", "TASK-000077"]) expect(data.answersOfQuestion(task)).toEqual([]);
   });
 });
 

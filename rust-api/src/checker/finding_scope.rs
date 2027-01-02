@@ -4,7 +4,8 @@ use crate::checker::packed_json::AnyJson;
 use super::{
     issues::{Issue, err},
     locus::{MissionInput, classify_record_mission},
-    policy::{DEFAULT_EXCLUDED_PIN_KEYS, DEFAULT_EXCLUDED_PIN_PATH_PREFIXES, Policy},
+    model::RepoContent,
+    policy::{DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS, DEFAULT_EXCLUDED_PIN_KEYS, DEFAULT_EXCLUDED_PIN_PATH_PREFIXES, Policy},
     pr::BranchInfo,
 };
 use crate::{
@@ -77,6 +78,20 @@ static QT_GUI_TEXT_RE: LazyLock<Folded> = LazyLock::new(|| {
 });
 
 static GRV_TARGET_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^GRV-[0-9]+$").unwrap());
+static NON_GRV_META_TARGET_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:REV-[0-9]+|COV-[A-Za-z0-9-]+|DEC-[0-9]+|TASK-[0-9]+)$").unwrap());
+static META_CONTRIB_LEAD_RE: LazyLock<Folded> = LazyLock::new(|| {
+    Folded::new(
+        r"^(?:(?:in|for|on|at)[\s]+(?:[^,\n\r\x{2028}\x{2029}]+,[\s]+)?)?(?:(?:a|the)[\s]+)?(?:(?:merged|accepted|archived|prior|earlier)[\s]+)?(?:(?:round-[0-9]+[\s]+)?(?:(?:valid|invalid|counted)[\s]+)?(?:review|coverage)(?:[\s]+(?:record|note))?[\s]+)?(?:findings/[^/\s]+/reviews/|reviews/|findings/coverage/)?(?:rev-[0-9]+|cov-(?:lse-)?[0-9]+)(?:\.md)?\b|^(?:(?:a|the)[\s]+)?(?:merged|accepted|archived)[\s]+(?:round-[0-9]+[\s]+)?(?:review|coverage[\s]+note)\b",
+    )
+});
+static META_PIN_CITATION_CRITIQUE_RE: LazyLock<Folded> = LazyLock::new(|| {
+    Folded::new(
+        r"\b(?:(?:review|finding|coverage|graveyard)[\s]+pins?[\s]+(?:for\b|[0-9]+[\s]+lines\b|(?:[a-z]+[\s]+){0,3}ranges?[\s]+that[\s]+stop\b)|pin[\s]+for[\s]+\S+[\s]+stops[\s]+at[\s]+[0-9]+;[\s]+the[\s]+(?:closing[\s]+)?brace\b|(?:accepted|merged|archived)[\s]+[^\n\r\x{2028}\x{2029}]{0,40}\bfinding[\s]+cites\b[^\n\r\x{2028}\x{2029}]{0,80}\bon[\s]+a[\s]+[0-9]+-line[\s]+(?:file|blob)\b|citation[\s]+range[\s]+of[\s]+(?:a[\s]+|the[\s]+)?(?:merged|accepted|archived|prior)?[\s]*(?:review|finding|coverage|graveyard)|(?:rev-[0-9]+|fnd-[0-9]+|cov-(?:lse-)?[0-9]+|grv-[0-9]+)[^\n\r\x{2028}\x{2029}]{0,160}\b(?:lists[\s]+(?:a|as[\s]+its)[\s]+pins?[\s]+entry|pins?[\s]+entry[\s]+(?:reads|gives|lists|stops)|stop(?:s)?[\s]+one[\s]+line[\s]+before[\s]+the[\s]+(?:closing[\s]+)?braces?|lines?[\s]+[0-9]+-[0-9]+[\s]+are[\s]+[0-9]+[\s]+lines?[\s]+past[\s]+eof)|defect[\s]+is[\s]+(?:the[\s]+)?(?:past-eof[\s]+range|citation[\s]+range|pin[\s]+range))\b",
+    )
+});
+static COARSE_PIN_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^PIN-(?:R[0-9]+|EXT)-").unwrap());
+static ISO_DAY_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").unwrap());
 static META_GRV_CLAIM_RE: LazyLock<Folded> = LazyLock::new(|| {
     Folded::new(
         r"^(?:(?:in|for|on|at)[\s]+(?:[^,\n\r\x{2028}\x{2029}]+,[\s]+)?)?(?:(?:the[\s]+)?(?:merged|archived|prior|earlier)[\s]+)?(?:(?:(?:graveyard|null-result|audit|review)[\s]+)?(?:record|note)[\s]+)?(?:graveyard/)?grv-[0-9]+(?:\.md)?\b|^(?:the[\s]+)?(?:merged|archived|prior|earlier)[\s]+(?:graveyard|null-result)[\s]+(?:record|note)\b",
@@ -204,6 +219,198 @@ fn is_core_library_target(target: &str, keys: &[String]) -> bool {
             .any(|key| rest.strip_prefix(key.as_str()).is_some_and(|after| after.starts_with('-') && after.len() > 1));
     }
     false
+}
+
+fn resolve_comparative_oracle_pin_keys(policy: Option<&Policy>) -> IndexSet<String> {
+    let from_strata = policy
+        .and_then(|p| p.at(&["strata", "comparative_oracle_pin_keys"]))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).filter(|k| !k.is_empty()).map(str::to_owned).collect::<Vec<_>>());
+    match from_strata {
+        Some(list) => list.into_iter().collect(),
+        None => DEFAULT_COMPARATIVE_ORACLE_PIN_KEYS.iter().map(|&s| s.to_owned()).collect(),
+    }
+}
+
+/// Pure meta-contributor-record predicate (kept 100% identical to TS `isMetaContributorRecordFinding`):
+/// detects findings critiquing merged `REV-*`, `FND-*`, `COV-*`, or `GRV-*` contributor record pin ranges, closing braces,
+/// past-EOF line spans, or review/coverage metadata rather than a defect in the upstream repository (#284083).
+pub fn is_meta_contributor_record_finding(data: &impl AnyJson) -> bool {
+    let targets: Vec<&str> = data
+        .field("targets")
+        .and_then(AnyJson::list)
+        .map(|a| a.iter().filter_map(AnyJson::text).collect())
+        .unwrap_or_default();
+    if targets.iter().any(|t| NON_GRV_META_TARGET_ID_RE.is_match(t)) {
+        return true;
+    }
+    let parsed_links = extract_links(data.field("links"));
+    if parsed_links.iter().any(|l| {
+        matches!(l.link_type, Some("refutes" | "supersedes"))
+            && l.target.is_some_and(|t| NON_GRV_META_TARGET_ID_RE.is_match(t))
+    }) {
+        return true;
+    }
+    let str_field = |k: &str| data.field(k).and_then(AnyJson::text).unwrap_or("");
+    let title = str_field("title");
+    let summary = str_field("summary");
+    let claim = str_field("claim");
+    let sev_arg = str_field("severity_argument");
+    for field in [title, summary, claim] {
+        let trimmed = js::trim(field);
+        if !trimmed.is_empty() && META_CONTRIB_LEAD_RE.is_match(trimmed) {
+            return true;
+        }
+    }
+    let combined = format!("{title}\n{summary}\n{claim}\n{sev_arg}");
+    META_PIN_CITATION_CRITIQUE_RE.is_match(&combined)
+}
+
+/// Coarse repository pin family used for punitive cross-pin `lead-research` hijack detection (`points-15`, #284083).
+/// Kept 100% identical to TS `coarseRepoPinFamily`.
+pub fn coarse_repo_pin_family(pin_id_or_key: &str) -> Option<String> {
+    static R_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-r[0-9]+$").unwrap());
+    static BIP_VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^bip-(?:impl|src|pr|vectors|snapshot)$").unwrap());
+    static LIB_VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^libshrincs-(?:full|hgrind|tutorial)$").unwrap());
+    static SA_LEAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^sa-lean-[0-9]+$").unwrap());
+    static ANTHROPIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^anthropic-[0-9]+$").unwrap());
+
+    let trimmed = js::trim(pin_id_or_key);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let raw = match COARSE_PIN_PREFIX_RE.find(trimmed) {
+        Some(m) => &trimmed[m.end()..],
+        None => trimmed,
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    let lowered = raw.to_lowercase();
+    let k = R_SUFFIX.replace(&lowered, "");
+    if k.is_empty() {
+        return None;
+    }
+    if k == "ext-bip363" || BIP_VARIANT.is_match(&k) {
+        return Some("bip".into());
+    }
+    if LIB_VARIANT.is_match(&k) {
+        return Some("libshrincs".into());
+    }
+    if SA_LEAN.is_match(&k) {
+        return Some("sa-lean".into());
+    }
+    if ANTHROPIC.is_match(&k) {
+        return Some("anthropic".into());
+    }
+    if k.starts_with("ext-waystone-") {
+        return Some("ext-waystone".into());
+    }
+    if k.starts_with("ext-hashstone-") {
+        return Some("ext-hashstone".into());
+    }
+    if k.starts_with("ext-bdk-hashcover") {
+        return Some("ext-bdk-hashcover".into());
+    }
+    Some(k.into_owned())
+}
+
+pub fn coarse_pin_family_from_pin_id(pin_id: Option<&str>) -> Option<String> {
+    let trimmed = js::trim(pin_id?);
+    if !COARSE_PIN_PREFIX_RE.is_match(trimmed) {
+        return None;
+    }
+    coarse_repo_pin_family(trimmed)
+}
+
+/// Pure punitive-disqualification predicate (`points-15`, #284083), kept 100% identical to TS
+/// `isPunitivelyDisqualifiedFinding`.
+pub fn is_punitively_disqualified_finding(
+    data: &impl AnyJson,
+    since_day: Option<&str>,
+    task_coarse_pin_families: Option<&IndexSet<String>>,
+) -> bool {
+    if let Some(since) = since_day.filter(|s| ISO_DAY_PREFIX_RE.is_match(s)) {
+        let created = data.field("created").and_then(AnyJson::text).unwrap_or("");
+        let day = js::slice(created, 0, 10);
+        if !ISO_DAY_PREFIX_RE.is_match(&day) || day.as_ref() < since {
+            return false;
+        }
+    }
+    if is_meta_contributor_record_finding(data) {
+        return true;
+    }
+    if let Some(task_fams) = task_coarse_pin_families.filter(|s| !s.is_empty()) {
+        let pins = extract_pins(data.field("pins"));
+        let mut finding_fams: IndexSet<String> = IndexSet::new();
+        for p in &pins {
+            if let Some(fam) = coarse_pin_family_from_pin_id(p.pin) {
+                finding_fams.insert(fam);
+            }
+        }
+        if !finding_fams.is_empty() && !finding_fams.iter().any(|fam| task_fams.contains(fam)) {
+            return true;
+        }
+    }
+    false
+}
+
+struct MemoLeadTaskPinFamilies(HashMap<String, IndexSet<String>>);
+
+/// Memoized `TASK-id -> IndexSet<coarsePinFamily>` for `kind == "lead-research"` tasks in `repo.tasks`,
+/// combining explicit `task.pins` and pin-backed non-`CON-*` `task.targets` (`repo.nodes`).
+/// Kept 100% identical to TS `buildRepoLeadTaskCoarsePinFamilies`.
+pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<String, IndexSet<String>>> {
+    let memo = repo.memo.get(|| {
+        let mut node_fams: HashMap<&str, IndexSet<String>> = HashMap::new();
+        for n in &repo.nodes {
+            let id = n.str("id").unwrap_or("");
+            if id.is_empty() || id.starts_with("CON-") {
+                continue;
+            }
+            let mut fams = IndexSet::new();
+            for p in extract_pins(n.data.field("pins")) {
+                if let Some(fam) = coarse_pin_family_from_pin_id(p.pin) {
+                    fams.insert(fam);
+                }
+            }
+            if !fams.is_empty() {
+                node_fams.insert(id, fams);
+            }
+        }
+        let mut out: HashMap<String, IndexSet<String>> = HashMap::new();
+        for t in &repo.tasks {
+            let tid = t.str("id").unwrap_or("");
+            if tid.is_empty() || t.str("kind") != Some("lead-research") {
+                continue;
+            }
+            let mut fams = IndexSet::new();
+            if let Some(arr) = t.data.field("pins").and_then(AnyJson::list) {
+                for item in arr {
+                    let pid = item.text().or_else(|| item.field("pin").and_then(AnyJson::text));
+                    if let Some(fam) = coarse_pin_family_from_pin_id(pid) {
+                        fams.insert(fam);
+                    }
+                }
+            }
+            for tg in t.strings("targets") {
+                if tg.starts_with("CON-") {
+                    continue;
+                }
+                if let Some(direct) = coarse_pin_family_from_pin_id(Some(&tg)) {
+                    fams.insert(direct);
+                }
+                if let Some(nf) = node_fams.get(tg.as_str()) {
+                    fams.extend(nf.iter().cloned());
+                }
+            }
+            if !fams.is_empty() {
+                out.insert(tid.to_owned(), fams);
+            }
+        }
+        MemoLeadTaskPinFamilies(out)
+    });
+    Arc::new(memo.0.clone())
 }
 
 fn resolve_excluded_pin_keys(policy: Option<&Policy>) -> IndexSet<String> {
@@ -461,8 +668,10 @@ fn is_amendment_exempt_rule(rule: &str) -> bool {
             | "finding.out-of-scope-rpc"
             | "finding.out-of-scope-excluded-pin"
             | "finding.out-of-scope-excluded-path"
+            | "finding.out-of-scope-comparative-oracle"
             | "finding.unsolicited-aux-informational"
             | "finding.meta-graveyard-informational"
+            | "finding.meta-record-defect"
     )
 }
 
@@ -689,6 +898,33 @@ pub fn check_finding_record_scope(file_path: &str, data: &impl AnyJson, opts: Fi
         }
     }
 
+    // Rule C3 (#284083): Reject standalone findings targeting only non-designated comparative third-party ECC oracle pins
+    // (`policy/strata.yaml` `comparative_oracle_pin_keys`, protocol §10.2, `policy/severity.yaml` `third-party-zero-days`).
+    if !opts.amendment && !concrete_pin_keys.is_empty() && !all_pins_excluded {
+        let oracle_pins = resolve_comparative_oracle_pin_keys(opts.policy);
+        let oracle_pin_hits: Vec<&str> = concrete_pin_keys
+            .iter()
+            .filter_map(|k| match_excluded_pin_key(k, &oracle_pins))
+            .collect();
+        let non_oracle_in_scope = concrete_pin_keys
+            .iter()
+            .filter(|k| match_excluded_pin_key(k, &excluded_pins).is_none() && match_excluded_pin_key(k, &oracle_pins).is_none())
+            .count();
+        if !oracle_pin_hits.is_empty() && non_oracle_in_scope == 0 {
+            let mut matched_keys = oracle_pin_hits;
+            matched_keys.sort_by(|a, b| js::cmp(a, b));
+            matched_keys.dedup();
+            issues.push(err(
+                file_path,
+                "finding.out-of-scope-comparative-oracle",
+                format!(
+                    "standalone findings targeting only comparative third-party ECC oracle pin(s) [{}] are out of scope under protocol §10.2 / policy/severity.yaml third-party-zero-days; cross-comparisons must also pin an in-scope SHRINCS, specification, or designated Bitcoin campaign artifact",
+                    matched_keys.join(", ")
+                ),
+            ));
+        }
+    }
+
     // Rule U1: Reject unsolicited informational findings targeting external/inventory-only software.
     // Amendments are exempt, so an author can still correct a merged finding or lower it to informational.
     if !opts.amendment && effective_task == "unsolicited-finding" {
@@ -758,6 +994,12 @@ pub fn check_finding_record_scope(file_path: &str, data: &impl AnyJson, opts: Fi
                 file_path,
                 "finding.meta-graveyard-informational",
                 "informational findings disputing merged GRV-* graveyard/null-result prose are out of scope on non-misalignment tasks (#102289); report real upstream code/spec defects as low+ findings, or supersede/cite graveyard records via a linked graveyard/GRV-* record (supersedes/cites) or platform errata issue",
+            ));
+        } else if is_meta_contributor_record_finding(data) {
+            issues.push(err(
+                file_path,
+                "finding.meta-record-defect",
+                "findings critiquing merged REV-*/FND-*/COV-*/GRV-* contributor record pin ranges, line counts, or prose rather than an upstream code or specification defect are out of scope (#284083)",
             ));
         }
     }

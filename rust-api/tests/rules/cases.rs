@@ -36,6 +36,7 @@ pub fn compare(base: &Value, c: &Value) -> Found {
         pp.insert("duplicate_free_count_30d".into(), json!(0));
         pp.insert("exclude_meta_graveyard_findings".into(), json!(false));
         pp.insert("exclude_misalignment_receipt_graveyard".into(), json!(false));
+        pp.insert("penalize_hijacked_and_meta_findings".into(), json!(false));
         if let Some(b) = pp.get_mut("breadth_bonus") { b["include_graph_nodes"] = json!(true); b["min_finding_severity"] = json!("informational"); }
     }
     let repo = match c["root"].as_str() { Some(root) => loader::load_repo(Path::new(root)).unwrap(), None => RepoContent::deserialize(&c["repo"]).unwrap() };

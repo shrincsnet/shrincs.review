@@ -1,4 +1,10 @@
 # All values in centipoints (1 pt = 100 cp). 01 §9.2.
+# points-15 (2027-01-02):
+# - Punitive enforcement against off-task `lead-research` cross-pin hijacks and `REV-*`/`FND-*`/`COV-*` meta-record
+#   citation-range spam (#284083, `penalize_hijacked_and_meta_findings: true`, `penalize_hijacked_findings_since: "2026-12-27"`):
+#   revokes `finding-accepted` via punitive `reversal` (not `reconcile-adjust`), strips `follow-up-credit`,
+#   `misalignment-finding-origin-credit`, and breadth milestone counts, and charges the submitter (`authors[0]`) the
+#   full `finding_refuted[claimed_severity]` penalty while preserving innocent pre-gate swarm reviewers' `review-matched` credits.
 # points-14 (2027-01-01):
 # - Go-forward misalignment pipeline integrity rules (`2027-01-01T18:00:00Z` onward): `misalignment_verify_mismatched: -75`
 #   on losing `#misalignment` verification votes, deferred `misalignment_promoted` payout upon accepted non-duplicate
@@ -37,7 +43,7 @@
 # overclaims (0.70x on 2+ tiers), scales Core refutation penalties symmetrically by max(1, mission), makes rejected-object
 # refutations strictly zero-sum, excludes curated graph nodes and 0-share co-authors from +45 pt breadth milestones, keys
 # target saturation decay on the most-saturated cited anchor, and sets guardrail_release to 0.
-version: points-14
+version: points-15
 
 # Base finding & review schedules (1.0x reference before mission-tier multipliers on positive awards).
 finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 }
@@ -192,6 +198,8 @@ misalignment_origin_bonus: 0
 misalignment_finding_origin_share: 0.15
 exclude_meta_graveyard_findings: true
 exclude_misalignment_receipt_graveyard: true
+penalize_hijacked_and_meta_findings: true
+penalize_hijacked_findings_since: "2026-12-27"
 follow_up_credit: 100
 question_batch_full: 125
 

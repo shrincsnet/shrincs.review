@@ -176,6 +176,11 @@ pub(crate) struct AnswerIndex {
     tasks_of: FxHashMap<Id, Vec<Id>>,
     /// Record ID → its author GitHub user IDs, used when a record omits the optional `lease` field.
     authors_of: FxHashMap<Id, Box<[i64]>>,
+    /// Same provenance maps for withdrawn findings (`b.withdrawal.is_some()`), used when reopening tasks
+    /// whose only answer was withdrawn (`dispatch.reopen_disqualified_or_refuted_questions`).
+    pub(crate) withdrawn: Option<Box<AnswerIndex>>,
+    /// Finding ID → index in `repo.findings` for O(1) bundle lookup.
+    pub(crate) finding_by_id: FxHashMap<Id, u32>,
 }
 
 impl AnswerIndex {
@@ -223,8 +228,14 @@ impl AnswerIndex {
                 idx.task_of.insert(g.id().into(), own.into());
             }
         }
-        for b in repo.findings.iter().filter(|b| b.withdrawal.is_none()) {
-            idx.add(&b.finding, b.finding.str("task"));
+        let mut withdrawn = AnswerIndex::default();
+        for (i, b) in (0u32..).zip(&repo.findings) {
+            idx.finding_by_id.insert(b.finding.id().into(), i);
+            if b.withdrawal.is_none() {
+                idx.add(&b.finding, b.finding.str("task"));
+            } else {
+                withdrawn.add(&b.finding, b.finding.str("task"));
+            }
         }
         for c in &repo.coverage {
             idx.add(c, c.str("task"));
@@ -236,9 +247,15 @@ impl AnswerIndex {
         }
         // Each record once, where it was first. Some keys name many thousands, too many to look through at each one.
         let mut seen = FxHashSet::default();
-        for list in idx.by_task.values_mut().chain(idx.by_lease.values_mut()).chain(idx.tasks_of.values_mut()).filter(|l| l.len() > 1) {
+        for list in idx.by_task.values_mut().chain(idx.by_lease.values_mut()).chain(idx.tasks_of.values_mut())
+            .chain(withdrawn.by_task.values_mut()).chain(withdrawn.by_lease.values_mut()).chain(withdrawn.tasks_of.values_mut())
+            .filter(|l| l.len() > 1)
+        {
             seen.clear();
             list.retain(|id| seen.insert(*id));
+        }
+        if !withdrawn.by_task.is_empty() || !withdrawn.by_lease.is_empty() {
+            idx.withdrawn = Some(Box::new(withdrawn));
         }
         idx
     }
@@ -834,169 +851,512 @@ pub struct Answer {
     pub merged_at: Option<String>,
 }
 
-fn has_newer_merged_pr_since(ctx: &Ctx, task: &str, promoted_at: &str) -> Res<bool> {
-    ctx.db.exists(
-        "SELECT 1 AS x FROM (
-           SELECT p.updated_at AS m FROM submissions s JOIN leases l ON l.id = s.lease JOIN prs p ON p.pr = s.pr
-           WHERE l.task = ?1 AND (s.closing = 1 OR s.finding_id IS NOT NULL) AND p.state = 'merged' AND p.updated_at > ?2
-           UNION ALL
-           SELECT p.updated_at AS m FROM prs p JOIN leases l ON l.id = p.lease
-           WHERE l.task = ?1 AND p.state = 'merged' AND p.updated_at > ?2
-         ) LIMIT 1",
-        params![task, promoted_at],
-    )
+#[derive(Clone, Debug, Default)]
+struct MergedTaskPr {
+    lease: String,
+    updated_at: Option<String>,
+    finding_ids: Vec<String>,
 }
 
-fn task_repo_answer_records(ctx: &Ctx, idx: &AnswerIndex, task: &str) -> Res<Vec<Id>> {
-    let mut recs: Vec<Id> = idx.by_task.get(task).into_iter().flatten().copied().collect();
-    if !idx.by_lease.is_empty() {
-        for (lease, holder) in ctx.db.all::<(String, i64)>("SELECT id, holder FROM leases WHERE task = ?", [task])? {
+fn push_merged_task_pr(
+    map: &mut FxHashMap<String, IndexMap<(i64, String), MergedTaskPr>>,
+    task: String,
+    pr: i64,
+    lease: String,
+    updated_at: Option<String>,
+    finding_id: Option<String>,
+) {
+    let entry = map
+        .entry(task)
+        .or_default()
+        .entry((pr, lease.clone()))
+        .or_insert_with(|| MergedTaskPr { lease, updated_at: None, finding_ids: Vec::new() });
+    if let Some(u) = updated_at.filter(|s| !s.is_empty())
+        && entry.updated_at.as_deref().is_none_or(|cur| u.as_str() > cur)
+    {
+        entry.updated_at = Some(u);
+    }
+    if let Some(fid) = finding_id.filter(|s| !s.is_empty())
+        && !entry.finding_ids.contains(&fid)
+    {
+        entry.finding_ids.push(fid);
+    }
+}
+
+fn load_merged_task_prs_one(ctx: &Ctx, task: &str) -> Res<Vec<MergedTaskPr>> {
+    let rows = ctx.db.all::<(i64, String, Option<String>, Option<String>)>(
+        "SELECT p.pr, l.id AS lease, p.updated_at, s.finding_id
+         FROM submissions s JOIN leases l ON l.id = s.lease JOIN prs p ON p.pr = s.pr
+         WHERE l.task = ?1 AND (s.closing = 1 OR s.finding_id IS NOT NULL) AND p.state = 'merged'
+         UNION ALL
+         SELECT p.pr, l.id AS lease, p.updated_at, NULL AS finding_id
+         FROM prs p JOIN leases l ON l.id = p.lease
+         WHERE l.task = ?1 AND p.state = 'merged'
+         ORDER BY 1, 2",
+        [task],
+    )?;
+    let mut map: FxHashMap<String, IndexMap<(i64, String), MergedTaskPr>> = FxHashMap::default();
+    for (pr, lease, updated_at, finding_id) in rows {
+        push_merged_task_pr(&mut map, task.to_owned(), pr, lease, updated_at, finding_id);
+    }
+    Ok(map.remove(task).map(|m| m.into_values().collect()).unwrap_or_default())
+}
+
+fn load_merged_task_prs_batch(ctx: &Ctx, task_ids: &[&str]) -> Res<FxHashMap<String, Vec<MergedTaskPr>>> {
+    if task_ids.is_empty() {
+        return Ok(FxHashMap::default());
+    }
+    let ids_json = js::stringify(&json!(task_ids));
+    let rows = ctx.db.all::<(String, i64, String, Option<String>, Option<String>)>(
+        "SELECT l.task, p.pr, l.id AS lease, p.updated_at, s.finding_id
+         FROM submissions s JOIN leases l ON l.id = s.lease JOIN prs p ON p.pr = s.pr
+         WHERE l.task IN (SELECT value FROM json_each(?1))
+           AND (s.closing = 1 OR s.finding_id IS NOT NULL) AND p.state = 'merged'
+         UNION ALL
+         SELECT l.task, p.pr, l.id AS lease, p.updated_at, NULL AS finding_id
+         FROM prs p JOIN leases l ON l.id = p.lease
+         WHERE l.task IN (SELECT value FROM json_each(?1))
+           AND p.state = 'merged'
+         ORDER BY 1, 2, 3",
+        [ids_json],
+    )?;
+    let mut map: FxHashMap<String, IndexMap<(i64, String), MergedTaskPr>> = FxHashMap::default();
+    for (task, pr, lease, updated_at, finding_id) in rows {
+        push_merged_task_pr(&mut map, task, pr, lease, updated_at, finding_id);
+    }
+    Ok(map.into_iter().map(|(k, v)| (k, v.into_values().collect())).collect())
+}
+
+fn reopen_disqualified_findings_active(ctx: &Ctx) -> bool {
+    ctx.policy.on(&["dispatch", "reopen_disqualified_or_refuted_questions"])
+}
+
+fn is_refuting_review_verdict(v: Option<&str>) -> bool {
+    matches!(v, Some("invalid" | "not-reproducible" | "out-of-scope" | "trivial"))
+}
+
+/// Evaluate which `FND-*` records (either among `fnd_ids` when `Some`, or across all task/lease-linked findings in
+/// `ctx.repo` when `None`) are invalidated as task answers under `dispatch.reopen_disqualified_or_refuted_questions`:
+/// withdrawn findings, punitively disqualified hijacks/meta-spam (`points-15`), or findings decided `refuted`/`redacted`.
+fn disqualified_findings_among(ctx: &Ctx, fnd_ids: Option<&[Id]>) -> Res<FxHashSet<Id>> {
+    if !reopen_disqualified_findings_active(ctx) {
+        return Ok(FxHashSet::default());
+    }
+    let Some(repo_arc) = ctx.repo.as_ref() else {
+        return Ok(FxHashSet::default());
+    };
+    let repo = repo_arc.as_ref();
+    let Some(idx) = answer_index(ctx) else {
+        return Ok(FxHashSet::default());
+    };
+    let bundles: Vec<&crate::checker::model::FindingBundle> = match fnd_ids {
+        Some(ids) => ids
+            .iter()
+            .filter_map(|id| idx.finding_by_id.get(id).and_then(|&i| repo.findings.get(i as usize)))
+            .collect(),
+        None => repo
+            .findings
+            .iter()
+            .filter(|b| {
+                b.finding.str("task").is_some_and(|t| !t.is_empty())
+                    || b.finding.str("lease").is_some_and(|l| !l.is_empty())
+            })
+            .collect(),
+    };
+    if bundles.is_empty() {
+        return Ok(FxHashSet::default());
+    }
+    let mut out: FxHashSet<Id> = FxHashSet::default();
+    let mut non_withdrawn = Vec::with_capacity(bundles.len());
+    for b in bundles {
+        if b.withdrawal.is_some() {
+            out.insert(Id::new(b.finding.id()));
+        } else {
+            non_withdrawn.push(b);
+        }
+    }
+    if non_withdrawn.is_empty() {
+        return Ok(out);
+    }
+    let penalize_hijacks = ctx.policy.on(&["points", "penalize_hijacked_and_meta_findings"]);
+    let mut after_hijack = Vec::with_capacity(non_withdrawn.len());
+    if penalize_hijacks {
+        let since = ctx.policy.str(&["points", "penalize_hijacked_findings_since"]).unwrap_or("2026-12-27");
+        let repo_fams = crate::checker::finding_scope::repo_lead_task_coarse_pin_families(repo);
+        let repo_task_ids: FxHashSet<&str> = repo.tasks.iter().filter_map(|t| t.str("id")).collect();
+        let mut sql_task_ids: Vec<&str> = non_withdrawn
+            .iter()
+            .filter_map(|b| b.finding.str("task"))
+            .filter(|t| t.starts_with("TASK-") && !repo_task_ids.contains(t))
+            .collect();
+        sql_task_ids.sort_unstable();
+        sql_task_ids.dedup();
+        let sql_fams = if sql_task_ids.is_empty() {
+            HashMap::new()
+        } else {
+            crate::settle::sqlite_lead_task_pin_families_for_ids(ctx, &sql_task_ids)?
+        };
+        let lookup = |tid: &str| -> Option<&IndexSet<String>> {
+            repo_fams.get(tid).or_else(|| sql_fams.get(tid))
+        };
+        for b in non_withdrawn {
+            let task_fams = b.finding.str("task").and_then(lookup);
+            if crate::checker::finding_scope::is_punitively_disqualified_finding(&b.finding.data, Some(since), task_fams) {
+                out.insert(Id::new(b.finding.id()));
+            } else {
+                after_hijack.push(b);
+            }
+        }
+    } else {
+        after_hijack = non_withdrawn;
+    }
+    if after_hijack.is_empty() {
+        return Ok(out);
+    }
+    let refuting_des: FxHashSet<String> = match fnd_ids {
+        Some(_) => {
+            let mut a = Args::default();
+            let sql = format!(
+                "SELECT object FROM designations WHERE kind = 'finding' AND verdict IN ('invalid', 'not-reproducible', 'out-of-scope', 'trivial') AND object IN {}",
+                a.list(after_hijack.iter().map(|b| b.finding.id().to_owned()))
+            );
+            ctx.db.all::<String>(&sql, a.params())?.into_iter().collect()
+        }
+        None => ctx
+            .db
+            .all::<String>(
+                "SELECT object FROM designations WHERE kind = 'finding' AND verdict IN ('invalid', 'not-reproducible', 'out-of-scope', 'trivial')",
+                [],
+            )?
+            .into_iter()
+            .collect(),
+    };
+    let derive_candidates: Vec<&crate::checker::model::FindingBundle> = after_hijack
+        .into_iter()
+        .filter(|b| {
+            !b.decisions.is_empty()
+                || b.reviews.iter().any(|r| is_refuting_review_verdict(r.str("verdict")))
+                || refuting_des.contains(b.finding.id())
+        })
+        .collect();
+    if !derive_candidates.is_empty() {
+        let dctx = memoized_reads(derive_ctx(ctx, Some(repo_arc))?);
+        for b in derive_candidates {
+            if matches!(derive_finding(b, &dctx)?.state.as_str(), "refuted" | "redacted") {
+                out.insert(Id::new(b.finding.id()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct TaskAnswerEval {
+    is_reopened: bool,
+    valid_records: Vec<String>,
+    valid_pr_leases: Vec<String>,
+}
+
+fn collect_index_task_records(sub: &AnswerIndex, task: &str, task_leases: &[(String, i64)]) -> Vec<Id> {
+    let mut recs: Vec<Id> = sub.by_task.get(task).into_iter().flatten().copied().collect();
+    if !sub.by_lease.is_empty() {
+        for (lease, holder) in task_leases {
             recs.extend(
-                idx.by_lease
+                sub.by_lease
                     .get(lease.as_str())
                     .into_iter()
                     .flatten()
-                    .filter(|r| idx.lease_record_answers(r, task, holder))
+                    .filter(|r| sub.lease_record_answers(r, task, *holder))
                     .copied(),
             );
         }
     }
-    Ok(recs)
+    recs
+}
+
+fn leaseless_finding_cutoff(repo: Option<&RepoContent>, idx: &AnswerIndex, fid: Id) -> Option<String> {
+    let repo = repo?;
+    let &pos = idx.finding_by_id.get(&fid)?;
+    let created = repo.findings.get(pos as usize)?.finding.str("created")?.trim();
+    if created.is_empty() {
+        return None;
+    }
+    Some(if created.contains('T') {
+        created.to_owned()
+    } else {
+        format!("{}T23:59:59.999Z", &created[..created.len().min(10)])
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_task_answers(
+    repo: Option<&RepoContent>,
+    idx: &AnswerIndex,
+    task: &str,
+    task_leases: &[(String, i64)],
+    merged_prs: &[MergedTaskPr],
+    overturned_grvs: &HashMap<String, String>,
+    disqualified_fnds: &FxHashSet<Id>,
+    reopen_fnds_active: bool,
+) -> TaskAnswerEval {
+    let active_recs = collect_index_task_records(idx, task, task_leases);
+    let withdrawn_recs = match (&idx.withdrawn, reopen_fnds_active) {
+        (Some(w), true) => collect_index_task_records(w, task, task_leases),
+        _ => Vec::new(),
+    };
+    let mut max_grv_promoted_at: Option<&str> = None;
+    let mut invalidated_fnd_leases: FxHashSet<&str> = FxHashSet::default();
+    let mut max_leaseless_fnd_cutoff: Option<String> = None;
+    let mut valid_records: Vec<String> = Vec::new();
+
+    for &r in &active_recs {
+        if let Some(at) = overturned_grvs.get(r.as_str()) {
+            if max_grv_promoted_at.is_none_or(|cur| at.as_str() > cur) {
+                max_grv_promoted_at = Some(at.as_str());
+            }
+        } else if reopen_fnds_active && disqualified_fnds.contains(&r) {
+            if let Some(l) = idx.lease_of.get(&r) {
+                invalidated_fnd_leases.insert(l.as_str());
+            } else if let Some(cut) = leaseless_finding_cutoff(repo, idx, r)
+                && max_leaseless_fnd_cutoff.as_deref().is_none_or(|cur| cut.as_str() > cur)
+            {
+                max_leaseless_fnd_cutoff = Some(cut);
+            }
+        } else {
+            valid_records.push(r.to_string());
+        }
+    }
+    if let Some(w) = idx.withdrawn.as_deref().filter(|_| reopen_fnds_active) {
+        for &r in &withdrawn_recs {
+            if let Some(l) = w.lease_of.get(&r) {
+                invalidated_fnd_leases.insert(l.as_str());
+            } else if let Some(cut) = leaseless_finding_cutoff(repo, idx, r)
+                && max_leaseless_fnd_cutoff.as_deref().is_none_or(|cur| cut.as_str() > cur)
+            {
+                max_leaseless_fnd_cutoff = Some(cut);
+            }
+        }
+    }
+
+    let has_any_invalidation = max_grv_promoted_at.is_some()
+        || !invalidated_fnd_leases.is_empty()
+        || max_leaseless_fnd_cutoff.is_some()
+        || (reopen_fnds_active && !withdrawn_recs.is_empty())
+        || (reopen_fnds_active && active_recs.iter().any(|r| disqualified_fnds.contains(r)));
+
+    let pr_accounted = |p: &MergedTaskPr| -> bool {
+        if !has_any_invalidation {
+            return false;
+        }
+        if max_grv_promoted_at.is_some_and(|at| p.updated_at.as_deref().is_none_or(|u| u <= at)) {
+            return true;
+        }
+        if !reopen_fnds_active {
+            return false;
+        }
+        if !p.finding_ids.is_empty() {
+            return p.finding_ids.iter().all(|fid| disqualified_fnds.contains(fid.as_str()));
+        }
+        invalidated_fnd_leases.contains(p.lease.as_str())
+            || max_leaseless_fnd_cutoff.as_deref().is_some_and(|cut| p.updated_at.as_deref().is_none_or(|u| u <= cut))
+    };
+
+    let all_prs_accounted = merged_prs.iter().all(pr_accounted);
+    let had_repo_records = !active_recs.is_empty() || !withdrawn_recs.is_empty();
+    let is_reopened = had_repo_records && valid_records.is_empty() && all_prs_accounted;
+    let valid_pr_leases: Vec<String> = merged_prs
+        .iter()
+        .filter(|p| !pr_accounted(p))
+        .map(|p| p.lease.clone())
+        .collect();
+
+    TaskAnswerEval { is_reopened, valid_records, valid_pr_leases }
+}
+
+fn eval_single_task_answers(ctx: &Ctx, idx: &AnswerIndex, task: &str) -> Res<TaskAnswerEval> {
+    let reopen_grv = crate::graveyard_mission::reopen_overturned_questions_active(ctx);
+    let reopen_fnd = reopen_disqualified_findings_active(ctx);
+    let need_leases = !idx.by_lease.is_empty()
+        || (reopen_fnd && idx.withdrawn.as_ref().is_some_and(|w| !w.by_lease.is_empty()));
+    let task_leases = if need_leases {
+        ctx.db.all::<(String, i64)>("SELECT id, holder FROM leases WHERE task = ?", [task])?
+    } else {
+        Vec::new()
+    };
+    let active_recs = collect_index_task_records(idx, task, &task_leases);
+    let withdrawn_recs = match (&idx.withdrawn, reopen_fnd) {
+        (Some(w), true) => collect_index_task_records(w, task, &task_leases),
+        _ => Vec::new(),
+    };
+    let overturned_grvs = if reopen_grv && !active_recs.is_empty() {
+        let refs: Vec<&str> = active_recs.iter().copied().map(Id::as_str).collect();
+        crate::graveyard_mission::reopened_overturned_graveyard_for(ctx, &refs)?
+    } else {
+        HashMap::new()
+    };
+    let disqualified_fnds = if reopen_fnd {
+        let mut fnd_ids: Vec<Id> = active_recs
+            .iter()
+            .chain(&withdrawn_recs)
+            .copied()
+            .filter(|id| id.as_str().starts_with("FND-"))
+            .collect();
+        fnd_ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        fnd_ids.dedup();
+        if fnd_ids.is_empty() {
+            FxHashSet::default()
+        } else {
+            disqualified_findings_among(ctx, Some(&fnd_ids))?
+        }
+    } else {
+        FxHashSet::default()
+    };
+    let merged_prs = load_merged_task_prs_one(ctx, task)?;
+    Ok(eval_task_answers(
+        ctx.repo.as_deref(),
+        idx,
+        task,
+        &task_leases,
+        &merged_prs,
+        &overturned_grvs,
+        &disqualified_fnds,
+        reopen_fnd,
+    ))
+}
+
+fn task_repo_answer_records(ctx: &Ctx, idx: &AnswerIndex, task: &str) -> Res<Vec<Id>> {
+    let task_leases = if !idx.by_lease.is_empty() {
+        ctx.db.all::<(String, i64)>("SELECT id, holder FROM leases WHERE task = ?", [task])?
+    } else {
+        Vec::new()
+    };
+    Ok(collect_index_task_records(idx, task, &task_leases))
+}
+
+/// Whether a non-withdrawn record on `main` cites this task (raw `AnswerIndex` check before invalidation).
+pub fn raw_repo_answers(ctx: &Ctx, task: &str) -> Res<bool> {
+    let Some(idx) = answer_index(ctx) else { return Ok(false) };
+    Ok(!task_repo_answer_records(ctx, &idx, task)?.is_empty())
 }
 
 /// O(1) per-task check equivalent to `overturned_reopened_tasks(ctx)?.contains(task)`.
 pub(crate) fn is_overturned_reopened_task(ctx: &Ctx, task: &str) -> Res<bool> {
-    if !crate::graveyard_mission::reopen_overturned_questions_active(ctx) {
+    let reopen_grv = crate::graveyard_mission::reopen_overturned_questions_active(ctx);
+    let reopen_fnd = reopen_disqualified_findings_active(ctx);
+    if !reopen_grv && !reopen_fnd {
         return Ok(false);
     }
     let Some(idx) = answer_index(ctx) else {
         return Ok(false);
     };
-    let recs = task_repo_answer_records(ctx, &idx, task)?;
-    if recs.is_empty() {
-        return Ok(false);
-    }
-    let refs: Vec<&str> = recs.iter().copied().map(Id::as_str).collect();
-    let overturned = crate::graveyard_mission::reopened_overturned_graveyard_for(ctx, &refs)?;
-    if overturned.is_empty() {
-        return Ok(false);
-    }
-    let mut latest: Option<&str> = None;
-    for r in &recs {
-        match overturned.get(r.as_str()) {
-            Some(at) => {
-                if latest.is_none_or(|cur| at.as_str() > cur) {
-                    latest = Some(at.as_str());
-                }
-            }
-            None => return Ok(false),
-        }
-    }
-    let Some(promoted_at) = latest else {
-        return Ok(false);
-    };
-    Ok(!has_newer_merged_pr_since(ctx, task, promoted_at)?)
+    Ok(eval_single_task_answers(ctx, &idx, task)?.is_reopened)
 }
 
-/// Single-answer tasks whose ONLY merged repo answer(s) are promoted-misalignment overturned `GRV-*` records
-/// (under `dispatch-20` `reopen_overturned_questions`) and that have had no newer merged PR since promotion.
+/// Single-answer tasks whose ONLY merged repo answer(s) are invalidated (promoted-misalignment overturned `GRV-*`
+/// under `dispatch-20`, or withdrawn / punitively disqualified / refuted `FND-*` under `dispatch-21`) and that have
+/// no unaccounted newer merged PR in SQLite.
 pub(crate) fn overturned_reopened_tasks(ctx: &Ctx) -> Res<HashSet<String>> {
-    let overturned = crate::graveyard_mission::reopened_overturned_graveyard_map(ctx)?;
-    if overturned.is_empty() {
+    let overturned_grvs = crate::graveyard_mission::reopened_overturned_graveyard_map(ctx)?;
+    let reopen_fnd = reopen_disqualified_findings_active(ctx);
+    let disqualified_fnds = if reopen_fnd {
+        disqualified_findings_among(ctx, None)?
+    } else {
+        FxHashSet::default()
+    };
+    if overturned_grvs.is_empty() && disqualified_fnds.is_empty() {
         return Ok(HashSet::new());
     }
     let Some(idx) = answer_index(ctx) else {
         return Ok(HashSet::new());
     };
-    // Start from the overturned GRV-* keys rather than scanning all repo tasks/leases.
-    let mut candidates: HashMap<String, String> = HashMap::new();
-    let note_overturned = |candidates: &mut HashMap<String, String>, task: &str, promoted_at: &str| {
-        let entry = candidates.entry(task.to_owned()).or_default();
-        if promoted_at > entry.as_str() {
-            *entry = promoted_at.to_owned();
-        }
-    };
-    let mut overturned_leases: Vec<&str> = Vec::new();
-    for (grv_id, promoted_at) in &overturned {
+    let mut candidate_tasks: IndexSet<String> = IndexSet::new();
+    let mut candidate_leases: Vec<&str> = Vec::new();
+    for grv_id in overturned_grvs.keys() {
         if let Some(tasks) = idx.tasks_of.get(grv_id.as_str()) {
             for t in tasks {
-                note_overturned(&mut candidates, t.as_str(), promoted_at);
+                candidate_tasks.insert(t.to_string());
             }
         }
         if let Some(lease) = idx.lease_of.get(grv_id.as_str()) {
-            overturned_leases.push(lease.as_str());
+            candidate_leases.push(lease.as_str());
         }
     }
-    if !overturned_leases.is_empty() {
-        overturned_leases.sort_unstable();
-        overturned_leases.dedup();
-        let ids = js::stringify(&json!(overturned_leases));
+    for fnd_id in &disqualified_fnds {
+        if let Some(tasks) = idx.tasks_of.get(fnd_id) {
+            for t in tasks {
+                candidate_tasks.insert(t.to_string());
+            }
+        }
+        if let Some(lease) = idx.lease_of.get(fnd_id) {
+            candidate_leases.push(lease.as_str());
+        }
+        if let Some(w) = &idx.withdrawn {
+            if let Some(tasks) = w.tasks_of.get(fnd_id) {
+                for t in tasks {
+                    candidate_tasks.insert(t.to_string());
+                }
+            }
+            if let Some(lease) = w.lease_of.get(fnd_id) {
+                candidate_leases.push(lease.as_str());
+            }
+        }
+    }
+    if !candidate_leases.is_empty() {
+        candidate_leases.sort_unstable();
+        candidate_leases.dedup();
+        let ids = js::stringify(&json!(candidate_leases));
         for (lease, task, holder) in ctx.db.all::<(String, String, i64)>(
             "SELECT id, task, holder FROM leases WHERE id IN (SELECT value FROM json_each(?))",
             [ids],
         )? {
-            for r in idx.by_lease.get(lease.as_str()).into_iter().flatten().filter(|r| idx.lease_record_answers(r, &task, holder)) {
-                if let Some(promoted_at) = overturned.get(r.as_str()) {
-                    note_overturned(&mut candidates, &task, promoted_at);
-                }
+            let matches_active = idx
+                .by_lease
+                .get(lease.as_str())
+                .into_iter()
+                .flatten()
+                .any(|r| idx.lease_record_answers(r, &task, holder) && (overturned_grvs.contains_key(r.as_str()) || disqualified_fnds.contains(r)));
+            let matches_withdrawn = idx.withdrawn.as_deref().is_some_and(|w| {
+                w.by_lease
+                    .get(lease.as_str())
+                    .into_iter()
+                    .flatten()
+                    .any(|r| w.lease_record_answers(r, &task, holder) && disqualified_fnds.contains(r))
+            });
+            if matches_active || matches_withdrawn {
+                candidate_tasks.insert(task);
             }
         }
     }
-    // Exclude any candidate task that also has a valid (non-overturned) direct record in `by_task`.
-    candidates.retain(|task, _| {
-        idx.by_task.get(task.as_str()).into_iter().flatten().all(|r| overturned.contains_key(r.as_str()))
+    // Fast pre-filter: drop any candidate task that already has a valid direct record in `idx.by_task`.
+    candidate_tasks.retain(|task| {
+        idx.by_task
+            .get(task.as_str())
+            .into_iter()
+            .flatten()
+            .all(|r| overturned_grvs.contains_key(r.as_str()) || (reopen_fnd && disqualified_fnds.contains(r)))
     });
-    if candidates.is_empty() {
+    if candidate_tasks.is_empty() {
         return Ok(HashSet::new());
     }
-    // Exclude any candidate task that has a valid (non-overturned) lease-linked record in `by_lease`.
-    if !idx.by_lease.is_empty() {
-        let task_ids = js::stringify(&json!(candidates.keys().collect::<Vec<_>>()));
-        let mut has_valid: HashSet<String> = HashSet::new();
-        for (lease, task, holder) in ctx.db.all::<(String, String, i64)>(
-            "SELECT id, task, holder FROM leases WHERE task IN (SELECT value FROM json_each(?))",
-            [task_ids],
+    let task_refs: Vec<&str> = candidate_tasks.iter().map(String::as_str).collect();
+    let need_leases = !idx.by_lease.is_empty()
+        || (reopen_fnd && idx.withdrawn.as_ref().is_some_and(|w| !w.by_lease.is_empty()));
+    let mut leases_by_task: FxHashMap<String, Vec<(String, i64)>> = FxHashMap::default();
+    if need_leases {
+        let ids_json = js::stringify(&json!(&task_refs));
+        for (task, lease, holder) in ctx.db.all::<(String, String, i64)>(
+            "SELECT task, id, holder FROM leases WHERE task IN (SELECT value FROM json_each(?))",
+            [ids_json],
         )? {
-            if has_valid.contains(&task) {
-                continue;
-            }
-            for r in idx.by_lease.get(lease.as_str()).into_iter().flatten().filter(|r| idx.lease_record_answers(r, &task, holder)) {
-                if !overturned.contains_key(r.as_str()) {
-                    has_valid.insert(task);
-                    break;
-                }
-            }
-        }
-        if !has_valid.is_empty() {
-            candidates.retain(|task, _| !has_valid.contains(task));
+            leases_by_task.entry(task).or_default().push((lease, holder));
         }
     }
-    if candidates.is_empty() {
-        return Ok(HashSet::new());
-    }
-    // Batched check for any newer merged PR since promotion across all remaining candidates.
-    let task_ids = js::stringify(&json!(candidates.keys().collect::<Vec<_>>()));
-    let latest_merged: HashMap<String, String> = ctx
-        .db
-        .all::<(String, String)>(
-            "SELECT task, MAX(m) FROM (
-               SELECT l.task AS task, p.updated_at AS m
-               FROM submissions s JOIN leases l ON l.id = s.lease JOIN prs p ON p.pr = s.pr
-               WHERE l.task IN (SELECT value FROM json_each(?1))
-                 AND (s.closing = 1 OR s.finding_id IS NOT NULL) AND p.state = 'merged' AND p.updated_at IS NOT NULL
-               UNION ALL
-               SELECT l.task AS task, p.updated_at AS m
-               FROM prs p JOIN leases l ON l.id = p.lease
-               WHERE l.task IN (SELECT value FROM json_each(?1))
-                 AND p.state = 'merged' AND p.updated_at IS NOT NULL
-             ) GROUP BY task",
-            [task_ids],
-        )?
-        .into_iter()
-        .collect();
+    let merged_by_task = load_merged_task_prs_batch(ctx, &task_refs)?;
+    let repo = ctx.repo.as_deref();
     let mut out = HashSet::new();
-    for (task, promoted_at) in candidates {
-        if latest_merged.get(&task).is_none_or(|m| m.as_str() <= promoted_at.as_str()) {
+    for task in candidate_tasks {
+        let t_leases = leases_by_task.get(&task).map_or(&[][..], Vec::as_slice);
+        let t_prs = merged_by_task.get(&task).map_or(&[][..], Vec::as_slice);
+        if eval_task_answers(repo, &idx, &task, t_leases, t_prs, &overturned_grvs, &disqualified_fnds, reopen_fnd).is_reopened {
             out.insert(task);
         }
     }
@@ -1012,35 +1372,15 @@ pub fn answer_of(ctx: &Ctx, id: &str, kind: &str) -> Res<Option<Answer>> {
         return Ok(None);
     }
     let idx = answer_index(ctx).unwrap_or_default();
-    let all_recs = task_repo_answer_records(ctx, &idx, id)?;
-    let overturned = if all_recs.is_empty() {
-        HashMap::new()
-    } else {
-        let refs: Vec<&str> = all_recs.iter().copied().map(Id::as_str).collect();
-        crate::graveyard_mission::reopened_overturned_graveyard_for(ctx, &refs)?
-    };
-    if !overturned.is_empty() && all_recs.iter().all(|r| overturned.contains_key(r.as_str())) {
-        if let Some(promoted_at) = overturned.values().max() {
-            if !has_newer_merged_pr_since(ctx, id, promoted_at)? {
-                return Ok(None);
-            }
-        }
+    let eval = eval_single_task_answers(ctx, &idx, id)?;
+    if eval.is_reopened {
+        return Ok(None);
     }
-    let mut records: Vec<String> = all_recs
-        .into_iter()
-        .filter(|r| !overturned.contains_key(r.as_str()))
-        .map(|r| r.to_string())
-        .collect();
+    let mut records = eval.valid_records;
     records.sort_by(|a, b| js::cmp(a, b));
     records.dedup();
     let mut leases: Vec<String> = records.iter().filter_map(|r| idx.lease_of.get(r.as_str()).map(|l| l.to_string())).collect();
-    leases.extend(ctx.db.all::<String>(
-        "SELECT DISTINCT s.lease FROM submissions s JOIN leases l ON l.id = s.lease JOIN prs p ON p.pr = s.pr
-         WHERE l.task = ?1 AND (s.closing = 1 OR s.finding_id IS NOT NULL) AND p.state = 'merged'
-         UNION
-         SELECT DISTINCT p.lease AS lease FROM prs p JOIN leases l ON l.id = p.lease
-         WHERE l.task = ?1 AND p.state = 'merged'", [id],
-    )?);
+    leases.extend(eval.valid_pr_leases);
     leases.sort_by(|a, b| js::cmp(a, b));
     leases.dedup();
     if records.is_empty() && leases.is_empty() {
@@ -1088,25 +1428,14 @@ pub fn answered_or_pending_task_ids(ctx: &Ctx) -> Res<AnsweredOrPending> {
     match links::kept(ctx)? { Some(kept) => Ok(kept), None => read_answered_or_pending(ctx) }
 }
 
-/// Whether a record on `main` answers this task: what the first part of `read_answered_or_pending` finds for all.
+/// Whether a record on `main` effectively answers this task after invalidation checks.
 pub fn repo_answers(ctx: &Ctx, task: &str) -> Res<bool> {
     let Some(idx) = answer_index(ctx) else { return Ok(false) };
     let recs = task_repo_answer_records(ctx, &idx, task)?;
     if recs.is_empty() {
         return Ok(false);
     }
-    if !crate::graveyard_mission::reopen_overturned_questions_active(ctx) {
-        return Ok(true);
-    }
-    let refs: Vec<&str> = recs.iter().copied().map(Id::as_str).collect();
-    let overturned = crate::graveyard_mission::reopened_overturned_graveyard_for(ctx, &refs)?;
-    if overturned.is_empty() || recs.iter().any(|r| !overturned.contains_key(r.as_str())) {
-        return Ok(true);
-    }
-    let Some(promoted_at) = overturned.values().max() else {
-        return Ok(true);
-    };
-    has_newer_merged_pr_since(ctx, task, promoted_at)
+    Ok(!eval_single_task_answers(ctx, &idx, task)?.is_reopened)
 }
 
 /// `answered_or_pending_task_ids` from the tables.
@@ -2086,13 +2415,13 @@ impl RepoTaskFields {
         ).map(drop)
     }
 
-    fn update(&self, ctx: &Ctx, id: &str, now: &str, base: &str, backlog: i64) -> Res {
+    fn update(&self, ctx: &Ctx, id: &str, now: &str, base: &str, backlog: i64, slots: f64) -> Res {
         ctx.db.run(
             "UPDATE tasks SET kind=?, title=?, scope=?, scope_by_maintainer=?, targets=?, baseline=?, pins=?, skill_track=?, min_tier=?, tools=?, slots=?,
               priority=?, points_basis=?, deliverable=?, base_state=?, path=?, imported_at=?,
               campaign=?, parent_task=?, follow_up_depth=?, max_follow_up_depth=?, follow_up_min=?, follow_up_max=?, backlog=? WHERE id = ?",
             params![
-                self.kind, self.title, self.scope, self.scope_by_maintainer, self.targets, self.baseline, self.pins, self.skill_track, self.min_tier, self.tools, number(self.slots),
+                self.kind, self.title, self.scope, self.scope_by_maintainer, self.targets, self.baseline, self.pins, self.skill_track, self.min_tier, self.tools, number(slots),
                 number(self.priority), self.points_basis, self.deliverable, base, self.path, now,
                 self.campaign, self.parent_task, self.follow_up_depth, self.max_follow_up_depth, self.follow_up_min, self.follow_up_max, backlog, id,
             ],
@@ -2101,7 +2430,7 @@ impl RepoTaskFields {
 }
 
 /// Compares a stored repo-task row with prepared fields using borrowed row text (no per-row string copies).
-fn repo_task_row_matches(row: &crate::db::Row, f: &RepoTaskFields, base: &str) -> Res<bool> {
+fn repo_task_row_matches(row: &crate::db::Row, f: &RepoTaskFields, base: &str, effective_slots: f64) -> Res<bool> {
     Ok(row.text(15)?.as_ref() == base
         && row.text(1)?.as_ref() == f.kind
         && row.text(2)?.as_ref() == f.title
@@ -2113,7 +2442,7 @@ fn repo_task_row_matches(row: &crate::db::Row, f: &RepoTaskFields, base: &str) -
         && row.text(8)?.as_ref() == f.skill_track
         && row.text(9)?.as_ref() == f.min_tier
         && row.text(10)?.as_ref() == f.tools
-        && row.get::<_, f64>(11)? == f.slots
+        && row.get::<_, f64>(11)? == effective_slots
         && row.get::<_, f64>(12)? == f.priority
         && row.text(13)?.as_ref() == f.points_basis
         && row.text(14)?.as_ref() == f.deliverable
@@ -2277,6 +2606,22 @@ fn import_task_rows(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<ImportRes
         backlog: i64,
     }
     let bypass = bypass_window_campaign_ids(&repo.campaigns);
+    let mut reopened_slots: FxHashMap<String, f64> = FxHashMap::default();
+    for (obj, slots) in ctx.db.all::<(String, Option<f64>)>(
+        "SELECT object, json_extract(data, '$.slots') FROM audit WHERE op = 'task.state' AND reason = ? AND data IS NOT NULL ORDER BY seq",
+        [ANSWER_REVERTED],
+    )? {
+        if let Some(s) = slots.filter(|s| s.is_finite() && *s > 0.0) {
+            reopened_slots.entry(obj).and_modify(|cur| *cur = cur.max(s)).or_insert(s);
+        }
+    }
+    let effective_repo_slots = |id: &str, file_slots: f64| -> f64 {
+        if file_slots > 0.0 {
+            reopened_slots.get(id).copied().map_or(file_slots, |s| file_slots.max(s))
+        } else {
+            file_slots
+        }
+    };
     let mut matched = vec![false; repo.tasks.len()];
     let mut updates: FxHashMap<usize, PendingRepoUpdate> = FxHashMap::default();
     let mut retired: Vec<(String, String)> = Vec::new();
@@ -2307,7 +2652,8 @@ fn import_task_rows(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<ImportRes
                     else if base_state.as_ref() == "done" { "done" } else if stale { "stale-baseline" } else { "open" };
                 let backlog: i64 = row.get(17)?;
                 let bypass_window = fields.campaign.as_deref().is_some_and(|c| bypass.contains(c));
-                if (bypass_window && base == "open" && backlog == 1) || !repo_task_row_matches(row, fields, base)? {
+                let eff_slots = effective_repo_slots(id.as_ref(), fields.slots);
+                if (bypass_window && base == "open" && backlog == 1) || !repo_task_row_matches(row, fields, base, eff_slots)? {
                     updates.insert(idx, PendingRepoUpdate {
                         base, prev_base_state: base_state.into_owned(), prev_baseline: row.text(6)?.into_owned(),
                         prev_pins: row.text(7)?.into_owned(), prev_scope: row.text(3)?.into_owned(), backlog,
@@ -2377,7 +2723,8 @@ fn import_task_rows(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res<ImportRes
         let base = update.base;
         let bypass_window = fields.campaign.as_deref().is_some_and(|c| bypass.contains(c));
         let promote_bypass = bypass_window && base == "open" && update.backlog == 1;
-        fields.update(ctx, id, &now, base, if promote_bypass { 0 } else { update.backlog })?;
+        let eff_slots = effective_repo_slots(id, fields.slots);
+        fields.update(ctx, id, &now, base, if promote_bypass { 0 } else { update.backlog }, eff_slots)?;
         if update.prev_base_state != base {
             by.audit_state(ctx, now.clone(), id, &update.prev_base_state, base, "reimport", Value::Null)?;
             res.changed += 1;
@@ -3535,7 +3882,18 @@ pub fn settle_answered(ctx: &Ctx, task: &str, request_id: &str, actor: &str, dup
             return Ok(None);
         }
         forget_answered_duplicates(ctx);
-        by.state(ctx, &t.id, "done", "open", ANSWER_REVERTED, Value::Null)?;
+        let mut revert_data = Value::Null;
+        if t.slots > 0.0
+            && (crate::graveyard_mission::reopen_overturned_questions_active(ctx) || reopen_disqualified_findings_active(ctx))
+        {
+            let counts = slot_counts(ctx, &t.id)?;
+            if (counts.active + counts.fulfilled) as f64 >= t.slots {
+                let next_slots = (counts.active + counts.fulfilled + 1) as f64;
+                ctx.db.run("UPDATE tasks SET slots = ? WHERE id = ?", params![number(next_slots), &t.id])?;
+                revert_data = json!({ "slots": js::num(next_slots) });
+            }
+        }
+        by.state(ctx, &t.id, "done", "open", ANSWER_REVERTED, revert_data)?;
         return Ok(Some("reopened"));
     }
     if t.base_state != "open" {

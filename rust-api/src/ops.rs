@@ -1095,14 +1095,79 @@ pub fn verify_lease(ctx: &Ctx, lease: Option<&str>, holder: Option<&str>, findin
     } else {
         "ok".into()
     };
-    let (mut subject, round, targets, synthetic, campaign, follow_up_depth, max_follow_up_depth, follow_up_max) = ctx.db
-        .get::<(Option<String>, Option<i64>, String, i64, Option<String>, i64, Option<i64>, Option<i64>)>(
-            "SELECT subject, subject_round, targets, synthetic, campaign, follow_up_depth, max_follow_up_depth, follow_up_max FROM tasks WHERE id = ?",
+    crate::row! {
+        struct VerifyLeaseTaskRow {
+            subject: Option<String>,
+            subject_round: Option<i64>,
+            targets: String,
+            baseline: String,
+            pins: String,
+            synthetic: i64,
+            campaign: Option<String>,
+            follow_up_depth: i64,
+            max_follow_up_depth: Option<i64>,
+            follow_up_max: Option<i64>,
+        }
+    }
+    let VerifyLeaseTaskRow {
+        mut subject,
+        subject_round: round,
+        targets,
+        baseline,
+        pins: pins_json,
+        synthetic,
+        campaign,
+        follow_up_depth,
+        max_follow_up_depth,
+        follow_up_max,
+    } = ctx
+        .db
+        .get::<VerifyLeaseTaskRow>(
+            "SELECT subject, subject_round, targets, baseline, pins, synthetic, campaign, follow_up_depth, max_follow_up_depth, follow_up_max FROM tasks WHERE id = ?",
             [&l.task],
         )?
-        .unwrap_or((None, None, "[]".into(), 0, None, 0, None, None));
+        .unwrap_or(VerifyLeaseTaskRow {
+            subject: None,
+            subject_round: None,
+            targets: "[]".into(),
+            baseline: String::new(),
+            pins: "[]".into(),
+            synthetic: 0,
+            campaign: None,
+            follow_up_depth: 0,
+            max_follow_up_depth: None,
+            follow_up_max: None,
+        });
     let ignore_zero_max = synthetic == 0 && campaign_ignores_zero_follow_up_max(ctx, campaign.as_deref());
     let task_targets = crate::util::strings(Some(&crate::util::parse_json(Some(&targets))));
+    let mut task_pins = crate::tasks::unique_pin_ids(&crate::util::strings(Some(&crate::util::parse_json(Some(&pins_json)))));
+    if task_pins.is_empty() && !task_targets.is_empty() {
+        task_pins = crate::implementers::ask_target_pins_for_baseline(ctx, &task_targets, (!baseline.is_empty()).then_some(baseline.as_str()));
+    }
+    let task_pin_loci: Vec<Value> = if l.kind == "lead-research" {
+        ctx.repo
+            .as_deref()
+            .and_then(|r| r.tasks.iter().find(|t| t.id() == l.task))
+            .and_then(|t| t.get("pins")?.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| {
+                        let pin = p.get("pin")?.as_str()?.trim();
+                        if pin.is_empty() {
+                            return None;
+                        }
+                        let mut o = json!({ "pin": pin });
+                        if let Some(path) = p.get("path").and_then( crate::checker::packed_json::Json::as_str ).map(str::trim).filter(|s| !s.is_empty()) {
+                            o["path"] = path.into();
+                        }
+                        Some(o)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
     if subject.is_none() && matches!(l.kind.as_str(), "reproduce" | "finding-review" | "object-review" | "statement-check") {
         subject = task_targets
             .iter()
@@ -1117,6 +1182,16 @@ pub fn verify_lease(ctx: &Ctx, lease: Option<&str>, holder: Option<&str>, findin
     });
     if !task_targets.is_empty() {
         reply["task_targets"] = json!(task_targets);
+    }
+    let emit_task_pin_binding = ctx.policy.at(&["dispatch", "lead_research_finding_guard"]).is_some()
+        || ctx.policy.on(&["dispatch", "reopen_disqualified_or_refuted_questions"]);
+    if emit_task_pin_binding {
+        if !task_pins.is_empty() {
+            reply["task_pins"] = json!(task_pins);
+        }
+        if !task_pin_loci.is_empty() {
+            reply["task_pin_loci"] = json!(task_pin_loci);
+        }
     }
     if let Some(max0) = terminal_task_follow_up_max(follow_up_depth, max_follow_up_depth, follow_up_max, ignore_zero_max) {
         reply["task_follow_up_max"] = json!(max0);

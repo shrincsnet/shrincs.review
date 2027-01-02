@@ -721,6 +721,10 @@ export interface PointsPolicy {
   exclude_meta_graveyard_findings?: boolean;
   /** Withhold `null-result-accepted`/`failed-refutation-accepted` payouts on `#misalignment` verification receipts (`points-12`, #68744). Optional. */
   exclude_misalignment_receipt_graveyard?: boolean;
+  /** Punitively revoke credits (`reversal`) and apply `finding-refuted` penalties on cross-pin hijacked `lead-research` findings and meta-record spam (`points-15`, #284083). Optional. */
+  penalize_hijacked_and_meta_findings?: boolean;
+  /** Optional `YYYY-MM-DD` creation-day cutoff from which `penalize_hijacked_and_meta_findings` applies (`points-15`, #284083). */
+  penalize_hijacked_findings_since?: string;
   /** ADR 0043 (points-6): lease released with reason `guardrail`. */
   guardrail_release?: number;
   deliverable_range: [number, number];

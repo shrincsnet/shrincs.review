@@ -68,7 +68,11 @@ required implementer context. Distinguish an unavailable source from a check tha
     `CWallet` code in `shrincsnet/bitcoin-dev` (`PIN-R*-net-node`) that pins neither a dedicated SHRINCS/P2MR upgrade
     path nor a SHRINCS-modified Core path with a concrete SHRINCS / P2MR / P-521 / 0xc2 / Tripwire nexus
     (`policy/severity.yaml` `bitcoin-qt-gui` / `unmodified-non-shrincs-rpc` / `generic-upstream-core-without-nexus`,
-    `checker/src/finding-scope.ts` Rules A / B1 / B2).
+    `checker/src/finding-scope.ts` Rules A / B1 / B2);
+  - findings created on/after `2027-01-02` filed under a `lead-research` question task (check `subject.source_task` in
+    your work packet when present) whose claimed defect and pinned locus are unrelated to the assigned question,
+    concrete targets, and baseline pins (`policy/severity.yaml` `off-task-lead-hijack`), or standalone critiques of
+    merged `REV-*`/`FND-*`/`COV-*`/`GRV-*` contributor record pin ranges or closing braces with no upstream defect.
 - New finding PRs failing `checker/src/finding-scope.ts` are rejected at `shrincs-gate`, while legacy pre-gate findings
   violating the exclusions above can still appear in review queues and should receive `out-of-scope`. Conversely, a
   finding on `shrincsnet/bitcoin-dev` that passed `finding-scope.ts` by pinning an in-scope SHRINCS/P2MR upgrade or

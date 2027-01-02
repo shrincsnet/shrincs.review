@@ -7,7 +7,10 @@ use super::{
         CountedReview, DeriveContext, FindingOutcome, acceptance_instant, by_subject, classify_reviews, derive_finding, derive_node_status, is_amnesty_promoted_graveyard,
         latest_round, node_accepted_at, node_decision_outcome, raw_authors, supersessions,
     },
-    finding_scope::{is_misalignment_receipt_graveyard, is_points_excluded_meta_graveyard_finding},
+    finding_scope::{
+        is_misalignment_receipt_graveyard, is_points_excluded_meta_graveyard_finding,
+        is_punitively_disqualified_finding, repo_lead_task_coarse_pin_families,
+    },
     governance::{active_trusted_reporter, bug_credit_subject},
     locus::{Deprioritization, LocusIndex, MissionClassification, MissionInput, Strata, list}, model::{FindingBundle, RecordFile, Records, RepoContent, SEVERITIES, STRATA},
     policy::Policy, text::locale_cmp,
@@ -714,6 +717,8 @@ struct FindingPointsOptions<'a> {
     prior_low: &'a mut HashMap<(i64, String), f64>,
     /// Counter of paid accepted informational finding centipoints by (author, UTC acceptance day) (`points-12`, #102289).
     used_info_today: &'a mut HashMap<(i64, String), f64>,
+    /// Whether this finding is punitively disqualified under `points-15` (#284083).
+    punitively_disqualified: bool,
 }
 
 const UNPARSEABLE_ACCEPTANCE_INSTANT: &str = "9999-12-31T23:59:59.999Z";
@@ -848,7 +853,13 @@ fn collect_finding_slots(
             let weights: Vec<f64> = shares.iter().map(|sh| sh.1).collect();
             let meta_excluded = pp.get("exclude_meta_graveyard_findings") == Some(&Value::Bool(true))
                 && is_points_excluded_meta_graveyard_finding(&f.data, s);
-            if !meta_excluded {
+            if opts.punitively_disqualified {
+                let scale = if js::truthy(pp.get("scale_refutation_penalty_by_mission")) { m_mult.max(1.0) } else { 1.0 };
+                let penalty = round_half_even(rate(pp, "finding_refuted", claimed)? * scale);
+                if let Some(submitter) = authors.first() && penalty != 0.0 {
+                    slots.push(FindingSlot::Draft(draft(*submitter, penalty, "finding-refuted", None)));
+                }
+            } else if !meta_excluded {
                 for (base, (person, _)) in split_half_even(finder_award, &weights).into_iter().zip(shares) {
                     if base == 0.0 {
                         continue;
@@ -889,7 +900,11 @@ fn collect_finding_slots(
                     push_review_slot(candidates, &mut slots, f.id(), review_at(r)?, r, &authors, linked, "review-matched", Some(draft(r.reviewer, award, "review-matched", Some(r))));
                 }
             }
-            let wrong_refute_penalty = num(pp, &["review_mismatched_refute", s]).unwrap_or(0.0);
+            let wrong_refute_penalty = if !opts.punitively_disqualified {
+                num(pp, &["review_mismatched_refute", s]).unwrap_or(0.0)
+            } else {
+                0.0
+            };
             if wrong_refute_penalty < 0.0 {
                 for r in &refuters {
                     slots.push(FindingSlot::Draft(draft(r.reviewer, wrong_refute_penalty, "review-mismatched", Some(r))));
@@ -898,7 +913,15 @@ fn collect_finding_slots(
         }
         state if state == "refuted" || (state == "withdrawn" && outcome.withdrawn_after_refutation == Some(true)) => {
             if trivial_is_free {
-                // Non-punitive closure for non-actionable nits: 0 finder penalty, flat pair-capped review-matched pay for trivial voters.
+                // Non-punitive closure for non-actionable nits: 0 finder penalty (unless punitively disqualified under points-15),
+                // flat pair-capped review-matched pay for trivial voters.
+                if opts.punitively_disqualified {
+                    let scale = if js::truthy(pp.get("scale_refutation_penalty_by_mission")) { m_mult.max(1.0) } else { 1.0 };
+                    let penalty = round_half_even(rate(pp, "finding_refuted", claimed)? * scale);
+                    if let Some(submitter) = authors.first() && penalty != 0.0 {
+                        slots.push(FindingSlot::Draft(draft(*submitter, penalty, "finding-refuted", None)));
+                    }
+                }
                 let pay = num(pp, &["review_matched_trivial"]).unwrap_or(50.0);
                 if pay > 0.0 {
                     for r in counted().filter(|r| r.verdict == "trivial") {
@@ -966,6 +989,18 @@ fn version(pp: &PointsPolicy) -> String {
 /// Drafts for every decided finding, in order of `created` (§9.2), sharing one pair-cap counter (REQ-909) and per-target
 /// Low/Info decay (`points-9`).
 pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome], pp: &PointsPolicy, opts: OutcomePointsOptions) -> Res<Vec<LedgerDraft>> {
+    points_for_outcomes_with_task_pins(bundles, outcomes, pp, opts, None)
+}
+
+/// Same as [`points_for_outcomes`], additionally resolving SQLite-only `lead-research` task pin families via
+/// `extra_lead_task_pins` (`points-15`, #284083).
+pub fn points_for_outcomes_with_task_pins(
+    bundles: &[FindingBundle],
+    outcomes: &[FindingOutcome],
+    pp: &PointsPolicy,
+    opts: OutcomePointsOptions,
+    extra_lead_task_pins: Option<&HashMap<String, IndexSet<String>>>,
+) -> Res<Vec<LedgerDraft>> {
     let by_id: HashMap<&str, &FindingBundle> = bundles.iter().map(|b| (b.finding.id(), b)).collect();
     let sp = Strata::of(&opts.dctx.policy)?;
     let built;
@@ -978,6 +1013,9 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
         (given, ..) => given,
     };
     let missions = MissionClassifier { sp: &sp, pp, locus, prepared };
+    let penalize_hijacks = pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true));
+    let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
+    let repo_lead_fams = if penalize_hijacks { opts.repo.map(repo_lead_task_coarse_pin_families) } else { None };
     let mut prior_low = HashMap::new();
     let mut used_info_today = HashMap::new();
     let mut duplicates: HashMap<i64, Vec<f64>> = HashMap::new();
@@ -992,6 +1030,20 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
         let canon = o.duplicate_of.as_deref().and_then(|id| by_id.get(id)).map_or(f64::NAN, |c| date_ms(c.finding.str("created")));
         let corroborates = (at - canon).abs() <= raw(pp, &["corroboration_window_hours"]) * HOUR as f64;
         let cls = missions.finding(&b.finding)?;
+        let punitively_disqualified = if penalize_hijacks {
+            let task_id = b.finding.str("task").unwrap_or("");
+            let task_fams = if !task_id.is_empty() {
+                repo_lead_fams
+                    .as_deref()
+                    .and_then(|m| m.get(task_id))
+                    .or_else(|| extra_lead_task_pins.and_then(|m| m.get(task_id)))
+            } else {
+                None
+            };
+            is_punitively_disqualified_finding(&b.finding.data, hijack_since, task_fams)
+        } else {
+            false
+        };
         finding_slots.push(collect_finding_slots(b, o, pp, &mut FindingPointsOptions {
             dctx: opts.dctx,
             history: opts.history,
@@ -1004,6 +1056,7 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
             cls: &cls,
             prior_low: &mut prior_low,
             used_info_today: &mut used_info_today,
+            punitively_disqualified,
         }, &mut candidates)?);
         if o.state == "duplicate" && !corroborates && let Some(finder) = raw_authors(&b.finding).first() {
             duplicates.entry(*finder).or_default().push(if at.is_finite() { at } else { 0.0 });
@@ -1615,6 +1668,17 @@ pub fn object_points_with_task_kinds(
     facts: ObjectPointsFacts,
     extra_task_kinds: Option<&HashMap<String, String>>,
 ) -> Res<Vec<LedgerDraft>> {
+    object_points_with_task_kinds_and_pins(repo, dctx, pp, facts, extra_task_kinds, None)
+}
+
+pub fn object_points_with_task_kinds_and_pins(
+    repo: &RepoContent,
+    dctx: &DeriveContext,
+    pp: &PointsPolicy,
+    facts: ObjectPointsFacts,
+    extra_task_kinds: Option<&HashMap<String, String>>,
+    extra_lead_task_pins: Option<&HashMap<String, IndexSet<String>>>,
+) -> Res<Vec<LedgerDraft>> {
     let sp = Strata::of(&dctx.policy)?;
     let prepared = prepared_mission_classifications(repo, &dctx.policy, pp);
     let prepared = prepared.as_deref();
@@ -1821,7 +1885,7 @@ pub fn object_points_with_task_kinds(
     out.extend(plan.mismatched_drafts);
     out.extend(plan.rejected_drafts);
     out.extend(bug_credit_points(&repo.governance.bug_credits, pp, &repo.governance.trusted_reporters));
-    out.extend(breadth_bonus_points(&objects, pp, &accepted, &class, &missions, &facts)?);
+    out.extend(breadth_bonus_points(&objects, pp, &accepted, &class, &missions, &facts, extra_lead_task_pins)?);
     Ok(out)
 }
 
@@ -1829,7 +1893,13 @@ pub fn object_points_with_task_kinds(
 /// (accepted findings, vectors, adapters, explainers, syntheses, curated graph nodes — excluding routine graveyard holds)
 /// across 2, 3, and all 4 architectural strata rather than camping in a single bucket.
 fn breadth_bonus_points(
-    objects: &Objects, pp: &PointsPolicy, accepted: &[AcceptedObject], class: &HashMap<&str, Arc<MissionClassification>>, missions: &MissionClassifier, facts: &ObjectPointsFacts,
+    objects: &Objects,
+    pp: &PointsPolicy,
+    accepted: &[AcceptedObject],
+    class: &HashMap<&str, Arc<MissionClassification>>,
+    missions: &MissionClassifier,
+    facts: &ObjectPointsFacts,
+    extra_lead_task_pins: Option<&HashMap<String, IndexSet<String>>>,
 ) -> Res<Vec<LedgerDraft>> {
     let Some(cfg) = pp.get("breadth_bonus").filter(|c| js::truthy(Some(c))) else { return Ok(vec![]) };
     let mut per_person: BTreeMap<i64, [usize; 4]> = BTreeMap::new();
@@ -1873,6 +1943,9 @@ fn breadth_bonus_points(
 
     let min_finding_rank = cfg.get("min_finding_severity").and_then(Value::as_str).and_then(sev_rank).unwrap_or(0);
     let outcomes_by_id: Option<HashMap<&str, &FindingOutcome>> = facts.finding_outcomes.map(|all| all.iter().map(|o| (o.id.as_str(), o)).collect());
+    let penalize_hijacks = pp.get("penalize_hijacked_and_meta_findings") == Some(&Value::Bool(true));
+    let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
+    let repo_lead_fams = if penalize_hijacks { Some(repo_lead_task_coarse_pin_families(objects.repo)) } else { None };
     for b in &objects.repo.findings {
         let f = &b.finding;
         let derived;
@@ -1889,6 +1962,20 @@ fn breadth_bonus_points(
             && is_points_excluded_meta_graveyard_finding(&f.data, verified)
         {
             continue;
+        }
+        if penalize_hijacks {
+            let task_id = f.str("task").unwrap_or("");
+            let task_fams = if !task_id.is_empty() {
+                repo_lead_fams
+                    .as_deref()
+                    .and_then(|m| m.get(task_id))
+                    .or_else(|| extra_lead_task_pins.and_then(|m| m.get(task_id)))
+            } else {
+                None
+            };
+            if is_punitively_disqualified_finding(&f.data, hijack_since, task_fams) {
+                continue;
+            }
         }
         let cls = missions.finding(f)?;
         if cls.mission_tier == "deprioritized" {

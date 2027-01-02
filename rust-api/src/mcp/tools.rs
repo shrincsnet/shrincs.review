@@ -15,7 +15,7 @@ use crate::{
         frontmatter::parse_front_matter_marked, ids::{is_url, node_type, type_of_id}, issues::{Issue, Level, err, flag},
         knowledge_web::{TopicCluster, compare_source_pin, is_current_topic, research_source_preview}, links::{from_allowed, link_allowed}, lint_content::lint_content, lint_quotes::lint_quotes, locus::{extract_structural_loci, strip_pin},
         model::STRATA, pins::{PinCitationOptions, build_pin_map, pin_map, check_node_pin_citations, check_node_pin_citations_with_opts}, plain_writing::check_plain_writing,
-        pr::{BranchInfo, ParsedBranch, check_commit_message, check_graveyard_failed_refutation_task_kind_for_branch, check_graveyard_task_required, check_pr_title_and_form_for_kind, check_record_task_binding_in_repo, parse_branch_full},
+        pr::{BranchInfo, ParsedBranch, TaskBindingContext, TaskPinLocus, check_commit_message, check_graveyard_failed_refutation_task_kind_for_branch, check_graveyard_task_required, check_pr_title_and_form_for_kind, check_record_task_binding_full, parse_branch_full},
         schema::{is_witness_path, node_kind_of, validate_marked_record, validate_witness_manifest}, text::{locale_cmp, neutralize, tokens},
         validate::{check_future_dates, extract_mentioned_prior_ids, prefix_of_record_id, record_target_anchors, requires_guardrail_disclosure, requires_prior_work_citation, seq_of_record_id},
     },
@@ -1941,19 +1941,58 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     {
         resolved_task_id = ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?;
     }
-    let (resolved_task_kind, resolved_task_subject, resolved_task_targets): (Option<String>, Option<String>, Vec<String>) = match resolved_task_id.as_deref() {
-        Some(tid) => match ctx.db.get::<(String, Option<String>, String)>("SELECT kind, subject, targets FROM tasks WHERE id = ?", [tid])? {
-            Some((tkind, subj, targets_json)) => (Some(tkind), subj, strings(Some(&crate::util::parse_json(Some(&targets_json))))),
-            None => {
-                let from_repo = ctx
-                    .repo
-                    .as_ref()
-                    .and_then(|r| r.tasks.iter().find(|t| t.id() == tid))
-                    .map(|t| (t.str("kind").map(str::to_owned), t.str("subject").map(str::to_owned), t.strings("targets")));
-                from_repo.unwrap_or((None, None, vec![]))
+    let (resolved_task_kind, resolved_task_subject, resolved_task_targets, resolved_task_pins, resolved_task_pin_loci): (
+        Option<String>,
+        Option<String>,
+        Vec<String>,
+        Vec<String>,
+        Vec<TaskPinLocus>,
+    ) = match resolved_task_id.as_deref() {
+        Some(tid) => {
+            let repo_loci: Vec<TaskPinLocus> = ctx
+                .repo
+                .as_ref()
+                .and_then(|r| r.tasks.iter().find(|t| t.id() == tid))
+                .and_then(|t| t.get("pins")?.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let pin = p.get("pin")?.as_str()?.trim();
+                            if pin.is_empty() {
+                                return None;
+                            }
+                            let ppath = p.get("path").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+                            Some(TaskPinLocus { pin: pin.to_owned(), path: ppath })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            match ctx.db.get::<(String, Option<String>, String, String, String)>("SELECT kind, subject, targets, baseline, pins FROM tasks WHERE id = ?", [tid])? {
+                Some((tkind, subj, targets_json, baseline, pins_json)) => {
+                    let targets = strings(Some(&crate::util::parse_json(Some(&targets_json))));
+                    let mut tpins = crate::tasks::unique_pin_ids(&strings(Some(&crate::util::parse_json(Some(&pins_json)))));
+                    if tpins.is_empty() && !targets.is_empty() {
+                        tpins = crate::implementers::ask_target_pins_for_baseline(ctx, &targets, (!baseline.is_empty()).then_some(baseline.as_str()));
+                    }
+                    let loci = if tkind == "lead-research" { repo_loci } else { vec![] };
+                    (Some(tkind), subj, targets, tpins, loci)
+                }
+                None => {
+                    let from_repo = ctx
+                        .repo
+                        .as_ref()
+                        .and_then(|r| r.tasks.iter().find(|t| t.id() == tid))
+                        .map(|t| {
+                            let tkind = t.str("kind").map(str::to_owned);
+                            let loci = if tkind.as_deref() == Some("lead-research") { repo_loci } else { vec![] };
+                            let tpins: Vec<String> = loci.iter().map(|l| l.pin.clone()).collect();
+                            (tkind, t.str("subject").map(str::to_owned), t.strings("targets"), tpins, loci)
+                        });
+                    from_repo.unwrap_or((None, None, vec![], vec![], vec![]))
+                }
             }
-        },
-        None => (None, None, vec![]),
+        }
+        None => (None, None, vec![], vec![], vec![]),
     };
     if !on_main && kind == "graveyard" {
         let record_tid = string("task")
@@ -2100,19 +2139,33 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     issues.extend(check_draft_link_types(ctx, &c, path, kind, string("id").unwrap_or(""), links));
     let enforce_task_targets = ctx.policy.on(&["dispatch", "mcp_validate_draft_task_targets"]);
     let binding_targets: &[String] = if enforce_task_targets { &resolved_task_targets } else { &[] };
+    let binding_pins: &[String] = if enforce_task_targets { &resolved_task_pins } else { &[] };
+    let binding_loci: &[TaskPinLocus] = if enforce_task_targets { &resolved_task_pin_loci } else { &[] };
     let repo_for_target_binding = ctx.repo.as_deref().filter(|r| !r.nodes.is_empty());
     if let Some(branch) = branch {
         issues.extend(check_graveyard_task_required(branch, path, &data));
         // The gate binds only newly added records. Amendments retain the original task and lease.
         if !on_main {
-            issues.extend(check_record_task_binding_in_repo(branch, path, &data, binding_targets, repo_for_target_binding));
+            issues.extend(check_record_task_binding_full(
+                branch,
+                path,
+                &data,
+                TaskBindingContext {
+                    task_kind: resolved_task_kind.as_deref(),
+                    task_targets: binding_targets,
+                    task_pins: binding_pins,
+                    task_pin_loci: binding_loci,
+                    repo: repo_for_target_binding,
+                    target_exists: None,
+                },
+            ));
         }
     } else {
         if !on_main
             && enforce_task_targets
             && matches!(kind, "finding" | "graveyard" | "coverage")
             && let Some(tid) = resolved_task_id.as_deref()
-            && !resolved_task_targets.is_empty()
+            && (!resolved_task_targets.is_empty() || !resolved_task_pins.is_empty() || !resolved_task_pin_loci.is_empty())
         {
             let inferred_kind = if kind == "finding" { "finding" } else { "deliverable" };
             let inferred = BranchInfo {
@@ -2120,7 +2173,19 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
                 task: Some(tid.to_owned()),
                 lease: string("lease").filter(|l| l.starts_with("LSE-")).map(str::to_owned),
             };
-            issues.extend(check_record_task_binding_in_repo(&inferred, path, &data, &resolved_task_targets, repo_for_target_binding));
+            issues.extend(check_record_task_binding_full(
+                &inferred,
+                path,
+                &data,
+                TaskBindingContext {
+                    task_kind: resolved_task_kind.as_deref(),
+                    task_targets: &resolved_task_targets,
+                    task_pins: &resolved_task_pins,
+                    task_pin_loci: &resolved_task_pin_loci,
+                    repo: repo_for_target_binding,
+                    target_exists: None,
+                },
+            ));
         }
         if kind == "graveyard" {
             // #48540: When branch and task are omitted, resolve front-matter lease -> task from the public leases table

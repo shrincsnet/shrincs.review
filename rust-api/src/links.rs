@@ -7,7 +7,7 @@ use crate::{
     checker::{interned::Id, model::RepoContent},
     context::{App, Ctx},
     db::{Db, Shared},
-    tasks::{AnsweredOrPending, answer_index, is_overturned_reopened_task, overturned_reopened_tasks, read_answered_or_pending, repo_answers},
+    tasks::{AnsweredOrPending, answer_index, is_overturned_reopened_task, overturned_reopened_tasks, raw_repo_answers, read_answered_or_pending},
     util::Res,
 };
 use indexmap::IndexSet;
@@ -22,6 +22,8 @@ enum Row {
     /// By rowid: a deleted one has nothing else left.
     Submission(i64),
     Lease(i64),
+    /// Designation or misalignment promotion change that can invalidate or restore an answer.
+    Invalidate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,6 +104,7 @@ pub fn watch(app: &App, writer: &Shared, also: impl Fn(&str) + Send + 'static) {
             "submissions" => Row::Submission(rowid),
             // Lease state changes can alter whether an orphan (`prs` absent) submission holds a task in review (#75056).
             "leases" => Row::Lease(rowid),
+            "designations" | "misalignment_findings" => Row::Invalidate,
             _ => return,
         };
         changed.lock().insert(row, ended.load(Ordering::Relaxed));
@@ -233,16 +236,17 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
     // Taken out while it changes: after an error it is gone.
     // On a `content-sync` repo swap (`k.version == version` but `k.repo != ctx.repo`), keep all 500k+ SQLite
     // row maps intact and recompute only `repo_answered` in memory instead of rescanning the full database.
+    let has_invalidate = changed.contains(&Row::Invalidate);
     let valid = match slot.take() {
-        Some(k) => still_valid(ctx, &k, version)?.then_some(k),
-        None => None,
+        Some(k) if !has_invalidate => still_valid(ctx, &k, version)?.then_some(k),
+        _ => None,
     };
     let next = match valid {
         Some(mut k) => {
             k.version = version;
             k.update(ctx, &changed)?;
             if !same_repo(&k.repo, &ctx.repo) {
-                k.refresh_repo(ctx);
+                k.refresh_repo(ctx)?;
             }
             k
         }
@@ -272,14 +276,12 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
                     Ok(())
                 },
             )?;
-            let mut repo_answered = compute_repo_answered(ctx, &lease_by_id);
-            let mut db_answered = db_answered;
-            for reopened in overturned_reopened_tasks(ctx)? {
-                repo_answered.shift_remove(&reopened);
-                db_answered.shift_remove(&reopened);
-            }
+            let repo_answered = compute_repo_answered(ctx, &lease_by_id);
             let mut all_answered = repo_answered.clone();
             all_answered.extend(db_answered.iter().cloned());
+            for reopened in overturned_reopened_tasks(ctx)? {
+                all_answered.shift_remove(&reopened);
+            }
             let sets = AnsweredOrPending { answered: all_answered.into(), pending: db_pending.into() };
             Kept {
                 repo: ctx.repo.as_ref().map(Arc::downgrade), version, external_epoch, sets, db_answered, repo_answered, pr_task, submission_task, lease_state, lease_by_id,
@@ -319,20 +321,20 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
 }
 
 impl Kept {
-    fn refresh_repo(&mut self, ctx: &Ctx) {
-        let mut next_repo = compute_repo_answered(ctx, &self.lease_by_id);
-        let reopened = overturned_reopened_tasks(ctx).unwrap_or_default();
+    fn refresh_repo(&mut self, ctx: &Ctx) -> Res {
+        let next_repo = compute_repo_answered(ctx, &self.lease_by_id);
+        let reopened = overturned_reopened_tasks(ctx)?;
+        let mut all = next_repo.clone();
+        all.extend(self.db_answered.iter().cloned());
         for t in &reopened {
-            next_repo.shift_remove(t);
-            self.db_answered.shift_remove(t);
+            all.shift_remove(t);
         }
-        if next_repo != self.repo_answered || !reopened.is_empty() {
-            let mut all = next_repo.clone();
-            all.extend(self.db_answered.iter().cloned());
+        if all != *self.sets.answered {
             self.sets.answered = all.into();
-            self.repo_answered = next_repo;
         }
+        self.repo_answered = next_repo;
         self.repo = ctx.repo.as_ref().map(Arc::downgrade);
+        Ok(())
     }
 
     fn update(&mut self, ctx: &Ctx, changed: &[Row]) -> Res {
@@ -340,6 +342,7 @@ impl Kept {
         let (mut prs, mut submissions) = (vec![], vec![]);
         for row in changed {
             match *row {
+                Row::Invalidate => {}
                 Row::Pr(pr) => {
                     prs.push(pr);
                     tasks.extend(ctx.db.all::<String>("SELECT l.task FROM submissions s JOIN leases l ON l.id = s.lease WHERE s.pr = ?", [pr])?);
@@ -407,11 +410,12 @@ impl Kept {
             )?;
             let has = |state: &str| states.iter().any(|s| s == state);
             let is_reopened = is_overturned_reopened_task(ctx, &task)?;
-            let db_ans = !is_reopened && has("merged");
-            if db_ans { self.db_answered.insert(task.clone()); } else { self.db_answered.shift_remove(&task); }
-            let repo_ans = !is_reopened && repo_answers(ctx, &task)?;
-            if repo_ans { self.repo_answered.insert(task.clone()); } else { self.repo_answered.shift_remove(&task); }
-            for (set, now) in [(&mut self.sets.answered, db_ans || repo_ans), (&mut self.sets.pending, has("open"))] {
+            let raw_db_ans = has("merged");
+            if raw_db_ans { self.db_answered.insert(task.clone()); } else { self.db_answered.shift_remove(&task); }
+            let raw_repo_ans = raw_repo_answers(ctx, &task)?;
+            if raw_repo_ans { self.repo_answered.insert(task.clone()); } else { self.repo_answered.shift_remove(&task); }
+            let effective_ans = !is_reopened && (raw_db_ans || raw_repo_ans);
+            for (set, now) in [(&mut self.sets.answered, effective_ans), (&mut self.sets.pending, has("open"))] {
                 if now != set.contains(&task) {
                     let set = Arc::make_mut(set);
                     if now { set.insert(task.clone()); } else { set.shift_remove(&task); }

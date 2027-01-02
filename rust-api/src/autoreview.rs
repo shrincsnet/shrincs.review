@@ -1505,6 +1505,61 @@ fn neighbour_to_json(ctx: &Ctx, n: &NeighbourEntry, body_cap: usize) -> Value {
     json!({ "id": n.id, "text": envelope(ctx, trimmed, &n.id, n.author, None) })
 }
 
+fn source_lead_task_for_job(
+    ctx: &Ctx,
+    repo: &RepoContent,
+    record: &RecordFile,
+) -> Res<Option<(String, Vec<String>, Vec<String>, String)>> {
+    let Some(task_id) = record.str("task").filter(|t| t.starts_with("TASK-")) else {
+        return Ok(None);
+    };
+    if let Some((kind, title, scope, subject, targets_json, _baseline, pins_json)) = ctx.db.get::<(String, String, String, Option<String>, String, String, String)>(
+        "SELECT kind, title, scope, subject, targets, baseline, pins FROM tasks WHERE id = ?",
+        [task_id],
+    )? {
+        if kind != "lead-research" {
+            return Ok(None);
+        }
+        let targets = crate::util::strings(Some(&crate::util::parse_json(Some(&targets_json))));
+        let mut pins = crate::tasks::unique_pin_ids(&crate::util::strings(Some(&crate::util::parse_json(Some(&pins_json)))));
+        if pins.is_empty() && !targets.is_empty() {
+            pins = crate::implementers::ask_target_pins(ctx, &targets);
+        }
+        let mut text = format!("Title: {title}\nScope: {scope}");
+        if let Some(subj) = subject.as_deref()
+            && let Some(ask_id) = subj.strip_suffix("#question").or_else(|| subj.strip_suffix("#focus"))
+            && let Some(body) = ctx.db.get::<String>("SELECT body FROM implementer_entries WHERE id = ?", [ask_id])?
+        {
+            text.push_str(&format!("\nQuestion ({ask_id}):\n{body}"));
+        }
+        return Ok(Some((task_id.to_owned(), targets, pins, text)));
+    }
+    if let Some(rt) = repo.tasks.iter().find(|t| t.id() == task_id && t.str("kind") == Some("lead-research")) {
+        let targets = rt.strings("targets");
+        let mut pins: Vec<String> = rt
+            .get("pins")
+            .and_then(crate::checker::packed_json::Json::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p.as_str().or_else(|| p.get("pin").and_then(crate::checker::packed_json::Json::as_str)))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        pins = crate::tasks::unique_pin_ids(&pins);
+        if pins.is_empty() && !targets.is_empty() {
+            pins = crate::implementers::ask_target_pins(ctx, &targets);
+        }
+        let mut text = format!("Title: {}\nScope: {}", rt.str("title").unwrap_or(""), rt.str("scope").unwrap_or(""));
+        if !rt.body.is_empty() {
+            let body_excerpt: String = rt.body.chars().take(2_500).collect();
+            text.push_str(&format!("\n{body_excerpt}"));
+        }
+        return Ok(Some((task_id.to_owned(), targets, pins, text)));
+    }
+    Ok(None)
+}
+
 /// The `AutoReviewJob` sent to the Lambda. `now` defaults to `ctx.now()`.
 pub fn build_job(ctx: &Ctx, j: &JobRow, budget_micros: f64, now: Ms) -> Res<Value> {
     let repo = ctx.repo.as_ref().ok_or_else(|| Error::Internal("no content imported".into()))?;
@@ -1546,11 +1601,26 @@ pub fn build_job(ctx: &Ctx, j: &JobRow, budget_micros: f64, now: Ms) -> Res<Valu
     } else {
         vec![]
     };
+    let raw_source_task = if bundle.is_some() {
+        source_lead_task_for_job(ctx, repo, record)?
+    } else {
+        None
+    };
     let mut job = json!({
         "job_id": j.id, "kind": j.kind, "object": j.object, "content_hash": j.content_hash, "record": envelope(ctx, &text, &j.object, author, None),
         "citations": citations_for(repo, record),
         "neighbours": raw_neighbours.iter().map(|n| neighbour_to_json(ctx, n, 1_200)).collect::<Vec<_>>(),
     });
+    if let Some((ref st_id, ref st_targets, ref st_pins, ref st_text)) = raw_source_task {
+        let trimmed = truncate_json_bytes(st_text, 4_000);
+        job["source_task"] = json!({
+            "id": st_id,
+            "kind": "lead-research",
+            "targets": st_targets,
+            "pins": st_pins,
+            "text": envelope(ctx, trimmed, st_id, None, None),
+        });
+    }
     if !reviews.is_empty() {
         job["reviews"] = reviews.into();
     }
@@ -1599,6 +1669,10 @@ pub fn build_job(ctx: &Ctx, j: &JobRow, budget_micros: f64, now: Ms) -> Res<Valu
         }
         if !fits(&job) && !raw_neighbours.is_empty() {
             job["neighbours"] = raw_neighbours.iter().map(|n| neighbour_to_json(ctx, n, 400)).collect::<Vec<_>>().into();
+        }
+        if !fits(&job) && let Some((ref st_id, _, _, ref st_text)) = raw_source_task {
+            let trimmed = truncate_json_bytes(st_text, 800);
+            job["source_task"]["text"] = envelope(ctx, trimmed, st_id, None, None);
         }
 
         // Pass 2: Soft-trim large attestation logs, swarm review bodies, and authoritative mirror_feedback bodies while
@@ -2065,6 +2139,49 @@ fn fail_job(ctx: &Ctx, j: &JobRow, error: &str, marker: &str, actual_micros: Opt
 
 // ---------------------------------------------------------------- result (HMAC /internal/events)
 
+/// Reconcile any single-answer / question task tied to a `FND-*` record after its designation changes
+/// (`dispatch-21` `reopen_disqualified_or_refuted_questions`, #284083).
+fn reconcile_finding_task_after_designation(ctx: &Ctx, object: &str, actor: &str, request_id: &str) -> Res {
+    crate::links::forget(&ctx.app);
+    let app = ctx.app.clone();
+    ctx.db.after_commit(move || crate::links::forget(&app));
+    if !object.starts_with("FND-") || !ctx.policy.on(&["dispatch", "reopen_disqualified_or_refuted_questions"]) {
+        return Ok(());
+    }
+    let mut task_ids: indexmap::IndexSet<String> = indexmap::IndexSet::new();
+    if let Some(b) = ctx.repo.as_deref().and_then(|r| bundle_of(r, object)) {
+        if let Some(t) = b.finding.str("task").filter(|t| t.starts_with("TASK-")) {
+            task_ids.insert(t.to_owned());
+        }
+        if let Some(lease) = b.finding.str("lease").filter(|l| !l.is_empty())
+            && let Some(t) = ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?
+        {
+            task_ids.insert(t);
+        }
+    }
+    for t in ctx.db.all::<String>(
+        "SELECT DISTINCT l.task FROM submissions s JOIN leases l ON l.id = s.lease WHERE s.finding_id = ?",
+        [object],
+    )? {
+        task_ids.insert(t);
+    }
+    if task_ids.is_empty() {
+        return Ok(());
+    }
+    let settle_all = || -> Res {
+        for task_id in &task_ids {
+            let _ = crate::tasks::settle_answered(ctx, task_id, request_id, actor, None)?;
+        }
+        Ok(())
+    };
+    if ctx.db.in_transaction() {
+        settle_all()?;
+    } else {
+        ctx.db.tx(settle_all)?;
+    }
+    Ok(())
+}
+
 /// Recompute outcomes, ledger and tiers after a designation changed (points and tiers re-check every time).
 pub fn resettle(ctx: &Ctx, request_id: &str) -> Res<i64> {
     let Some(repo) = &ctx.repo else { return Ok(0) };
@@ -2202,6 +2319,7 @@ pub fn apply_result(ctx: &Ctx, ev: &Object, request_id: &str) -> Res<Value> {
         return Ok(json!({ "job": j.id, "ignored": true, "state": state }));
     }
     let posted = if hook(ctx, "scheduleResettle", &[request_id.into()]) { 0 } else { resettle(ctx, request_id)? };
+    reconcile_finding_task_after_designation(ctx, &j.object, "system:auto-review", request_id)?;
     hook(ctx, "onResult", &[]);
     Ok(json!({ "job": j.id, "state": "done", "object": j.object, "verdict": v.verdict, "effect": effect, "advisory": proof_related, "ledger_posted": posted }))
 }
@@ -2233,7 +2351,9 @@ pub fn confirm_designation(ctx: &Ctx, object: &str, actor: &str, reason: &str, r
             reason: Some(js::slice(reason, 0, 500).into_owned()), request_id: request_id.into(), data: json!({ "confirmed_by": actor, "confirmed_at": now }),
         })
     })?;
-    Ok(json!({ "object": object, "confirmed": true, "ledger_posted": resettle(ctx, request_id)? }))
+    let ledger_posted = resettle(ctx, request_id)?;
+    reconcile_finding_task_after_designation(ctx, object, actor, request_id)?;
+    Ok(json!({ "object": object, "confirmed": true, "ledger_posted": ledger_posted }))
 }
 
 /// `shrincs-admin auto-review prover-verified <FND> --evidence "…"`: record that a completed proof development compiles
@@ -2260,6 +2380,7 @@ pub fn prover_verified(ctx: &Ctx, object: &str, actor: &str, evidence: &str, req
         })?;
         resettle(ctx, request_id)
     })?;
+    reconcile_finding_task_after_designation(ctx, object, actor, request_id)?;
     Ok(json!({ "object": object, "prover_verified": true, "ledger_posted": ledger_posted }))
 }
 
@@ -2277,7 +2398,9 @@ pub fn clear_designation(ctx: &Ctx, object: &str, actor: &str, reason: &str, req
             reason: Some(js::slice(reason, 0, 500).into_owned()), request_id: request_id.into(), ..Default::default()
         })
     })?;
-    Ok(json!({ "object": object, "cleared": true, "ledger_posted": resettle(ctx, request_id)? }))
+    let ledger_posted = resettle(ctx, request_id)?;
+    reconcile_finding_task_after_designation(ctx, object, actor, request_id)?;
+    Ok(json!({ "object": object, "cleared": true, "ledger_posted": ledger_posted }))
 }
 
 /// A failure recorded before the Lambda told rejections apart (session 23): Bedrock refused the request before any
