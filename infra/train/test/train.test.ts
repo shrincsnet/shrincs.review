@@ -2069,6 +2069,56 @@ describe("Train.cycle (ADR 5098)", () => {
     expect(result.second.pushed?.prs).toEqual([5]);
   });
 
+  it("fetches merge refs in the same groups as heads, and skips only the group that times out (2027-01-02)", async () => {
+    const base = setup([1, 2, 3, 4, 5]);
+    for (const p of [1, 2, 3, 4, 5]) {
+      const head = heads.get(p)!;
+      const merge = g(remote, "commit-tree", `${head}^{tree}`, "-p", base, "-p", head, "-m", "test merge");
+      g(remote, "update-ref", `refs/pull/${p}/merge`, merge);
+      g(remote, "update-ref", "-d", `refs/pull/${p}/head`);
+    }
+    const config = cfg("live", { fetchGroupSize: 2 });
+    const fetched: string[][] = [];
+    const flakyGit = Layer.sync(TrainGit.Service, () => {
+      const real = TrainGit.make(config.mirrorDir);
+      return {
+        ...real,
+        run: (args: readonly string[], opts?: Parameters<typeof real.run>[1]) => {
+          const refs = args[0] === "fetch" ? args.filter((a) => a.startsWith("+") && a.endsWith("/merge")).map((a) => a.slice(1).split(":")[0]!) : [];
+          if (refs.length === 0) return real.run(args, opts);
+          fetched.push(refs);
+          return refs.includes("refs/pull/5/merge")
+            ? Effect.fail(new TrainGit.GitCommandError({ command: "fetch", code: 1, stderr: "killed by SIGKILL after the 180 s timeout" }))
+            : real.run(args, opts);
+        },
+      };
+    });
+    const layer = Train.layer.pipe(
+      Layer.provide(Layer.mergeAll(
+        Layer.succeed(TrainConfigService, config),
+        flakyGit,
+        fakeGitHubLayer(() => [1, 2, 3, 4, 5].map((n) => pull(n))),
+        passLayer,
+        sinkLayer,
+        allGreenLayer,
+      )),
+    );
+    const r = await Effect.runPromise(
+      Effect.gen(function* () {
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+        return yield* t.cycle();
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(fetched).toEqual([
+      ["refs/pull/1/merge", "refs/pull/2/merge"],
+      ["refs/pull/3/merge", "refs/pull/4/merge"],
+      ["refs/pull/5/merge"],
+    ]);
+    expect([...(r.pushed?.prs ?? [])].sort()).toEqual([1, 2, 3, 4]);
+    expect(r.batch?.dropped).toEqual([{ number: 5, reason: "head-missing" }]);
+  });
+
   it("fails the cycle once more than MAX_SKIPPED_FETCHES fetches time out (2027-01-02)", async () => {
     setup([1, 2, 3, 4, 5]);
     const config = cfg("live", { fetchGroupSize: 1 });
