@@ -35,7 +35,7 @@ use crate::{
         excluded_misalignment_receipt_graveyard_ids, misalignment_deferred_promoted_drafts,
         misalignment_finding_origin_credit_with_task_pins, misalignment_origin_bonus_drafts,
     },
-    implementers::{QUESTION_SUFFIX, ask_target_pins_for_baseline, find_target_pins}, js, linked_accounts::linked_accounts,
+    implementers::{QUESTION_SUFFIX, ask_target_pins_for_baseline}, js, linked_accounts::linked_accounts,
     ops::{LedgerInput, post_ledger}, tasks::{derive_ctx_without_designations, memoized_reads}, util::{Error, Res, numbers, parse_json, strings},
 };
 use indexmap::IndexMap;
@@ -357,9 +357,6 @@ pub(crate) fn sqlite_lead_task_pin_families_for_ids(
             let non_con = strings(Some(&parse_json(Some(&targets)))).into_iter().filter(|t| !t.starts_with("CON-")).collect();
             rows.push((id, non_con, baseline, pins));
         }
-    }
-    if let Some(repo) = ctx.repo.as_deref() {
-        find_target_pins(repo, rows.iter().flat_map(|r| &r.1).map(String::as_str));
     }
     let mut out: HashMap<String, indexmap::IndexSet<String>> = HashMap::new();
     for (id, non_con, baseline, pins_json) in rows {

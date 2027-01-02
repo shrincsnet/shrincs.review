@@ -295,6 +295,7 @@ pub fn prepare_content_for_import(repo: &RepoContent, policy: &Policy) {
     review_subject_authors(repo);
     crate::autoreview::prepare_content_for_autoreview(repo);
     crate::settle::prepare_settlement_key(repo, policy);
+    crate::implementers::prepare_target_index(repo);
 }
 
 /// After the last step of an import: lets go of what only imports read. A later import of the same content makes it again.

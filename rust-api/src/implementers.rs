@@ -19,7 +19,7 @@ use indexmap::{IndexMap, IndexSet};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeSet, HashMap, HashSet}, sync::Arc};
+use std::{collections::{BTreeSet, HashSet}, sync::Arc};
 
 pub const IMPLEMENTER_LABEL: &str = "Implementer";
 
@@ -561,58 +561,86 @@ fn pin_ids_of_record(r: &RecordFile) -> Vec<String> {
     r.get("pins").and_then(Json::as_array).into_iter().flatten().filter_map(|p| p.get("pin")?.as_str().map(str::to_owned)).collect()
 }
 
-fn collect_target_pins(by_id: &mut HashMap<String, Vec<String>>, wanted: &HashSet<&str>, r: &RecordFile) {
-    if wanted.contains(r.id()) && !by_id.contains_key(r.id()) {
-        by_id.insert(r.id().to_owned(), pin_ids_of_record(r));
-    }
-}
-
 /// Pin IDs cited by the targets' own records (graph nodes, findings, baseline pins, ...), normalized to
 /// `repo.baseline_current` and deduplicated in target order (#183271, #164867, #186045, #173005).
 pub fn ask_target_pins(ctx: &Ctx, targets: &[String]) -> Vec<String> {
     ask_target_pins_for_baseline(ctx, targets, None)
 }
 
-/// The pins that the record with each ID cites (None: no such record), kept per content. Finding them reads every record on
-/// `main`, more than 600,000, and settlement asks for the targets of thousands of question tasks.
-#[derive(Default)]
-struct TargetPins(parking_lot::Mutex<HashMap<String, Option<Arc<Vec<String>>>>>);
+/// Where each record that can be a target is, by a hash of its ID, made once per content. Each target not asked about before
+/// took a pass over every record on `main`, more than 600,000, often while the writer was held.
+struct TargetIndex {
+    /// (hash of the ID, place in the order of `target_lists`), ascending: of two records with one ID the earlier comes first.
+    by_hash: Vec<(u64, u32)>,
+    /// Where each list of `target_lists` ends in that order.
+    ends: [usize; 9],
+}
 
-/// Looks up all of `targets` that are not known yet, in one pass. For a caller with many tasks, before it asks for each.
-pub fn find_target_pins<'a>(repo: &RepoContent, targets: impl Iterator<Item = &'a str>) {
-    let known = repo.memo.get(TargetPins::default);
-    let wanted: HashSet<&str> = { let known = known.0.lock(); targets.filter(|t| !known.contains_key(*t)).collect() };
-    if wanted.is_empty() {
-        return;
+fn target_hash(id: &str) -> u64 {
+    use std::hash::BuildHasher;
+    rustc_hash::FxBuildHasher.hash_one(id)
+}
+
+/// The lengths of the lists in the order in which a record with an ID wins: pins, nodes, findings, graveyard, leads, tasks,
+/// reviews, decisions, coverage.
+fn target_lists(repo: &RepoContent) -> [usize; 9] {
+    [repo.pins.len(), repo.nodes.len(), repo.findings.len(), repo.graveyard.len(), repo.leads.len(), repo.tasks.len(), repo.reviews.len(), repo.decisions.len(), repo.coverage.len()]
+}
+
+impl TargetIndex {
+    fn of(repo: &RepoContent) -> TargetIndex {
+        crate::checker::finding_scope::FullPasses::add(repo);
+        let mut end = 0;
+        let ends = target_lists(repo).map(|n| { end += n; end });
+        let records = repo.pins.iter().chain(&repo.nodes).chain(repo.findings.iter().map(|b| &b.finding))
+            .chain(&repo.graveyard).chain(&repo.leads).chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage);
+        let mut by_hash: Vec<(u64, u32)> = Vec::with_capacity(end);
+        by_hash.extend((0u32..).zip(records).map(|(i, r)| (target_hash(r.id()), i)));
+        by_hash.sort_unstable();
+        TargetIndex { by_hash, ends }
     }
-    crate::checker::finding_scope::FullPasses::add(repo);
-    let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
-    for p in &repo.pins {
-        if wanted.contains(p.id()) {
-            by_id.insert(p.id().to_owned(), vec![p.id().to_owned()]);
+
+    fn record<'a>(&self, repo: &'a RepoContent, at: usize) -> &'a RecordFile {
+        let list = self.ends.partition_point(|&end| end <= at);
+        let i = if list == 0 { at } else { at - self.ends[list - 1] };
+        match list {
+            0 => &repo.pins[i],
+            1 => &repo.nodes[i],
+            2 => &repo.findings[i].finding,
+            3 => &repo.graveyard[i],
+            4 => &repo.leads[i],
+            5 => &repo.tasks[i],
+            6 => &repo.reviews[i],
+            7 => &repo.decisions[i],
+            _ => &repo.coverage[i],
         }
     }
-    for r in &repo.nodes {
-        collect_target_pins(&mut by_id, &wanted, r);
+
+    /// The pins that the first record with this ID cites; a baseline pin stands for itself. None without such a record.
+    fn pins(&self, repo: &RepoContent, id: &str) -> Option<Vec<String>> {
+        let hash = target_hash(id);
+        let start = self.by_hash.partition_point(|&(h, _)| h < hash);
+        self.by_hash[start..].iter().take_while(|&&(h, _)| h == hash).find_map(|&(_, at)| {
+            let r = self.record(repo, at as usize);
+            (r.id() == id).then(|| if (at as usize) < self.ends[0] { vec![id.to_owned()] } else { pin_ids_of_record(r) })
+        })
     }
-    for b in &repo.findings {
-        collect_target_pins(&mut by_id, &wanted, &b.finding);
-    }
-    for r in repo.graveyard.iter().chain(&repo.leads).chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage) {
-        collect_target_pins(&mut by_id, &wanted, r);
-    }
-    known.0.lock().extend(wanted.into_iter().map(|t| (t.to_owned(), by_id.remove(t).map(Arc::new))));
+}
+
+fn target_index(repo: &RepoContent) -> Arc<TargetIndex> {
+    repo.memo.get(|| TargetIndex::of(repo))
+}
+
+/// Makes the index of targets off the writer.
+pub(crate) fn prepare_target_index(repo: &RepoContent) {
+    target_index(repo);
 }
 
 /// Same as [`ask_target_pins`], normalizing derived pins against `baseline` (or `repo.baseline_current` when `None`).
 pub fn ask_target_pins_for_baseline(ctx: &Ctx, targets: &[String], baseline: Option<&str>) -> Vec<String> {
     let Some(repo) = ctx.repo.as_ref().filter(|_| !targets.is_empty()) else { return vec![] };
-    find_target_pins(repo, targets.iter().map(String::as_str));
-    let pins: Vec<String> = {
-        let known = repo.memo.get(TargetPins::default);
-        let known = known.0.lock();
-        targets.iter().filter_map(|t| known.get(t)?.as_deref()).flatten().cloned().collect()
-    };
+    let index = target_index(repo);
+    let pins: Vec<String> = targets.iter().filter_map(|t| index.pins(repo, t)).flatten().collect();
     let target_baseline = baseline.filter(|b| !b.is_empty()).unwrap_or(&repo.baseline_current);
     normalize_pins_for_baseline(repo, target_baseline, &pins)
 }
@@ -1416,4 +1444,58 @@ pub fn read_index() -> Value {
         },
         "never": ["secrets", "the platform's private vulnerability reports", "contributors' private fields (emails, address hashes)"],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checker::{finding_scope::FullPasses, model::FindingBundle};
+
+    fn file(id: &str, pin: &str) -> Arc<RecordFile> {
+        Arc::new(RecordFile { path: String::new(), data: json!({ "id": id, "pins": [{ "pin": pin }, { "path": "none" }] }).into(), body: "".into() })
+    }
+
+    /// What the pass over every record found for one target.
+    fn by_scanning(repo: &RepoContent, id: &str) -> Option<Vec<String>> {
+        if repo.pins.iter().any(|p| p.id() == id) {
+            return Some(vec![id.to_owned()]);
+        }
+        repo.nodes.iter().chain(repo.findings.iter().map(|b| &b.finding)).chain(&repo.graveyard).chain(&repo.leads)
+            .chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage)
+            .find(|r| r.id() == id).map(|r| pin_ids_of_record(r))
+    }
+
+    #[test]
+    fn the_target_index_finds_what_a_pass_over_every_record_finds() {
+        let empty = RepoContent::default();
+        assert_eq!(target_index(&empty).pins(&empty, "X"), None);
+        // ID `k` is in list `k` and in every later one, twice in each. Leads stay empty.
+        let ids = |list: usize| (0..=list).flat_map(|k| [file(&format!("ID-{k}"), &format!("P{list}a")), file(&format!("ID-{k}"), &format!("P{list}b"))]).collect::<Vec<_>>();
+        let mut repo = RepoContent {
+            pins: ids(0), nodes: ids(1), graveyard: ids(3), tasks: ids(5), reviews: ids(6), decisions: ids(7), coverage: ids(8),
+            findings: ids(2).into_iter().map(|finding| FindingBundle { dir: String::new(), finding, reviews: vec![], decisions: vec![], withdrawal: None, evidence: vec![] }).collect(),
+            ..Default::default()
+        };
+        repo.coverage.push(Arc::new(RecordFile { path: String::new(), data: json!({ "pins": [{ "pin": "nameless" }] }).into(), body: "".into() }));
+        let mut index = TargetIndex::of(&repo);
+        for id in (0..10).map(|k| format!("ID-{k}")).chain([String::new()]) {
+            assert_eq!(index.pins(&repo, &id), by_scanning(&repo, &id), "{id}");
+        }
+        assert_eq!(index.pins(&repo, "ID-4"), Some(vec!["P5a".to_owned()]));
+        // Records whose IDs share a hash are told apart by the IDs themselves.
+        let hash = target_hash("ID-8");
+        index.by_hash.iter_mut().for_each(|e| e.0 = hash);
+        index.by_hash.sort_unstable();
+        assert_eq!(index.pins(&repo, "ID-8"), Some(vec!["P8a".to_owned()]));
+    }
+
+    #[test]
+    fn targets_take_one_pass_per_content() {
+        let repo = RepoContent { tasks: vec![file("TASK-1", "P")], ..Default::default() };
+        prepare_target_index(&repo);
+        for id in ["TASK-1", "TASK-2", "TASK-3"] {
+            target_index(&repo).pins(&repo, id);
+        }
+        assert_eq!(FullPasses::count(&repo), 1);
+    }
 }

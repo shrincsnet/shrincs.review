@@ -3358,6 +3358,7 @@ pub fn warm_work_packet_caches(ctx: &Ctx) {
     let _ = repo.memo.get(|| TaskAt::of(repo));
     let _ = repo.memo.get(|| ReviewsBySubject::of(repo));
     let _ = repo.memo.get(|| RecordsByLease::of(repo));
+    crate::implementers::prepare_target_index(repo);
     let _ = crate::dedup::repo_title_index(repo, &ctx.policy);
     let _ = follow_up_leads(repo);
     for kind in [
