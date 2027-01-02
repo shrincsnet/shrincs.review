@@ -41,6 +41,7 @@ export function gitVersion(repoRoot: string): string {
 }
 
 export const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const HEX64 = /^[0-9a-f]{64}$/;
 
 /** Strip the checkout directory from Bun's synthesized CJS `__filename`/`__dirname` bindings for reproducible builds across worktrees. */
 export function stripBuildRootFromBundle(source: string, cwd: string): string {
