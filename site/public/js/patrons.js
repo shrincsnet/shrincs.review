@@ -404,10 +404,48 @@
     return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   }
 
-  // Expose pure QR encoder on globalThis for unit tests.
+  function resolveInvoicePollTransition(stateRaw, data) {
+    var s = String((data && (data.status || data.state)) || stateRaw || "pending").toLowerCase();
+    if (s === "settled" || s === "paid" || s === "confirmed" || s === "completed") {
+      if (data && data.grant_credited === true) {
+        return {
+          phase: "credited",
+          badgeState: "settled",
+          badgeText: "Settled · grant active",
+        };
+      }
+      if (data && data.quarantined === true) {
+        return {
+          phase: "quarantined",
+          badgeState: "standby",
+          badgeText: "Settled · queued for review",
+        };
+      }
+      return {
+        phase: "settling_grant",
+        badgeState: "pending",
+        badgeText: "Payment settled · confirming grant…",
+      };
+    }
+    if (s === "expired" || s === "invalid" || s === "failed") {
+      return {
+        phase: "expired",
+        badgeState: "expired",
+        badgeText: "Invoice " + s,
+      };
+    }
+    return {
+      phase: "pending",
+      badgeState: "pending",
+      badgeText: s === "confirming" || s === "processing" ? "Confirming payment…" : "Awaiting payment",
+    };
+  }
+
+  // Expose pure QR encoder and invoice receipt transition logic on globalThis for unit tests.
   globalThis.ShrincsPatronsQr = {
     encodeQrMatrix: encodeQrMatrix,
     qrSvgDataUri: qrSvgDataUri,
+    resolveInvoicePollTransition: resolveInvoicePollTransition,
   };
 
   if (typeof document === "undefined") return;
@@ -919,22 +957,13 @@
     }
   }
 
-  function updateInvoiceStatusBadge(stateRaw) {
-    if (!invoiceStateEl) return;
-    var s = String(stateRaw || "pending").toLowerCase();
-    if (s === "settled" || s === "paid" || s === "confirmed" || s === "completed") {
-      invoiceStateEl.setAttribute("data-state", "settled");
-      invoiceStateEl.textContent = "Settled · grant active";
-      return "settled";
+  function updateInvoiceStatusBadge(stateRaw, data) {
+    var resolved = resolveInvoicePollTransition(stateRaw, data);
+    if (invoiceStateEl) {
+      invoiceStateEl.setAttribute("data-state", resolved.badgeState);
+      invoiceStateEl.textContent = resolved.badgeText;
     }
-    if (s === "expired" || s === "invalid" || s === "failed") {
-      invoiceStateEl.setAttribute("data-state", "expired");
-      invoiceStateEl.textContent = "Invoice " + s;
-      return "expired";
-    }
-    invoiceStateEl.setAttribute("data-state", "pending");
-    invoiceStateEl.textContent = s === "confirming" || s === "processing" ? "Confirming payment…" : "Awaiting payment";
-    return "pending";
+    return resolved.phase;
   }
 
   function startInvoicePoll(invoiceId, patronId) {
@@ -948,8 +977,8 @@
         })
         .then(function (data) {
           if (!data || typeof data !== "object") return;
-          var nextState = updateInvoiceStatusBadge(data.status || data.state);
-          if (nextState === "settled") {
+          var nextPhase = updateInvoiceStatusBadge(data.status || data.state, data);
+          if (nextPhase === "credited") {
             stopInvoicePoll();
             setStatusMessage(
               checkoutStatus,
@@ -959,7 +988,19 @@
             if (patronId && PATRON_ID_RE.test(patronId)) {
               loadPatronTracker(patronId, true);
             }
-          } else if (nextState === "expired") {
+          } else if (nextPhase === "quarantined") {
+            stopInvoicePoll();
+            var qrnRef = typeof data.quarantine_id === "string" && data.quarantine_id ? " (" + data.quarantine_id + ")" : "";
+            setStatusMessage(
+              checkoutStatus,
+              "Payment settled; receipt retained for operator review" + qrnRef + " before grant activation.",
+            );
+          } else if (nextPhase === "settling_grant") {
+            setStatusMessage(
+              checkoutStatus,
+              "Payment settled — confirming FIFO compute grant credit for " + patronId + "…",
+            );
+          } else if (nextPhase === "expired") {
             stopInvoicePoll();
             setStatusMessage(checkoutStatus, "Invoice expired before payment completed. Generate a fresh invoice to continue.", "error");
           }
@@ -980,7 +1021,7 @@
     var bip21 = String(inv.bip21 || inv.payment_uri || (onchainAddr ? "bitcoin:" + onchainAddr : ""));
 
     if (invoicePatronIdEl) invoicePatronIdEl.textContent = patronId;
-    var normState = updateInvoiceStatusBadge(inv.status || inv.state || "pending");
+    var normState = updateInvoiceStatusBadge(inv.status || inv.state || "pending", inv);
 
     if (invoiceSummaryEl) {
       var parts = ["$" + Number(requestedAmountUsd).toFixed(2) + " sponsorship"];
@@ -1028,7 +1069,7 @@
       }
     }
 
-    if (normState === "pending" && invoiceId) {
+    if ((normState === "pending" || normState === "settling_grant") && invoiceId) {
       startInvoicePoll(invoiceId, patronId);
     }
   }

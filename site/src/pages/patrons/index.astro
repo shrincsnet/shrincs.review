@@ -141,8 +141,10 @@ const totalsBreakdown = patronKindBreakdown(totals.by_kind);
           <code>REV-*</code>/<code>DEC-*</code> ID reservation refusal, <code>patron_funding.disallowed-kind</code> schema validation, and corpus indexer filtering.
         </p>
         <p class="muted">
-          <strong>Prize &amp; leaderboard isolation:</strong> Patron-sponsored runs earn zero contributor centipoints and zero weekly 0.10 BTC prize lottery tickets
-          (<code>governance/unranked.yaml</code>). Embargoed security findings count immediately toward your Patron totals under a sanitized
+          <strong>Prize &amp; leaderboard isolation:</strong> <code>{PATRON_BOT_LOGIN}</code> is listed in
+          <code>governance/unranked.yaml</code>, excluding Patron-sponsored runs from competitive{" "}
+          <a href="/leaderboards/">leaderboard</a> rankings and weekly 0.10 BTC prize lottery draws while preserving full public record attribution.
+          Embargoed security findings count immediately toward your Patron totals under a sanitized
           <code>REDACTED</code> placeholder until coordinated disclosure lifts.
         </p>
       </div>
@@ -232,7 +234,9 @@ const totalsBreakdown = patronKindBreakdown(totals.by_kind);
                 autocomplete="off"
                 data-checkout-handle
               />
-              <p class="pat-hint">1–64 chars (<code>A-Z a-z 0-9 _ . - @</code> and spaces); omit to stay PAT-only.</p>
+              <p class="pat-hint">
+                1–64 chars (<code>A-Z a-z 0-9 _ . - @</code> and spaces); leave blank to keep this grant PAT-only (even when topping up an existing ID).
+              </p>
             </div>
 
             <div class="pat-field pat-field--full">

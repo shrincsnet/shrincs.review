@@ -233,6 +233,10 @@ describe("site/public/js/patrons.js: zero-dependency ISO/IEC 18004 QR Code SVG g
   const qrApi = sandbox.ShrincsPatronsQr as {
     encodeQrMatrix: (text: string) => { version: number; size: number; modules: boolean[][] } | null;
     qrSvgDataUri: (text: string) => string | null;
+    resolveInvoicePollTransition: (
+      stateRaw: string,
+      data?: Record<string, unknown>,
+    ) => { phase: string; badgeState: string; badgeText: string };
   };
 
   it("encodes BIP21 on-chain URIs and long BOLT11 Lightning invoices with valid finder/timing patterns and zero inline styles", () => {
@@ -270,5 +274,46 @@ describe("site/public/js/patrons.js: zero-dependency ISO/IEC 18004 QR Code SVG g
     expect(decodedSvg).toContain('fill="#000000"');
     expect(decodedSvg).not.toContain("style=");
     expect(decodedSvg).not.toContain("<script");
+  });
+
+  it("distinguishes settled payment awaiting grant credit from active credited grant and quarantined review receipts", () => {
+    // Settled on BTCPay before intake webhook finishes -> never prematurely claim grant active!
+    expect(qrApi.resolveInvoicePollTransition("settled", { status: "settled", grant_credited: false })).toEqual({
+      phase: "settling_grant",
+      badgeState: "pending",
+      badgeText: "Payment settled · confirming grant…",
+    });
+
+    // Settled and quarantined -> explicit review status without claiming active grant
+    expect(
+      qrApi.resolveInvoicePollTransition("settled", {
+        status: "settled",
+        grant_credited: false,
+        quarantined: true,
+        quarantine_id: "QRN-123",
+      }),
+    ).toEqual({
+      phase: "quarantined",
+      badgeState: "standby",
+      badgeText: "Settled · queued for review",
+    });
+
+    // Settled AND grant_credited === true -> grant active!
+    expect(
+      qrApi.resolveInvoicePollTransition("settled", {
+        status: "settled",
+        grant_credited: true,
+        grant_id: "GRT-123",
+      }),
+    ).toEqual({
+      phase: "credited",
+      badgeState: "settled",
+      badgeText: "Settled · grant active",
+    });
+
+    const patronsAstro = readFileSync(join(SITE_ROOT, "src/pages/patrons/index.astro"), "utf8");
+    expect(patronsAstro).not.toContain("zero contributor centipoints");
+    expect(patronsAstro).toContain("governance/unranked.yaml");
+    expect(patronsAstro).toContain("even when topping up an existing ID");
   });
 });
