@@ -65,10 +65,17 @@ test.describe("/patrons/ public supporter experience & CTAs (ADR 5101)", () => {
     });
     await page.route("**/api/v1/patron-checkout/invoices/inv_test_001", async (route) => {
       pollCalls++;
+      const credited = pollCalls >= 2;
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ invoice_id: "inv_test_001", patron_id: "PAT-000777", status: "settled" }),
+        body: JSON.stringify({
+          invoice_id: "inv_test_001",
+          patron_id: "PAT-000777",
+          status: "settled",
+          grant_credited: credited,
+          grant_id: credited ? "GRT-test001" : null,
+        }),
       });
     });
     await page.route("**/api/v1/patron-live/patrons/PAT-000777", async (route) => {
@@ -136,9 +143,9 @@ test.describe("/patrons/ public supporter experience & CTAs (ADR 5101)", () => {
     await expect(page.locator("[data-qr-bolt11-img]")).toHaveAttribute("src", /^data:image\/svg\+xml;charset=utf-8,/);
     await expect(page.locator("[data-qr-bip21-img]")).toHaveAttribute("src", /^data:image\/svg\+xml;charset=utf-8,/);
 
-    // 3s settlement poll transitions badge to Settled and auto-loads Section C tracker with both live slice & corpus records
+    // First 3s poll sees settled payment awaiting intake credit; second poll sees grant_credited: true and auto-loads Section C tracker
     await expect.poll(() => pollCalls, { timeout: 6000 }).toBeGreaterThanOrEqual(1);
-    await expect(page.locator("[data-invoice-state]")).toContainText("Settled");
+    await expect(page.locator("[data-invoice-state]")).toHaveText("Settled · grant active", { timeout: 8000 });
     const tracker = page.locator("[data-patron-tracker-result]");
     await expect(tracker).toBeVisible();
     await expect(tracker).toContainText("cipher_patron (PAT-000777)");
