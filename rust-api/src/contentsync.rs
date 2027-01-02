@@ -146,6 +146,12 @@ struct Etags {
     pending: Option<Option<String>>,
 }
 
+/// Ten minutes at 30 s a request. The archive holds every record and grows with them: 742 MB took 122 s on 2027-01-02, when the limit was
+/// 120 s, so most syncs failed.
+const TARBALL_TOTAL: u32 = 20;
+/// A download that stands still gives its turn back (`App::heavy_turn`) long before that.
+const TARBALL_SILENCE: u32 = 4;
+
 /// GitHub REST, unauthenticated or with a read-only token; ETag on the main lookup so the timer costs no rate limit.
 pub struct GitHubContentFetcher {
     pub http: Http,
@@ -155,7 +161,8 @@ pub struct GitHubContentFetcher {
     /// Without one the requests are anonymous, and GitHub allows 60 of those an hour per address: on 2026-12-13 a busy merge
     /// queue used them up and every sync failed with HTTP 403.
     pub token: Option<ReadCredential>,
-    /// Of one request, its credential and body included; four times as long for the tarball.
+    /// Of one request, its credential and body included. The tarball has `TARBALL_TOTAL` times as long, and ends when nothing came for
+    /// `TARBALL_SILENCE` times as long.
     pub timeout: Duration,
     /// Maximum compressed tarball download size in bytes.
     pub max_tarball_bytes: u64,
@@ -229,7 +236,8 @@ impl GitHubContentFetcher {
     }
 
     async fn download(&self, path: &str, chunks: mpsc::Sender<bytes::Bytes>) -> Result<(), Failure> {
-        let response = self.open(path, None).await?;
+        let silence = TARBALL_SILENCE * self.timeout;
+        let response = within(silence, async { Ok(self.open(path, None).await) }).await??;
         if !response.status().is_success() {
             return Err(Failure::Status(response.status().as_u16()));
         }
@@ -238,7 +246,7 @@ impl GitHubContentFetcher {
         }
         let mut downloaded: u64 = 0;
         let mut body = response.bytes_stream();
-        while let Some(chunk) = body.next().await {
+        while let Some(chunk) = within(silence, async { Ok(body.next().await) }).await? {
             let chunk = chunk.map_err(|_| Failure::Fault(Fault::Body))?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
             if downloaded > self.max_tarball_bytes {
@@ -314,7 +322,7 @@ impl ContentFetcher for GitHubContentFetcher {
                 Ok(())
             });
             let out = tokio::select! {
-                out = self.get(&path, 4 * self.timeout, self.download(&path, chunks)) => out,
+                out = self.get(&path, TARBALL_TOTAL * self.timeout, self.download(&path, chunks)) => out,
                 () = stop.wait() => Err(SyncError::new(format!("{path}: aborted"))),
             };
             let written = writer.await;

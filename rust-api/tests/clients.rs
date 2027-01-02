@@ -574,7 +574,7 @@ async fn the_tarball_follows_the_redirect_without_the_token() {
 }
 
 #[tokio::test]
-async fn a_tarball_has_four_times_as_long_and_a_stop_cuts_it() {
+async fn a_tarball_that_stands_still_ends_and_a_stop_cuts_it() {
     let f = Fake::new(|_| Answer::Stall(vec![7; 1000])).await;
     let (t, b) = (common::Temp::new(), "b".repeat(40));
     let dest = t.join("x.tgz");
@@ -590,6 +590,26 @@ async fn a_tarball_has_four_times_as_long_and_a_stop_cuts_it() {
     let f = Fake::new(|_| Answer::Http(200, vec![], vec![0; 100_000])).await;
     let e = content(&f, None, LONG).tarball_to_file(&b, &t.join("no/such/dir"), &Stop::default()).await.unwrap_err();
     assert_eq!(e.message, format!("tarball/{b}: request failed"));
+}
+
+/// More than 120 s of steady download ended every sync on 2027-01-02.
+#[tokio::test]
+async fn a_slow_tarball_arrives_whole_within_twenty_times_as_long() {
+    let (t, b, limit) = (common::Temp::new(), "b".repeat(40), Duration::from_millis(100));
+    let dest = t.join("x.tgz");
+    // 800 ms in all: longer than it may be silent (400 ms), and never silent for long.
+    let f = Fake::new(|_| Answer::Drip(Some(16), Duration::from_millis(50), vec![7; 1000])).await;
+    let at = Instant::now();
+    content(&f, None, limit).tarball_to_file(&b, &dest, &Stop::default()).await.unwrap();
+    assert!(at.elapsed() > 7 * limit);
+    assert_eq!(std::fs::read(&dest).unwrap(), [7; 16_000]);
+    // One that never ends does not keep the turn.
+    let f = Fake::new(|_| Answer::Drip(None, Duration::from_millis(50), vec![7; 1000])).await;
+    let at = Instant::now();
+    let e = content(&f, None, limit).tarball_to_file(&b, &dest, &Stop::default()).await.unwrap_err();
+    assert_eq!(e.message, format!("tarball/{b}: request timed out"));
+    assert!((2000..4000).contains(&at.elapsed().as_millis()));
+    f.wait_cut(1).await;
 }
 
 // ---- Lambda ---------------------------------------------------------------------------------------------------------------------------
