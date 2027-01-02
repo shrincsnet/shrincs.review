@@ -59,6 +59,10 @@ export interface TrainConfig {
   readonly fetchGroupSize?: number;
   /** PR-head `git fetch` groups in flight at once (default `FETCH_CONCURRENCY`). */
   readonly fetchConcurrency?: number;
+  /** Fallback merge refs fetched per cycle (default `MERGE_REF_FETCH_MAX`). */
+  readonly mergeRefFetchMax?: number;
+  /** Time per cycle for fetching fallback merge refs (ms; default `MERGE_REF_FETCH_BUDGET_MS`). */
+  readonly mergeRefFetchBudgetMs?: number;
   /** Skip the geometric repack above this many packs (default `GEOMETRIC_REPACK_MAX_PACKS`). */
   readonly geometricRepackMaxPacks?: number;
   /** Pause between scan pages (ms). */
@@ -356,6 +360,19 @@ export const FETCH_GROUP_SIZE = 40;
  */
 export const FETCH_CONCURRENCY = 3;
 /**
+ * Bounds on fetching `refs/pull/<n>/merge` for PRs whose head ref GitHub omits. On 2027-01-02 about 680 PRs were in
+ * that state. Fetched in the groups heads use, every group of 40 hit the 180 s timeout while groups of 10 took 5-10 s,
+ * and the first cycle spent over 20 minutes there with every other PR waiting. So merge refs go in groups of
+ * `FALLBACK_FETCH_GROUP_SIZE`, at most `MERGE_REF_FETCH_MAX` a cycle and within `MERGE_REF_FETCH_BUDGET_MS`. The rest
+ * wait for later cycles. The budget is below the 180 s that one fetch of them all used to cost each cycle.
+ */
+export const MERGE_REF_FETCH_MAX = 150;
+export const MERGE_REF_FETCH_BUDGET_MS = 120_000;
+/** Time one group of merge refs gets. */
+export const MERGE_REF_GROUP_TIMEOUT_MS = 60_000;
+/** No group starts with less than this share of a group's time left in the budget. */
+const MERGE_REF_MIN_START_SHARE = 0.5;
+/**
  * Time a live `git push` of `main` gets. On 2026-12-25 17:18Z an 834-PR push (~52.8 MB uploaded) hit git's 180 s
  * default timeout and was SIGKILLed right as GitHub finished advancing `main`.
  */
@@ -625,6 +642,16 @@ export const layer = Layer.effect(
      * left it open with nobody told. Each cycle sends whatever step is still missing; the comment at most once.
      */
     const pendingCloses = new Map<number, PendingClose>();
+
+    /**
+     * PRs whose head ref GitHub omitted, with the fetch round in which their merge ref was last tried (0: never).
+     * The least recently tried go first, so PRs without a usable merge ref cannot hold back the others.
+     */
+    const mergeRefTried = new Map<number, number>();
+    let mergeRefRound = 0;
+    const mergeRefMax = Math.max(1, cfg.mergeRefFetchMax ?? MERGE_REF_FETCH_MAX);
+    const mergeRefOrder = (prs: readonly number[]): number[] =>
+      [...prs].sort((a, b) => (mergeRefTried.get(a) ?? 0) - (mergeRefTried.get(b) ?? 0) || a - b);
 
     const applyPull = (st: TrainInternalState, p: GqlPull, nowMs: number): void => {
       const v = evaluate(p, cfg.base, { allowMissingActionsAfterMs: cfg.allowMissingActionsAfterMs, nowMs });
@@ -1010,8 +1037,13 @@ export const layer = Layer.effect(
       // Non-retry candidates merge strictly oldest-first by PR number ascending (issue #259572) so lower-numbered
       // findings land on `main` ahead of newer duplicates even if an older PR's gate check re-ran more recently.
       const retry = (n: number) => (st.refused.get(n) === keyOf(st, n) ? 1 : 0);
-      return [...st.eligible.values()]
-        .filter((v) => !st.pushed.has(v.number) && !isParked(st, v.number, nowMs))
+      const ready = [...st.eligible.values()].filter((v) => !st.pushed.has(v.number) && !isParked(st, v.number, nowMs));
+      // PRs known to need a merge ref take no more places than one cycle fetches, and at most half a small batch,
+      // so the others still get in.
+      const mergeRefPlaces = Math.min(mergeRefMax, Math.ceil(allowance / 2));
+      const later = new Set(mergeRefOrder(ready.filter((v) => mergeRefTried.has(v.number)).map((v) => v.number)).slice(mergeRefPlaces));
+      return ready
+        .filter((v) => !later.has(v.number))
         .sort((a, b) => retry(a.number) - retry(b.number) || a.number - b.number)
         .slice(0, allowance)
         .map((v) => ({ number: v.number, headOid: v.headOid, title: v.title }));
@@ -1383,13 +1415,13 @@ export const layer = Layer.effect(
           for (const n of prs) yield* git.run(["update-ref", "-d", `refs/pull/${n}/${ref}`]);
         });
       const configuredGroupSize = Math.max(1, cfg.fetchGroupSize ?? FETCH_GROUP_SIZE);
-      const fetchChunk = (chunk: readonly number[], includeBase: boolean, writeGraph: boolean, ref: "head" | "merge") =>
+      const fetchChunk = (chunk: readonly number[], includeBase: boolean, writeGraph: boolean) =>
         Effect.gen(function* () {
           let wanted = [...chunk];
           for (;;) {
             const refspecs = [
               ...(includeBase ? [`+refs/heads/${cfg.base}:refs/heads/${cfg.base}`] : []),
-              ...wanted.map((n) => `+refs/pull/${n}/${ref}:refs/pull/${n}/${ref}`),
+              ...wanted.map((n) => `+refs/pull/${n}/head:refs/pull/${n}/head`),
             ];
             // Without a refspec git would fetch the remote's configured one: every branch.
             if (refspecs.length === 0) break;
@@ -1407,65 +1439,131 @@ export const layer = Layer.effect(
             const missing = yield* git.run(args, fetchOpts).pipe(
               Effect.as(undefined),
               Effect.catchTag("TrainGit.CommandError", (e) => {
-                const m = /couldn't find remote ref refs\/pull\/(\d+)\/(head|merge)/.exec(e.stderr);
-                const n = Number(m?.[1]);
-                return m?.[2] === ref && wanted.includes(n) ? Effect.succeed(n) : Effect.fail(e);
+                const n = Number(/couldn't find remote ref refs\/pull\/(\d+)\/head/.exec(e.stderr)?.[1]);
+                return wanted.includes(n) ? Effect.succeed(n) : Effect.fail(e);
               }),
             );
             if (missing === undefined) break;
-            if (ref === "head") missingHeads.push(missing);
+            missingHeads.push(missing);
             wanted = wanted.filter((n) => n !== missing);
             // `--prune` on the remaining refspecs does not remove a ref dropped from the fetch list. Clear it, or a later
-            // cycle would read this stale head before a newly fetched merge ref, or a merge ref gone remotely.
-            yield* git.run(["update-ref", "-d", `refs/pull/${missing}/${ref}`]);
+            // cycle would read this stale head before a newly fetched merge ref.
+            yield* git.run(["update-ref", "-d", `refs/pull/${missing}/head`]);
           }
         });
       // The base goes with the first group, so it is fetched even when there are no PRs.
       // Only pass `--write-commit-graph` on the final group so a 1,000-PR batch writes the commit-graph once rather
       // than 25 times across a 265k-ref mirror (#264966).
-      const fetchGroup = (list: readonly number[], ref: "head" | "merge", from: number, isFinalGroup: boolean) => {
-        const chunk = list.slice(from, from + configuredGroupSize);
-        const includeBase = ref === "head" && from === 0;
-        return fetchChunk(chunk, includeBase, isFinalGroup, ref).pipe(
+      const fetchGroup = (from: number, isFinalGroup: boolean) => {
+        const chunk = prs.slice(from, from + configuredGroupSize);
+        const includeBase = from === 0;
+        return fetchChunk(chunk, includeBase, isFinalGroup).pipe(
           Effect.catchTag("TrainGit.CommandError", (e) => {
             // Nothing can be built without the base, so that is never skipped.
             if (!fetchTimedOut(e) || chunk.length === 0) return Effect.fail(e);
             return Effect.gen(function* () {
-              if (includeBase) yield* fetchChunk([], true, false, ref);
-              if (chunk.length <= FALLBACK_FETCH_GROUP_SIZE) return yield* skipFetch(e, chunk, ref);
+              if (includeBase) yield* fetchChunk([], true, false);
+              if (chunk.length <= FALLBACK_FETCH_GROUP_SIZE) return yield* skipFetch(e, chunk, "head");
               yield* Effect.logWarning("train.fetch-group-split-retry").pipe(
-                Effect.annotateLogs({ from, size: chunk.length, sub_size: FALLBACK_FETCH_GROUP_SIZE, ref }),
+                Effect.annotateLogs({ from, size: chunk.length, sub_size: FALLBACK_FETCH_GROUP_SIZE }),
               );
               for (let sub = 0; sub < chunk.length; sub += FALLBACK_FETCH_GROUP_SIZE) {
                 const subChunk = chunk.slice(sub, sub + FALLBACK_FETCH_GROUP_SIZE);
                 const subFinal = isFinalGroup && sub + FALLBACK_FETCH_GROUP_SIZE >= chunk.length;
-                yield* fetchChunk(subChunk, false, subFinal, ref).pipe(
-                  Effect.catchTag("TrainGit.CommandError", (e) => skipFetch(e, subChunk, ref)),
+                yield* fetchChunk(subChunk, false, subFinal).pipe(
+                  Effect.catchTag("TrainGit.CommandError", (e) => skipFetch(e, subChunk, "head")),
                 );
               }
             });
           }),
         );
       };
-      const fetchAll = (list: readonly number[], ref: "head" | "merge") =>
-        Effect.gen(function* () {
-          const starts: number[] = [];
-          for (let from = 0; from === 0 || from < list.length; from += configuredGroupSize) starts.push(from);
-          const last = starts.pop()!;
-          // Every group but the last runs `fetchConcurrency` at a time (their refs never overlap); the last, which writes
-          // the commit-graph, runs after them, alone. With one group it is the base's group and runs alone too.
-          yield* Effect.forEach(starts, (from) => fetchGroup(list, ref, from, false), {
-            concurrency: Math.max(1, cfg.fetchConcurrency ?? FETCH_CONCURRENCY),
-            discard: true,
-          });
-          yield* fetchGroup(list, ref, last, true);
-        });
-      yield* fetchAll(prs, "head");
+      const starts: number[] = [];
+      for (let from = 0; from === 0 || from < prs.length; from += configuredGroupSize) starts.push(from);
+      const last = starts.pop()!;
+      // Every group but the last runs `fetchConcurrency` at a time (their refs never overlap); the last, which writes
+      // the commit-graph, runs after them, alone. With one group it is the base's group and runs alone too.
+      yield* Effect.forEach(starts, (from) => fetchGroup(from, false), {
+        concurrency: Math.max(1, cfg.fetchConcurrency ?? FETCH_CONCURRENCY),
+        discard: true,
+      });
+      yield* fetchGroup(last, true);
+      for (const n of prs) if (!missingHeads.includes(n)) mergeRefTried.delete(n);
       // When GitHub omits refs/pull/<n>/head, also fetch its test merge ref from origin; the batch build uses it only
       // if its second parent is the exact gated head. A missing merge ref must not fail the fetch for the rest either.
-      // Merge refs go in the same groups as heads: on 2027-01-02 GitHub omitted the head refs of 557 PRs, and one
-      // fetch of all their merge refs timed out in 29 cycles, so none of them merged.
-      if (missingHeads.length > 0) yield* fetchAll([...missingHeads].sort((x, y) => x - y), "merge");
+      if (missingHeads.length > 0) {
+        const startedAt = yield* Clock.currentTimeMillis;
+        const budgetMs = cfg.mergeRefFetchBudgetMs ?? MERGE_REF_FETCH_BUDGET_MS;
+        const groupMs = Math.min(MERGE_REF_GROUP_TIMEOUT_MS, budgetMs);
+        const left = Effect.map(Clock.currentTimeMillis, (now) => budgetMs - (now - startedAt));
+        for (const n of missingHeads) if (!mergeRefTried.has(n)) mergeRefTried.set(n, 0);
+        const chosen = mergeRefOrder(missingHeads).slice(0, mergeRefMax);
+        const round = ++mergeRefRound;
+        const groupSize = Math.min(FALLBACK_FETCH_GROUP_SIZE, configuredGroupSize);
+        const groups: number[][] = [];
+        for (let i = 0; i < chosen.length; i += groupSize) groups.push(chosen.slice(i, i + groupSize));
+        const fetched = new Set<number>();
+        const timedOut: number[] = [];
+        let tried = 0;
+        const fetchMergeGroup = (group: readonly number[]) =>
+          Effect.gen(function* () {
+            if ((yield* left) < groupMs * MERGE_REF_MIN_START_SHARE) return;
+            tried += group.length;
+            for (const n of group) {
+              mergeRefTried.delete(n);
+              mergeRefTried.set(n, round);
+            }
+            let wanted = [...group];
+            // Without a refspec git would fetch the remote's configured one: every branch.
+            while (wanted.length > 0) {
+              const refspecs = wanted.map((n) => `+refs/pull/${n}/merge:refs/pull/${n}/merge`);
+              const timeoutMs = Math.max(1, Math.min(groupMs, yield* left));
+              // No commit-graph here: the last group of heads has just written it.
+              const missing = yield* git.run(
+                ["fetch", "--quiet", "--no-tags", "--prune", "--no-write-fetch-head", "origin", ...refspecs],
+                { env: gitEnv, timeoutMs },
+              ).pipe(
+                Effect.as<number | "timeout" | undefined>(undefined),
+                Effect.catchTag("TrainGit.CommandError", (e): Effect.Effect<number | "timeout", TrainGit.GitCommandError> => {
+                  if (fetchTimedOut(e)) return Effect.succeed("timeout" as const);
+                  const n = Number(/couldn't find remote ref refs\/pull\/(\d+)\/merge/.exec(e.stderr)?.[1]);
+                  return wanted.includes(n) ? Effect.succeed(n) : Effect.fail(e);
+                }),
+              );
+              if (missing === undefined) {
+                for (const n of wanted) fetched.add(n);
+                return;
+              }
+              if (missing === "timeout") {
+                timedOut.push(...wanted);
+                return;
+              }
+              wanted = wanted.filter((n) => n !== missing);
+            }
+          });
+        yield* Effect.forEach(groups, fetchMergeGroup, {
+          concurrency: Math.max(1, cfg.fetchConcurrency ?? FETCH_CONCURRENCY),
+          discard: true,
+        });
+        trimMap(mergeRefTried, MAX_PARKED_ENTRIES);
+        // Never leave an earlier fetch behind for the fallback: only refs fetched in this cycle count.
+        const unfetched = missingHeads.filter((n) => !fetched.has(n));
+        for (let i = 0; i < unfetched.length; i += REF_PRUNE_BATCH_SIZE) {
+          const input = unfetched.slice(i, i + REF_PRUNE_BATCH_SIZE).map((n) => `delete refs/pull/${n}/merge\n`).join("");
+          yield* git.run(["update-ref", "--stdin"], { input });
+        }
+        if (timedOut.length > 0) {
+          yield* Effect.logWarning("train.fetch-skipped").pipe(Effect.annotateLogs({ prs: timedOut, ref: "merge" }));
+        }
+        yield* Effect.logInfo("train.merge-ref-fetch").pipe(Effect.annotateLogs({
+          wanted: missingHeads.length,
+          tried,
+          fetched: fetched.size,
+          timed_out: timedOut.length,
+          deferred: missingHeads.length - tried,
+          ms: (yield* Clock.currentTimeMillis) - startedAt,
+        }));
+      }
       if (initialFetch) yield* ensureCommitGraph("initial-fetch");
       return yield* TrainGit.revParse(`refs/heads/${cfg.base}`).pipe(
         Effect.provideService(TrainGit.Service, git),
