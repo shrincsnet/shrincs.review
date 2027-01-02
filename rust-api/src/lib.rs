@@ -77,6 +77,7 @@ pub mod ops_telemetry;
 pub mod people;
 pub mod pr_reconcile;
 pub mod packed;
+pub mod question_assist;
 pub mod question_intake;
 pub mod question_match;
 pub mod questions;

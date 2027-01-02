@@ -16,7 +16,15 @@ import { SessionProvider, sessionSecretArn } from "../orchestrator/session.ts";
 import { PromptCachingBedrockProvider } from "./bedrock.ts";
 import { handle } from "./handler.ts";
 import { decodeCitationBytesAsync } from "./pdf.ts";
-import { isQuestionAssistantEvent, runQuestionAudit, runQuestionDraft, type QuestionAssistantEvent } from "./question-assistant.ts";
+import {
+  isQuestionAssistantEvent,
+  QUESTION_HELP_TIMEOUT_MS,
+  runQuestionAudit,
+  runQuestionDraft,
+  runQuestionLook,
+  runQuestionWord,
+  type QuestionAssistantEvent,
+} from "./question-assistant.ts";
 
 export const REQUIRED_ENV = ["TASK_API_BASE", "INTERNAL_HMAC_SECRET_ARN", "AWS_REGION"] as const;
 /**
@@ -214,7 +222,12 @@ function getClients(region: string, base: string, secretArn: string) {
 }
 
 export async function handler(job: AutoReviewJob | QuestionAssistantEvent): Promise<Record<string, unknown>> {
-  if (process.env.AUTO_REVIEW === "0") return { skipped: "AUTO_REVIEW=0" };
+  if (process.env.AUTO_REVIEW === "0") {
+    // Without a model these two still give the plain reply, which says that the call cost nothing.
+    if (isQuestionAssistantEvent(job) && job.mode === "question-look") return runQuestionLook(job, []);
+    if (isQuestionAssistantEvent(job) && job.mode === "question-word") return runQuestionWord(job, []);
+    return { skipped: "AUTO_REVIEW=0" };
+  }
   if (isQuestionAssistantEvent(job)) {
     const region = process.env.AWS_REGION || "us-east-1";
     const models = panelModels(process.env, undefined);
@@ -224,10 +237,14 @@ export async function handler(job: AutoReviewJob | QuestionAssistantEvent): Prom
       provider: new PromptCachingBedrockProvider(bedrock, model, { enableExplicitCache }),
       price: PRICES[`bedrock:${model}`],
     }));
-    const signal = AbortSignal.timeout(QUESTION_ASSISTANT_TIMEOUT_MS);
-    return job.mode === "question-draft"
-      ? runQuestionDraft(job, panel, { signal })
-      : runQuestionAudit(job, panel, { signal });
+    const help = job.mode === "question-look" || job.mode === "question-word";
+    const signal = AbortSignal.timeout(help ? QUESTION_HELP_TIMEOUT_MS : QUESTION_ASSISTANT_TIMEOUT_MS);
+    switch (job.mode) {
+      case "question-draft": return runQuestionDraft(job, panel, { signal });
+      case "question-audit": return runQuestionAudit(job, panel, { signal });
+      case "question-look": return runQuestionLook(job, panel, { signal });
+      case "question-word": return runQuestionWord(job, panel, { signal });
+    }
   }
   for (const k of REQUIRED_ENV) if (!process.env[k]) throw new Error(`missing ${k}`);
   const region = process.env.AWS_REGION as string;

@@ -1,7 +1,7 @@
 //! Requests and replies, without a server: the replay and axum both use these.
 use crate::{js, mutation_boundary::Claim, util::{ApiError, Category, Error, Object, Res, invalid}};
 use serde_json::{Value, json};
-use std::{cell::RefCell, sync::LazyLock};
+use std::{cell::RefCell, sync::{Arc, LazyLock}};
 
 pub const PUBLIC_BODY_LIMIT: usize = 64 * 1024;
 pub const INTERNAL_BODY_LIMIT: usize = 512 * 1024;
@@ -33,6 +33,8 @@ pub struct TaskRequest {
     pub again: bool,
     /// The place of its `Idempotency-Key`, taken before it waits for the writer.
     pub claim: Option<Claim>,
+    /// What `question_assist` keeps for when it starts over: the answer of a model is paid for once.
+    pub assist: crate::question_assist::Kept,
 }
 
 impl RawRequest {
@@ -74,7 +76,7 @@ pub struct Reply {
     pub status: u16,
     /// Names in lower case. `set-cookie` may repeat.
     pub headers: Vec<(String, String)>,
-    pub body: std::sync::Arc<[u8]>,
+    pub body: Arc<[u8]>,
     /// Encoded by the TypeScript framework rather than by our code: such a body is sent with Content-Length, and the
     /// 15 s cache stores it. `json` makes these, `json_reply` does not.
     pub encoded: bool,
@@ -326,7 +328,7 @@ mod tests {
     /// The kind and code of a failure with the request, never its text.
     #[test]
     fn failures_in_the_log() {
-        let c = TaskRequest { raw: RawRequest { method: "POST".into(), path: "/x/private".into(), query: "private".into(), headers: vec![], body: b"private".into() }, path: "/x/private".into(), query: vec![], request_id: "req_1".into(), params: vec![], charged: false, again: false, claim: None };
+        let c = TaskRequest { raw: RawRequest { method: "POST".into(), path: "/x/private".into(), query: "private".into(), headers: vec![], body: b"private".into() }, path: "/x/private".into(), query: vec![], request_id: "req_1".into(), params: vec![], charged: false, again: false, claim: None, assist: Default::default() };
         for (text, want) in [
             ("sqlite: database is locked private", r#""error":"SqliteError","code":"SQLITE_BUSY""#), ("sqlite: UNIQUE constraint failed: private", r#""error":"SqliteError","code":"SQLITE_CONSTRAINT""#),
             ("sqlite: Invalid column type Text at index: 0, name: private", r#""error":"SqliteError""#), ("outbound answer: invalid type: string \"private\"", r#""error":"DecodeError""#),

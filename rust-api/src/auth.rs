@@ -218,6 +218,7 @@ pub fn check_channel_scope(a: &Auth, method: &str, path: &str) -> Res {
                     "/api/v1/questions"
                         | "/api/v1/questions/batch"
                         | "/api/v1/questions/draft"
+                        | "/api/v1/questions/assist"
                         | "/api/v1/questions/precheck"
                         | "/api/v1/questions/verify-contributor"
                         | "/api/v1/questions/redeem-invite"

@@ -42,7 +42,7 @@ fn safe_replayed_lease_packet(ctx: &Ctx, path: &str, body: String) -> Res<String
     Ok(js::stringify(&packet))
 }
 
-fn check_role_and_csrf(ctx: &Ctx, c: &TaskRequest, a: &Auth, access: Access) -> Res {
+pub(crate) fn check_role_and_csrf(ctx: &Ctx, c: &TaskRequest, a: &Auth, access: Access) -> Res {
     auth::check_channel_scope(a, &c.raw.method, &c.path)?;
     let orchestrator = a.session.role == "orchestrator";
     if access == Access::Contributor && orchestrator {

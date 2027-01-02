@@ -2,8 +2,8 @@
 use crate::{
     app::{self, Lane, Route, mutation, plain}, auth::{self, Auth}, bugreport, context::Ctx,
     http_boundary::{PUBLIC_BODY_LIMIT, Reply, TaskRequest, attempt, parse_json_object, read_body},
-    implementers, js, mutation_boundary::Access::Contributor, ops, ops_community, question_intake, questions,
-    util::{Category, Object, Res, fail},
+    implementers, js, mutation_boundary::{Access::Contributor, check_role_and_csrf}, ops, ops_community, question_assist, question_intake, questions,
+    util::{ApiError, Category, Object, Res, fail},
 };
 use serde_json::Value;
 
@@ -22,6 +22,7 @@ pub const ROUTES: &[Route] = &[
     mutation("POST", "/api/v1/questions/verify-contributor", Contributor, verify_contributor),
     mutation("POST", "/api/v1/questions/redeem-invite", Contributor, redeem_invite),
     plain("POST", "/api/v1/questions/draft", Lane::Try, draft_questions),
+    plain("POST", "/api/v1/questions/assist", Lane::Read, assist_question),
     plain("POST", "/api/v1/questions/precheck", Lane::Try, precheck_question),
     mutation("POST", "/api/v1/questions/:n/accept-answer", Contributor, accept_answer),
     mutation("POST", "/api/v1/reports/prior-work", Contributor, prior_work),
@@ -77,6 +78,13 @@ fn draft_questions(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     attempt(auth::check_origin_and_csrf(ctx, &a, c.header("origin").as_deref(), c.header("x-csrf-token").as_deref()))?;
     let body = attempt(parse_json_object(&read_body(c, PUBLIC_BODY_LIMIT)?))?;
     Ok(Reply::json_reply(&attempt(question_intake::draft_questions(ctx, a.person, &body))?))
+}
+fn assist_question(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
+    // Not `require_auth`: that can write an entry of the public log, which would show when somebody asked for help.
+    let a = attempt(auth::authenticate(ctx, c.header("authorization").as_deref(), c.header("cookie").as_deref()))?.ok_or(ApiError::bare(Category::Unauthenticated))?;
+    attempt(check_role_and_csrf(ctx, c, &a, Contributor))?;
+    let body = attempt(parse_json_object(&read_body(c, PUBLIC_BODY_LIMIT)?))?;
+    Ok(Reply::json_reply(&attempt(question_assist::assist(ctx, a.person, &body, &c.assist))?))
 }
 fn precheck_question(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let a = attempt(app::require_auth(ctx, c))?;

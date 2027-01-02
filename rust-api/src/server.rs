@@ -83,6 +83,8 @@ pub struct Clients {
 /// How long the API waits for the invoke of one automatic review.
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(10);
 const AVATAR_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long it waits for an answer of the same function.
+const CALL_TIMEOUT: Duration = Duration::from_secs(25);
 
 impl Clients {
     /// Waits for an answer, but not beyond the begin of a shutdown: an answer that comes then is not used either.
@@ -110,10 +112,13 @@ impl Clients {
             ("autoReview", "call") => {
                 let (Some(reviewer), [function, payload]) = (&self.reviewer, args) else { return Err(NONE) };
                 let fn_name = function.as_str().unwrap_or("");
-                let call = timeout(Duration::from_secs(25), reviewer.call(fn_name, payload));
+                // `question_assist` waits longer. An earlier deadline, that of an audit, does not cut the call.
+                let wait = deadline.map_or(CALL_TIMEOUT, |d| d.saturating_duration_since(Instant::now()).max(CALL_TIMEOUT));
                 return self.until_stop(
                     async move {
-                        call.await
+                        // Made in here: `question_assist` calls from a thread outside the runtime.
+                        timeout(wait, reviewer.call(fn_name, payload))
+                            .await
                             .map_err(|_| CallError::Pending)?
                             .map_err(CallError::Other)
                     },

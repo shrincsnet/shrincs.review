@@ -422,6 +422,7 @@ fn plat_11_needs_session_front_gate_precheck_limits_and_authenticated_mcp_work_b
         ("POST", "/api/v1/leases/LSE-000001/presubmit"),
         ("POST", "/api/v1/questions/precheck"),
         ("POST", "/api/v1/questions/draft"),
+        ("POST", "/api/v1/questions/assist"),
         ("GET", "/api/v1/questions/standing"),
         ("GET", "/api/v1/admin/questions/intake"),
         ("GET", "/api/v1/me"),

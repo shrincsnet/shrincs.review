@@ -13,6 +13,7 @@
 //!    question: `independence:own-question` is enforced with it, and nobody can tell from it which questions have one asker.
 //! 3. **Stateless Bedrock drafting (`POST /api/v1/questions/draft`):** Exclusive to Priority Lane 1 (Whitelisted /
 //!    Bitcoin Core / Implementer / Maintainer). Runs completely off-writer with zero SQLite, audit, or log writes.
+//!    `POST /api/v1/questions/assist` (question_assist.rs) is for both lanes, each with a budget of its own, and as silent.
 //! 4. **Anti-redirection & swarm budget bounds:** Stage 1 blocks external URLs, prompt-injection delimiters, and
 //!    out-of-scope paths; Stage 2 computes an identity-blind 6-point adversarial & embargo dossier; Stage 3 requires
 //!    maintainer 1-click sign-off (`require_human_approval: true`); Stage 4 paces active swarm exposure via per-asker
@@ -47,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 pub const LANE_TRUSTED: &str = "trusted";
@@ -63,6 +64,8 @@ pub const INTAKE_REVIEW_BATCH_MAX: usize = 100;
 const NOTE_MAX: usize = 300;
 const MAX_CONCURRENT_DRAFTS: usize = 8;
 const MAX_CONCURRENT_AUDITS: usize = 8;
+/// One person's calls of `question_assist` at once: a few people must not hold all places of their lane.
+const ASSISTS_AT_ONCE_PER_PERSON: usize = 2;
 const PRECHECK_MAX_CONCURRENT_PER_PERSON: usize = 4;
 const PRECHECK_MAX_CONCURRENT_GLOBAL: usize = 16;
 /// Maximum wall-clock budget spent on off-writer synchronous Bedrock blind audits inside `submit_quarantined_batch`,
@@ -75,6 +78,11 @@ pub struct IntakePolicy {
     pub require_human_approval: bool,
     pub trusted_drafts_per_day: i64,
     pub trusted_draft_daily_cap_usd: f64,
+    /// For `question_assist`, the only model calls a stranger can start before sending a question. Zero, and a missing key, is off.
+    pub community_drafts_per_day: i64,
+    pub community_draft_daily_cap_usd: f64,
+    /// What one of them can spend of it in a day, so that a few accounts cannot empty it for everybody.
+    pub community_draft_person_cap_usd: f64,
     pub trusted_submissions_per_day: i64,
     pub trusted_max_pending: i64,
     pub trusted_review_priority: i64,
@@ -107,6 +115,9 @@ pub fn intake_policy(ctx: &Ctx) -> IntakePolicy {
         require_human_approval: bool_or(qi("require_human_approval"), true),
         trusted_drafts_per_day: int_or(qi("trusted_drafts_per_person_per_day"), 250),
         trusted_draft_daily_cap_usd: num_or(qi("trusted_draft_daily_cap_usd"), 25.0),
+        community_drafts_per_day: int_or(qi("community_drafts_per_person_per_day"), 0),
+        community_draft_daily_cap_usd: num_or(qi("community_draft_daily_cap_usd"), 0.0),
+        community_draft_person_cap_usd: num_or(qi("community_draft_person_cap_usd"), 0.0),
         trusted_submissions_per_day: int_or(qi("trusted_submissions_per_person_per_day"), 250),
         trusted_max_pending: int_or(qi("trusted_max_pending"), 2_500),
         trusted_review_priority: int_or(qi("trusted_review_priority"), 100),
@@ -179,6 +190,14 @@ pub fn anonymous_question_block<'a>(
     Ok(None)
 }
 
+/// What `question_assist` allows a person: `per_day` counts for each of its steps, `used_today` is the step they used most.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AssistStanding {
+    pub enabled: bool,
+    pub per_day: i64,
+    pub used_today: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct AskerStanding {
     pub person_id: i64,
@@ -197,15 +216,37 @@ pub struct AskerStanding {
     pub review_priority: i64,
     pub published_task_priority: f64,
     pub published_task_slots: f64,
+    pub assist: AssistStanding,
+}
+
+/// The steps of `question_assist`. Each has its own count against the daily number.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum AssistStep {
+    Look,
+    Word,
+}
+impl AssistStep {
+    /// The most that one call costs, in micro-USD: 3,000 or 14,000 tokens of output at $3 a million (auto-reviewer/question-assistant.ts),
+    /// and the longest input at $1.
+    fn reserve(self) -> i64 {
+        match self { AssistStep::Look => 15_000, AssistStep::Word => 60_000 }
+    }
 }
 
 #[derive(Default)]
 struct StatelessDraftBudgets {
     /// `(person_id, utc_day)` -> draft requests used in RAM (never persisted with any prompt text).
     per_person: HashMap<(i64, String), i64>,
-    /// `utc_day` -> spent micro-USD across all interactive drafts today.
+    /// `utc_day` -> spent micro-USD across all interactive drafts today. Trusted people only, `question_assist` included.
     day_micros: HashMap<String, i64>,
     in_flight: usize,
+    /// The same for everyone else. Apart, so that strangers can never use up what the trusted have.
+    community_day_micros: HashMap<String, i64>,
+    community_person_micros: HashMap<(i64, String), i64>,
+    community_in_flight: usize,
+    /// `question_assist`: calls of each step today, and calls that run now.
+    assists: HashMap<(i64, AssistStep, String), i64>,
+    assists_running: HashMap<i64, usize>,
     /// `utc_day` -> spent micro-USD across `LANE_COMMUNITY` Bedrock blind audits today.
     community_audit_day_micros: HashMap<String, i64>,
     community_audits_in_flight: usize,
@@ -215,8 +256,108 @@ impl StatelessDraftBudgets {
     fn prune(&mut self, today: &str) {
         self.per_person.retain(|(_, d), _| d == today);
         self.day_micros.retain(|d, _| d == today);
+        self.community_day_micros.retain(|d, _| d == today);
+        self.community_person_micros.retain(|(_, d), _| d == today);
+        self.assists.retain(|(_, _, d), _| d == today);
         self.community_audit_day_micros.retain(|d, _| d == today);
     }
+}
+
+/// A place among the running model calls of a lane, and money put aside for one. The money stays counted unless `settle` says what the
+/// call really cost: an answer that never came may have been paid for.
+pub(crate) struct AssistSpend {
+    budgets: Arc<Mutex<StatelessDraftBudgets>>,
+    person: i64,
+    step: AssistStep,
+    trusted: bool,
+    day: String,
+    reserved: i64,
+    pub left_today: i64,
+}
+impl AssistSpend {
+    pub fn settle(&mut self, micros: i64) {
+        let micros = micros.max(0);
+        let g = &mut *self.budgets.lock();
+        let (all, own) = if self.trusted {
+            (g.day_micros.get_mut(&self.day), None)
+        } else {
+            (g.community_day_micros.get_mut(&self.day), g.community_person_micros.get_mut(&(self.person, self.day.clone())))
+        };
+        // They are gone when a new day began meanwhile.
+        for spent in [all, own].into_iter().flatten() {
+            *spent = spent.saturating_sub(self.reserved).saturating_add(micros);
+        }
+        self.reserved = micros;
+    }
+    /// The model did not run: the call costs nothing, and does not count for the person either.
+    pub fn undo(&mut self) {
+        self.settle(0);
+        if let Some(used) = self.budgets.lock().assists.get_mut(&(self.person, self.step, self.day.clone())) {
+            *used -= 1;
+            self.left_today += 1;
+        }
+    }
+}
+impl Drop for AssistSpend {
+    fn drop(&mut self) {
+        let mut g = self.budgets.lock();
+        let running = if self.trusted { &mut g.in_flight } else { &mut g.community_in_flight };
+        *running = running.saturating_sub(1);
+        if let Some(n) = g.assists_running.get_mut(&self.person) {
+            *n -= 1;
+            if *n == 0 {
+                g.assists_running.remove(&self.person);
+            }
+        }
+    }
+}
+
+/// Counts one step of `question_assist` and puts its money aside, or refuses it with the reasons of `draft_questions`.
+pub(crate) fn reserve_assist(ctx: &Ctx, standing: &AskerStanding, step: AssistStep) -> Res<AssistSpend> {
+    let AssistStanding { enabled, per_day, .. } = standing.assist;
+    if !enabled {
+        return Err(ApiError::new(Category::LimitReached, "drafts-per-day: help with the wording is switched off; submit your wording directly").into());
+    }
+    let (pol, now, person, trusted) = (intake_policy(ctx), ctx.now(), standing.person_id, standing.whitelisted);
+    let today = utc_day(now);
+    let budgets = ctx.app.state.get(|| Mutex::new(StatelessDraftBudgets::default()));
+    let mut guard = budgets.lock();
+    let g = &mut *guard;
+    g.prune(&today);
+    let (running, spent, cap_usd, own) = if trusted {
+        (&mut g.in_flight, g.day_micros.entry(today.clone()).or_insert(0), pol.trusted_draft_daily_cap_usd, None)
+    } else {
+        let own = g.community_person_micros.entry((person, today.clone())).or_insert(0);
+        (&mut g.community_in_flight, g.community_day_micros.entry(today.clone()).or_insert(0), pol.community_draft_daily_cap_usd, Some(own))
+    };
+    let mine = g.assists_running.get(&person).copied().unwrap_or(0);
+    if *running >= MAX_CONCURRENT_DRAFTS || mine >= ASSISTS_AT_ONCE_PER_PERSON {
+        return Err(ApiError::new(Category::RateLimited, "draft-concurrency-busy").retry(3.0).into());
+    }
+    let used = g.assists.entry((person, step, today.clone())).or_insert(0);
+    if *used >= per_day {
+        return Err(ApiError::new(Category::LimitReached, format!("drafts-per-day: at most {per_day} interactive drafts per UTC day"))
+            .retry(seconds_to_next_utc_day(now)).into());
+    }
+    let reserved = step.reserve();
+    let fits = |spent: i64, cap_usd: f64| spent.saturating_add(reserved) <= (cap_usd * 1_000_000.0) as i64;
+    if own.as_ref().is_some_and(|own| !fits(**own, pol.community_draft_person_cap_usd)) {
+        return Err(ApiError::new(Category::LimitReached, "drafts-per-day: what one person can spend on the model per UTC day is used up; submit your wording directly")
+            .retry(seconds_to_next_utc_day(now)).into());
+    }
+    if !fits(*spent, cap_usd) {
+        return Err(ApiError::new(Category::LimitReached, "draft-daily-budget-reached: submit your wording directly").retry(3600.0).into());
+    }
+    *running += 1;
+    *spent += reserved;
+    if let Some(own) = own {
+        *own += reserved;
+    }
+    *used += 1;
+    g.assists_running.insert(person, mine + 1);
+    let left_today = per_day - *used;
+    drop(guard);
+    Ok(AssistSpend { budgets, person, step, trusted, day: today, reserved, left_today })
 }
 
 #[derive(Default)]
@@ -258,13 +399,20 @@ pub fn standing_of(ctx: &Ctx, person: i64) -> Res<AskerStanding> {
         "SELECT COUNT(*) AS n FROM question_intake WHERE asker_hmac = ? AND substr(created_at, 1, 10) = ?",
         params![hmac, today],
     )?;
-    let drafts_used_today = {
+    let (drafts_used_today, assists_used_today) = {
         let budgets = ctx.app.state.get(|| Mutex::new(StatelessDraftBudgets::default()));
         let mut g = budgets.lock();
         g.prune(&today);
-        g.per_person.get(&(person, today)).copied().unwrap_or(0)
+        let assists = |step| g.assists.get(&(person, step, today.clone())).copied().unwrap_or(0);
+        (g.per_person.get(&(person, today.clone())).copied().unwrap_or(0), assists(AssistStep::Look).max(assists(AssistStep::Word)))
     };
     let unlimited = matches!(source, "maintainer" | "implementer");
+    let drafts_per_day = if whitelisted { if unlimited { 1_000 } else { pol.trusted_drafts_per_day } } else { 0 };
+    let (assists_per_day, assist_cap_usd) = if whitelisted {
+        (drafts_per_day, pol.trusted_draft_daily_cap_usd)
+    } else {
+        (pol.community_drafts_per_day, pol.community_draft_daily_cap_usd.min(pol.community_draft_person_cap_usd))
+    };
     Ok(AskerStanding {
         person_id: p.id,
         login: private_login(ctx, person)?.unwrap_or(p.login),
@@ -275,7 +423,7 @@ pub fn standing_of(ctx: &Ctx, person: i64) -> Res<AskerStanding> {
         bedrock_draft_enabled: whitelisted,
         ask_token_allowed: whitelisted,
         anonymous_allowed: true,
-        drafts_per_day: if whitelisted { if unlimited { 1_000 } else { pol.trusted_drafts_per_day } } else { 0 },
+        drafts_per_day,
         drafts_used_today,
         submissions_per_day: if whitelisted {
             if unlimited { 1_000 } else { pol.trusted_submissions_per_day }
@@ -286,6 +434,7 @@ pub fn standing_of(ctx: &Ctx, person: i64) -> Res<AskerStanding> {
         review_priority: if whitelisted { pol.trusted_review_priority } else { pol.community_review_priority },
         published_task_priority: if whitelisted { pol.trusted_task_priority } else { pol.community_task_priority },
         published_task_slots: if whitelisted { pol.trusted_task_slots } else { pol.community_task_slots },
+        assist: AssistStanding { enabled: assists_per_day > 0 && assist_cap_usd > 0.0, per_day: assists_per_day, used_today: assists_used_today },
     })
 }
 
@@ -552,7 +701,7 @@ pub fn my_stored_data(ctx: &Ctx, person: i64, current_session: &str) -> Res<Valu
 // ---- Stage 1 anti-redirection & corpus pre-check helpers ---------------------------------------------------------------------
 
 static EXTERNAL_URL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:https?|ftp|file|javascript|data)://[^\s)>]+").unwrap());
-static INJECTION_CUE_RE: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static INJECTION_CUE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:<<<\s*UNTRUSTED|END[ _-]UNTRUSTED|</?\s*(?:system|instruction|prompt|assistant|tool_call)\b|ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions|you\s+must\s+output\s+verdict)").unwrap()
 });
 static LIVE_MAINNET_EMBARGO_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -710,7 +859,7 @@ pub struct DraftCard {
     pub targets: Vec<String>,
 }
 
-fn validate_draft_card(ctx: &Ctx, card: &DraftCard) -> (bool, Option<String>, Option<String>) {
+pub(crate) fn validate_draft_card(ctx: &Ctx, card: &DraftCard) -> (bool, Option<String>, Option<String>) {
     let run = || -> Res<Option<String>> {
         let title = contributor_text(ctx, Some(&Value::String(card.title.clone())), "title", None, Some(TITLE_MAX))?;
         if title.contains(['\r', '\n']) {
