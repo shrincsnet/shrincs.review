@@ -409,7 +409,7 @@ pub fn build_patrons_index(repo: &RepoContent) -> PatronsIndex {
     }
 }
 
-fn patrons_index(ctx: &Ctx) -> Arc<PatronsIndex> {
+pub(crate) fn patrons_index(ctx: &Ctx) -> Arc<PatronsIndex> {
     static EMPTY: LazyLock<Arc<PatronsIndex>> = LazyLock::new(|| Arc::new(PatronsIndex::default()));
     match &ctx.repo {
         Some(repo) => repo.memo.get(|| build_patrons_index(repo)),

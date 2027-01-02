@@ -749,6 +749,16 @@ pub(crate) fn ready(app: &App) -> Option<Arc<[u8]>> {
     app.state.get(Memoized::default).current(app, |_| true)
 }
 
+/// Returns the cached live status if its health watermarks still match and its age is within `max_age_ms`,
+/// otherwise builds (or joins an in-flight build of) a fresh status via `live_status_bytes`.
+pub(crate) fn recent_or_build(ctx: &Ctx, max_age_ms: Ms) -> Res<Arc<[u8]>> {
+    let memo = ctx.app.state.get(Memoized::default);
+    if let Some(hit) = memo.current(&ctx.app, |at| (0..max_age_ms).contains(&(ctx.now() - at))) {
+        return Ok(hit);
+    }
+    live_status_bytes(ctx)
+}
+
 /// The JSON of GET /api/v1/status/live, memoized for 2 s with single-flight coalescing so concurrent polls share
 /// one build without holding reader connections, and made again when the clock moves backwards (in tests).
 pub fn live_status_bytes(ctx: &Ctx) -> Res<Arc<[u8]>> {

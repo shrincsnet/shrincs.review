@@ -16,22 +16,20 @@
 //!      truncating to 120 chars, and wrapping in an untrusted boundary envelope (`_untrusted: true`).
 use crate::{
     auth::Auth,
-    autoreview::{DEFAULT_MAX_IN_FLIGHT, active_budget_cap, limits_resolved, runtime},
+    autoreview::{DEFAULT_MAX_IN_FLIGHT, limits_resolved, runtime},
     checker::{
         locus::Strata,
         model::RepoContent,
         replenish::replenish_policy,
         text::neutralize,
     },
-    context::Ctx,
+    context::{App, Ctx, McpHealthStats, WriteErrorStats, WriteOverloadStats},
     controls::{mode, pauses},
     db::{Args, FromRow, Params},
-    http_patrons::build_patrons_index,
-    internal::queue_snapshot,
+    http_patrons::patrons_index,
     js,
     latch::OneMaker,
     leases::{LeaseRow, effective_last_heartbeat_at, model_family, stuck_state},
-    live_status::live_status_object,
     ops_telemetry,
     people::is_maintainer,
     questions::queue_policy,
@@ -40,7 +38,6 @@ use crate::{
     snapshot::protocol_info,
     tasks::published_digests,
     util::{Category, DAY, HOUR, MIN, Ms, Object, Res, fail, invalid, iso, parse_json, parse_json_or, sha256},
-    window::window_status,
 };
 use parking_lot::Mutex;
 use regex::Regex;
@@ -51,7 +48,8 @@ use std::{
 };
 
 const TTL: Ms = 2_000;
-const MICRO_USD: f64 = 1_000_000.0;
+const LIVE_STATUS_AHEAD_MAX_AGE_MS: Ms = 150_000;
+const ISSUABLE_MEMO_TTL_MS: Ms = 60_000;
 const AGING_INTAKE: Ms = 30 * MIN;
 const STALLED_DISPATCH: Ms = 10 * MIN;
 const STALLED_QUEUE: Ms = 10 * MIN;
@@ -239,54 +237,47 @@ fn deterministic_envelope(ctx: &Ctx, text: &str, object_id: &str) -> Value {
     })
 }
 
-/// Collects every redacted finding/intake/record ID from both `RepoContent` redaction decisions and SQLite `intake`.
-fn collect_redacted_ids(ctx: &Ctx) -> Res<HashSet<String>> {
-    let mut out = HashSet::new();
-    if let Some(repo) = &ctx.repo {
-        for b in &repo.findings {
-            let is_red = b
-                .decisions
-                .iter()
-                .any(|d| d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted"));
-            if is_red {
-                out.insert(b.finding.id().to_owned());
-            }
-        }
-        for d in &repo.decisions {
-            if d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted") {
-                if let Some(subj) = d.str("subject") {
-                    out.insert(subj.to_owned());
-                }
-            }
-        }
-    }
-    for id in ctx.db.all::<String>(
-        "SELECT id FROM intake WHERE state = 'redacted' OR redaction IS NOT NULL",
-        [],
-    )? {
-        out.insert(id);
-    }
-    if !out.is_empty() {
-        for (task_id, subj) in ctx.db.all::<(String, String)>(
-            "SELECT id, subject FROM tasks WHERE subject IS NOT NULL",
-            [],
-        )? {
-            let base = subj.split('#').next().unwrap_or(&subj);
-            if out.contains(&subj) || out.contains(base) {
-                out.insert(task_id);
-            }
-        }
-    }
-    Ok(out)
+/// Immutable `RepoContent`-derived indexes for `/api/v1/ops/live`, computed once per checkout on `repo.memo`.
+#[derive(Default)]
+struct RepoOpsStatic {
+    redacted_ids: HashSet<String>,
+    main_tasks: HashSet<String>,
+    main_objects: HashSet<String>,
+    digests_published: usize,
 }
 
-fn build_vetted_repo_ids(repo: Option<&RepoContent>, redacted: &HashSet<String>) -> (HashSet<String>, HashSet<String>) {
-    let mut main_tasks = HashSet::new();
-    let mut main_objects = HashSet::new();
-    let Some(repo) = repo else { return (main_tasks, main_objects) };
+fn build_repo_ops_static(repo: &RepoContent) -> RepoOpsStatic {
+    let mut redacted_ids = HashSet::new();
+    for b in &repo.findings {
+        let is_red = b
+            .decisions
+            .iter()
+            .any(|d| d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted"));
+        if is_red {
+            redacted_ids.insert(b.finding.id().to_owned());
+        }
+    }
+    for d in &repo.decisions {
+        if d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted") {
+            if let Some(subj) = d.str("subject") {
+                redacted_ids.insert(subj.to_owned());
+            }
+        }
+    }
+
+    let mut main_tasks = HashSet::with_capacity(repo.tasks.len());
+    let mut main_objects = HashSet::with_capacity(
+        repo.tasks.len()
+            + repo.pins.len()
+            + repo.nodes.len()
+            + repo.leads.len()
+            + repo.graveyard.len()
+            + repo.reviews.len()
+            + repo.findings.len(),
+    );
     for t in &repo.tasks {
         let id = t.id();
-        if !id.is_empty() && !redacted.contains(id) {
+        if !id.is_empty() && !redacted_ids.contains(id) {
             main_tasks.insert(id.to_owned());
             main_objects.insert(id.to_owned());
         }
@@ -294,18 +285,80 @@ fn build_vetted_repo_ids(repo: Option<&RepoContent>, redacted: &HashSet<String>)
     for list in [&repo.pins, &repo.nodes, &repo.leads, &repo.graveyard, &repo.reviews] {
         for r in list {
             let id = r.id();
-            if !id.is_empty() && !redacted.contains(id) {
+            if !id.is_empty() && !redacted_ids.contains(id) {
                 main_objects.insert(id.to_owned());
             }
         }
     }
     for b in &repo.findings {
         let id = b.finding.id();
-        if !id.is_empty() && !redacted.contains(id) {
+        if !id.is_empty() && !redacted_ids.contains(id) {
             main_objects.insert(id.to_owned());
         }
     }
-    (main_tasks, main_objects)
+
+    RepoOpsStatic {
+        redacted_ids,
+        main_tasks,
+        main_objects,
+        digests_published: published_digests(repo).len(),
+    }
+}
+
+fn repo_ops_static(ctx: &Ctx) -> Arc<RepoOpsStatic> {
+    static EMPTY: LazyLock<Arc<RepoOpsStatic>> = LazyLock::new(|| Arc::new(RepoOpsStatic::default()));
+    match &ctx.repo {
+        Some(repo) => repo.memo.get(|| build_repo_ops_static(repo)),
+        None => Arc::clone(&EMPTY),
+    }
+}
+
+#[derive(Default)]
+struct IssuableOpsMemo(Mutex<Option<(Ms, usize, i64, i64)>>);
+
+fn cached_issuable_questions(ctx: &Ctx, cap: i64) -> Res<i64> {
+    let now = ctx.now();
+    let repo_key = ctx.repo.as_ref().map_or(0usize, |r| Arc::as_ptr(r) as usize);
+    let memo = ctx.app.state.get(IssuableOpsMemo::default);
+    if let Some(&(_, _, _, n)) = memo
+        .0
+        .lock()
+        .as_ref()
+        .filter(|&&(at, rk, c, _)| rk == repo_key && c == cap && (0..ISSUABLE_MEMO_TTL_MS).contains(&(now - at)))
+    {
+        return Ok(n);
+    }
+    let n = issuable_questions(ctx, cap)?;
+    *memo.0.lock() = Some((now, repo_key, cap, n));
+    Ok(n)
+}
+
+/// Collects every redacted finding/intake/record ID from memoized `RepoContent` redaction decisions and SQLite `intake`,
+/// then resolves transitive synthetic task IDs in O(redactions * log N) via the partial index `tasks_subject_only`.
+fn collect_redacted_ids(ctx: &Ctx, repo_static: &RepoOpsStatic) -> Res<HashSet<String>> {
+    let mut out = repo_static.redacted_ids.clone();
+    for id in ctx.db.all::<String>(
+        "SELECT id FROM intake WHERE state = 'redacted' OR redaction IS NOT NULL",
+        [],
+    )? {
+        out.insert(id);
+    }
+    if !out.is_empty() {
+        let base_ids: Vec<String> = out.iter().cloned().collect();
+        for rid in base_ids {
+            let prefix_lo = format!("{rid}#");
+            let prefix_hi = format!("{rid}$");
+            for task_id in ctx.db.all::<String>(
+                "SELECT id FROM tasks INDEXED BY tasks_subject_only WHERE subject IS NOT NULL AND subject = ?1
+                 UNION ALL
+                 SELECT id FROM tasks INDEXED BY tasks_subject_only WHERE subject IS NOT NULL AND subject >= ?2 AND subject < ?3",
+                [rid.as_str(), prefix_lo.as_str(), prefix_hi.as_str()],
+            )? {
+                out.insert(task_id);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn classify_task_origin(synthetic: i64, kind: &str, subject: Option<&str>, campaign: Option<&str>) -> &'static str {
@@ -348,12 +401,6 @@ fn age_seconds(now: Ms, at: Option<&str>) -> Option<i64> {
 }
 fn round2(n: f64) -> Value {
     js::num(js::round(n * 100.0) / 100.0)
-}
-fn spend(ctx: &Ctx, period: &str, value: &str) -> Res<Value> {
-    let sql = format!(
-        "SELECT SUM(CASE WHEN state = 'dispatched' THEN reserved_micros + actual_micros ELSE actual_micros END) AS s FROM auto_review_jobs WHERE {period} = ?"
-    );
-    Ok(round2(ctx.db.get::<Option<f64>>(&sql, [value])?.flatten().unwrap_or(0.0) / MICRO_USD))
 }
 fn counts_map(ctx: &Ctx, sql: &str, params: impl Params) -> Res<HashMap<String, i64>> {
     Ok(ctx.db.all::<(String, i64)>(sql, params)?.into_iter().collect())
@@ -979,14 +1026,31 @@ fn build_capacity_runway(ctx: &Ctx) -> Res<Value> {
 // ---- Public Battle Station Builder (`GET /api/v1/ops/live`) ---------------------------------------------------------
 
 pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
+    build_ops_live_public_with_stats(
+        ctx,
+        ctx.app.write_overload_stats(),
+        ctx.app.write_error_stats(),
+        ctx.app.mcp_health_stats(),
+    )
+}
+
+fn build_ops_live_public_with_stats(
+    ctx: &Ctx,
+    overload: WriteOverloadStats,
+    write_errors: WriteErrorStats,
+    mcp_health: McpHealthStats,
+) -> Res<Value> {
     let now = ctx.now();
     let now_iso = iso(now);
-    let (day, month) = (&now_iso[..10], &now_iso[..7]);
-    let base = live_status_object(ctx)?;
+    let month = &now_iso[..7];
+    let base_bytes = if crate::live_ahead::is_active(&ctx.app) {
+        crate::live_status::recent_or_build(ctx, LIVE_STATUS_AHEAD_MAX_AGE_MS)?
+    } else {
+        crate::live_status::live_status_bytes(ctx)?
+    };
+    let base: Value =
+        serde_json::from_slice(&base_bytes).map_err(|e| crate::util::Error::Internal(e.to_string()))?;
 
-    let overload = ctx.app.write_overload_stats();
-    let write_errors = ctx.app.write_error_stats();
-    let mcp_health = ctx.app.mcp_health_stats();
     let m = mode(ctx)?;
     let mcp_state = if m == "paused" { "paused" } else if mcp_health.is_degraded() { "degraded" } else { "ok" };
 
@@ -996,9 +1060,9 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         .map(|p| json!({ "scope": p.scope, "since": p.since }))
         .collect();
 
-    // Redaction + vetted-record universe for zero-leak active problem labels.
-    let redacted_ids = collect_redacted_ids(ctx)?;
-    let (main_tasks, main_objects) = build_vetted_repo_ids(ctx.repo.as_deref(), &redacted_ids);
+    // Redaction + memoized vetted-record universe for zero-leak active problem labels.
+    let repo_static = repo_ops_static(ctx);
+    let redacted_ids = collect_redacted_ids(ctx, &repo_static)?;
     let strata = Strata::of(&ctx.policy)?;
 
     // Pending 3-minute pre-lease reservations (`lease_reservations`).
@@ -1013,9 +1077,9 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         .db
         .all::<(String, String)>(
             "SELECT MIN(s.at) AS sub_at, m.merged_at
-             FROM merges m
+             FROM merges m INDEXED BY merges_merged_at
              JOIN intake i ON i.id = m.subject
-             JOIN submissions s ON s.pr = i.pr
+             JOIN submissions s INDEXED BY submissions_pr_at ON s.pr = i.pr
              WHERE m.merged_at >= ?
              GROUP BY m.subject
              LIMIT 500",
@@ -1097,7 +1161,7 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
                 t.pins AS task_pins,
                 t.subject AS task_subject,
                 t.campaign AS task_campaign
-         FROM leases l
+         FROM leases l INDEXED BY leases_active
          LEFT JOIN people p ON p.id = l.holder
          LEFT JOIN meta m ON m.key = 'outage_grace:' || l.id
          LEFT JOIN tasks t ON t.id = l.task
@@ -1140,6 +1204,8 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
     let mut submitted_count = 0i64;
     let mut working_count = 0i64;
     let mut stale_or_expiring_count = 0i64;
+    let mut active_sourcing_leases = 0i64;
+    let mut active_digest_leases = 0i64;
     let mut active_work = Vec::with_capacity(active_rows.len().min(150));
 
     for ActiveWorkRow {
@@ -1215,6 +1281,15 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
             .unwrap_or("unclassified");
 
         let synthetic = synthetic_opt.unwrap_or(1);
+        if synthetic == 1 {
+            if let Some(subj) = task_subject.as_deref() {
+                if subj.ends_with("#sourcing") {
+                    active_sourcing_leases += 1;
+                } else if subj.ends_with("#digest") {
+                    active_digest_leases += 1;
+                }
+            }
+        }
         let origin = classify_task_origin(
             synthetic,
             &l.kind,
@@ -1228,10 +1303,10 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
                 .and_then(|s| s.split('#').next())
                 .is_some_and(|s| redacted_ids.contains(s));
         let is_vetted_task = !any_redacted
-            && ((synthetic == 0 && main_tasks.contains(&l.task))
+            && ((synthetic == 0 && repo_static.main_tasks.contains(&l.task))
                 || origin == "approved-question"
-                || subject_base.is_some_and(|s| main_objects.contains(s))
-                || safe_targets.iter().any(|t| main_objects.contains(t)));
+                || subject_base.is_some_and(|s| repo_static.main_objects.contains(s))
+                || safe_targets.iter().any(|t| repo_static.main_objects.contains(t)));
 
         let problem = if is_vetted_task {
             task_title
@@ -1404,11 +1479,18 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         .flatten()
         .filter(|s| !s.is_empty())
         .map(|at| age_minutes(now, &at));
-    let provisional = ctx.db.count("SELECT COUNT(*) AS n FROM designations WHERE effect = 'provisional' AND confirmed_by IS NULL", [])?;
-    let prover_unverified = ctx.db.count("SELECT COUNT(*) AS n FROM designations WHERE proof_related = 1 AND prover_verified_by IS NULL", [])?;
+    let provisional = ctx.db.count(
+        "SELECT COUNT(*) AS n FROM designations INDEXED BY designations_provisional WHERE effect = 'provisional' AND confirmed_by IS NULL",
+        [],
+    )?;
+    let prover_unverified = ctx.db.count(
+        "SELECT COUNT(*) AS n FROM designations INDEXED BY designations_prover_unverified WHERE proof_related = 1 AND prover_verified_by IS NULL",
+        [],
+    )?;
     let ar_runtime = runtime(ctx);
     let ar_caps = limits_resolved(ctx);
-    let ar_capped = active_budget_cap(ctx, now)?;
+    let ar_budget = &base["throughput"]["budgets"]["auto_review"];
+    let ar_capped = ar_budget.get("capped").cloned().unwrap_or(Value::Null);
     let ar_max_in_flight = ar_runtime
         .and_then(|r| r.get("maxInFlight"))
         .filter(|n| !n.is_null())
@@ -1418,20 +1500,34 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         || oldest_ar_queued.is_some_and(|age| age >= STALLED_QUEUE / MIN);
 
     // 2) Schnitzel Graveyard Mission & 5-Agent Misalignment Council (NO decoy_control reads while `verifying`!)
-    let gm_states = counts_map(ctx, "SELECT state, COUNT(*) AS n FROM graveyard_mission_items GROUP BY state", [])?;
-    let gm_verdicts = counts_map(
+    let gm_states = counts_map(
         ctx,
-        "SELECT verdict, COUNT(*) AS n FROM graveyard_mission_items WHERE verdict IS NOT NULL GROUP BY verdict",
+        "SELECT state, COUNT(*) AS n FROM graveyard_mission_items INDEXED BY graveyard_mission_state_num GROUP BY state",
         [],
     )?;
+    let gm_checked_clean =
+        of(&gm_states, "confirmed") + of(&gm_states, "record_errata") + of(&gm_states, "known_finding");
     let gm_active_leases = ctx.db.count(
         "SELECT COUNT(*) AS n FROM graveyard_mission_leases INDEXED BY graveyard_mission_leases_state WHERE state = 'active'",
         [],
     )?;
     let cut_1h = iso(now - HOUR);
-    let gm_checks_1h = ctx.db.count("SELECT COUNT(*) AS n FROM graveyard_mission_items WHERE decided_at >= ?", [&cut_1h])?;
-    let gm_checks_24h = ctx.db.count("SELECT COUNT(*) AS n FROM graveyard_mission_items WHERE decided_at >= ?", [&cut_24h])?;
-    let mis_states = counts_map(ctx, "SELECT state, COUNT(*) AS n FROM misalignments GROUP BY state", [])?;
+    let (gm_checks_1h, gm_checks_24h) = ctx
+        .db
+        .get::<(i64, i64)>(
+            "SELECT
+               COUNT(*) FILTER (WHERE decided_at >= ?1) AS c1h,
+               COUNT(*) FILTER (WHERE decided_at >= ?2) AS c24h
+             FROM graveyard_mission_items INDEXED BY graveyard_mission_state_num
+             WHERE state IN ('confirmed', 'misaligned', 'record_errata', 'known_finding')",
+            [&cut_1h, &cut_24h],
+        )?
+        .unwrap_or((0, 0));
+    let mis_states = counts_map(
+        ctx,
+        "SELECT state, COUNT(*) AS n FROM misalignments INDEXED BY misalignments_state_created GROUP BY state",
+        [],
+    )?;
     crate::row! {
         struct CouncilVerifyingRow {
             id: String,
@@ -1474,28 +1570,20 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
 
     // 3) Question-Pool Replenisher & Digest Curators
     let rep_pol = replenish_policy(&ctx.policy);
-    let issuable_q = issuable_questions(ctx, (rep_pol.target.ceil() as i64).max(500))?;
-    let active_sourcing_leases = ctx.db.count(
-        "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE l.state = 'active' AND t.synthetic = 1 AND t.subject LIKE '%#sourcing'",
-        [],
-    )?;
+    let issuable_q = cached_issuable_questions(ctx, (rep_pol.target.ceil() as i64).max(500))?;
     let open_sourcing_tasks = ctx.db.count(
-        "SELECT COUNT(*) AS n FROM tasks WHERE base_state = 'open' AND synthetic = 1 AND subject LIKE '%#sourcing'",
+        "SELECT COUNT(*) AS n FROM tasks INDEXED BY tasks_active_available WHERE base_state = 'open' AND backlog = 0 AND synthetic = 1 AND subject LIKE '%#sourcing'",
         [],
     )?;
     let sourced_24h = ctx.db.count(
-        "SELECT COUNT(*) AS n FROM implementer_entries WHERE kind = 'question' AND subject LIKE 'sourcing:%' AND at >= ?",
+        "SELECT COUNT(*) AS n FROM implementer_entries INDEXED BY implementer_entries_subject WHERE subject >= 'sourcing:' AND subject < 'sourcing;' AND kind = 'question' AND at >= ?",
         [&cut_24h],
     )?;
-    let active_digest_leases = ctx.db.count(
-        "SELECT COUNT(*) AS n FROM leases l JOIN tasks t ON t.id = l.task WHERE l.state = 'active' AND t.synthetic = 1 AND t.subject LIKE '%#digest'",
-        [],
-    )?;
     let open_digest_tasks = ctx.db.count(
-        "SELECT COUNT(*) AS n FROM tasks WHERE base_state = 'open' AND synthetic = 1 AND subject LIKE '%#digest'",
+        "SELECT COUNT(*) AS n FROM tasks INDEXED BY tasks_open_kind_prio WHERE base_state = 'open' AND kind = 'graph-curation' AND synthetic = 1 AND subject LIKE '%#digest'",
         [],
     )?;
-    let digests_published = ctx.repo.as_deref().map_or(0, |r| published_digests(r).len());
+    let digests_published = repo_static.digests_published;
 
     // 4) Meta-Orchestrator & Research Council (live from `orchestrator_runs` table)
     let latest_orch = ctx.db.get::<(String, String, String)>(
@@ -1549,30 +1637,20 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
     let mir_second_look = ctx.db.count("SELECT COUNT(*) AS n FROM mirror_feedback WHERE second_look_task IS NOT NULL", [])?;
     let mir_fb_24h = ctx.db.count("SELECT COUNT(*) AS n FROM mirror_feedback WHERE created_at >= ?", [&cut_24h])?;
 
-    // 6) Patron Swarm Public Seam
-    let patrons_totals = match ctx.repo.as_deref() {
-        Some(repo) => {
-            let idx = build_patrons_index(repo);
-            json!({
-                "patrons_count": idx.totals.patrons_count,
-                "sponsored_records_count": idx.totals.sponsored_records_count,
-                "by_kind": idx.totals.by_kind,
-                "active_patron_leases": patron_leases_count,
-            })
-        }
-        None => json!({
-            "patrons_count": 0,
-            "sponsored_records_count": 0,
-            "by_kind": {},
-            "active_patron_leases": patron_leases_count,
-        }),
-    };
+    // 6) Patron Swarm Public Seam (shares memoized `PatronsIndex` on `repo.memo`)
+    let p_idx = patrons_index(ctx);
+    let patrons_totals = json!({
+        "patrons_count": p_idx.totals.patrons_count,
+        "sponsored_records_count": p_idx.totals.sponsored_records_count,
+        "by_kind": p_idx.totals.by_kind,
+        "active_patron_leases": patron_leases_count,
+    });
 
     // ---- PR Hygiene & Stale Leases (STRUCTURAL ONLY — zero unmerged PR titles, zero question bodies, zero report notes!)
     let block_after_ms = js::number_of(ctx.policy.at(&["leases", "attention_block_hours"])) * HOUR as f64;
     let failing_rows = ctx.db.all::<(i64, i64, Option<String>, Option<String>, Option<String>, String)>(
         "SELECT pr.pr, pr.author, p.login, pr.lease, l.task, pr.failing_since
-         FROM prs pr
+         FROM prs pr INDEXED BY prs_open_author
          LEFT JOIN people p ON p.id = pr.author
          LEFT JOIN leases l ON l.id = pr.lease
          WHERE pr.state = 'open' AND pr.failing_since IS NOT NULL
@@ -1596,10 +1674,15 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         })
         .collect();
 
-    let open_prs_total = crate::pr_reconcile::open_prs_count(ctx)?;
-    let intake_pending = ctx.db.count("SELECT COUNT(*) AS n FROM intake WHERE state = 'intake'", [])?;
+    let open_prs_total = base["queues"]["prs"]["open_total"]
+        .as_i64()
+        .unwrap_or(0);
+    let intake_pending = ctx.db.count(
+        "SELECT COUNT(*) AS n FROM intake INDEXED BY intake_state_received_at WHERE state = 'intake'",
+        [],
+    )?;
     let intake_aging = ctx.db.count(
-        "SELECT COUNT(*) AS n FROM intake WHERE state = 'intake' AND received_at <= ?",
+        "SELECT COUNT(*) AS n FROM intake INDEXED BY intake_state_received_at WHERE state = 'intake' AND received_at <= ?",
         [iso(now - AGING_INTAKE)],
     )?;
     let pending_q_reviews = ctx.db.count(
@@ -1610,7 +1693,10 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         "SELECT COUNT(*) AS n FROM question_intake INDEXED BY question_intake_state_lane WHERE state IN ('pending', 'held')",
         [],
     )?;
-    let open_reports_count = ctx.db.count("SELECT COUNT(*) AS n FROM reports WHERE state = 'open'", [])?;
+    let open_reports_count = ctx.db.count(
+        "SELECT COUNT(*) AS n FROM reports INDEXED BY reports_state_at WHERE state = 'open'",
+        [],
+    )?;
 
     // Sanitized stale leases (no notes, sanitized logins, redacted task IDs stripped).
     let stale_leases_public: Vec<Value> = base["stuck"]["stale_leases"]["items"]
@@ -1725,8 +1811,8 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
     api_load["write_degraded"] = Value::Bool(overload.is_degraded() || write_errors.is_degraded());
     api_load["memory"] = memory_public;
 
-    let queue_snap = queue_snapshot(ctx)?;
-    let window = window_status(ctx)?;
+    let queue_tasks = &base["queues"]["tasks"];
+    let window = &base["queues"]["task_window"];
 
     Ok(json!({
         "schema": "shrincs-ops-live/1",
@@ -1747,9 +1833,9 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
         "throughput": throughput_out,
         "swarm": {
             "summary": {
-                "active_leases": queue_snap["active_leases"],
-                "open_tasks": queue_snap["open_tasks"],
-                "open_slots": queue_snap["open_slots"],
+                "active_leases": queue_tasks["active_leases"],
+                "open_tasks": queue_tasks["open_tasks"],
+                "open_slots": queue_tasks["open_slots"],
                 "pending_reservations_3m": pending_reservations,
                 "unique_operators": operators.len(),
                 "unique_models": models.len(),
@@ -1762,7 +1848,7 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
             },
             "task_window": window,
             "by_stratum": strata_list,
-            "by_kind": base["queues"]["tasks"]["kinds"],
+            "by_kind": queue_tasks["kinds"],
             "agents": agents_list,
             "active_work": active_work,
         },
@@ -1779,9 +1865,9 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
                 "oldest_queued_age_minutes": oldest_ar_queued,
                 "provisional_awaiting_human": provisional,
                 "prover_awaiting_human": prover_unverified,
-                "day_usd": spend(ctx, "day", day)?,
+                "day_usd": ar_budget.get("day_usd").cloned().unwrap_or_else(|| round2(0.0)),
                 "day_cap_usd": js::num(ar_caps.per_day_usd),
-                "month_usd": spend(ctx, "month", month)?,
+                "month_usd": ar_budget.get("month_usd").cloned().unwrap_or_else(|| round2(0.0)),
                 "month_cap_usd": js::num(ar_caps.per_month_usd),
                 "capped": ar_capped,
             },
@@ -1789,8 +1875,8 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
                 "enrolled_total": gm_states.values().sum::<i64>(),
                 "pending_queue": of(&gm_states, "pending"),
                 "active_batch_leases": gm_active_leases,
-                "checked_clean": of(&gm_verdicts, "clean"),
-                "flagged_misalignment": of(&gm_verdicts, "misalignment"),
+                "checked_clean": gm_checked_clean,
+                "flagged_misalignment": of(&gm_states, "misaligned"),
                 "checks_1h": gm_checks_1h,
                 "checks_24h": gm_checks_24h,
                 "misalignments_promoted": of(&mis_states, "promoted"),
@@ -1849,6 +1935,14 @@ pub fn build_ops_live_public(ctx: &Ctx) -> Res<Value> {
 
 struct CachedOps {
     at: Ms,
+    overload_since: Option<Ms>,
+    overload_refusals: u64,
+    write_error_since: Option<Ms>,
+    write_error_count: u64,
+    mcp_rebuilding: bool,
+    mcp_rebuild_gen: u64,
+    mcp_still_building_since: Option<Ms>,
+    mcp_still_building: u64,
     body: Arc<[u8]>,
 }
 
@@ -1858,21 +1952,57 @@ struct OpsMemo {
     maker: OneMaker,
 }
 
+impl OpsMemo {
+    fn current(&self, app: &App, young: impl Fn(Ms) -> bool) -> Option<Arc<[u8]>> {
+        let stats = app.write_overload_stats();
+        let errs = app.write_error_stats();
+        let mcp = app.mcp_health_stats();
+        self.cached
+            .lock()
+            .as_ref()
+            .filter(|s| {
+                s.overload_since == stats.since
+                    && s.overload_refusals == stats.refusals
+                    && s.write_error_since == errs.since
+                    && s.write_error_count == errs.errors
+                    && s.mcp_rebuilding == mcp.rebuilding
+                    && s.mcp_rebuild_gen == mcp.rebuild_gen
+                    && s.mcp_still_building_since == mcp.still_building_since
+                    && s.mcp_still_building == mcp.still_building
+                    && young(s.at)
+            })
+            .map(|s| s.body.clone())
+    }
+}
+
+/// The prepared `GET /api/v1/ops/live` answer kept by `live_ahead`, invalidated immediately if service health changes.
+pub(crate) fn ready(app: &App) -> Option<Arc<[u8]>> {
+    app.state.get(OpsMemo::default).current(app, |_| true)
+}
+
 /// 2-second single-flight memoized bytes for `GET /api/v1/ops/live`.
 pub fn ops_live_bytes(ctx: &Ctx) -> Res<Arc<[u8]>> {
     let memo = ctx.app.state.get(OpsMemo::default);
-    let kept = || {
-        let now = ctx.now();
-        memo.cached
-            .lock()
-            .as_ref()
-            .filter(|c| (0..TTL).contains(&(now - c.at)))
-            .map(|c| c.body.clone())
-    };
+    let kept = || memo.current(&ctx.app, |at| (0..TTL).contains(&(ctx.now() - at)));
     memo.maker.get(ctx, "ops live", kept, || {
         let now = ctx.now();
-        let body: Arc<[u8]> = js::Utf8::into_utf8(js::stringify(&build_ops_live_public(ctx)?)).into();
-        let _old = memo.cached.lock().replace(CachedOps { at: now, body: body.clone() });
+        let stats = ctx.app.write_overload_stats();
+        let errs = ctx.app.write_error_stats();
+        let mcp = ctx.app.mcp_health_stats();
+        let body: Arc<[u8]> =
+            js::Utf8::into_utf8(js::stringify(&build_ops_live_public_with_stats(ctx, stats, errs, mcp)?)).into();
+        let _old = memo.cached.lock().replace(CachedOps {
+            at: now,
+            overload_since: stats.since,
+            overload_refusals: stats.refusals,
+            write_error_since: errs.since,
+            write_error_count: errs.errors,
+            mcp_rebuilding: mcp.rebuilding,
+            mcp_rebuild_gen: mcp.rebuild_gen,
+            mcp_still_building_since: mcp.still_building_since,
+            mcp_still_building: mcp.still_building,
+            body: body.clone(),
+        });
         Ok(body)
     })
 }

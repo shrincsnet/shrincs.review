@@ -260,35 +260,60 @@
     setText("[data-ops-countdown]", "syncing…");
     const t0 = Date.now();
 
-    const [opsRes, trainStatusRes, trainPrsRes, trainBatchesRes, adminRes] = await Promise.allSettled([
-      fetchPublicJson(`${API}/ops/live`),
+    const opsTask = fetchPublicJson(`${API}/ops/live`)
+      .then((val) => {
+        if (!val || typeof val !== "object") throw new Error("malformed ops/live payload");
+        const rtt = Date.now() - t0;
+        failures = 0;
+        latestOps = val;
+        rttHistory.push(rtt);
+        if (rttHistory.length > 30) rttHistory.shift();
+        setText("[data-ops-rtt]", `RTT ${rtt} ms`);
+        setText("[data-ops-updated]", `Live ${String(latestOps.generated_at || "").slice(11, 19)} UTC`);
+        renderPublic(latestOps);
+        renderTrainSection();
+      })
+      .catch(() => {
+        failures += 1;
+        setKids("[data-ops-defcon]", tag(failures > 2 ? "offline" : "retrying", failures > 2 ? "bad" : "state", "Defcon"));
+      });
+
+    const trainTask = Promise.allSettled([
       fetchPublicJson("/data/api/merge-train/status.json"),
       fetchPublicJson("/data/api/merge-train/prs.json"),
       fetchPublicJson("/data/api/merge-train/batches.json"),
-      fetchAdminOps(),
-    ]);
-    const rtt = Date.now() - t0;
+    ]).then(([trainStatusRes, trainPrsRes, trainBatchesRes]) => {
+      let changed = false;
+      if (trainStatusRes.status === "fulfilled") {
+        latestTrainStatus = trainStatusRes.value;
+        changed = true;
+      }
+      if (trainPrsRes.status === "fulfilled") {
+        latestTrainPrs = trainPrsRes.value;
+        changed = true;
+      }
+      if (trainBatchesRes.status === "fulfilled") {
+        latestTrainBatches = trainBatchesRes.value;
+        changed = true;
+      }
+      if (changed || latestOps) {
+        renderTrainKpiTag();
+        renderTrainSection();
+      }
+    });
+
+    const adminTask = fetchAdminOps()
+      .then((val) => {
+        latestAdmin = val;
+        renderAdminOverlay(latestAdmin);
+        if (latestOps) renderDefcon(latestOps);
+      })
+      .catch(() => {
+        // ignore transient admin poll failure
+      });
+
+    await Promise.allSettled([opsTask, trainTask, adminTask]);
     inFlight = false;
-
-    if (trainStatusRes.status === "fulfilled") latestTrainStatus = trainStatusRes.value;
-    if (trainPrsRes.status === "fulfilled") latestTrainPrs = trainPrsRes.value;
-    if (trainBatchesRes.status === "fulfilled") latestTrainBatches = trainBatchesRes.value;
-    if (adminRes.status === "fulfilled") latestAdmin = adminRes.value;
-
-    if (opsRes.status === "fulfilled" && opsRes.value && typeof opsRes.value === "object") {
-      failures = 0;
-      latestOps = opsRes.value;
-      rttHistory.push(rtt);
-      if (rttHistory.length > 30) rttHistory.shift();
-      setText("[data-ops-rtt]", `RTT ${rtt} ms`);
-      setText("[data-ops-updated]", `Live ${String(latestOps.generated_at || "").slice(11, 19)} UTC`);
-      renderPublic(latestOps);
-      renderTrainSection();
-      renderAdminOverlay(latestAdmin);
-    } else {
-      failures += 1;
-      setKids("[data-ops-defcon]", tag(failures > 2 ? "offline" : "retrying", failures > 2 ? "bad" : "state", "Defcon"));
-    }
     schedule();
   }
 
@@ -314,6 +339,30 @@
 
   // ---- Public Renderers ---------------------------------------------------------------------------------------
 
+  function renderDefcon(d = latestOps) {
+    if (!d) return;
+    const svc = d.service || {};
+    const load = d.api_load || {};
+    const comps = Array.isArray(svc.components) ? svc.components : [];
+    const degradedComp = comps.some((c) => c && c.state !== "ok");
+    const readyRem =
+      latestAdmin && Array.isArray(latestAdmin.remediations) && latestAdmin.remediations.some((r) => r && r.ready_to_merge);
+    if (readyRem) {
+      setKids("[data-ops-defcon]", tag("remediation ready", "good", "Defcon"));
+    } else if (svc.mode && svc.mode !== "normal") {
+      setKids("[data-ops-defcon]", tag(svc.mode, "bad", "Defcon"));
+    } else if (degradedComp || load.write_degraded) {
+      setKids("[data-ops-defcon]", tag("degraded", "bad", "Defcon"));
+    } else {
+      setKids("[data-ops-defcon]", tag("all clear", "good", "Defcon"));
+    }
+  }
+
+  function renderTrainKpiTag() {
+    const trainMode = latestTrainStatus && latestTrainStatus.mode ? `train ${latestTrainStatus.mode}` : "rolling 1h";
+    setKids("[data-kpi-merges-tag]", tag(trainMode, latestTrainStatus && latestTrainStatus.last_cycle?.held ? "state" : "good"));
+  }
+
   function renderPublic(d) {
     const svc = d.service || {};
     const tp = d.throughput || {};
@@ -338,23 +387,10 @@
     const hygCounts = hyg.counts || {};
 
     // Defcon ribbon
-    const comps = Array.isArray(svc.components) ? svc.components : [];
-    const degradedComp = comps.some((c) => c && c.state !== "ok");
-    const readyRem =
-      latestAdmin && Array.isArray(latestAdmin.remediations) && latestAdmin.remediations.some((r) => r && r.ready_to_merge);
-    if (readyRem) {
-      setKids("[data-ops-defcon]", tag("remediation ready", "good", "Defcon"));
-    } else if (svc.mode && svc.mode !== "normal") {
-      setKids("[data-ops-defcon]", tag(svc.mode, "bad", "Defcon"));
-    } else if (degradedComp || load.write_degraded) {
-      setKids("[data-ops-defcon]", tag("degraded", "bad", "Defcon"));
-    } else {
-      setKids("[data-ops-defcon]", tag("all clear", "good", "Defcon"));
-    }
+    renderDefcon(d);
 
     // KPI 1: Merged PRs
-    const trainMode = latestTrainStatus && latestTrainStatus.mode ? `train ${latestTrainStatus.mode}` : "rolling 1h";
-    setKids("[data-kpi-merges-tag]", tag(trainMode, latestTrainStatus && latestTrainStatus.last_cycle?.held ? "state" : "good"));
+    renderTrainKpiTag();
     setText("[data-kpi-merges-val]", `${num(w1h.prs_merged)} / hr`);
     const p50Txt = Number.isFinite(cyc.p50_minutes) ? `p50 ${cyc.p50_minutes}m` : "p50 —";
     const p95Txt = Number.isFinite(cyc.p95_minutes) ? `p95 ${cyc.p95_minutes}m` : "p95 —";

@@ -563,4 +563,58 @@ describe("/ops/ public zero-cookie polling & XSS neutralization", () => {
     expect(posts).toHaveLength(2);
     expect(posts[1]?.url).toBe("/api/v1/admin/leases/LSE-900001/revoke");
   });
+
+  it("paints /api/v1/ops/live immediately without waiting on slower S3 merge-train or admin feeds", async () => {
+    const { root, slots } = buildOpsHarness();
+    let resolveTrain: ((v: unknown) => void) | undefined;
+    const hungTrain = new Promise((r) => {
+      resolveTrain = r;
+    });
+
+    const fetch = async (url: string) => {
+      if (url.endsWith("/ops/live")) {
+        return { ok: true, status: 200, json: async () => structuredClone(SAMPLE_OPS_PAYLOAD) };
+      }
+      await hungTrain;
+      if (url.endsWith("/merge-train/status.json")) {
+        return { ok: true, status: 200, json: async () => ({ mode: "enqueue", eligible: 7 }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const document = {
+      hidden: false,
+      cookie: "",
+      querySelector: (sel: string) => (sel === "[data-ops-root]" ? root : null),
+      addEventListener: () => undefined,
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    };
+
+    runInNewContext(opsJs, {
+      Array,
+      Object,
+      Number,
+      String,
+      JSON,
+      document,
+      window: { location: { protocol: "https:" } },
+      fetch,
+      setTimeout: () => 0,
+      clearTimeout: () => undefined,
+      setInterval: () => 0,
+      clearInterval: () => undefined,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Public Battle Station KPIs and active work table painted BEFORE merge-train feeds resolved!
+    expect(slots.get("[data-kpi-merges-val]")?.textContent).toBe("48 / hr");
+    expect(slots.get("[data-kpi-swarm-val]")?.textContent).toBe("2 active");
+    expect(allText(slots.get("[data-kpi-merges-tag]"))).toContain("rolling 1h");
+
+    // Once merge-train settles later, its KPI badge & section upgrade in-place.
+    resolveTrain?.(undefined);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(allText(slots.get("[data-kpi-merges-tag]"))).toContain("train enqueue");
+  });
 });

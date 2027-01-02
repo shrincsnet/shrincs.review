@@ -1,5 +1,5 @@
-//! Answers of the live pages that are ready before anyone asks: `GET /api/v1/status/live`, the anonymous `GET /api/v1/tasks/map`,
-//! `GET /api/v1/telemetry/events` and `GET /api/v1/telemetry/live`.
+//! Answers of the live pages that are ready before anyone asks: `GET /api/v1/status/live`, `GET /api/v1/ops/live`,
+//! the anonymous `GET /api/v1/tasks/map`, `GET /api/v1/telemetry/events` and `GET /api/v1/telemetry/live`.
 //!
 //! The live status takes seconds to make and was kept for two, so nearly every poll waited for a new one. Here the server makes it
 //! beside the requests, and the request takes what is there, without a reader, a thread or a turn. It still pays the limit of its
@@ -8,7 +8,7 @@
 //!
 //! Only the server starts this (`spawn`, unless LIVE_AHEAD=0). Without it every route answers as before, from its handler.
 use crate::{
-    app::{Call, charge_address}, context::App, db::{Db, Shared}, http_boundary::Reply, http_client::Stop, http_issue_map, js, live_events, live_status, server::Server, telemetry, util::Res,
+    app::{Call, charge_address}, context::App, db::{Db, Shared}, http_boundary::Reply, http_client::Stop, http_issue_map, js, live_events, live_status, ops_live, server::Server, telemetry, util::Res,
 };
 use parking_lot::Mutex;
 use std::{sync::{Arc, OnceLock, Weak}, time::{Duration, Instant}};
@@ -28,6 +28,7 @@ struct Pace {
     oldest: Duration,
 }
 const STATUS: Pace = Pace { watched: Duration::from_secs(30), rest: 4, least: Duration::from_secs(4), most: Duration::from_secs(20), idle: Duration::from_secs(120), oldest: Duration::from_secs(150) };
+const OPS: Pace = Pace { watched: Duration::from_secs(30), rest: 3, least: Duration::from_secs(3), most: Duration::from_secs(12), idle: Duration::from_secs(90), oldest: Duration::from_secs(120) };
 const MAP: Pace = Pace { watched: Duration::from_secs(100), rest: 10, least: Duration::from_secs(15), most: Duration::from_secs(40), idle: Duration::from_secs(55), oldest: Duration::from_secs(75) };
 const EVENTS: Pace = Pace { watched: Duration::from_secs(10), rest: 4, least: Duration::from_secs(1), most: Duration::from_secs(5), idle: Duration::from_secs(5), oldest: Duration::from_secs(15) };
 /// The telemetry is counted in memory. Making its JSON for each of many viewers would still cost more than this.
@@ -63,15 +64,21 @@ impl Feed {
 pub struct Ahead {
     on: OnceLock<()>,
     status: Mutex<Feed>,
+    ops: Mutex<Feed>,
     map: Mutex<(Feed, Option<Arc<[u8]>>)>,
     events: Mutex<(Feed, live_events::Ring)>,
     telemetry: Mutex<Option<(Instant, Arc<[u8]>)>>,
 }
 
+/// Whether background `live_ahead` pre-warming is active on this `App`.
+pub fn is_active(app: &App) -> bool {
+    app.state.get(Ahead::default).on.get().is_some()
+}
+
 /// The answer to a request when it is ready, with its limit paid. `None` leaves the request as it was.
 pub fn at_the_door(app: &App, call: &mut Call) -> Res<Option<Reply>> {
     let path = call.route.path;
-    if !matches!(path, "/api/v1/status/live" | "/api/v1/tasks/map" | live_events::PATH | telemetry::PATH) {
+    if !matches!(path, "/api/v1/status/live" | "/api/v1/ops/live" | "/api/v1/tasks/map" | live_events::PATH | telemetry::PATH) {
         return Ok(None);
     }
     let ahead = app.state.get(Ahead::default);
@@ -89,6 +96,15 @@ pub fn at_the_door(app: &App, call: &mut Call) -> Res<Option<Reply>> {
             drop(feed);
             // Not when the service has become better or worse since: that answer is made anew.
             live_status::ready(app).filter(|_| young).map(json)
+        }
+        "/api/v1/ops/live" => {
+            let mut feed = ahead.ops.lock();
+            feed.asked = Some(now);
+            let young = feed.young(&OPS, now);
+            drop(feed);
+            // A Battle Station viewer also relies on warm live_status rollups.
+            ahead.status.lock().asked = Some(now);
+            ops_live::ready(app).filter(|_| young).map(json)
         }
         // For a signed-in person the map is their own, and a query asks for another one.
         "/api/v1/tasks/map" if !call.c.raw.has("cookie") && call.c.raw.query.is_empty() => {
@@ -140,6 +156,7 @@ pub fn spawn(server: &Arc<Server>, events_reader: Shared, stop: &Stop) -> Vec<Jo
                     Some(reader) => if ahead.events.lock().0.due(&EVENTS, now) { build_events(&server, &ahead, reader).await },
                     None => {
                         if ahead.status.lock().due(&STATUS, now) { build_status(&server, &ahead).await }
+                        if ahead.ops.lock().due(&OPS, now) { build_ops(&server, &ahead).await }
                         if ahead.map.lock().0.due(&MAP, now) { build_map(&server, &ahead).await }
                     }
                 }
@@ -175,6 +192,15 @@ async fn build_status(server: &Arc<Server>, ahead: &Arc<Ahead>) {
     }).await;
 }
 
+async fn build_ops(server: &Arc<Server>, ahead: &Arc<Ahead>) {
+    let ahead = ahead.clone();
+    server.on_reader(move |ctx| {
+        let started = Instant::now();
+        let ok = ops_live::ops_live_bytes(ctx).is_ok();
+        ahead.ops.lock().done(started, ok);
+    }).await;
+}
+
 async fn build_map(server: &Arc<Server>, ahead: &Arc<Ahead>) {
     let ahead = ahead.clone();
     server.on_reader(move |ctx| {
@@ -205,7 +231,7 @@ mod tests {
             assert!(!feed(asked, 119, 4).due(&STATUS, now) && feed(asked, 120, 4).due(&STATUS, now));
         }
         // What is made while nobody watches is young enough to be given.
-        for p in [STATUS, MAP, EVENTS] {
+        for p in [STATUS, OPS, MAP, EVENTS] {
             assert!(p.idle < p.oldest && p.most < p.oldest);
         }
     }

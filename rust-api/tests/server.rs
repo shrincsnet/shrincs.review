@@ -2338,3 +2338,31 @@ async fn reader_planned_sweep_does_not_block_http_writes_and_excludes_released_d
     drop(server);
     api.stop().await;
 }
+
+/// `LIVE_AHEAD=1` pre-warms `/api/v1/ops/live` before any visitor asks and serves it from `live_ahead::at_the_door`
+/// without waiting on a SQLite reader or writer connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_ahead_prewarms_ops_live_and_answers_without_a_reader() {
+    let mut api = Start::new(0).set("LIVE_AHEAD", "1").go().await;
+    let server = api.server.upgrade().unwrap();
+
+    // Wait for `live_ahead`'s 250 ms look loop to pre-warm both `live_status` and `ops_live` in the background.
+    wait(|| shrincs_api::live_ahead::is_active(&server.app)).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Lock EVERY reader and writer connection in the server before sending the very first `/api/v1/ops/live` HTTP request!
+    let held_readers: Vec<_> = server.readers.iter().map(Db::hold_reader).collect();
+    let held_writer = Db::hold(&server.writer);
+
+    let resp = tokio::time::timeout(Duration::from_millis(800), api.get("/api/v1/ops/live"))
+        .await
+        .expect("/api/v1/ops/live must answer at_the_door without waiting for a locked SQLite reader");
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["cache-control"].to_str().unwrap(), "no-store");
+    let (_, body) = answer(resp).await;
+    assert_eq!(body["schema"], json!("shrincs-ops-live/1"));
+    assert!(body["swarm"]["summary"]["open_tasks"].is_number(), "{body}");
+
+    drop((held_readers, held_writer, server));
+    api.stop().await;
+}
