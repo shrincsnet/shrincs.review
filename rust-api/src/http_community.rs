@@ -301,7 +301,7 @@ mod tests {
             raw: RawRequest { method: "GET".into(), path: "/api/v1/questions".into(), query: String::new(), headers: vec![], body: vec![] },
             path: "/api/v1/questions".into(),
             query: query.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
-            request_id: String::new(), params: vec![], charged: false, again: false, claim: None,
+            request_id: String::new(), params: vec![], charged: false, again: false, claim: None, assist: Default::default(),
         }
     }
 

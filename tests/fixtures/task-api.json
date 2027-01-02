@@ -1064,7 +1064,7 @@
         }
        },
        "rates": {
-        "version": "rates-15",
+        "version": "rates-16",
         "public_reads_per_minute": 120,
         "public_burst": 30,
         "contributor_mutations_per_minute": 30,
@@ -1135,6 +1135,9 @@
          "trusted_task_slots": 3,
          "trusted_max_active_tasks_per_asker": 6,
          "trusted_max_window_share": 0.2,
+         "community_drafts_per_person_per_day": 20,
+         "community_draft_daily_cap_usd": 10,
+         "community_draft_person_cap_usd": 0.5,
          "community_submissions_per_person_per_day": 5,
          "community_max_pending": 300,
          "community_review_priority": 30,

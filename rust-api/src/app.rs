@@ -114,7 +114,7 @@ impl App {
         let (path, query) = (http::request_path(&raw.path), js::search_params(&raw.query));
         // The first draw of every request.
         let request_id = format!("req_{}", crate::util::base64url(&self.host.random_bytes(9)));
-        let mut c = TaskRequest { raw, path, query, request_id, params: vec![], charged: false, again: false, claim: None };
+        let mut c = TaskRequest { raw, path, query, request_id, params: vec![], charged: false, again: false, claim: None, assist: Default::default() };
         let route = (|| {
             // Apply the internal rate limit before any body read, even on a route miss.
             if c.path == "/internal" || c.path.starts_with("/internal/") {
@@ -266,6 +266,7 @@ fn needs_session(route: &Route) -> bool {
                 | "/api/v1/leases/:id/presubmit"
                 | "/api/v1/questions/precheck"
                 | "/api/v1/questions/draft"
+                | "/api/v1/questions/assist"
                 | "/api/v1/questions/standing"
                 | "/api/v1/auth/sessions"
                 | "/auth/sessions"
@@ -458,10 +459,13 @@ fn is_snapshot_path(path: &str) -> bool {
     matches!(path, SNAPSHOT_PATH | SNAPSHOT_SITE_PATH)
 }
 
-/// Request wait budget (`until`): background-built snapshot reads get `SNAPSHOT_PATIENCE`, all others `turns::PATIENCE`.
+/// Request wait budget (`until`): background-built snapshot reads get `SNAPSHOT_PATIENCE`, the help with a question waits for a model,
+/// all others `turns::PATIENCE`.
 pub fn patience(app: &App, call: &Call) -> std::time::Duration {
     if is_snapshot_path(call.route.path) && app.snapshots.get().is_some() {
         SNAPSHOT_PATIENCE
+    } else if call.route.path == "/api/v1/questions/assist" {
+        crate::question_assist::PATIENCE
     } else {
         crate::turns::PATIENCE
     }
@@ -1014,7 +1018,7 @@ mod tests {
                 let (app, reader) = (&app, &readers[n % 2]);
                 s.spawn(move || {
                     let raw = RawRequest { method: "GET".into(), path: "/api/v1/status".into(), query: String::new(), headers: vec![("x-forwarded-for".into(), format!("10.0.{round}.{n}"))], body: vec![] };
-                    let c = TaskRequest { path: raw.path.clone(), raw, query: vec![], request_id: String::new(), params: vec![], charged: false, again: false, claim: None };
+                    let c = TaskRequest { path: raw.path.clone(), raw, query: vec![], request_id: String::new(), params: vec![], charged: false, again: false, claim: None, assist: Default::default() };
                     let r = snapshot_cache(&app.ctx(Db::hold_reader(reader)), &c, slow).unwrap();
                     assert_eq!(*r.body, *format!("{{\"made\":{round}}}").as_bytes());
                 });

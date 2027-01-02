@@ -114,3 +114,30 @@ Owner request: signing in to ask must be auditable, with nothing recorded beyond
   log entries the account made itself. Of a maintainer's note it shows only that there is one: it was written for maintainers.
 - **Maintainers' listings** of the private log (`/api/v1/admin/controls`, `/api/v1/admin/ops/live`) leave the sign-ins to ask out.
 - **A failed sign-in to ask** returns to `/ask/?signin=cancelled|expired|suspended|busy|failed`, never to a given address.
+
+## Amendment 2027-01-02: help with the wording for everyone
+Owner request: a question on /ask/ is reworded by default, its author reviews and corrects the wording before anything is sent,
+and what the review already knows is shown first. This replaces the design choice above that the server does not rewrite text, for
+/ask/ only. Nothing goes out under somebody's name that they have not seen: the help only answers, and sending stays a step of its own.
+- **`POST /api/v1/questions/assist`**, only for people who are signed in with GitHub or hold a `shr_ask_` token (owner decision
+  2027-01-02), in two steps. `look` says what the note seems to mean, whether it is on topic, and which records are about it. `word` says
+  which of those records answer it, and words the question. The server searches between the two, because everyday words find the wrong
+  records. A correction runs a step again.
+- **What the model gets:** the note, the correction, the meaning and the wording before, the record IDs the person named, the current
+  baseline, and of at most 8 records the ID, kind, state, baseline, title, summary and what they are about (up to 4 IDs of targets and
+  pins); of the first 4 also up to 1,200 characters of the text. Not who asks: no name, no account number, no lane. It is one model, the
+  first of the automatic review's panel on Amazon Bedrock, through the same function.
+- **What comes back** is limited to known fields, cut to length, without web and mail addresses. It can name only records that the search
+  found, what those are about, or what the person named, never a record that is withdrawn, refuted, a duplicate or deprecated. Single
+  records come before digests. Without a usable answer the reply says `engine: "plain"` and the person sends their own words.
+- **Nothing is held while the model thinks** (up to 42 s): no content, no corpus, no connection. An import waits until the content before
+  it is free, and all searches wait for the import. The request starts over when the answer is there, and never asks the model twice.
+- **Nothing is stored or logged:** no text in the database, the audit log, the operator log or the logs of the function. The counts
+  below are in memory, so a restart of the API begins the day again.
+- **Two limits, two budgets** (`rates-16`, `question_intake`). Trusted askers: `trusted_drafts_per_person_per_day` and
+  `trusted_draft_daily_cap_usd`, as for `/questions/draft`. Everyone else: `community_drafts_per_person_per_day` (20) and
+  `community_draft_daily_cap_usd` (10), which never touch the trusted budget, and of that at most `community_draft_person_cap_usd` (0.5)
+  for one person. Each step has its own count, so that a question is one and a correction is one more. The most that a call can cost
+  ($0.015 for `look`, $0.06 for `word`) is put aside before it and corrected after it; when no cost comes back, all of it counts. A call
+  that the model did not take (no place at Lambda, or the function says that it cost nothing and had no answer) counts for nothing. Two
+  calls of one person and eight of each lane run at once. 0 turns it off.

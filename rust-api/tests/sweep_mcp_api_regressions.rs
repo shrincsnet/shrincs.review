@@ -406,6 +406,7 @@ fn issue_237127_mcp_returns_32000_still_building_with_retry_after_during_corpus_
         charged: false,
         again: false,
         claim: None,
+        assist: Default::default(),
     };
     let rpc_req = json!({
         "jsonrpc": "2.0",

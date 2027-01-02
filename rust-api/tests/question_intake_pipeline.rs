@@ -923,7 +923,7 @@ fn a_question_that_was_stored_before_a_failure_is_not_stored_again() {
     let send = |command: shrincs_api::mutation_boundary::Command, key: &str, request_id: &str| {
         let headers = vec![("authorization".into(), format!("Bearer {token}")), ("idempotency-key".into(), key.into())];
         let raw = RawRequest { method: "POST".into(), path: "/api/v1/questions".into(), query: String::new(), headers, body: b"{}".to_vec() };
-        let c = TaskRequest { raw, path: "/api/v1/questions".into(), query: vec![], request_id: request_id.into(), params: vec![], charged: false, again: false, claim: None };
+        let c = TaskRequest { raw, path: "/api/v1/questions".into(), query: vec![], request_id: request_id.into(), params: vec![], charged: false, again: false, claim: None, assist: Default::default() };
         match mutate(&api.env.app.ctx(Db::hold(&api.env.db)), &c, Access::Contributor, command, false) {
             Err(shrincs_api::util::Error::Api(e)) => e.reason.unwrap(),
             other => panic!("{:?}", other.map(|r| r.status)),

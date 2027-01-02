@@ -681,6 +681,7 @@ fn patron_bot_excludes_reproduce_statement_check_misalignment_sourcing_and_synth
         ("POST", "/api/v1/questions".to_owned(), json!({ "title": "t", "question": "q?" })),
         ("POST", "/api/v1/questions/batch".to_owned(), json!({ "questions": [] })),
         ("POST", "/api/v1/questions/draft".to_owned(), json!({ "text": "q?" })),
+        ("POST", "/api/v1/questions/assist".to_owned(), json!({ "step": "look", "note": "q?" })),
         ("POST", "/api/v1/questions/precheck".to_owned(), json!({ "text": "q?" })),
         ("GET", "/api/v1/questions/standing".to_owned(), Value::Null),
         ("GET", "/api/v1/me/questions".to_owned(), Value::Null),

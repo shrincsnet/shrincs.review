@@ -6,7 +6,7 @@ use shrincs_api::{
     checker::loader, context::{ApiConfig, ApiSecrets, App, CallError, Content, DiskLoader, Flags, Host, Outbound}, db::{Db, Shared, open_db}, http_client::{Base, Http}, js, tasks::import_repo,
 };
 use std::{
-    collections::HashMap, fs, path::{Path, PathBuf}, process::Command, sync::{Arc, Mutex, atomic::{AtomicI64, AtomicU64, Ordering}}, time::Duration,
+    collections::HashMap, fs, path::{Path, PathBuf}, process::Command, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering}}, time::Duration,
 };
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}};
 
@@ -37,6 +37,8 @@ pub enum Answer {
     /// Sends exactly this and closes.
     Raw(Vec<u8>),
     After(Duration, Box<Answer>),
+    /// Once it is true.
+    When(Arc<AtomicBool>, Box<Answer>),
 }
 pub fn ok(v: Value) -> Answer {
     Answer::Http(200, vec![("content-type", "application/json".into())], v.to_string().into_bytes())
@@ -87,9 +89,12 @@ async fn serve(mut s: TcpStream, answer: Arc<dyn Fn(&Request) -> Answer + Send +
     while let Some(r) = read_request(&mut s).await {
         let mut a = answer(&r);
         seen.lock().unwrap().push(r);
-        while let Answer::After(time, next) = a {
-            tokio::select! { () = tokio::time::sleep(time) => {}, () = gone(&mut s, &cut) => return }
-            a = *next;
+        loop {
+            a = match a {
+                Answer::After(time, next) => { tokio::select! { () = tokio::time::sleep(time) => {}, () = gone(&mut s, &cut) => return } *next }
+                Answer::When(go, next) => { while !go.load(Ordering::SeqCst) { tokio::time::sleep(Duration::from_millis(5)).await } *next }
+                _ => break,
+            };
         }
         match a {
             Answer::Http(status, headers, body) => {
@@ -110,7 +115,7 @@ async fn serve(mut s: TcpStream, answer: Arc<dyn Fn(&Request) -> Answer + Send +
                 let _ = s.write_all(&bytes).await;
                 return;
             }
-            Answer::After(..) => unreachable!(),
+            Answer::After(..) | Answer::When(..) => unreachable!(),
         }
     }
 }

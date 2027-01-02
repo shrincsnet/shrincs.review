@@ -5,7 +5,7 @@ use common::{Answer, Fake, Temp, content_tree, ok, status, tarball, wait};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use shrincs_api::{
-    api_config::{Env, load_api_config}, checker::loader, db::{Db, open_db}, http_client::Stop, latch::MakingHook, snapshot_service::{SnapshotService, Stage}, server::{Parts, Server, serve}, util::hmac_hex,
+    api_config::{Env, load_api_config}, app::Stopped, checker::loader, db::{Db, open_db}, http_boundary::RawRequest, http_client::Stop, latch::MakingHook, snapshot_service::{SnapshotService, Stage}, server::{Parts, Server, serve}, util::hmac_hex,
 };
 use std::{
     collections::HashSet, net::SocketAddr, path::Path, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}}, time::{Duration, Instant},
@@ -31,6 +31,8 @@ struct World {
     silent: AtomicBool,
     /// GraphQL viewer endpoint returns 503.
     fail_graphql: AtomicBool,
+    /// The model that helps with a question answers once this is true.
+    answers: Arc<AtomicBool>,
 }
 impl World {
     fn publish(&self, sha: &str, task: &str) {
@@ -64,6 +66,10 @@ async fn outside(w: Arc<World>) -> Fake {
                     _ => ok(json!({ "token": "ghs", "expires_at": "2099-01-01T00:00:00Z", "permissions": { "issues": "write" } })),
                 }
             }
+            (p, _) if p.starts_with("/2015-03-31/functions/reviewer/") && r.json()["mode"].is_string() => Answer::When(w.answers.clone(), Box::new(ok(json!({
+                "engine": "bedrock:m", "cost_micros": 20_000, "on_topic": "yes", "means": "Does a restored wallet sign twice with one leaf?", "search": ["backup restore"],
+                "suggestion": { "title": "Does a restored wallet sign twice with one leaf?", "question": "Does a wallet that restores an old backup sign twice with one leaf?" },
+            })))),
             (p, _) if p.starts_with("/2015-03-31/functions/reviewer/") => status(202),
             (p, _) if p.starts_with("/u/1001") => Answer::Http(200, vec![], PNG.to_vec()),
             (p, _) if p.starts_with("/u/1002") => Answer::Http(200, vec![("content-type", "image/png".into())], b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()),
@@ -954,6 +960,10 @@ async fn avatars_of_known_people() {
     for bad in ["0", "01001", "-1", "1001.png", "9999999999999", "..%2Fx", "https:%2F%2Fexample.com"] {
         assert!(matches!(api.get(&format!("/api/v1/avatars/{bad}")).await.status().as_u16(), 400 | 404), "{bad}");
     }
+    // Who only signed in to ask is not public, so their number answers as anybody's does.
+    let other = rusqlite::Connection::open(api.tmp.join("api.sqlite")).unwrap();
+    other.execute("INSERT INTO ask_only_people (id, login, created_at, updated_at) VALUES (1001, 'user1001', '', '')", []).unwrap();
+    assert_eq!(api.get("/api/v1/avatars/1001").await.status(), 404);
     assert!(asked().is_empty());
     for _ in 0..4 { api.sign_in().await; }
     let all = futures_util::future::join_all((0..8).map(|_| api.get("/api/v1/avatars/1001"))).await;
@@ -1726,6 +1736,105 @@ async fn the_mcp_corpus_after_an_import_waits_for_the_one_before_to_be_freed() {
     assert_eq!((jobs("mcp-corpus"), jobs("mcp-corpus-beside")), (2, 0), "the request found the import's corpus");
     drop((app, server, after));
     api.stop().await;
+}
+
+/// The help with a question waits for a model for up to 42 s. It held the content and the corpus meanwhile, so that after an import the
+/// search of everybody waited as long (found before the release, 2027-01-02).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_does_not_wait_for_the_help_with_a_question() {
+    let api = Arc::new(Start::new(0).go().await);
+    let server = api.server.upgrade().unwrap();
+    let app = server.app.clone();
+    let token = api.sign_in().await;
+    let search = || async {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "search", "arguments": { "query": "backup restore" } } });
+        let r = api.request(Method::POST, "/api/v1/mcp", None, Some(body)).header("accept", "application/json, text/event-stream").send().await.unwrap();
+        let (status, text) = (r.status().as_u16(), r.text().await.unwrap());
+        assert!(status == 200 && text.contains("FND-000001"), "{status} {text}");
+    };
+    let _ = app.heavy_turn("startup").await;
+    search().await;
+    let asked = || api.outside.requests().iter().filter(|r| r.json()["mode"].is_string()).count();
+    let ask = |body: Value| {
+        let (api, token) = (api.clone(), token.clone());
+        tokio::spawn(async move { api.post("/api/v1/questions/assist", Some(&token), body).await })
+    };
+    let refreshed = || api.lines().iter().filter(|l| l.contains("corpus_refreshed")).cloned().collect::<Vec<_>>();
+    let note = "can a restored wallet sign twice?";
+
+    // One of each step is with the model while an import puts other content in force.
+    let asking = [ask(json!({ "step": "look", "note": note })), ask(json!({ "step": "word", "note": note, "search": ["backup restore"] }))];
+    wait(|| asked() == 2).await;
+    wait(|| server.readers.iter().all(|r| !r.is_locked())).await;
+    // And a third, for which the corpus will not come in time.
+    let late = {
+        let app = app.clone();
+        let raw = RawRequest {
+            method: "POST".into(), path: "/api/v1/questions/assist".into(), query: String::new(), headers: vec![("authorization".into(), format!("Bearer {}", api.sign_in().await))],
+            body: json!({ "step": "look", "note": note }).to_string().into_bytes(),
+        };
+        let (one, two) = (server.readers[0].clone(), server.readers[1].clone());
+        tokio::task::spawn_blocking(move || {
+            let Ok((call, _)) = app.enter(app.route("POST", "/api/v1/questions/assist"), raw, Db::hold_reader(&one)) else { panic!("refused at the door") };
+            let Err(Stopped::Wait(again, answered)) = app.read(call, false, Db::hold_reader(&two)) else { panic!("it does not wait outside") };
+            (again, answered)
+        }).await.unwrap()
+    };
+    let before = Arc::downgrade(app.content.read().repo.as_ref().unwrap());
+    api.world.publish(B, "TASK-000900");
+    api.event(json!({ "type": "push", "ref": "refs/heads/main", "after": B })).await;
+    wait(|| app.content.read().repo_root.contains(B)).await;
+    wait(|| before.strong_count() == 0).await;
+    // No search before this: one that comes just before the import makes the corpus itself, and then the import has none to make.
+    wait(|| refreshed().len() == 1).await;
+    assert!(refreshed()[0].contains("\"before_freed\":true"), "{:?}", refreshed());
+    search().await;
+    assert!(asking.iter().all(|a| !a.is_finished()));
+
+    // The answers come while the corpus of the next import is being made: step look waits for it, and nobody asks the model again.
+    let (making, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (m, g, _release) = (making.clone(), go.clone(), Release(go.clone()));
+    let _ = app.state.get(MakingHook::default).0.set(Box::new(move |name| if name == "corpus" {
+        m.store(true, Ordering::SeqCst);
+        while !g.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)) }
+    }));
+    api.world.publish(C, "TASK-000901");
+    api.event(json!({ "type": "push", "ref": "refs/heads/main", "after": C })).await;
+    wait(|| making.load(Ordering::SeqCst)).await;
+    api.world.answers.store(true, Ordering::SeqCst);
+    let [looking, wording] = asking;
+    let (status, out) = wording.await.unwrap();
+    assert_eq!((status, &out["engine"], &out["problem"]), (200, &json!("model"), &Value::Null), "{out}");
+    let (again, answered) = late;
+    let (a, reader) = (app.clone(), server.readers[0].clone());
+    let late = tokio::task::spawn_blocking(move || { answered.block(); a.read(again, true, Db::hold_reader(&reader)) }).await.unwrap();
+    let Ok(late) = late else { panic!("it waits again") };
+    let late: Value = serde_json::from_slice(&late.body).unwrap();
+    assert!(late["engine"] == "model" && late["means"].is_string() && late["records"] == json!([]), "the meaning goes out without the corpus: {late}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!looking.is_finished() && server.readers.iter().all(|r| !r.is_locked()), "step look waits for the corpus, without a reader");
+    go.store(true, Ordering::SeqCst);
+    let (status, out) = looking.await.unwrap();
+    assert_eq!((status, &out["engine"]), (200, &json!("model")), "{out}");
+    assert!(out["records"].as_array().unwrap().iter().any(|r| r["id"] == "FND-000001"), "{out}");
+    assert_eq!(asked(), 3, "each request asked the model once");
+
+    // One that waited so long for the corpus that no answer would reach it is told to come again, before anything is paid.
+    let raw = RawRequest {
+        method: "POST".into(), path: "/api/v1/questions/assist".into(), query: String::new(), headers: vec![("authorization".into(), format!("Bearer {token}"))],
+        body: json!({ "step": "word", "note": note }).to_string().into_bytes(),
+    };
+    let (a, one, two) = (app.clone(), server.readers[0].clone(), server.readers[1].clone());
+    let reply = tokio::task::spawn_blocking(move || {
+        let Ok((call, _)) = a.enter(a.route("POST", "/api/v1/questions/assist"), raw, Db::hold_reader(&one)) else { panic!("refused at the door") };
+        call.c.assist.began.set(Instant::now() - Duration::from_secs(9)).unwrap();
+        a.read(call, false, Db::hold_reader(&two))
+    }).await.unwrap();
+    let Ok(reply) = reply else { panic!("it waits for an answer") };
+    assert!(reply.status == 503 && String::from_utf8_lossy(&reply.body).contains("still-building"), "{} {}", reply.status, String::from_utf8_lossy(&reply.body));
+    assert_eq!(asked(), 3);
+    drop((app, server));
+    Arc::into_inner(api).unwrap().stop().await;
 }
 
 /// When the service cannot build a snapshot, the request builds it, without the writer.

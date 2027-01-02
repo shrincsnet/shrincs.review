@@ -410,6 +410,13 @@ impl Corpus {
     /// title/body scoring across up to 16 query terms with stopword-aware minimum-term matching and a strong exact
     /// case-insensitive boost when `raw` is an identifier/symbol query (see `identifier_query`).
     pub fn scores(&self, words: &[String], raw: &str) -> Vec<(u32, Live<'_>)> {
+        self.scored(words, raw, false)
+    }
+    /// `scores` from the word index alone, compound words (`sf_root`) included: no record is read for it, whatever the words are.
+    pub(crate) fn index_scores(&self, words: &[String]) -> Vec<(u32, Live<'_>)> {
+        self.scored(words, "", true)
+    }
+    fn scored(&self, words: &[String], raw: &str, index_only: bool) -> Vec<(u32, Live<'_>)> {
         if let Some(id_q) = record_id_query(raw) {
             let mut score = vec![0u32; self.len()];
             score.par_iter_mut().enumerate().for_each(|(i, s)| *s = self.at(i as u32).entry.identifier_boost(id_q));
@@ -446,7 +453,7 @@ impl Corpus {
 
         for &w in &query_terms {
             let informative = !has_informative || !is_search_stopword(w);
-            if is_ascii_alnum(w) || !w.is_ascii() {
+            if index_only || is_ascii_alnum(w) || !w.is_ascii() {
                 let b_post = base().get(w);
                 let d_post = (!self.derived.is_empty()).then(|| derived().get(w)).flatten();
                 let df = b_post.as_ref().map_or(0, |(_, any)| any.len()) + d_post.as_ref().map_or(0, |(_, any)| any.len());
@@ -1222,7 +1229,7 @@ const SEARCH_STOPWORDS: &[&str] = &[
     "whether", "either", "neither",
 ];
 
-fn is_search_stopword(w: &str) -> bool {
+pub(crate) fn is_search_stopword(w: &str) -> bool {
     SEARCH_STOPWORDS.contains(&w)
 }
 
@@ -1329,7 +1336,7 @@ fn is_ascii_alnum(s: &str) -> bool {
 }
 
 /// True for a compound ASCII identifier like `fnd-081361`, `task-083132`, or `ossl_ed448_pubkey_verify`.
-fn is_ascii_ident(s: &str) -> bool {
+pub(crate) fn is_ascii_ident(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() < 3 || b.len() > MAX_IDENT_BYTES {
         return false;
