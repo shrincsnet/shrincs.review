@@ -59,13 +59,65 @@
     color: var(--color-on-accent);
   }
 
-  /* ---- Maintainer Tactical Overlay -------------------------------------------------------------------------- */
+  /* ---- Maintainer Tactical Overlay (minimized compact bar when clear, auto-expanded on urgent issues) ------- */
   .ops-admin-deck {
-    margin: 22px 0 0;
-    padding: 18px 20px;
-    border: 2px solid var(--color-accent);
+    margin: 12px 0 0;
+    padding: 0;
+    border: 1px solid var(--color-line);
+    border-left: 3px solid var(--color-good);
     border-radius: 2px;
     background: var(--color-panel);
+  }
+  .ops-admin-deck[data-urgent="true"] {
+    border: 2px solid var(--color-accent);
+  }
+  .ops-admin-fold {
+    margin: 0;
+  }
+  .ops-admin-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    min-height: 46px;
+    padding: 8px 16px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .ops-admin-summary::-webkit-details-marker {
+    display: none;
+  }
+  .ops-admin-summary-title {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--color-ink);
+  }
+  .ops-admin-chevron::before {
+    content: "▸";
+    font-family: var(--font-mono);
+    color: var(--color-muted);
+  }
+  .ops-admin-fold[open] > .ops-admin-summary .ops-admin-chevron::before {
+    content: "▾";
+  }
+  .ops-admin-summary-pills,
+  [data-ops-admin-summary-pills] {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .ops-admin-summary-hint {
+    font-size: 12.5px;
+  }
+  .ops-admin-body {
+    padding: 14px 18px 18px;
+    border-top: 1px solid var(--color-line);
   }
   .ops-admin-head {
     display: flex;

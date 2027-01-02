@@ -62,48 +62,64 @@ const opsUrlParts = `${config.apiBase}/ops/live`.split(/(?<=:\/\/)|(?<=[^:/]\/)/
       </div>
 
       {/* ---- Maintainer Tactical Overlay (unlocked only for authenticated roster maintainers) ---------------- */}
-      <section class="ops-admin-deck" aria-labelledby="admin-deck-h" data-ops-admin-deck hidden>
-        <div class="ops-admin-head">
-          <div>
-            <p class="eyebrow">Maintainer tactical overlay · private no-store feed</p>
-            <h2 id="admin-deck-h">Alarms, Draft-PR Remediations &amp; Moderation</h2>
-          </div>
-          <div class="ops-admin-meta">
-            <span data-ops-admin-viewer>Maintainer verified</span>
-            <span data-ops-admin-freshness>Checking write window</span>
-            <a class="btn ops-btn-sm" href="/auth/github/login?return_to=%2Fops%2F" data-ops-admin-reauth hidden>Refresh 15m write session</a>
-            <a class="btn ops-btn-sm" href="/questions/triage/">Full question triage →</a>
-          </div>
-        </div>
+      <section class="ops-admin-deck" aria-label="Maintainer tactical overlay" data-ops-admin-deck data-urgent="false" hidden>
+        <details class="ops-admin-fold" data-ops-admin-fold>
+          <summary class="ops-admin-summary" data-ops-admin-summary>
+            <span class="ops-admin-summary-title">
+              <span class="ops-admin-chevron" aria-hidden="true"></span>
+              <strong>Maintainer overlay</strong>
+              <span class="mono muted" data-ops-admin-summary-viewer></span>
+            </span>
+            <span class="ops-admin-summary-pills">
+              <span data-ops-admin-summary-pills></span>
+              <span class="mono muted ops-admin-summary-hint" data-ops-admin-summary-hint>Show</span>
+            </span>
+          </summary>
 
-        <div data-ops-remediations-wrap>
-          <h3>Remediation queue (triage-box Draft PRs)</h3>
-          <p class="ops-card-note">
-            Automated Draft PRs proposed by <code>shrincs-triage-box</code> and audited by <code>codex daybreak_blue</code>.
-            Agents never merge or deploy; review and merge on GitHub, then run the exact release-operator command below with MFA.
-          </p>
-          <ul class="ops-remediation-list" data-ops-remediations>
-            <li class="muted">No active remediation Draft PRs awaiting merge.</li>
-          </ul>
-        </div>
-
-        <div class="ops-admin-grid">
-          <div class="ops-card">
-            <div class="ops-card-head">
-              <h3>CloudWatch &amp; security alarms</h3>
-              <span data-ops-alarms-badge><span class="tag tag-state">0 active</span></span>
+          <div class="ops-admin-body">
+            <div class="ops-admin-head">
+              <div>
+                <p class="eyebrow">Maintainer tactical overlay · private no-store feed</p>
+                <h2 id="admin-deck-h">Alarms, Draft-PR Remediations &amp; Moderation</h2>
+              </div>
+              <div class="ops-admin-meta">
+                <span data-ops-admin-viewer>Maintainer verified</span>
+                <span data-ops-admin-freshness>Checking write window</span>
+                <a class="btn ops-btn-sm" href="/auth/github/login?return_to=%2Fops%2F" data-ops-admin-reauth hidden>Refresh 15m write session</a>
+                <a class="btn ops-btn-sm" href="/questions/triage/">Full question triage →</a>
+              </div>
             </div>
-            <div data-ops-alarms-list><p class="muted">All ingested operational and security alarm feeds clear.</p></div>
-          </div>
 
-          <div class="ops-card">
-            <div class="ops-card-head">
-              <h3>Quarantined intake, reports &amp; anti-abuse</h3>
-              <span data-ops-mod-badge><span class="tag tag-state">checking</span></span>
+            <div data-ops-remediations-wrap>
+              <h3>Remediation queue (triage-box Draft PRs)</h3>
+              <p class="ops-card-note">
+                Automated Draft PRs proposed by <code>shrincs-triage-box</code> and audited by <code>codex daybreak_blue</code>.
+                Agents never merge or deploy; review and merge on GitHub, then approve the <code>release.yml</code> production run (or break-glass command below).
+              </p>
+              <ul class="ops-remediation-list" data-ops-remediations>
+                <li class="muted">No active remediation Draft PRs awaiting merge.</li>
+              </ul>
             </div>
-            <div data-ops-admin-triage><p class="muted">Loading maintainer moderation queues...</p></div>
+
+            <div class="ops-admin-grid">
+              <div class="ops-card">
+                <div class="ops-card-head">
+                  <h3>CloudWatch &amp; security alarms</h3>
+                  <span data-ops-alarms-badge><span class="tag tag-state">0 active</span></span>
+                </div>
+                <div data-ops-alarms-list><p class="muted">All ingested operational and security alarm feeds clear.</p></div>
+              </div>
+
+              <div class="ops-card">
+                <div class="ops-card-head">
+                  <h3>Quarantined intake, reports &amp; anti-abuse</h3>
+                  <span data-ops-mod-badge><span class="tag tag-state">checking</span></span>
+                </div>
+                <div data-ops-admin-triage><p class="muted">Loading maintainer moderation queues...</p></div>
+              </div>
+            </div>
           </div>
-        </div>
+        </details>
       </section>
 
       {/* ---- Six Vital-Signs KPI Cards ---------------------------------------------------------------------- */}

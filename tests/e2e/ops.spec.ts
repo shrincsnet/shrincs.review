@@ -321,6 +321,7 @@ test("/ops/ live Battle Station renders public telemetry, filters active problem
   });
 
   let adminCalls = 0;
+  let adminUrgent = false;
   await page.route("**/api/v1/ops/live", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(MOCK_PUBLIC_OPS) }),
   );
@@ -356,24 +357,28 @@ test("/ops/ live Battle Station renders public telemetry, filters active problem
         schema: "shrincs-admin-ops-live/1",
         generated_at: "2027-01-02T01:05:00.000Z",
         viewer: { id: 6456095, login: "Rob1Ham", fresh_for_mutations: true, fresh_remaining_seconds: 840 },
-        alarms: [{ id: "cw-sync", tier: "admin_operational", component: "content-sync", state: "warning", title: "Sync duration 75s", summary: "Above 60s p95" }],
-        remediations: [
-          {
-            fingerprint: "tri-42",
-            status: "pr_opened",
-            ready_to_merge: true,
-            pr_number: 276999,
-            pr_url: "https://github.com/shrincsnet/shrincs.review/pull/276999",
-            ci_state: "passing",
-            daybreak_verdict: "approve",
-            title: "Fix transient S3 retry backoff",
-            owner_deploy_command: "/home/ubuntu/shrincs-release-operator/deploy.sh abcdef0123456789abcdef0123456789abcdef01 --build-rust",
-          },
-        ],
+        alarms: adminUrgent
+          ? [{ id: "cw-sync", tier: "admin_operational", component: "content-sync", state: "warning", title: "Sync duration 75s", summary: "Above 60s p95" }]
+          : [],
+        remediations: adminUrgent
+          ? [
+              {
+                fingerprint: "tri-42",
+                status: "pr_opened",
+                ready_to_merge: true,
+                pr_number: 276999,
+                pr_url: "https://github.com/shrincsnet/shrincs.review/pull/276999",
+                ci_state: "passing",
+                daybreak_verdict: "approve",
+                title: "Fix transient S3 retry backoff",
+                owner_deploy_command: "/home/ubuntu/shrincs-release-operator/deploy.sh abcdef0123456789abcdef0123456789abcdef01 --build-rust",
+              },
+            ]
+          : [],
         triage: {
-          question_intake: { counts: { pending_trusted: 0, pending_community: 0 }, items: [] },
+          question_intake: { counts: { pending_trusted: 1, pending_community: 14 }, items: [] },
           question_intake_held_count: 0,
-          open_reports: [],
+          open_reports: [{ id: "RPT-1", kind: "prior-work", reporter_id: 1, reporter_login: "alice", object: "FND-000001", age_minutes: 10 }],
           unverified_agent_declarations: [],
           active_misalignment_decoys: ["MIS-000012"],
         },
@@ -402,13 +407,26 @@ test("/ops/ live Battle Station renders public telemetry, filters active problem
   await page.selectOption("[data-ops-work-stage]", "");
   await expect(page.locator("[data-ops-work-body] tr")).toHaveCount(2);
 
-  // Unlock Maintainer Tactical Overlay by setting localhost CSRF indicator cookie and clicking Refresh.
+  // Unlock Maintainer Tactical Overlay with 0 alarms & 0 remediations: renders minimized compact summary bar by default!
   await context.addCookies([{ name: "shrincs_csrf", value: "csrf-e2e-token", url: page.url() }]);
   await page.click("[data-ops-refresh]");
   await expect(page.locator("[data-ops-admin-deck]")).toBeVisible();
+  await expect(page.locator("[data-ops-admin-fold]")).not.toHaveAttribute("open", "");
+  await expect(page.locator("[data-ops-admin-summary]")).toContainText("@Rob1Ham");
+  await expect(page.locator("[data-ops-admin-summary-pills]")).toContainText("0 alarms");
+  await expect(page.locator("[data-ops-admin-summary-pills]")).toContainText("0 remediations");
+  await expect(page.locator("[data-ops-admin-summary-pills]")).toContainText("16 moderation");
+  await expect(page.locator("[data-ops-remediations]")).toBeHidden();
+  expect(adminCalls).toBe(1);
+
+  // When an urgent alarm / Draft-PR remediation arrives, the overlay auto-expands immediately!
+  adminUrgent = true;
+  await page.click("[data-ops-refresh]");
+  await expect(page.locator("[data-ops-admin-fold]")).toHaveAttribute("open", "");
+  await expect(page.locator("[data-ops-remediations]")).toBeVisible();
   await expect(page.locator("[data-ops-remediations]")).toContainText("GO MERGE THE PR");
   await expect(page.locator("[data-ops-remediations]")).toContainText("/home/ubuntu/shrincs-release-operator/deploy.sh");
-  expect(adminCalls).toBe(1);
+  expect(adminCalls).toBe(2);
 
   const recordedCsp = await page.evaluate(() => (window as unknown as { __csp?: string[] }).__csp ?? []);
   cspViolations.push(...recordedCsp);

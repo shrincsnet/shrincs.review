@@ -23,6 +23,8 @@
   let failures = 0;
   let notifyArmed = false;
   let adminBlocked = false;
+  let adminUserToggled = false;
+  let prevAdminUrgent = false;
   let latestOps = null;
   let latestTrainStatus = null;
   let latestTrainPrs = null;
@@ -1260,8 +1262,10 @@
     }
 
     deck.hidden = false;
+    const fold = $("[data-ops-admin-fold]");
     const v = adm.viewer || {};
     if (signInBtn) signInBtn.textContent = `Maintainer: ${v.login || "active"}`;
+    setText("[data-ops-admin-summary-viewer]", v.login ? `@${v.login}` : "verified");
     setText("[data-ops-admin-viewer]", `Signed in as ${v.login} (#${v.id})`);
     const reauth = $("[data-ops-admin-reauth]");
     if (v.fresh_for_mutations) {
@@ -1274,7 +1278,10 @@
 
     // 1. Remediations ("Go merge the PR") & live shrincs-triage-box worker status
     const rems = Array.isArray(adm.remediations) ? adm.remediations : [];
+    const actionableRems = rems.filter((r) => r && r.status !== "completed");
+    const readyRems = actionableRems.filter((r) => r.ready_to_merge);
     const tbox = adm.triage_box && typeof adm.triage_box === "object" ? adm.triage_box : null;
+    const tboxTriaging = Boolean(tbox && (tbox.state === "triaging" || (tbox.active_incident && typeof tbox.active_incident === "object")));
     const remWrap = $("[data-ops-remediations]");
     if (remWrap) {
       const items = [];
@@ -1469,6 +1476,41 @@
     const totalMod = (qiCounts.pending_trusted || 0) + (qiCounts.pending_community || 0) + reports.length;
     setKids("[data-ops-mod-badge]", tag(`${num(totalMod)} items`, totalMod > 0 ? "state" : "good"));
 
+    // Auto-minimize when there are no urgent operational/security issues (0 active alarms, 0 active Draft-PR remediations,
+    // and triage-box idle); auto-expand immediately when an alarm fires or a remediation / active triage incident appears,
+    // while respecting manual maintainer expand/collapse clicks across 5s polls.
+    const hasUrgentIssue = activeAlarms.length > 0 || actionableRems.length > 0 || tboxTriaging;
+    deck.setAttribute("data-urgent", hasUrgentIssue ? "true" : "false");
+    const firingCount = activeAlarms.filter((a) => a.state === "alarm").length;
+    const alarmPill =
+      activeAlarms.length > 0
+        ? tag(
+            firingCount > 0 ? `${num(firingCount)} alarm${firingCount === 1 ? "" : "s"}` : `${num(activeAlarms.length)} warning`,
+            firingCount > 0 ? "bad" : "state",
+          )
+        : tag("0 alarms", "good");
+    const remPill =
+      readyRems.length > 0
+        ? tag(`${num(readyRems.length)} PR ready`, "good")
+        : actionableRems.length > 0
+          ? tag(`${num(actionableRems.length)} remediation`, "state")
+          : tboxTriaging
+            ? tag("triage-box active", "state")
+            : tag("0 remediations", "good");
+    const modPill = tag(`${num(totalMod)} moderation`, totalMod > 0 ? "state" : "good");
+    setKids("[data-ops-admin-summary-pills]", alarmPill, remPill, modPill);
+
+    if (fold) {
+      if (hasUrgentIssue && !prevAdminUrgent) {
+        fold.open = true;
+        adminUserToggled = false;
+      } else if (!adminUserToggled) {
+        fold.open = hasUrgentIssue;
+      }
+      setText("[data-ops-admin-summary-hint]", fold.open ? "Hide" : "Show");
+    }
+    prevAdminUrgent = hasUrgentIssue;
+
     const triWrap = $("[data-ops-admin-triage]");
     if (triWrap) {
       const dl = el("dl", "kv");
@@ -1573,6 +1615,20 @@
   }
 
   // ---- Controls & Event Listeners -----------------------------------------------------------------------------
+
+  const adminFold = $("[data-ops-admin-fold]");
+  const adminSummary = $("[data-ops-admin-summary]");
+  if (adminSummary && adminFold) {
+    adminSummary.addEventListener("click", () => {
+      adminUserToggled = true;
+      setTimeout(() => {
+        setText("[data-ops-admin-summary-hint]", adminFold.open ? "Hide" : "Show");
+      }, 0);
+    });
+    adminFold.addEventListener("toggle", () => {
+      setText("[data-ops-admin-summary-hint]", adminFold.open ? "Hide" : "Show");
+    });
+  }
 
   for (const btn of $$("[data-ops-interval]")) {
     btn.addEventListener("click", () => {

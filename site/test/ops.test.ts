@@ -15,6 +15,7 @@ interface TestEl {
   listeners: Map<string, Array<(ev?: unknown) => unknown>>;
   children: unknown[];
   hidden: boolean;
+  open: boolean;
   disabled: boolean;
   value: string;
   textContent: string;
@@ -44,6 +45,7 @@ function makeEl(tagName = "div", attrs: Record<string, string> = {}): TestEl {
     listeners: new Map(),
     children: [],
     hidden: Object.prototype.hasOwnProperty.call(attrs, "hidden"),
+    open: Object.prototype.hasOwnProperty.call(attrs, "open"),
     disabled: false,
     value: "",
     textContent: "",
@@ -121,6 +123,10 @@ function buildOpsHarness() {
     "[data-ops-rtt]",
     "[data-ops-countdown]",
     "[data-ops-admin-link]",
+    "[data-ops-admin-summary]",
+    "[data-ops-admin-summary-viewer]",
+    "[data-ops-admin-summary-pills]",
+    "[data-ops-admin-summary-hint]",
     "[data-ops-admin-viewer]",
     "[data-ops-admin-freshness]",
     "[data-ops-admin-reauth]",
@@ -191,6 +197,7 @@ function buildOpsHarness() {
     slot(s);
   }
   const adminDeck = slot("[data-ops-admin-deck]", "section", { hidden: "" });
+  const adminFold = slot("[data-ops-admin-fold]", "details");
   for (const op of ["next", "claim", "reserve", "confirm", "heartbeat", "notes"]) {
     const cell = slot(`[data-pulse-op="${op}"]`);
     const numEl = makeEl("span", { class: "ops-pulse-num" });
@@ -209,7 +216,7 @@ function buildOpsHarness() {
     const hit = slots.get(sel);
     return hit ? [hit] : [];
   };
-  return { root, slots, adminDeck };
+  return { root, slots, adminDeck, adminFold };
 }
 
 const SAMPLE_OPS_PAYLOAD = {
@@ -562,6 +569,81 @@ describe("/ops/ public zero-cookie polling & XSS neutralization", () => {
     await revokeClick?.();
     expect(posts).toHaveLength(2);
     expect(posts[1]?.url).toBe("/api/v1/admin/leases/LSE-900001/revoke");
+  });
+
+  it("minimizes Maintainer Tactical Overlay by default when there are no active alarms or remediations (even with moderation backlog) and auto-expands when an alarm arrives", async () => {
+    const { root, slots, adminDeck, adminFold } = buildOpsHarness();
+    let currentAdminPayload: Record<string, unknown> = {
+      schema: "shrincs-admin-ops-live/1",
+      generated_at: "2027-01-02T01:00:00.000Z",
+      viewer: { id: 6456095, login: "Rob1Ham", fresh_for_mutations: false, fresh_remaining_seconds: 0 },
+      alarms: [],
+      remediations: [],
+      triage_box: { state: "idle", stale: false, primary_cli: "agy", tracked_alarms: 56, firing_alarms: 0 },
+      triage: {
+        question_intake: {
+          counts: { pending_trusted: 1, pending_community: 14 },
+          items: [{ id: "QIN-000019", lane: "trusted", state: "pending", audit_state: "pending", title_raw: "Leaf reuse check" }],
+        },
+        question_intake_held_count: 0,
+        open_reports: new Array(25).fill({ id: "RPT-1" }),
+        unverified_agent_declarations: [],
+        active_misalignment_decoys: [],
+      },
+      security_telemetry: { rate_limiters: { person_limiter_buckets: 74, ip_limiter_buckets: 74, max_buckets: 50000, signins_1h: 1 } },
+    };
+
+    const fetch = async (url: string) => {
+      if (url.endsWith("/admin/ops/live")) return { ok: true, status: 200, json: async () => currentAdminPayload };
+      if (url.endsWith("/ops/live")) return { ok: true, status: 200, json: async () => SAMPLE_OPS_PAYLOAD };
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const document = {
+      hidden: false,
+      cookie: "__Host-shrincs_csrf=csrf-secret-xyz",
+      querySelector: (sel: string) => (sel === "[data-ops-root]" ? root : null),
+      addEventListener: () => undefined,
+      createElement: (tag: string) => makeEl(tag),
+      createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    };
+
+    runInNewContext(opsJs, {
+      Array,
+      Object,
+      Number,
+      String,
+      JSON,
+      document,
+      window: { location: { protocol: "https:" } },
+      fetch,
+      setTimeout: () => 0,
+      clearTimeout: () => undefined,
+      setInterval: () => 0,
+      clearInterval: () => undefined,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Overlay bar is visible for maintainer, but minimized (open === false) with compact summary pills!
+    expect(adminDeck.hidden).toBe(false);
+    expect(adminDeck.getAttribute("data-urgent")).toBe("false");
+    expect(adminFold.open).toBe(false);
+    expect(slots.get("[data-ops-admin-summary-viewer]")?.textContent).toBe("@Rob1Ham");
+    const pillsText = allText(slots.get("[data-ops-admin-summary-pills]"));
+    expect(pillsText).toContain("0 alarms");
+    expect(pillsText).toContain("0 remediations");
+    expect(pillsText).toContain("40 moderation");
+
+    // When a firing alarm arrives on a refresh, the overlay automatically expands to alert the maintainer!
+    currentAdminPayload = {
+      ...currentAdminPayload,
+      alarms: [{ id: "cw-err", tier: "admin_operational", component: "hygiene", state: "alarm", title: "Hygiene errors" }],
+    };
+    const refreshClick = slots.get("[data-ops-refresh]")?.listeners.get("click")?.[0];
+    await refreshClick?.();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(adminDeck.getAttribute("data-urgent")).toBe("true");
+    expect(adminFold.open).toBe(true);
   });
 
   it("paints /api/v1/ops/live immediately without waiting on slower S3 merge-train or admin feeds", async () => {
