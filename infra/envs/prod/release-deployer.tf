@@ -112,12 +112,12 @@ resource "aws_lambda_function" "release_deployer" {
   handler                        = "index.handler"
   runtime                        = "nodejs22.x"
   architectures                  = ["arm64"]
-  memory_size                    = 2048
+  memory_size                    = 4096
   timeout                        = 900
   reserved_concurrent_executions = 1
 
   ephemeral_storage {
-    size = 4096
+    size = 6144
   }
 
   environment {

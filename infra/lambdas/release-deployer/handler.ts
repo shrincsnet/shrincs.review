@@ -36,10 +36,11 @@ const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const SHA40_RE = /^[0-9a-f]{40}$/;
 
+/** GitHub Releases caps a single release asset at 2 GiB - 1; live `api-host` archives with full `CONTENT_ROOT` are ~820 MB–1.5 GiB. */
 export const BACKEND_UNTAR_LIMITS: UntarLimits = {
-  maxCompressedBytes: 512 * 1024 * 1024,
-  maxTotalBytes: 1536 * 1024 * 1024,
-  maxFileBytes: 512 * 1024 * 1024,
+  maxCompressedBytes: 2 * 1024 * 1024 * 1024 - 1,
+  maxTotalBytes: 3 * 1024 * 1024 * 1024,
+  maxFileBytes: 2 * 1024 * 1024 * 1024 - 1,
   maxFiles: 256,
   maxPathLength: 256,
 };
@@ -444,30 +445,29 @@ export async function deployBackendRelease(
       });
     }
 
-    const neededArchivePaths = new Set<string>();
-    if (needApiHost) neededArchivePaths.add(manifest.api_host.archive_path);
-    if (needTrainHost) neededArchivePaths.add(manifest.merge_train.archive_path);
-    for (const u of pendingLambdaUpdates) neededArchivePaths.add(u.entry.archive_path);
-
-    const extracted = await readAllEntriesFromArchive(archiveSource, neededArchivePaths, limits);
-
-    // 1. Stage changed host tarballs to S3 artifacts bucket before invoking on-host installers.
+    // 1. Stage changed host tarballs one at a time so `api-host` (~820 MB+) and `merge-train` (~98 MB) never coexist on the JS heap.
     if (needApiHost) {
-      const body = extracted.get(manifest.api_host.archive_path)!;
+      const apiMap = await readAllEntriesFromArchive(archiveSource, new Set([manifest.api_host.archive_path]), limits);
+      const body = apiMap.get(manifest.api_host.archive_path)!;
       if (sha256Hex(body) !== manifest.api_host.sha256) throw new Error("api-host archive stream hash mismatch");
       await deps.store.putArchive(`${cfg.releasePrefix}api-host/${manifest.version}.tar.gz`, body);
     }
     if (needTrainHost) {
-      const body = extracted.get(manifest.merge_train.archive_path)!;
+      const trainMap = await readAllEntriesFromArchive(archiveSource, new Set([manifest.merge_train.archive_path]), limits);
+      const body = trainMap.get(manifest.merge_train.archive_path)!;
       if (sha256Hex(body) !== manifest.merge_train.sha256) throw new Error("merge-train archive stream hash mismatch");
       await deps.store.putArchive(`${cfg.releasePrefix}merge-train/${manifest.version}.tar.gz`, body);
     }
 
-    // 2. Update changed Lambda functions (with release-deployer ordered last).
+    // 2. Extract and update changed Lambda zips (~6 MB total, with release-deployer ordered last).
+    const lambdaArchivePaths = new Set<string>();
+    for (const u of pendingLambdaUpdates) lambdaArchivePaths.add(u.entry.archive_path);
+    const extractedLambdas = await readAllEntriesFromArchive(archiveSource, lambdaArchivePaths, limits);
+
     const updatedLambdas: string[] = [];
     const nextLambdaState: Record<string, string> = { ...liveLambdas };
     for (const { functionName, entry } of pendingLambdaUpdates) {
-      const zipBytes = extracted.get(entry.archive_path)!;
+      const zipBytes = extractedLambdas.get(entry.archive_path)!;
       if (sha256Base64(zipBytes) !== entry.base64_sha256) {
         throw new Error(`lambda zip base64 sha256 mismatch for ${entry.zip}`);
       }

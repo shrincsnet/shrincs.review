@@ -6,6 +6,7 @@ import { createTarGz, type TarEntry } from "../../../scripts/package/tar.ts";
 import { MemoryObjectStore } from "../lib/fakes.ts";
 import {
   BACKEND_ASSET,
+  BACKEND_UNTAR_LIMITS,
   BUNDLE_ASSET,
   POINTER_ASSET,
   deployBackendRelease,
@@ -549,5 +550,8 @@ describe("release-deployer", () => {
     });
     expect(cfg.releaseTag).toBe("backend-current");
     expect(cfg.mergeTrainInstanceId).toBe("disabled");
+    expect(BACKEND_UNTAR_LIMITS.maxCompressedBytes).toBe(2 * 1024 * 1024 * 1024 - 1);
+    expect(BACKEND_UNTAR_LIMITS.maxFileBytes).toBe(2 * 1024 * 1024 * 1024 - 1);
+    expect(BACKEND_UNTAR_LIMITS.maxTotalBytes).toBeGreaterThanOrEqual(3 * 1024 * 1024 * 1024);
   });
 });
