@@ -612,6 +612,33 @@ fn finding_reversal_reason(event: &str, o: &FindingOutcome) -> String {
     format!("{reason} ({})", details.join("; "))
 }
 
+/// What `object_reason` reads of the content, by ID or subject. Each reversal read every node, graveyard record, review and
+/// decision before, which is quadratic when a settlement after a rule change writes thousands.
+struct ObjectIndex<'a> {
+    /// The last node or graveyard record of each ID.
+    records: FxHashMap<&'a str, &'a Arc<RecordFile>>,
+    reviews: FxHashMap<&'a str, Vec<Arc<RecordFile>>>,
+    decisions: FxHashMap<&'a str, Vec<Arc<RecordFile>>>,
+}
+
+impl<'a> ObjectIndex<'a> {
+    fn of(repo: &'a RepoContent) -> ObjectIndex<'a> {
+        crate::checker::finding_scope::FullPasses::add(repo);
+        let grouped = |records: &'a [Arc<RecordFile>]| {
+            let mut out: FxHashMap<&str, Vec<Arc<RecordFile>>> = FxHashMap::default();
+            for r in records {
+                if let Some(subject) = r.str("subject") {
+                    out.entry(subject).or_default().push(r.clone());
+                }
+            }
+            out
+        };
+        let mut records = FxHashMap::with_capacity_and_hasher(repo.nodes.len() + repo.graveyard.len(), Default::default());
+        records.extend(repo.nodes.iter().chain(&repo.graveyard).map(|r| (r.id(), r)));
+        ObjectIndex { records, reviews: grouped(&repo.reviews), decisions: grouped(&repo.decisions) }
+    }
+}
+
 /// Lazily derives reversal causes for settlement and for legacy ledger rows (stored before reversal_reason existed).
 pub struct ReversalCauseHelper<'a> {
     ctx: &'a Ctx,
@@ -621,11 +648,13 @@ pub struct ReversalCauseHelper<'a> {
     bundles: OnceCell<HashMap<&'a str, &'a FindingBundle>>,
     outcomes: RefCell<HashMap<String, FindingOutcome>>,
     lead_pins: OnceCell<HashMap<String, indexmap::IndexSet<String>>>,
+    objects: OnceCell<ObjectIndex<'a>>,
+    scanned_objects: std::cell::Cell<bool>,
 }
 
 impl<'a> ReversalCauseHelper<'a> {
     pub fn new(ctx: &'a Ctx, repo: &'a Arc<RepoContent>) -> ReversalCauseHelper<'a> {
-        ReversalCauseHelper { ctx, repo, dctx: OnceCell::new(), sup: OnceCell::new(), bundles: OnceCell::new(), outcomes: RefCell::new(HashMap::new()), lead_pins: OnceCell::new() }
+        ReversalCauseHelper { ctx, repo, dctx: OnceCell::new(), sup: OnceCell::new(), bundles: OnceCell::new(), outcomes: RefCell::new(HashMap::new()), lead_pins: OnceCell::new(), objects: OnceCell::new(), scanned_objects: Default::default() }
     }
 
     fn dctx(&self) -> Res<&DeriveContext> {
@@ -724,8 +753,18 @@ impl<'a> ReversalCauseHelper<'a> {
         }
     }
 
+    /// The index for `object_reason` from its second use on. One lookup alone is cheaper as a single pass.
+    fn objects(&self) -> Option<&ObjectIndex<'a>> {
+        self.scanned_objects.replace(true).then(|| self.objects.get_or_init(|| ObjectIndex::of(self.repo)))
+    }
+
     fn object_reason(&self, event: &str, subject: &str) -> Res<String> {
-        let Some(record) = self.repo.nodes.iter().chain(&self.repo.graveyard).rfind(|r| r.id() == subject) else {
+        let index = self.objects();
+        let record = match index {
+            Some(index) => index.records.get(subject).copied(),
+            None => self.repo.nodes.iter().chain(&self.repo.graveyard).rfind(|r| r.id() == subject),
+        };
+        let Some(record) = record else {
             return Ok(format!("Record {subject} is no longer on main (was paying {event})"));
         };
         let dctx = self.dctx()?;
@@ -741,8 +780,11 @@ impl<'a> ReversalCauseHelper<'a> {
         if js::truthy(record.get("deprecated")) {
             return Ok(format!("Record {subject} was deprecated, so {event} no longer stands"));
         }
-        let reviews: Vec<Arc<RecordFile>> = self.repo.reviews.iter().filter(|r| r.str("subject") == Some(subject)).cloned().collect();
-        let decisions: Vec<Arc<RecordFile>> = self.repo.decisions.iter().filter(|r| r.str("subject") == Some(subject)).cloned().collect();
+        let about = |records: &[Arc<RecordFile>]| -> Vec<Arc<RecordFile>> { records.iter().filter(|r| r.str("subject") == Some(subject)).cloned().collect() };
+        let (reviews, decisions) = match index {
+            Some(index) => (index.reviews.get(subject).cloned().unwrap_or_default(), index.decisions.get(subject).cloned().unwrap_or_default()),
+            None => (about(&self.repo.reviews), about(&self.repo.decisions)),
+        };
         let round = if reviews.is_empty() { 1 } else { latest_round(&reviews) };
         if event == "proof-accepted" && subject.starts_with("PRF-") {
             return self.proof_reason(subject, record, &reviews, &decisions, dctx, round);
@@ -1668,5 +1710,53 @@ mod tests {
         ).unwrap();
         let fp3 = settlement_rest_key(&ctx, &repo).unwrap();
         assert_eq!(fp2, fp3);
+    }
+
+    /// The first reversal scans the content and later ones share one index; both give the same reasons.
+    #[test]
+    fn reversal_reasons_from_the_index_match_a_scan() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let file = |data: Value| Arc::new(RecordFile { path: String::new(), data: data.into(), body: "".into() });
+        let repo = Arc::new(RepoContent {
+            nodes: vec![
+                file(json!({ "id": "CON-a", "type": "concept", "authors": [1] })),
+                file(json!({ "id": "GRV-000001", "type": "concept", "authors": [1] })),
+            ],
+            graveyard: vec![
+                file(json!({ "id": "GRV-000001", "type": "graveyard", "authors": [1], "deprecated": true })),
+                file(json!({ "id": "GRV-000002", "type": "graveyard", "authors": [1] })),
+                file(json!({ "type": "graveyard", "authors": [1] })),
+            ],
+            reviews: vec![
+                file(json!({ "id": "REV-000001", "subject": "CON-a", "authors": [2], "verdict": "invalid", "review_round": 3 })),
+                file(json!({ "id": "REV-000002", "authors": [2], "verdict": "invalid", "review_round": 9 })),
+            ],
+            decisions: vec![file(json!({ "id": "DEC-000001", "subject": "GRV-000002", "kind": "veto", "authors": [3] }))],
+            ..Default::default()
+        });
+        let content = Content {
+            policy: loader::load_policy(root).unwrap().into(),
+            governance: loader::load_governance(root).unwrap().into(),
+            repo: Some(repo.clone()),
+            repo_root: root.to_string_lossy().into_owned().into(),
+        };
+        let app = Arc::new(App::new(
+            Box::new(FixedClock), Box::new(NoOutbound), Box::new(DiskLoader),
+            ApiConfig::default(), ApiSecrets::default(), Flags::default(), content,
+        ));
+        let db = open_db(None).unwrap();
+        let ctx = app.ctx(Db::hold(&db));
+        let reason = |h: &ReversalCauseHelper, id: &str| h.reason("null-result-accepted", id, 1, None).unwrap();
+        let shared = ReversalCauseHelper::new(&ctx, &repo);
+        reason(&shared, "CON-a");
+        let before = crate::checker::finding_scope::FullPasses::count(&repo);
+        for id in ["CON-a", "GRV-000001", "GRV-000002", "GRV-000003", ""] {
+            assert_eq!(reason(&shared, id), reason(&ReversalCauseHelper::new(&ctx, &repo), id), "{id}");
+        }
+        assert_eq!(crate::checker::finding_scope::FullPasses::count(&repo) - before, 1);
+        assert!(reason(&shared, "CON-a").contains("review round 3"), "{}", reason(&shared, "CON-a"));
+        assert!(reason(&shared, "GRV-000001").contains("was deprecated"));
+        assert!(reason(&shared, "GRV-000003").contains("no longer on main"));
+        assert!(reason(&shared, "").contains("review round 1"), "{}", reason(&shared, ""));
     }
 }
