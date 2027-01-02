@@ -151,6 +151,7 @@ describe("what the page refuses by itself", () => {
   it("names the problem", () => {
     expect(T.localProblem(row({ question: " " }))?.text).toBe("Type a question first.");
     expect(T.localProblem(row({ question: "a".repeat(1240) }))?.text).toContain("Too long by 240 characters.");
+    expect(T.localProblem(row({ question: "After ___, can it sign twice?" }))?.text).toContain("Fill in the gap");
     expect(T.localProblem(row({ title: "a".repeat(201) }))?.text).toContain("title is too long by 1 ");
     expect(T.localProblem(row({ question: "Is https://example.com/a right?" }))?.text).toContain("Remove https://example.com/a and name the file");
     expect(T.localProblem(row({ targets: ["xyz"] }))?.text).toBe("“xyz” is not a record ID. Remove it.");

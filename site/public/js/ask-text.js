@@ -103,6 +103,7 @@
     const title = clean(row.title).trim();
     const why = clean(row.why).trim();
     if (question.length < 3) return { text: "Type a question first." };
+    if (/_{3}/.test(question)) return { text: "Fill in the gap: write something in place of ___." };
     if (question.length > QUESTION_MAX) {
       return { text: "Too long by " + (question.length - QUESTION_MAX) + " characters. Shorten it, or split it into separate questions." };
     }

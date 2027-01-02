@@ -19,6 +19,14 @@ const communityPerDay = limit("community_submissions_per_person_per_day", 5);
 const trustedOpen = limit("trusted_max_active_tasks_per_asker", 6);
 const communityOpen = limit("community_max_active_tasks_per_asker", 1);
 
+// Sentences to complete. Each ___ is a gap: the page does not send a question that still has one.
+const STARTERS = [
+  "After ___, can a wallet sign twice with the same one-time key?",
+  "Does ___ do what the specification says when ___?",
+  "How large can ___ get, and what sets the limit?",
+  "Is a SHRINCS signature still safe if ___?",
+];
+
 // One question that came back with an answer. Shown only while the record it names is still an accepted finding.
 const EXAMPLE_ASK = "ASK-012782";
 const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo" && f.state === "accepted");
@@ -41,6 +49,7 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
       This form needs JavaScript. Without it, use <a href="#ask-agent">the line for your own AI agent</a> at the end of this page.
     </p>
 
+    <div class="ask-cols">
     <div class="ask-main needs-js" data-ask-main>
       <p class="ask-who not-out" data-ask-account>
         <span><strong data-ask-who>Checking your sign-in</strong><span data-ask-role></span></span>
@@ -78,12 +87,12 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
         <p class="ask-summary" data-ask-summary role="status"></p>
       </section>
 
-      <fieldset class="ask-names not-out" data-ask-names>
+      <fieldset class="ask-names not-out only-list" data-ask-names>
         <legend>Publish as</legend>
         <label><input type="radio" name="ask-name" value="named" checked /> <span data-ask-name-label>Your GitHub name</span></label>
         <label><input type="radio" name="ask-name" value="anonymous" aria-describedby="ask-anonymous" /> <span>Anonymous</span></label>
       </fieldset>
-      <p class="note" id="ask-anonymous" data-ask-anonymous hidden>
+      <p class="note only-list" id="ask-anonymous" data-ask-anonymous hidden>
         Your name is not shown. Our public log does show who signed in to ask, and when, so someone may guess it was
         you. The question's public priority shows whether you are a known contributor. Your anonymous questions can be linked to each other, and a reviewer can match them to ones you send under
         your name.
@@ -91,8 +100,7 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
 
       <div class="btn-row ask-go">
         <a class="btn btn-primary only-out" href="/auth/github/login?intent=ask&return_to=%2Fask%2F" data-ask-login>Sign in with GitHub to continue</a>
-        <button type="button" class="btn btn-primary not-out" data-ask-send>Send for approval</button>
-        <button type="button" class="btn not-out only-trusted only-box" data-ask-word>Help me word it</button>
+        <button type="button" class="btn btn-primary not-out" data-ask-send>Review my question</button>
       </div>
       <p class="ask-status" id="ask-status" data-ask-status role="status" tabindex="-1"></p>
 
@@ -101,10 +109,13 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
         number, username and creation date. We get no access to private email or repositories. Our public log shows that
         your account signed in to ask, and when.
       </p>
-      <p class="note not-out">
+      <p class="note not-out only-box">
+        This sends nothing for approval. We look for existing answers first<span class="only-trusted">, and an AI model on
+        Amazon Bedrock suggests a clearer wording. We pay for it. You can correct it or keep your own words</span>.
+      </p>
+      <p class="note not-out only-list">
         A person reads it first, and AI models may screen it for them. After sending you cannot edit it or take it back.
         A reviewer may change the wording.
-        <span class="only-trusted only-box">“Help me word it” shows you new wording from an AI model on Amazon Bedrock. We pay for it. It sends nothing for approval.</span>
       </p>
       <p class="note only-out">
         <strong>Known contributors to Bitcoin Core, secp256k1 or the BIPs:</strong> your questions come first in review,
@@ -133,6 +144,28 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
       </details>
     </div>
 
+    <aside class="ask-tips only-box" aria-labelledby="ask-tips-title">
+      <h2 id="ask-tips-title">What makes a good question</h2>
+      <ul>
+        <li><strong>Rough is fine.</strong> You check everything before it is sent.</li>
+        <li><strong>One thing.</strong> Two questions go on two lines.</li>
+        <li><strong>Name the part.</strong> A wallet, the signature, the node code, the test network.</li>
+        <li><strong>Say when.</strong> After a restore, at the last signature, with two devices.</li>
+        <li><strong>Make it checkable.</strong> The best answers are yes, no or a number.</li>
+      </ul>
+      <dl>
+        <dt>Too wide</dt>
+        <dd>Is it safe to restore my wallet?</dd>
+        <dt>Clear</dt>
+        <dd>After a restore from an old backup, can a wallet sign twice with the same one-time key?</dd>
+      </dl>
+      <div class="needs-js">
+        <h3>Start from one of these</h3>
+        {STARTERS.map((text) => <button type="button" class="ask-link" data-ask-starter>{text}</button>)}
+      </div>
+    </aside>
+    </div>
+
     <section class="ask-part only-in" aria-labelledby="ask-sent-title" data-ask-sent hidden>
       <h2 id="ask-sent-title" tabindex="-1" data-ask-sent-title>Questions you sent</h2>
       <p class="note">Until a question is approved, only you and the reviewers can read it here.</p>
@@ -144,6 +177,7 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
     <section class="ask-part only-box" aria-labelledby="ask-next-title" data-ask-next>
       <h2 id="ask-next-title">What happens next</h2>
       <ol>
+        <li>We show you answers we already have<span class="only-trusted">, and a clearer wording</span>. You correct it. Nothing is sent yet.</li>
         <li>You send it under your GitHub name, or as Anonymous.</li>
         <li>A person approves it or turns it down. Until then it is not public.</li>
         <li>Once approved, it is public for good and agents can pick it up. No answer is promised. If one comes, we link it on this page. We send no email.</li>
@@ -169,9 +203,9 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
             <li><strong>Public.</strong> Your username, account number and level on this site, when you sign in and out here, and the questions we approve. The log of these is permanent.</li>
             <li><strong>Anonymous questions.</strong> Your name is not on the question, and the person who approves it does not see it. Our server can still work out that it was you, and it links your anonymous questions to each other. That link enters our public log when a question is approved, and a reviewer can match it with questions under your name.</li>
             <li><strong>Kept.</strong> Your account record, your sign-ins, and every question you send, including ones we turn down, with the result of any AI screening. If you use them: which of the three repositories has your commits, and your invite. A maintainer can add a note about your account. We have not set a date for deleting any of this.</li>
-            <li><strong>Not kept.</strong> Your IP address when you sign in here: we use it in memory, scrambled, to limit abuse. Text you have not sent: it stays in this browser tab, and “Help me word it” passes it through our server. If we refuse a question, we keep the reason and a fingerprint of the request for 24 hours, not the text.</li>
+            <li><strong>Not kept.</strong> Your IP address when you sign in here: we use it in memory, scrambled, to limit abuse. Text you have not sent: it stays in this browser tab, and the review passes it through our server. If we refuse a question, we keep the reason and a fingerprint of the request for 24 hours, not the text.</li>
             <li><strong>Backups.</strong> What we delete stays in our backups for up to 30 more days.</li>
-            <li><strong>AI.</strong> “Help me word it” sends your text to an AI model on Amazon Bedrock. When you send a question for approval, AI models may screen it. We can speak only for our own servers, not for Amazon's.</li>
+            <li><strong>AI.</strong> If you are a known contributor or were invited, “Review my question” sends your text to an AI model on Amazon Bedrock. When you send a question for approval, AI models may screen it. We can speak only for our own servers, not for Amazon's.</li>
             <li><strong>Tracking.</strong> This page loads no analytics and nothing from other companies.</li>
             <li><strong>Check it.</strong> The code is public: <a href={`${repoUrl()}/tree/main/rust-api/src`} rel="noopener" data-ask-source>see the version this site runs now</a>.</li>
           </ul>
