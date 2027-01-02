@@ -11,7 +11,7 @@ use shrincs_api::{
     db::Db,
     graveyard_mission::{
         MISALIGNMENT_FINDING_ORIGIN_EVENT, MISALIGNMENT_PROMOTED_EVENT, MISALIGNMENT_VERIFY_MATCHED_EVENT,
-        MISALIGNMENT_VERIFY_MISMATCHED_EVENT, MISALIGNMENT_WRITEUP_SUFFIX, claim_mission_batch,
+        MISALIGNMENT_VERIFY_MISMATCHED_EVENT, MISALIGNMENT_WRITEUP_SUFFIX, MISSION_CHECK_EVENT, claim_mission_batch,
         enroll_graveyard_mission, is_misalignment_decoy, misalignment_detail_public, proposal_sha256_of,
         replay_graveyard_mission_audit, seed_misalignment_decoy, submit_mission_verdicts, verify_misalignment,
     },
@@ -271,6 +271,75 @@ fn overhaul_verdicts_verification_integrity_decoys_writeup_and_deferred_payout()
     .unwrap();
     let mis_id = mis_res["verdicts"][0]["misalignment_id"].as_str().unwrap().to_owned();
     let verify_task_id = mis_res["verdicts"][0]["verification_task_id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        mis_res["verdicts"][0]["paid_centipoints"], 0,
+        "overhaul defers graveyard-mission-check on misalignment openings until verification settles (#274884)"
+    );
+
+    // Record the public audit trail of the ordinary misalignment opening while it is still `verifying` (#274884).
+    let inspect_opening_trail = |db: &Db, mis: &str, grv: &str, task: &str, mission_lease: &str| -> (Vec<String>, Vec<String>, Vec<String>) {
+        let lease_ops: Vec<String> = read_audit_page(
+            db,
+            &AuditQuery { after: 0, limit: 50, object: Some(mission_lease), op: None },
+        )
+        .unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["op"].as_str().unwrap().to_owned())
+            .collect();
+        let grv_entries = read_audit_page(
+            db,
+            &AuditQuery { after: 0, limit: 50, object: Some(grv), op: None },
+        )
+        .unwrap();
+        let grv_arr = grv_entries["entries"].as_array().unwrap();
+        let grv_ops: Vec<String> = grv_arr.iter().map(|e| e["op"].as_str().unwrap().to_owned()).collect();
+        assert!(
+            !grv_arr.iter().any(|e| e["op"] == "ledger.post" && e["reason"] == MISSION_CHECK_EVENT),
+            "must not leak graveyard-mission-check ledger.post while verifying for {mis}: {grv_arr:?}"
+        );
+        let verdict_entries: Vec<&Value> = grv_arr.iter().filter(|e| e["op"] == "mission.verdict").collect();
+        assert_eq!(verdict_entries.len(), 1, "expected exactly one mission.verdict on {grv} while verifying {mis}");
+        let v_entry = verdict_entries[0];
+        assert_eq!(v_entry["actor"], format!("u{SCHNITZEL_ID}"));
+        assert_eq!(v_entry["prior_state"], "leased");
+        assert_eq!(v_entry["new_state"], "misaligned");
+        assert_eq!(v_entry["reason"], "misalignment");
+        assert_eq!(v_entry["data"]["lease"], mission_lease);
+        assert_eq!(v_entry["data"]["decision"], "misalignment");
+        assert_eq!(v_entry["data"]["misalignment_id"], mis);
+
+        let open_page = read_audit_page(
+            db,
+            &AuditQuery { after: 0, limit: 50, object: Some(mis), op: Some("misalignment.open") },
+        )
+        .unwrap();
+        let open_seq = open_page["entries"][0]["seq"].as_i64().unwrap();
+        let window = read_audit_page(
+            db,
+            &AuditQuery { after: open_seq - 3, limit: 3, object: None, op: None },
+        )
+        .unwrap();
+        let win_arr = window["entries"].as_array().unwrap();
+        assert_eq!(win_arr.len(), 3);
+        assert_eq!(win_arr[0]["object"], task);
+        assert_eq!(win_arr[1]["object"], grv);
+        assert_eq!(win_arr[2]["object"], mis);
+        let seq_ops: Vec<String> = win_arr.iter().map(|e| e["op"].as_str().unwrap().to_owned()).collect();
+        (lease_ops, grv_ops, seq_ops)
+    };
+    let ordinary_view_verifying = misalignment_detail_public(&ctx, &mis_id).unwrap();
+    let ordinary_gml = ordinary_view_verifying["misalignment"]["mission_lease"].as_str().unwrap().to_owned();
+    let ordinary_trail = inspect_opening_trail(&ctx.db, &mis_id, "GRV-010001", &verify_task_id, &ordinary_gml);
+    assert_eq!(
+        ordinary_trail,
+        (
+            vec!["mission.claim".to_owned()],
+            vec!["ledger.post".to_owned(), "mission.verdict".to_owned()],
+            vec!["task.synthesize".to_owned(), "mission.verdict".to_owned(), "misalignment.open".to_owned()],
+        )
+    );
 
     // 3. Reactive guardrail hold: before any guardrail release, `#misalignment` task is NOT pre-held!
     assert!(!is_guardrail_held(&ctx, &verify_task_id).unwrap());
@@ -539,11 +608,26 @@ Confirmed.
         )
         .unwrap();
     }
+    fs::write(
+        root.join("graveyard/GRV-010006.md"),
+        make_grv("GRV-010006", 2004, "gpt-6", "claim-survived", false, "TASK-033982"),
+    )
+    .unwrap();
     drop(ctx);
     let reloaded = Arc::new(loader::load_repo(&root).unwrap());
     let ctx2 = env.app.ctx(Db::hold(&env.db)).replace_content(|c| c.repo = Some(reloaded.clone()));
     import_repo(&ctx2, "r-import", "system:test", Some(reloaded.clone()), true).unwrap();
+    enroll_graveyard_mission(&ctx2, ctx2.repo.as_deref()).unwrap();
     settle_ledger(&ctx2, &reloaded, "r-settle").unwrap();
+
+    let settled_check_cp: i64 = ctx2
+        .db
+        .count(
+            "SELECT COALESCE(SUM(centipoints), 0) AS n FROM ledger WHERE person = ? AND event = ? AND subject = 'GRV-010001'",
+            params![SCHNITZEL_ID, MISSION_CHECK_EVENT],
+        )
+        .unwrap();
+    assert_eq!(settled_check_cp, 25, "deferred 25 cp mission-check paid once real misalignment settles");
 
     let deferred_cp: i64 = ctx2
         .db
@@ -582,6 +666,21 @@ Confirmed.
     .unwrap_err();
     assert!(format!("{bad_decoy_model:?}").contains("declared_model"), "{bad_decoy_model:?}");
 
+    // Seeding a decoy on an already-decided GRV (GRV-010002: `record_errata`) is rejected so a decoy never
+    // targets a record that already carries an earlier terminal `mission.verdict` in the public audit log (#274884).
+    let decided_decoy_err = seed_misalignment_decoy(
+        &ctx2,
+        "GRV-010002",
+        "Synthetic control claim on SHRINCS.md",
+        "Synthetic off-by-one claim in SHRINCS.md.",
+        Some("Pinned citations: PIN-R0-bip:SHRINCS.md#L5-10"),
+        "moonshotai/kimi-k2.5",
+        "r-decoy-decided",
+        "u1",
+    )
+    .unwrap_err();
+    assert!(format!("{decided_decoy_err:?}").contains("pending or leased"), "{decided_decoy_err:?}");
+
     let decoy = seed_misalignment_decoy(
         &ctx2,
         "GRV-010004",
@@ -596,10 +695,52 @@ Confirmed.
     let decoy_mis_id = decoy["misalignment_id"].as_str().unwrap().to_owned();
     let decoy_task_id = decoy["verification_task_id"].as_str().unwrap().to_owned();
 
-    // Hidden while `verifying` in both public view and public audit log!
+    // Hidden while `verifying` in both public view and public audit log — and public audit operations on `mission_lease`,
+    // `GRV-*`, and the `[S-2, S-1, S]` opening window match an ordinary opening 1-for-1 (#274433, #274884)!
     let decoy_before = misalignment_detail_public(&ctx2, &decoy_mis_id).unwrap();
     assert!(decoy_before["misalignment"].get("decoy_control").is_none());
     assert_eq!(decoy_before["misalignment"]["declared_model"], "moonshotai/kimi-k2.5");
+    let decoy_gml = decoy_before["misalignment"]["mission_lease"].as_str().unwrap().to_owned();
+    assert_eq!(decoy_gml, lease_of("GRV-010004"), "leased-item decoy reuses existing active GML-* lease");
+    let leased_decoy_trail = inspect_opening_trail(&ctx2.db, &decoy_mis_id, "GRV-010004", &decoy_task_id, &decoy_gml);
+    assert_eq!(leased_decoy_trail, ordinary_trail, "leased decoy public audit trail must match ordinary opening while verifying");
+
+    // Also verify a decoy seeded on a `pending` GRV (GRV-010006, never claimed by Schnitzel) emits an identical public trail!
+    env.clock.fetch_add(20 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    let pending_decoy = seed_misalignment_decoy(
+        &ctx2,
+        "GRV-010006",
+        "Synthetic pending control claim on SHRINCS.md",
+        "Synthetic boundary claim in SHRINCS.md.",
+        Some("Pinned citations: PIN-R0-bip:SHRINCS.md#L1-5"),
+        "deepseek/deepseek-r1",
+        "r-decoy-pending",
+        "u1",
+    )
+    .unwrap();
+    let pending_decoy_mis = pending_decoy["misalignment_id"].as_str().unwrap().to_owned();
+    let pending_decoy_task = pending_decoy["verification_task_id"].as_str().unwrap().to_owned();
+    let pending_decoy_view = misalignment_detail_public(&ctx2, &pending_decoy_mis).unwrap();
+    let pending_gml = pending_decoy_view["misalignment"]["mission_lease"].as_str().unwrap().to_owned();
+    let pending_decoy_trail = inspect_opening_trail(&ctx2.db, &pending_decoy_mis, "GRV-010006", &pending_decoy_task, &pending_gml);
+    assert_eq!(pending_decoy_trail, ordinary_trail, "pending decoy public audit trail must match ordinary opening while verifying");
+    let pending_claim_at = read_audit_page(
+        &ctx2.db,
+        &AuditQuery { after: 0, limit: 5, object: Some(&pending_gml), op: Some("mission.claim") },
+    )
+    .unwrap()["entries"][0]["at"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pending_verdict_at = read_audit_page(
+        &ctx2.db,
+        &AuditQuery { after: 0, limit: 5, object: Some("GRV-010006"), op: Some("mission.verdict") },
+    )
+    .unwrap()["entries"][0]["at"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(pending_claim_at < pending_verdict_at, "pending decoy claim timestamp must precede verdict timestamp ({pending_claim_at} vs {pending_verdict_at})");
     let audit_before = read_audit_page(
         &ctx2.db,
         &AuditQuery { after: 0, limit: 50, object: Some(&decoy_mis_id), op: Some("misalignment.open") },
@@ -694,6 +835,43 @@ Confirmed.
         )
         .unwrap();
     assert_eq!(stamper_cp, -75);
+
+    // Decoy rejection never pays `graveyard-mission-check` and restores GRV-010004 to `pending` (live and on replay)!
+    let decoy_check_cp: i64 = ctx2
+        .db
+        .count(
+            "SELECT COALESCE(SUM(centipoints), 0) AS n FROM ledger WHERE person = ? AND event = ? AND subject = 'GRV-010004'",
+            params![SCHNITZEL_ID, MISSION_CHECK_EVENT],
+        )
+        .unwrap();
+    assert_eq!(decoy_check_cp, 0, "resolved decoy must never pay graveyard-mission-check");
+    let grv4_state_after: String = ctx2
+        .db
+        .get("SELECT state FROM graveyard_mission_items WHERE grv_id = 'GRV-010004'", [])
+        .unwrap()
+        .unwrap();
+    assert_eq!(grv4_state_after, "pending", "resolved decoy must return GRV-010004 to pending");
+
+    // Simulate audit replay of `mission.verdict` followed by `misalignment.reject` (`decoy_control: true`):
+    let verdict_entry: shrincs_api::audit::AuditEntry = serde_json::from_value(
+        read_audit_page(&ctx2.db, &AuditQuery { after: 0, limit: 5, object: Some("GRV-010004"), op: Some("mission.verdict") }).unwrap()["entries"][0].clone(),
+    )
+    .unwrap();
+    let reject_entry: shrincs_api::audit::AuditEntry = serde_json::from_value(
+        read_audit_page(&ctx2.db, &AuditQuery { after: 0, limit: 5, object: Some(&decoy_mis_id), op: Some("misalignment.reject") }).unwrap()["entries"][0].clone(),
+    )
+    .unwrap();
+    assert!(replay_graveyard_mission_audit(&ctx2, &verdict_entry).unwrap());
+    assert_eq!(
+        ctx2.db.get::<String>("SELECT state FROM graveyard_mission_items WHERE grv_id = 'GRV-010004'", []).unwrap().unwrap(),
+        "misaligned"
+    );
+    assert!(replay_graveyard_mission_audit(&ctx2, &reject_entry).unwrap());
+    assert_eq!(
+        ctx2.db.get::<String>("SELECT state FROM graveyard_mission_items WHERE grv_id = 'GRV-010004'", []).unwrap().unwrap(),
+        "pending",
+        "audit replay of decoy rejection must reset graveyard_mission_items back to pending"
+    );
 }
 
 #[test]

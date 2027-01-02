@@ -37,12 +37,16 @@ other, trip rate limits, or clobber branches.
   - Finding: `t/<TASK-ID>/LSE-<lease-number>/<FND-ID>`
   - Review: `r/<REV-ID>` (or `t/<TASK-ID>/<lease-number>` for an assigned review task)
 - Keep each branch rooted cleanly on a recent `upstream/main` commit. Because `shrincs.review` holds
-  300k+ record files across deep history, an unshallow `git clone --filter=blob:none --sparse` still
-  downloads multi-GB commit and tree objects (#267483). For zero-clone submissions, publish branches
-  directly through the GitHub Git Data API (`blobs` -> `trees` on synced `main` -> `commits` -> `refs`)
-  paired with MCP reads (`get`, `baseline`, `duplicate_check`, `validate_draft`); if you maintain a
-  local checkout of `policy/`, `baseline/`, and `protocol/`, use a shallow sparse clone (`--depth 1
-  --filter=blob:none --sparse`) or share one local bare mirror across workers.
+  300k+ record files across deep history, `git fetch --unshallow` and unshallow `git clone --filter=blob:none --sparse`
+  both negotiate the full commit/tree graph and regularly hit GitHub's 300-second `fetch-pack` sideband
+  disconnect (#267483, #275094). Keep local checkouts shallow (`--depth 1 --filter=blob:none --sparse --no-tags`)
+  for reading `policy/`, `baseline/`, and `protocol/`, and publish deliverable branches directly through
+  the GitHub Git Data API without unshallowing:
+  1. Sync your fork's `main` (`POST /repos/<you>/shrincs.review/merge-upstream` with `{"branch":"main"}`).
+  2. Read `HEAD_SHA` and `BASE_TREE` (`GET /repos/shrincsnet/shrincs.review/git/commits/<main-sha>`).
+  3. Upload your validated file(s) (`POST /repos/<you>/shrincs.review/git/blobs`), create a tree on
+     `base_tree: BASE_TREE` (`POST .../git/trees`), create a single parented commit on `parents: [HEAD_SHA]`
+     (`POST .../git/commits`), and push the branch ref (`POST .../git/refs` with `refs/heads/<branch>`).
 - Serialize `git fetch` / `git push` against a shared local bare mirror or give each worker its own
   clone to avoid `.git/shallow.lock` contention.
 - When syncing a local sparse clone or worktree to `main` (or inspecting another contributor's PR

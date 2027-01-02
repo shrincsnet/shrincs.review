@@ -3281,12 +3281,14 @@ fn synthesize_follow_ups(ctx: &Ctx, repo: &RepoContent, by: Option<&Change>) -> 
         if campaign.is_some_and(|c| js::truthy(fan_out(c, "bypass_daily_asker_cap").as_ref())) {
             bypass_daily_cap.insert(d.id.to_string());
         }
+        let source_pins = origins.get(d.source.as_str()).map(|o| o.pins.clone()).unwrap_or_default();
         let parent_pins = parent.map(|p| unique_pin_ids(&strings(Some(&parse_json(Some(&p.pins)))))).unwrap_or_default();
-        let inherited_pins = if parent_pins.is_empty() { origins.get(d.source.as_str()).map(|o| o.pins.clone()).unwrap_or_default() } else { parent_pins };
-        // Target pins name the source under review; inherited parent pins stay as context after them,
-        // normalized to `repo.baseline_current` (#183271, #164867, #186045, #173005).
+        // Target pins name the source under review; the carrying record's own cited pins and any inherited parent-task
+        // pins follow in order so follow-ups about a source cited directly by the finding/graveyard record keep that
+        // pin even when the parent task had a narrower pin list (#275244, #183271, #164867, #186045, #173005).
         let mut pins = target_pin_ids(repo, target_pins, &repo.baseline_current, &d.targets);
-        pins.extend(inherited_pins);
+        pins.extend(source_pins);
+        pins.extend(parent_pins);
         let pins = normalize_pins_for_baseline(repo, &repo.baseline_current, &pins);
         // Do not synthesize follow-up tasks asking about module paths explicitly excluded by every assigned pin (#269195).
         if !pins.is_empty()

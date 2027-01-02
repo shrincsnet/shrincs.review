@@ -31,9 +31,10 @@ pub const ACCEPTED_EVENTS: [&str; 14] = [
     "finding-accepted", "review-matched", "refutation-correct", "failed-refutation-accepted", "proof-accepted", "proof-recheck-accepted", "vectors-accepted",
     "adapter-accepted", "model-accepted", "explainer-approved", "graph-accepted", "answer-accepted", "web-digest-accepted", "web-topic-accepted",
 ];
-/// Passive derivative origin credit paid to an original graveyard author on someone else's finding (#54627). A
-/// reversal of this share cancels derivative credit, not the person's own work, so it does not count for tiers.
-const PASSIVE_ORIGIN_CREDIT_EVENT: &str = "misalignment-finding-origin-credit";
+/// Passive derivative credits paid to non-authors on someone else's accepted finding (`misalignment-finding-origin-credit`,
+/// #54627; `follow-up-credit`, #274644). A reversal of these shares cancels derivative credit, not the person's own work,
+/// so it never sets `reversal_last_30d` or suppresses earned throughput.
+const PASSIVE_DERIVATIVE_CREDIT_EVENTS: [&str; 2] = ["misalignment-finding-origin-credit", "follow-up-credit"];
 /// The 2026-12-15 startup and content-sync batches that briefly posted credits and then reversed every one of them
 /// (issue #36401). Their ledger sequence ranges and posting times are immutable: the ledger is append-only.
 const TEMPORARY_BOOT_SEQ: std::ops::RangeInclusive<i64> = 145_826..=155_593;
@@ -266,8 +267,8 @@ fn compute_ledger_part(entries: &[LedgerInputRow]) -> (ProjectInputs, Option<Str
     // `reversal` refunding an overturned penalty (e.g. reversing `review-mismatched`, issue #37226) never counts, and
     // neither does a `reversal` whose credit was posted again later and was not revoked by a subsequent `reversal` (rows
     // written before `reconcile-adjust` existed or from stale-boot settlements, issue #36323). A reversal of passive
-    // `misalignment-finding-origin-credit` cancels derivative credit on someone else's finding, not own-work fault, so it
-    // never counts either (issue #54627). ADR 4004 amendment of 2026-12-12.
+    // `misalignment-finding-origin-credit` or `follow-up-credit` cancels derivative credit on someone else's finding,
+    // not own-work fault, so it never counts either (issues #54627, #274644). ADR 4004 amendment of 2026-12-12.
     let mut first_credit: FxHashMap<(&str, &str), i64> = FxHashMap::default();
     let mut last_credit: FxHashMap<(&str, &str), i64> = FxHashMap::default();
     for e in entries.iter().filter(|e| e.centipoints > 0.0 && e.reverses.is_none()) {
@@ -323,7 +324,10 @@ fn compute_ledger_part(entries: &[LedgerInputRow]) -> (ProjectInputs, Option<Str
     });
     let is_credit_reversal = |e: &LedgerInputRow| {
         !is_standing_policy_adjust(e)
-            && original(e).map_or(e.centipoints < 0.0, |o| o.centipoints > 0.0 && o.event != PASSIVE_ORIGIN_CREDIT_EVENT)
+            && original(e).map_or(
+                e.centipoints < 0.0,
+                |o| o.centipoints > 0.0 && !PASSIVE_DERIVATIVE_CREDIT_EVENTS.contains(&o.event.as_str()),
+            )
     };
     let latest_credit_reversal_at = entries.iter()
         .filter(|e| e.event == REVERSAL_EVENT && !paired.contains(&e.seq) && is_credit_reversal(e) && !restored(e))

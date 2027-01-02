@@ -454,3 +454,57 @@ fn check_task_claimability_omits_claim_command_for_review_kinds() {
         "non-review task should keep claim_command: {lr_out}"
     );
 }
+
+#[test]
+fn follow_up_task_preserves_carrier_record_pins_when_parent_task_has_narrower_pins_275244() {
+    let tmp = Temp::new();
+    let root = tmp.join("r4-carrier-pins");
+    content_tree(&root, None);
+
+    fs::write(root.join("baseline/CURRENT"), "R4\n").unwrap();
+    fs::write(
+        root.join("baseline/PIN-R4-anthropic-000015.md"),
+        "---\nid: PIN-R4-anthropic-000015\nbaseline: R4\nkey: anthropic-000015\nrepo: anthropics/crypto-notes\ncommit: a9d52cd52f439085d5bcb306a8c318cd258878e9\npaths: {}\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("baseline/PIN-EXT-ext-libdecaf.md"),
+        "---\nid: PIN-EXT-ext-libdecaf\nbaseline: EXT\nkey: ext-libdecaf\nrepo: otrv4/libgoldilocks\ncommit: 3333333333333333333333333333333333333333\npaths: {}\n---\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("graph/code")).unwrap();
+    fs::write(
+        root.join("graph/code/COD-ext-libdecaf-goldilocks.md"),
+        "---\nid: COD-ext-libdecaf-goldilocks\ntype: code\nstatus: accepted\ntitle: Goldilocks external target\nauthors: [1]\ncreated: '2026-12-20T00:00:00.000Z'\nbaseline: R4\npins:\n  - pin: PIN-EXT-ext-libdecaf\n---\nBody.\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("tasks")).unwrap();
+    fs::write(
+        root.join("tasks/TASK-090500.md"),
+        "---\nid: TASK-090500\ntype: task\nkind: lead-research\ntitle: Parent task on Goldilocks target\nscope: Check Goldilocks target.\ntargets:\n  - COD-ext-libdecaf-goldilocks\nbaseline: R4\npins:\n  - PIN-EXT-ext-libdecaf\nskill_track: general\nmin_tier: T1\nslots: 1\npriority: 60\npoints_model: by-outcome\nexpected_deliverable: Finding or graveyard record.\nstate: open\ncreated: '2026-12-30'\nupdated: '2026-12-30'\n---\nScope.\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("findings/FND-383971")).unwrap();
+    fs::write(
+        root.join("findings/FND-383971/finding.md"),
+        "---\nid: FND-383971\ntype: finding\ntitle: Note 000015 mutants.py multiline timeout misclassification\nsummary: Single-line regex misses multiline Lean timeout.\nauthors: [1001]\ncreated: '2027-01-01'\nupdated: '2027-01-01'\nlicense: MIT\nbaseline: R4\ntask: TASK-090500\nfinding_type: impl-bug\nclaimed_severity: low\ntargets:\n  - COD-ext-libdecaf-goldilocks\npins:\n  - pin: PIN-R4-anthropic-000015\n    path: notes/000015-processor-model/lean/sail/mutants.py\nclaim: Multiline error diagnostic is missed.\nfollow_ups:\n  - title: Check lean/sail/mutants.py line 9 source() path mapping for Armv9 modules\n    question: Does lean/sail/mutants.py line 9 resolve .lake/models/armv9 when Armv9 modules are mutated?\n    why: Line 9 maps Isa and X86 explicitly while defaulting other prefixes.\n    targets:\n      - COD-ext-libdecaf-goldilocks\n---\nBody.\n",
+    )
+    .unwrap();
+
+    let env = Env::with(&root, Box::new(common::Nobody));
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let (_, raw_pins): (String, String) = ctx
+        .db
+        .get("SELECT id, pins FROM tasks WHERE synthetic = 1 AND subject = 'LEAD-auto-FND-383971-1'", [])
+        .unwrap()
+        .expect("follow-up task should be synthesized");
+    let pins: Vec<String> = serde_json::from_str(&raw_pins).unwrap();
+    assert_eq!(
+        pins,
+        vec!["PIN-EXT-ext-libdecaf", "PIN-R4-anthropic-000015"],
+        "follow-up task must retain carrier finding's PIN-R4-anthropic-000015 alongside target/parent pins (#275244)"
+    );
+}
