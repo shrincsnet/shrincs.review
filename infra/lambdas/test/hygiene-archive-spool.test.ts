@@ -37,12 +37,22 @@ describe("ArchiveCheckout spool reads", () => {
   it("keeps no decoded block alive past the read cache within one synchronous job", () => {
     // 256 files of 100 KiB: ~50 blocks of 512 KiB (25 MiB decoded). The read cache holds 4 blocks (2 MiB).
     const { checkout, paths } = spooled(256, 100 * 1024);
-    gc();
-    const before = process.memoryUsage().arrayBuffers;
+    // V8 frees array buffers on another thread after a collection, so one gc() may still count them. The wait is synchronous:
+    // what a WeakRef keeps until the job ends is still held after it.
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    const settled = (done: (bytes: number) => boolean) => {
+      for (let i = 0; i < 50; i++) {
+        gc();
+        if (done(process.memoryUsage().arrayBuffers)) break;
+        Atomics.wait(pause, 0, 0, 10);
+      }
+      return process.memoryUsage().arrayBuffers;
+    };
+    let last = -1;
+    const before = settled((bytes) => bytes === last || ((last = bytes), false));
     let sum = 0;
     for (const p of paths) sum += checkout.readBytes(p)[0]!;
-    gc();
-    const heldMb = (process.memoryUsage().arrayBuffers - before) / 2 ** 20;
+    const heldMb = (settled((bytes) => bytes - before < 6 * 2 ** 20) - before) / 2 ** 20;
     expect(sum).toBeGreaterThan(0);
     // With a WeakRef per read, every decoded block stayed until the job ended (~25 MiB here).
     expect(heldMb).toBeLessThan(6);
