@@ -132,7 +132,24 @@ impl App {
 
     /// Answers one request. `db` must match its lane.
     pub fn run(self: &Arc<App>, matched: Option<Matched>, raw: RawRequest, db: Db) -> Reply {
-        match self.enter(matched, raw, db) { Ok((call, db)) => self.answer(call, db), Err(reply) => reply }
+        let started = std::time::Instant::now();
+        let method = raw.method.clone();
+        let path = http::request_path(&raw.path);
+        let reply = match self.enter(matched, raw, db) {
+            Ok((call, db)) => self.answer(call, db),
+            Err(reply) => reply,
+        };
+        let cache_hit = reply.headers.iter().any(|(k, v)| k == "x-snapshot-cache" && v == "hit");
+        crate::ops_telemetry::record_http_call(
+            self,
+            self.host.now(),
+            &method,
+            &path,
+            reply.status,
+            started.elapsed().as_millis() as u64,
+            cache_hit,
+        );
+        reply
     }
 
     /// A request with its body, as far as `front` and `check` let it. The server takes the same steps one by one.
@@ -242,7 +259,9 @@ fn needs_session(route: &Route) -> bool {
         || matches!(
             route.path,
             "/api/v1/admin/controls"
+                | "/api/v1/admin/ops/live"
                 | "/api/v1/admin/questions/intake"
+                | "/api/v1/leases/:id/presubmit"
                 | "/api/v1/questions/precheck"
                 | "/api/v1/questions/draft"
                 | "/api/v1/questions/standing"
@@ -261,6 +280,10 @@ pub fn front_headers(app: &App, call: &Call) -> Res {
     let raw = &call.c.raw;
     if needs_session(call.route) && !raw.has("authorization") && !raw.has("cookie") {
         return Err(ApiError::bare(Category::Unauthenticated).into());
+    }
+    if call.route.path == crate::ops_live::TRIAGE_TELEMETRY_PATH {
+        take_unauth(app, &app.content.read().policy, &app.secrets.read(), app.host.now(), &call.c, "triage_telemetry")?;
+        return crate::ops_live::check_triage_telemetry_headers(&call.c);
     }
     http_internal::check_headers(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
 }
@@ -295,8 +318,11 @@ pub fn charge_address(app: &App, c: &mut TaskRequest) -> Res {
     Ok(())
 }
 
-/// After the body, without a connection: the signature of a command to `/internal`.
+/// After the body, without a connection: the signature of a command to `/internal` or `/api/v1/ops/triage-telemetry`.
 pub fn check_signed(app: &App, call: &Call) -> Res {
+    if call.route.path == crate::ops_live::TRIAGE_TELEMETRY_PATH {
+        return crate::ops_live::check_triage_telemetry_envelope(app.host.now(), &call.c).map(drop);
+    }
     http_internal::check_signature(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
 }
 

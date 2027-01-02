@@ -190,6 +190,26 @@ describe("extractTarGz charges maxTotalBytes only to kept files", () => {
 });
 
 describe("spool-backed ArchiveCheckout and conflict-PR head extraction", () => {
+  it.each(["path length", "entry count"])("refuses %s overflow without spilling a compressed checkout to loose files", (limit) => {
+    const root = scratch();
+    const spoolDir = scratch();
+    const checkout = new ArchiveCheckout(root, 512 * 1024 * 1024, limit === "entry count" ? 3 : 4_000_000, spoolDir);
+    const first = join(root, "tasks/TASK-000001.md");
+    try {
+      checkout.add(first, Buffer.from("existing record\n".repeat(1000)));
+      const next = limit === "path length"
+        ? join(root, "findings", "segment/".repeat(70), "finding.md")
+        : join(root, "tasks/TASK-000002.md");
+      expect(() => checkout.add(next, Buffer.from("new record"))).toThrow(/spool.*limit/);
+      expect(checkout.source).toBe(checkout);
+      expect(checkout.read(first)).toBe("existing record\n".repeat(1000));
+      expect(readdirSync(root)).toEqual([]);
+      expect(readdirSync(spoolDir)).toEqual([]);
+    } finally {
+      checkout.close();
+    }
+  });
+
   it("streams multi-megabyte tarballs into an unlinked zstd block spool with zero loose files and COW ref-counting", async () => {
     expect(HYGIENE_SPOOL_TAR_LIMITS.maxTotalBytes).toBe(16 * 1024 * 1024 * 1024);
     const root = scratch();

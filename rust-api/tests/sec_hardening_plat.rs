@@ -419,6 +419,7 @@ fn plat_11_needs_session_front_gate_precheck_limits_and_authenticated_mcp_work_b
     // 1. Every newly protected `needs_session` route rejects missing credentials AND invalid bearer tokens at `App::enter`
     //    with HTTP 401 `unauthenticated` before any handler runs!
     for (method, path) in [
+        ("POST", "/api/v1/leases/LSE-000001/presubmit"),
         ("POST", "/api/v1/questions/precheck"),
         ("POST", "/api/v1/questions/draft"),
         ("GET", "/api/v1/questions/standing"),

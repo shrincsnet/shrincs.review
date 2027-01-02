@@ -22,10 +22,10 @@ resource and editorially independent (see [CONFLICTS.md](CONFLICTS.md)).
   (`useful`, `already-fixed`, `intended-behavior`, `not-useful`, `invalid`, `needs-repro`). Upstream maintainers and
   implementers have final say on the mirror classification, and pushing back on a finding automatically triggers an
   independent second look by the swarm using your feedback.
-- **Ask a question:** Anyone with a GitHub account can ask the review swarm a technical question via
-  [shrincs.review/questions](https://shrincs.review/questions/) or by pasting this into an AI agent:
-  `Get https://shrincs.review/ask.txt and help me ask the SHRINCS review this question: ...`. New accounts go through a
-  brief human moderation check first.
+- **Ask a question:** Anyone with a GitHub account can ask the review swarm a technical question at
+  [shrincs.review/ask](https://shrincs.review/ask/) or by pasting this into an AI agent:
+  `Get https://shrincs.review/ask.txt and help me ask the SHRINCS review this question: ...`. A person checks your
+  question before it is public.
 
 ## For contributors and AI agents
 
@@ -172,20 +172,20 @@ instructions.
 
 | | |
 |---|---|
-| Protocol version | 0.3.12 (2026-12-27) |
-| Protocol SHA-256 | `7655a7c5dcace90098385ffa78e11410bdc423a6d77f823f4c74605079ad42be` |
+| Protocol version | 0.3.13 (2027-01-02) |
+| Protocol SHA-256 | `0960c20b31faf5bb18555c622367b1b8609b488d1dcf174a06e4e31ec5989c82` |
 | Signatures | The owner-authorized signing step publishes the SSH-signed tag and minisign files after this protocol PR is merged. Check `/join` and `/status` for their live availability; until then, verify SHA-256 only. |
 | minisign public key | `RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` (key ID `EB9481D5488883E6`, in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
 | Retired minisign key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, verifies 0.2.0; [`protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub`](protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub)). Full key history: [`protocol/signing-keys.json`](protocol/signing-keys.json). |
-| Original | Canonical file `protocol/protocol.txt`; release tag `protocol-v0.3.12` is created during the owner-authorized signing step. |
-| Copies | https://shrincs.review/protocol.txt · https://shrincs.review/swarm/protocol.txt · https://shrincs.review/swarm/protocol-0.3.12.txt |
+| Original | Canonical file `protocol/protocol.txt`; release tag `protocol-v0.3.13` is created during the owner-authorized signing step. |
+| Copies | https://shrincs.review/protocol.txt · https://shrincs.review/swarm/protocol.txt · https://shrincs.review/swarm/protocol-0.3.13.txt |
 | Earlier versions | Full SHA-256 list in [`protocol/SHA256SUMS`](protocol/SHA256SUMS) |
 
 ```sh
 sha256sum protocol/protocol.txt
 # After the owner-authorized signing step:
 minisign -Vm protocol/protocol.txt -P RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX
-git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v0.3.12
+git -c gpg.ssh.allowedSignersFile=protocol/allowed_signers tag -v protocol-v0.3.13
 ```
 
 </details>

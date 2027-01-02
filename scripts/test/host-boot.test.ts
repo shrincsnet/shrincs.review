@@ -2,7 +2,7 @@
 // NOT ready, pinned apt packages are verified with retries, every first-boot step runs and failures are reported,
 // install.sh starts the timers independently of the API, sshd is masked on both hosts.
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -321,5 +321,54 @@ describe("install.sh symlink handling", () => {
     expect(reset).toBeGreaterThan(restore);
     expect(publish).toBeGreaterThan(reset);
     expect(installSrc).toContain('runuser -u shrincs-maint -- ln -T');
+  });
+
+  // Exercise the installer's publish block with real files, without root or host service changes.
+  // Map its named shared group to one of the test runner's supplementary groups.
+  // 65534 is the overflow gid in restricted user namespaces and may not be assignable.
+  const sharedGid = process.getgroups?.().find((gid) => gid !== process.getgid?.() && gid !== 65534);
+  it.skipIf(sharedGid === undefined)("publishes a recovered inode with shared database access, without setgid inheritance", async () => {
+    const dir = mkdtempSync(join(tmp, "restore-access-"));
+    const restored = join(dir, "recovered.sqlite");
+    const published = join(dir, "api.sqlite");
+    writeFileSync(restored, "recovered database", { mode: 0o600 });
+    const source = installSrc.slice(installSrc.indexOf('  if [ -f "$restore_db" ]; then'), installSrc.indexOf("# SQLite copies its database mode"));
+    const bin = stubDir("restore-access-bin", {
+      runuser: '[ "$1" = -u ] && [ "$2" = shrincs-maint ] && [ "$3" = -- ] || exit 91; shift 3; exec "$@"',
+      chgrp: '[ "$1" = shrincs-db ] || exit 92; shift; exec /usr/bin/chgrp "$SHARED_GID" "$@"',
+    });
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/bun"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+    const script = `set -euo pipefail\nlog() { :; }\ndeclare -A CFG=([DB_PATH]="$PUBLISHED")\nrestore_db="$RESTORED"\nDEST="$RESTORE_DEST"\nif true; then\n${source}`;
+    const r = await run("bash", ["-c", script], {
+      PATH: `${bin}:${process.env.PATH}`, SHARED_GID: String(sharedGid),
+      RESTORED: restored, PUBLISHED: published, RESTORE_DEST: dir,
+    });
+    expect(r, r.out).toMatchObject({ code: 0 });
+    const result = statSync(published);
+    expect(result.gid).toBe(sharedGid);
+    expect(result.mode & 0o777).toBe(0o660);
+    expect(result.ino).toBe(statSync(restored).ino);
+    expect(readFileSync(published, "utf8")).toBe("recovered database");
+  });
+
+  it("does not publish a restore when assigning shared access fails", async () => {
+    const dir = mkdtempSync(join(tmp, "restore-denied-"));
+    const restored = join(dir, "recovered.sqlite");
+    const published = join(dir, "api.sqlite");
+    writeFileSync(restored, "recovered database", { mode: 0o600 });
+    const source = installSrc.slice(installSrc.indexOf('  if [ -f "$restore_db" ]; then'), installSrc.indexOf("# SQLite copies its database mode"));
+    const bin = stubDir("restore-denied-bin", {
+      runuser: '[ "$1" = -u ] && [ "$2" = shrincs-maint ] && [ "$3" = -- ] || exit 91; shift 3; exec "$@"',
+      chgrp: "exit 45",
+    });
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin/bun"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+    const script = `set -euo pipefail\nlog() { :; }\ndeclare -A CFG=([DB_PATH]="$PUBLISHED")\nrestore_db="$RESTORED"\nDEST="$RESTORE_DEST"\nif true; then\n${source}`;
+    const r = await run("bash", ["-c", script], {
+      PATH: `${bin}:${process.env.PATH}`, RESTORED: restored, PUBLISHED: published, RESTORE_DEST: dir,
+    });
+    expect(r.code).toBe(45);
+    expect(existsSync(published)).toBe(false);
   });
 });
