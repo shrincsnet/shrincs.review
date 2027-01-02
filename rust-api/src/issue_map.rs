@@ -885,7 +885,9 @@ fn caller_overlay(ctx: &Ctx, live: &LiveOverlay, input: &CallerFilterInput) -> R
     let Some(p) = person else {
         let sent = |k: &str| crate::util::string_array(profile.and_then(|p| p.get(k)));
         let cap = has_explicit_capability.then(|| Capability {
-            tools: input.tools.clone().or_else(|| sent("tools")).unwrap_or_default(), tracks: input.tracks.clone().or_else(|| sent("tracks")).unwrap_or_else(|| vec!["general".into()]),
+            tools: input.tools.clone().or_else(|| sent("tools")).unwrap_or_default(),
+            tracks: input.tracks.clone().or_else(|| sent("tracks")).unwrap_or_else(|| vec!["general".into()]),
+            kinds: sent("kinds").unwrap_or_default(),
         });
         return Ok(CallerOverlay {
             known: None,
@@ -899,7 +901,7 @@ fn caller_overlay(ctx: &Ctx, live: &LiveOverlay, input: &CallerFilterInput) -> R
     };
 
     let base = capability_of(&p, profile);
-    let cap = Capability { tools: input.tools.clone().unwrap_or(base.tools), tracks: input.tracks.clone().unwrap_or(base.tracks) };
+    let cap = Capability { tools: input.tools.clone().unwrap_or(base.tools), tracks: input.tracks.clone().unwrap_or(base.tracks), kinds: base.kinds };
     let on_probation = on_probation(ctx, &p)?;
     let conflicted = is_conflicted(ctx, &p)?;
     let lim = limits(ctx, &p, Some(on_probation))?;
@@ -1126,7 +1128,7 @@ fn caller_verdict(ctx: &Ctx, item: &IndexedOpenTask, live: &LiveOverlay, caller:
         Some(cap) => cap,
         None => {
             // An anonymous caller without a filter still has the implicit general track and no tools.
-            default_cap = Capability { tracks: vec!["general".into()], tools: Vec::new() };
+            default_cap = Capability { tracks: vec!["general".into()], tools: Vec::new(), kinds: Vec::new() };
             &default_cap
         }
     };
@@ -2020,7 +2022,7 @@ pub fn check_task_claimability(ctx: &Ctx, task: &str, input: &CallerFilterInput,
         }
     } else {
         // An anonymous caller with no filter still has no declared tools and only the always-eligible general track.
-        let default_cap = Capability { tracks: vec!["general".into()], tools: Vec::new() };
+        let default_cap = Capability { tracks: vec!["general".into()], tools: Vec::new(), kinds: Vec::new() };
         let cap = caller.cap.as_ref().unwrap_or(&default_cap);
         let overridable = !caller.has_explicit_capability;
         let needed = strings(Some(&parse_json(Some(&row.tools))));

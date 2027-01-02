@@ -902,13 +902,18 @@ pub fn refresh_session(ctx: &Ctx, refresh_token: &str, request_id: &str) -> Res<
         if person_row(ctx, s.person)?.is_some_and(|p| p.suspended_reason.is_some_and(|r| !r.is_empty())) {
             return fail(Category::Unauthenticated, "account-suspended");
         }
+        let refresh_expires_at = if s.channel == PATRON_BOT_CHANNEL {
+            Some(iso(now + REFRESH_TTL))
+        } else {
+            s.refresh_expires
+        };
         let t = IssuedTokens {
             access_token: format!("shr_at_{}", ctx.random_token(32)), refresh_token: Some(format!("shr_rt_{}", ctx.random_token(32))),
-            access_expires_at: iso(now + ACCESS_TTL), refresh_expires_at: s.refresh_expires, session_id: s.id, csrf_token: None,
+            access_expires_at: iso(now + ACCESS_TTL), refresh_expires_at, session_id: s.id, csrf_token: None,
         };
         ctx.db.run(
-            "UPDATE sessions SET access_hash = ?, access_expires = ?, prev_refresh_hash = refresh_hash, refresh_hash = ? WHERE id = ?",
-            params![sha256(&t.access_token), t.access_expires_at, t.refresh_token.as_ref().map(sha256), t.session_id],
+            "UPDATE sessions SET access_hash = ?, access_expires = ?, prev_refresh_hash = refresh_hash, refresh_hash = ?, refresh_expires = ? WHERE id = ?",
+            params![sha256(&t.access_token), t.access_expires_at, t.refresh_token.as_ref().map(sha256), t.refresh_expires_at, t.session_id],
         )?;
         ctx.db.run("INSERT OR IGNORE INTO refresh_retired (hash, session, at) VALUES (?, ?, ?)", [&h, &t.session_id, &iso(now)])?;
         ctx.db.run("DELETE FROM refresh_retired WHERE at < ?", [iso(now - RETIRED_KEEP_MS)])?;

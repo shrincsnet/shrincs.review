@@ -129,7 +129,7 @@ describe("navigation table", () => {
       "/errata/": "findings", "/errata/PIN-R0-bip/": "findings", "/implementers/": "findings",
       "/atlas/core-protocol/": "atlas", "/atlas/core-consensus/": "atlas", "/atlas/core-node/": "atlas", "/atlas/auxiliary-apps/": "atlas", "/atlas/topic/fors-tree/": "atlas",
       "/board/kind/area-review/": "board", "/activity/": "board", "/activity/findings/": "board",
-      "/leaderboards/reviews/30d/": "leaderboard", "/prizes/": "leaderboard", "/people/": "leaderboard", "/people/alice-fixture/": "leaderboard",
+      "/leaderboards/reviews/30d/": "leaderboard", "/prizes/": "leaderboard", "/patrons/": "leaderboard", "/people/": "leaderboard", "/people/alice-fixture/": "leaderboard",
       "/baseline/": "shrincs", "/learn/": "shrincs",
       "/about/independence/": "about", "/about/governance/": "about", "/about/licenses/": "about", "/status/": "about", "/status/live/": "about", "/ops/": "about", "/notices/": "about",
       "/notices/NOT-000001/": "about", "/audit/": "about", "/audit/op/claim/": "about", "/orchestrator/": "about", "/data/": "about",

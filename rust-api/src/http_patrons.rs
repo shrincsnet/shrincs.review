@@ -24,7 +24,7 @@ pub const ROUTES: &[Route] = &[
 
 /// Constructive record kinds eligible for Patron compute attribution (ADR 5101).
 /// Never includes `review` or `decision` records (anti-quorum defense-in-depth).
-const CONSTRUCTIVE_KINDS: [&str; 7] = [
+pub(crate) const CONSTRUCTIVE_KINDS: [&str; 7] = [
     "finding",
     "graveyard",
     "lead",
@@ -33,6 +33,10 @@ const CONSTRUCTIVE_KINDS: [&str; 7] = [
     "adapter",
     "coverage",
 ];
+
+pub const REDACTED_PATRON_RECORD_ID: &str = "REDACTED";
+pub const REDACTED_PATRON_RECORD_TITLE: &str =
+    "Embargoed security finding (under coordinated disclosure)";
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PatronsTotals {
@@ -61,6 +65,10 @@ pub struct PatronRecord {
     pub provider: String,
     pub share_bps: i64,
     pub co_funded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -81,15 +89,15 @@ pub struct PatronsIndex {
     pub details: HashMap<String, PatronDetail>,
 }
 
-struct ParsedShare {
-    patron_id: String,
-    share_bps: i64,
-    handle: Option<String>,
+pub(crate) struct ParsedShare {
+    pub patron_id: String,
+    pub share_bps: i64,
+    pub handle: Option<String>,
 }
 
-struct ParsedFunding {
-    provider: String,
-    patrons: Vec<ParsedShare>,
+pub(crate) struct ParsedFunding {
+    pub provider: String,
+    pub patrons: Vec<ParsedShare>,
 }
 
 #[derive(Default)]
@@ -109,7 +117,7 @@ pub fn is_valid_patron_id(id: &str) -> bool {
 }
 
 /// Validates `^[a-z0-9][a-z0-9-]{1,31}$`.
-fn is_valid_provider(provider: &str) -> bool {
+pub(crate) fn is_valid_provider(provider: &str) -> bool {
     let bytes = provider.as_bytes();
     (2..=32).contains(&bytes.len())
         && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
@@ -118,7 +126,26 @@ fn is_valid_provider(provider: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
 }
 
-fn parse_patron_funding(r: &RecordFile) -> Option<ParsedFunding> {
+pub fn provider_trust_label(provider: &str) -> &str {
+    match provider {
+        "numes" => "Numes.ai (Multi-Lab Frontier)",
+        "maple" => "Maple AI (AWS Nitro Enclave TEE)",
+        "mesh-llm" => "Mesh-LLM (P2P Lightning + Skippy Receipts)",
+        other => other,
+    }
+}
+
+pub fn format_share_pct(share_bps: i64) -> String {
+    if share_bps % 100 == 0 {
+        format!("{}%", share_bps / 100)
+    } else if share_bps % 10 == 0 {
+        format!("{}.{}%", share_bps / 100, (share_bps % 100) / 10)
+    } else {
+        format!("{}.{:02}%", share_bps / 100, share_bps % 100)
+    }
+}
+
+pub(crate) fn parse_patron_funding(r: &RecordFile) -> Option<ParsedFunding> {
     let pf = r.get("patron_funding")?.as_object()?;
     if !pf.keys().all(|k| matches!(k, "provider" | "patrons")) {
         return None;
@@ -149,7 +176,7 @@ fn parse_patron_funding(r: &RecordFile) -> Option<ParsedFunding> {
         let bps_val = rec.get("share_bps")?;
         let share_bps = bps_val
             .as_i64()
-            .or_else(|| bps_val.as_f64().filter(|n| n.fract() == 0.0).map(|n| n as i64))?;
+            .or_else(|| bps_val.as_f64().filter(|n| n.is_finite() && n.fract() == 0.0).map(|n| n as i64))?;
         if !(1..=10_000).contains(&share_bps) {
             return None;
         }
@@ -181,16 +208,55 @@ fn parse_patron_funding(r: &RecordFile) -> Option<ParsedFunding> {
 }
 
 fn is_redacted_finding(b: &FindingBundle) -> bool {
-    b.decisions
+    b.finding.str("status") == Some("redacted")
+        || b.finding.str("state") == Some("redacted")
+        || b.decisions
+            .iter()
+            .any(|d| d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted"))
+}
+
+fn non_empty_field(r: &RecordFile, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| r.str(k).filter(|s| !js::trim(s).is_empty() && !has_forbidden_chars(s)))
+        .map(str::to_owned)
+}
+
+fn finding_status_and_severity(b: &FindingBundle) -> (Option<String>, Option<String>) {
+    let status = if b.withdrawal.is_some() {
+        Some("withdrawn".to_owned())
+    } else if let Some(outcome) = b
+        .decisions
         .iter()
-        .any(|d| d.str("kind") == Some("redaction") || d.str("outcome") == Some("redacted"))
+        .rev()
+        .find_map(|d| d.str("outcome").filter(|s| !js::trim(s).is_empty() && !has_forbidden_chars(s)))
+    {
+        Some(outcome.to_owned())
+    } else {
+        non_empty_field(&b.finding, &["status", "state"])
+    };
+
+    let severity = b
+        .decisions
+        .iter()
+        .rev()
+        .find_map(|d| {
+            d.str("verified_severity")
+                .filter(|s| !js::trim(s).is_empty() && !has_forbidden_chars(s))
+                .map(str::to_owned)
+        })
+        .or_else(|| non_empty_field(&b.finding, &["verified_severity", "claimed_severity", "severity"]));
+
+    (status, severity)
 }
 
 pub fn build_patrons_index(repo: &RepoContent) -> PatronsIndex {
     let mut totals = PatronsTotals::default();
     let mut acc_by_id: HashMap<String, PatronAcc> = HashMap::new();
 
-    let mut visit = |r: &RecordFile, kind: &str| {
+    let mut visit = |r: &RecordFile,
+                     kind: &str,
+                     redacted: bool,
+                     override_meta: Option<(Option<String>, Option<String>)>| {
         if !CONSTRUCTIVE_KINDS.contains(&kind) {
             return;
         }
@@ -206,8 +272,8 @@ pub fn build_patrons_index(repo: &RepoContent) -> PatronsIndex {
         if !valid_kind {
             return;
         }
-        let id = r.id();
-        if id.is_empty() || has_forbidden_chars(id) {
+        let raw_id = r.id();
+        if raw_id.is_empty() || has_forbidden_chars(raw_id) {
             return;
         }
         let Some(pf) = parse_patron_funding(r) else {
@@ -220,11 +286,27 @@ pub fn build_patrons_index(repo: &RepoContent) -> PatronsIndex {
             .filter(|s| !s.is_empty())
             .unwrap_or(&created)
             .to_owned();
-        let title = r
-            .str("title")
-            .filter(|s| !js::trim(s).is_empty())
-            .unwrap_or(id)
-            .to_owned();
+        let (public_id, title, status, severity) = if redacted {
+            (
+                REDACTED_PATRON_RECORD_ID.to_owned(),
+                REDACTED_PATRON_RECORD_TITLE.to_owned(),
+                None,
+                None,
+            )
+        } else {
+            let t = r
+                .str("title")
+                .filter(|s| !js::trim(s).is_empty())
+                .unwrap_or(raw_id)
+                .to_owned();
+            let (st, sev) = override_meta.unwrap_or_else(|| {
+                (
+                    non_empty_field(r, &["status", "state"]),
+                    non_empty_field(r, &["verified_severity", "claimed_severity", "severity"]),
+                )
+            });
+            (raw_id.to_owned(), t, st, sev)
+        };
         let co_funded = pf.patrons.len() > 1;
 
         totals.sponsored_records_count += 1;
@@ -239,15 +321,15 @@ pub fn build_patrons_index(repo: &RepoContent) -> PatronsIndex {
                 let wins = match &acc.latest_handle {
                     None => true,
                     Some((best_updated, best_id, _)) => {
-                        (updated.as_str(), id) >= (best_updated.as_str(), best_id.as_str())
+                        (updated.as_str(), public_id.as_str()) >= (best_updated.as_str(), best_id.as_str())
                     }
                 };
                 if wins {
-                    acc.latest_handle = Some((updated.clone(), id.to_owned(), handle));
+                    acc.latest_handle = Some((updated.clone(), public_id.clone(), handle));
                 }
             }
             acc.records.push(PatronRecord {
-                id: id.to_owned(),
+                id: public_id.clone(),
                 kind: kind.to_owned(),
                 title: title.clone(),
                 created: created.clone(),
@@ -255,26 +337,30 @@ pub fn build_patrons_index(repo: &RepoContent) -> PatronsIndex {
                 provider: pf.provider.clone(),
                 share_bps: share.share_bps,
                 co_funded,
+                status: status.clone(),
+                severity: severity.clone(),
             });
         }
     };
 
-    for b in repo.findings.iter().filter(|b| !is_redacted_finding(b)) {
-        visit(&b.finding, "finding");
+    for b in &repo.findings {
+        let redacted = is_redacted_finding(b);
+        let meta = (!redacted).then(|| finding_status_and_severity(b));
+        visit(&b.finding, "finding", redacted, meta);
     }
     for r in &repo.graveyard {
-        visit(r, "graveyard");
+        visit(r, "graveyard", false, None);
     }
     for r in &repo.leads {
-        visit(r, "lead");
+        visit(r, "lead", false, None);
     }
     for r in &repo.nodes {
         if let Some(kind @ ("proof" | "test-vector-set" | "adapter")) = r.str("type") {
-            visit(r, kind);
+            visit(r, kind, false, None);
         }
     }
     for r in &repo.coverage {
-        visit(r, "coverage");
+        visit(r, "coverage", false, None);
     }
 
     totals.patrons_count = acc_by_id.len();

@@ -271,6 +271,17 @@ export function normalizeModelCompany(model: string | null | undefined): string 
   return classifyModelSegment(m);
 }
 
+export interface PatronFundingShare {
+  patron_id: string;
+  share_bps: number;
+  handle?: string;
+}
+
+export interface PatronFunding {
+  provider: string;
+  patrons: PatronFundingShare[];
+}
+
 export interface FindingFrontMatter extends CommonFrontMatter {
   type: "finding";
   finding_type: FindingType;
@@ -296,6 +307,8 @@ export interface FindingFrontMatter extends CommonFrontMatter {
   variant_of?: string;
   /** Provenance when promoted from an overturned graveyard misalignment, naming the original ("liar") model. */
   misalignment_origin?: MisalignmentOrigin;
+  /** Optional Patron-funded compute attribution (ADR 5101). */
+  patron_funding?: PatronFunding;
   follow_ups?: FollowUp[];
 }
 
@@ -386,6 +399,7 @@ export interface LeadFrontMatter extends CommonFrontMatter {
   state: "proposed" | "open" | "investigating" | "produced-findings" | "null-result" | "dropped";
   resulting_tasks?: string[];
   resulting_findings?: string[];
+  patron_funding?: PatronFunding;
 }
 
 export interface GraveyardFrontMatter extends CommonFrontMatter {
@@ -405,6 +419,7 @@ export interface GraveyardFrontMatter extends CommonFrontMatter {
   task?: string;
   /** Finding ID when the owner's separate model track upgrades a null-result under full guardrail amnesty. */
   promoted_to_finding?: string;
+  patron_funding?: PatronFunding;
   follow_ups?: FollowUp[];
 }
 

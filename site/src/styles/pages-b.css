@@ -144,6 +144,11 @@
   .fact-map > li + li { margin-top: 2px; }
   .record .callout { max-width: var(--measure-wide); margin: 20px 0; }
   .record .callout > h2 { font-size: 18px; margin: 0 0 6px; }
+  .patron-badge { max-width: var(--measure-wide); margin: 20px 0; }
+  .patron-badge-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin: 0 0 8px; }
+  .patron-badge-head > h2 { font-size: 18px; margin: 0; }
+  .patron-badge-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 15.5px; }
+  .patron-badge-note { margin: 0; max-width: none; }
   .link-list { list-style: none; margin: 10px 0 0; padding: 0; }
   .link-list > li { padding: 3px 0; overflow-wrap: anywhere; }
   .link-list a { display: inline-block; padding: 4px 0; }
