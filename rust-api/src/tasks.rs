@@ -292,6 +292,7 @@ pub fn prepare_content_for_import(repo: &RepoContent, policy: &Policy) {
     }
     prepared_repo_ids(repo);
     crate::existing_work::prepare_existing_work(repo);
+    crate::graveyard_mission::prepare_graveyard_index(repo);
     review_subject_authors(repo);
     crate::autoreview::prepare_content_for_autoreview(repo);
     crate::settle::prepare_settlement_key(repo, policy);

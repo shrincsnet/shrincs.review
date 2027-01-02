@@ -11,6 +11,9 @@ pub fn ready(ctx: &Ctx) -> bool {
 
 /// Builds what is missing and prewarms pure-repo work-packet caches off the writer lock.
 pub fn prepare(ctx: &Ctx) -> Res {
+    if let Some(repo) = ctx.repo.as_deref() {
+        crate::graveyard_mission::prepare_graveyard_index(repo);
+    }
     let _ = leases::prepare_lease_atlas(ctx)?;
     leases::warm_work_packet_caches(ctx);
     Ok(())

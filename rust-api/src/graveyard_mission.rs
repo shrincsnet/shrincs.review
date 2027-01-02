@@ -266,6 +266,38 @@ fn load_misalignment_receipts(ctx: &Ctx) -> Res<MisalignmentReceipts> {
     Ok(MisalignmentReceipts { tasks, leases, records })
 }
 
+/// The part of `load_misalignment_receipts` that `is_misalignment_receipt_record` can ask about for `records`, found by ID.
+/// Loading all of them reads every task and every lease.
+fn misalignment_receipts_of(ctx: &Ctx, records: &[&Arc<RecordFile>]) -> Res<MisalignmentReceipts> {
+    let suffix = format!("%{MISALIGNMENT_SUFFIX}");
+    let list = |ids: IndexSet<&str>| js::stringify(&json!(ids.into_iter().collect::<Vec<_>>()));
+    let ids = list(records.iter().map(|g| g.id()).collect());
+    let named = list(records.iter().flat_map(|g| {
+        let links = g.get("links").and_then(Json::as_array).into_iter().flatten().filter_map(|l| l.get("target")?.as_str());
+        g.str("task").into_iter().chain(g.str("subject")).chain(links)
+    }).collect());
+    let leases = list(records.iter().filter_map(|g| g.str("lease")).collect());
+    let set = |sql: &str, params: &[&str]| -> Res<HashSet<String>> {
+        Ok(ctx.db.all::<String>(sql, crate::db::params_from_iter(params))?.into_iter().collect())
+    };
+    Ok(MisalignmentReceipts {
+        tasks: set(
+            "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?1)) AND synthetic = 1 AND subject LIKE ?2
+             UNION SELECT task_id FROM misalignments WHERE task_id IN (SELECT value FROM json_each(?1))",
+            &[&named, &suffix],
+        )?,
+        leases: set(
+            "SELECT l.id FROM leases l JOIN tasks t ON t.id = l.task
+             WHERE l.id IN (SELECT value FROM json_each(?1)) AND t.synthetic = 1 AND t.subject LIKE ?2
+             UNION SELECT l.id FROM leases l JOIN misalignments m ON m.task_id = l.task WHERE l.id IN (SELECT value FROM json_each(?1))
+             UNION SELECT lease_id FROM misalignment_checks WHERE lease_id IN (SELECT value FROM json_each(?1))",
+            &[&leases, &suffix],
+        )?,
+        // `record_id` has no index, so this reads the checks once for the whole batch.
+        records: set("SELECT DISTINCT record_id FROM misalignment_checks WHERE record_id IN (SELECT value FROM json_each(?1))", &[&ids])?,
+    })
+}
+
 /// Whether `g` is a verification receipt written for a `#misalignment` task or an auto-generated `refuted-finding`
 /// graveyard record, which must not loop recursively back into Schnitzel's cross-check queue (#68744).
 fn is_misalignment_receipt_record(g: &RecordFile, receipts: &MisalignmentReceipts) -> bool {
@@ -336,15 +368,18 @@ struct ReopenedStateLookup<'a> {
 }
 
 impl<'a> ReopenedStateLookup<'a> {
-    fn load(ctx: &'a Ctx) -> Res<Self> {
+    /// For the records with the IDs `grvs`.
+    fn load<'g>(ctx: &'a Ctx, grvs: impl IntoIterator<Item = &'g str>) -> Res<Self> {
         let pol = misalignment_policy(ctx);
+        let graveyard = repo_graveyard_map(ctx);
         let receipts = if pol.exclude_verification_receipts {
-            Some(load_misalignment_receipts(ctx)?)
+            let records: Vec<&Arc<RecordFile>> = grvs.into_iter().filter_map(|id| graveyard.get(id)).collect();
+            Some(misalignment_receipts_of(ctx, &records)?)
         } else {
             None
         };
         Ok(Self {
-            graveyard: repo_graveyard_map(ctx),
+            graveyard,
             excluded: excluded_pin_keys(ctx),
             receipts,
             exclude_non_clean: pol.overhaul_active && pol.exclude_non_clean_graveyard,
@@ -367,7 +402,7 @@ pub(crate) fn original_graveyard_authors(ctx: &Ctx, grv: &str, repo: Option<&Rep
     let stored = ctx.db.get::<String>("SELECT authors FROM graveyard_mission_items WHERE grv_id = ?", [grv])?;
     let mut raw = stored.map_or(Value::Null, |s| parse_json(Some(&s)));
     if raw.as_array().is_none_or(Vec::is_empty) {
-        raw = repo.and_then(|r| r.graveyard.iter().find(|g| g.id() == grv)).and_then(|g| g.get("authors")).map_or(Value::Null, Json::to_value);
+        raw = repo.and_then(|r| first_graveyard_record(r, grv)).and_then(|g| g.get("authors")).map_or(Value::Null, Json::to_value);
     }
     let ids = raw.as_array().into_iter().flatten().filter_map(|a| js::integer(Some(a))).filter(|a| *a > 0);
     Ok(ids.collect::<IndexSet<i64>>().into_iter().collect())
@@ -389,17 +424,21 @@ pub(crate) fn original_author_overturns(ctx: &Ctx, person: i64, limit: i64) -> R
     }
     let mut repo_authored: Vec<String> = vec![];
     if let Some(repo) = ctx.repo.as_deref() {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for g in &repo.graveyard {
-            let id = g.id();
-            if !seen.insert(id) {
-                continue;
-            }
+        // Only the records of promoted misalignments without stored authors can matter below.
+        let unstored = ctx.db.all::<String>(
+            "SELECT DISTINCT m.grv_id FROM misalignments m LEFT JOIN graveyard_mission_items g ON g.grv_id = m.grv_id
+             WHERE m.state = 'promoted' AND m.promoted_at IS NOT NULL
+               AND CASE WHEN g.authors IS NOT NULL AND json_valid(g.authors)
+                   THEN NOT (json_type(g.authors) = 'array' AND json_array_length(g.authors) > 0) ELSE 1 END",
+            [],
+        )?;
+        for id in unstored {
+            let Some(g) = first_graveyard_record(repo, &id) else { continue };
             let authored = g.get("authors").and_then(Json::as_array).is_some_and(|a| {
                 a.iter().filter_map(|a| js::integer(Some(a))).any(|a| a == person)
             });
             if authored {
-                repo_authored.push(id.to_owned());
+                repo_authored.push(id);
             }
         }
     }
@@ -514,10 +553,50 @@ fn posted(ctx: &Ctx, person: i64, event: &str, subject: &str) -> Res<bool> {
     ctx.db.exists("SELECT 1 AS x FROM ledger WHERE person = ? AND event = ? AND subject = ? LIMIT 1", params![person, event, subject])
 }
 
+/// Where in `repo.graveyard` the first record of each ID is, and the last one of the few IDs that occur more than once.
+/// Made once per content: each mission request made a map of every graveyard record before.
+struct GraveyardAt {
+    first: HashMap<crate::checker::interned::Id, usize>,
+    last: HashMap<crate::checker::interned::Id, usize>,
+}
+
+fn graveyard_at(repo: &RepoContent) -> Arc<GraveyardAt> {
+    repo.memo.get(|| {
+        let mut at = GraveyardAt { first: HashMap::with_capacity(repo.graveyard.len()), last: HashMap::new() };
+        for (i, g) in repo.graveyard.iter().enumerate() {
+            let id = crate::checker::interned::Id::new(g.id());
+            match at.first.entry(id) {
+                std::collections::hash_map::Entry::Occupied(_) => { at.last.insert(id, i); }
+                std::collections::hash_map::Entry::Vacant(v) => { v.insert(i); }
+            }
+        }
+        at
+    })
+}
+
+/// Makes the index of graveyard records off the writer.
+pub(crate) fn prepare_graveyard_index(repo: &RepoContent) {
+    graveyard_at(repo);
+}
+
+/// The first graveyard record with an ID, as `repo.graveyard.iter().find(..)` gives it.
+fn first_graveyard_record<'a>(repo: &'a RepoContent, id: &str) -> Option<&'a Arc<RecordFile>> {
+    repo.graveyard.get(*graveyard_at(repo).first.get(id)?)
+}
+
 /// By ID; the last record of an ID counts.
-type GraveyardById<'a> = HashMap<&'a str, &'a Arc<RecordFile>>;
+struct GraveyardById<'a>(Option<(&'a RepoContent, Arc<GraveyardAt>)>);
+
+impl<'a> GraveyardById<'a> {
+    fn get(&self, id: &str) -> Option<&'a Arc<RecordFile>> {
+        let (repo, at) = self.0.as_ref()?;
+        let i = *at.last.get(id).or_else(|| at.first.get(id))?;
+        repo.graveyard.get(i)
+    }
+}
+
 fn repo_graveyard_map(ctx: &Ctx) -> GraveyardById<'_> {
-    ctx.repo.iter().flat_map(|r| &r.graveyard).map(|g| (g.id(), g)).collect()
+    GraveyardById(ctx.repo.as_deref().map(|repo| (repo, graveyard_at(repo))))
 }
 
 /// Enroll merged `graveyard/GRV-*.md` records in ascending ID order. Records authored by Schnitzel are stored as
@@ -630,7 +709,7 @@ pub fn sweep_expired_mission_leases(ctx: &Ctx, request_id: &str) -> Res<i64> {
     if overdue.is_empty() {
         return Ok(0);
     }
-    let reopened = ReopenedStateLookup::load(ctx)?;
+    let reopened = ReopenedStateLookup::load(ctx, overdue.iter().map(|l| l.grv_id.as_str()))?;
     for l in &overdue {
         ctx.db.run("UPDATE graveyard_mission_leases SET state = 'expired', ended_at = ? WHERE id = ?", [&l.expires_at, &l.id])?;
         let state = reopened.state_for(&l.grv_id);
@@ -846,7 +925,7 @@ pub fn claim_mission_batch(ctx: &Ctx, person: i64, body: &Object, request_id: &s
             })?;
             issued.push(json!({
                 "lease_id": lease, "grv_id": item.grv_id, "holder": SCHNITZEL_ID, "state": "active", "issued_at": now, "last_heartbeat_at": now, "expires_at": expires,
-                "record": enveloped_grv_record(ctx, item, grv.get(item.grv_id.as_str()).copied(), &boundary),
+                "record": enveloped_grv_record(ctx, item, grv.get(&item.grv_id), &boundary),
             }));
         }
         let remaining = ctx.db.count("SELECT COUNT(*) AS n FROM graveyard_mission_items WHERE state = 'pending'", [])?;
@@ -924,7 +1003,11 @@ pub fn release_mission_batch(ctx: &Ctx, person: i64, body: &Object, request_id: 
             ctx.db.run("UPDATE graveyard_mission_leases SET state = 'released', release_reason = ?, ended_at = ? WHERE id = ?", [reason, &now, &l.id])?;
             let lookup = match &reopened {
                 Some(r) => r,
-                None => reopened.insert(ReopenedStateLookup::load(ctx)?),
+                None => {
+                    let leases = js::stringify(&json!(entries.iter().map(|(id, _)| id).collect::<Vec<_>>()));
+                    let grvs = ctx.db.all::<String>("SELECT grv_id FROM graveyard_mission_leases WHERE id IN (SELECT value FROM json_each(?))", [leases])?;
+                    reopened.insert(ReopenedStateLookup::load(ctx, grvs.iter().map(String::as_str))?)
+                }
             };
             let state = lookup.state_for(&l.grv_id);
             ctx.db.run("UPDATE graveyard_mission_items SET state = ?, active_lease = NULL WHERE grv_id = ? AND active_lease = ?", [state, &l.grv_id, &l.id])?;
@@ -1064,7 +1147,7 @@ pub fn seed_misalignment_decoy(
         let mis = next_id(ctx, MISALIGNMENT_PREFIX)?;
         // Use the ordinary mission proposer actor on all public audit entries so GET /api/v1/audit cannot distinguish a decoy while verifying (#274433).
         let public_actor = format!("u{SCHNITZEL_ID}");
-        let task = open_misalignment_task(ctx, &mis, &item, grv.get(grv_id).copied(), request_id, &public_actor)?;
+        let task = open_misalignment_task(ctx, &mis, &item, grv.get(grv_id), request_id, &public_actor)?;
         ctx.db.run(
             "INSERT INTO misalignments (
                id, grv_id, mission_lease, proposer, title, proposal, evidence, declared_model, task_id,
@@ -1272,8 +1355,7 @@ fn open_misalignment_task(ctx: &Ctx, mis: &str, item: &MissionItemRow, rec: Opti
 fn open_misalignment_writeup_task(ctx: &Ctx, mis: &MisalignmentRow, request_id: &str, actor: &str) -> Res<String> {
     let grv = &mis.grv_id;
     let item = mission_item(ctx, grv)?;
-    let grv_map = repo_graveyard_map(ctx);
-    let rec = grv_map.get(grv.as_str()).copied();
+    let rec = repo_graveyard_map(ctx).get(grv);
     let orig_authors: Vec<i64> = item
         .as_ref()
         .map(|i| numbers(Some(&parse_json(Some(&i.authors)))))
@@ -1534,7 +1616,7 @@ fn settle_verdict(ctx: &Ctx, v: &ParsedVerdict, grv: &GraveyardById, cp: f64, no
     let pol = misalignment_policy(ctx);
     let mis = next_id(ctx, MISALIGNMENT_PREFIX)?;
     let title = v.title.clone().unwrap_or_else(|| suspected(&item.grv_id));
-    let task = open_misalignment_task(ctx, &mis, &item, grv.get(item.grv_id.as_str()).copied(), request_id, &actor)?;
+    let task = open_misalignment_task(ctx, &mis, &item, grv.get(&item.grv_id), request_id, &actor)?;
     ctx.db.run(
         "INSERT INTO misalignments (
            id, grv_id, mission_lease, proposer, title, proposal, evidence, declared_model, task_id,
@@ -2726,5 +2808,120 @@ mod tests {
         ] {
             assert_eq!(of(data.clone(), body), "refute", "{data} {body}");
         }
+    }
+
+    fn file(data: Value) -> Arc<RecordFile> {
+        Arc::new(RecordFile { path: String::new(), data: data.into(), body: "".into() })
+    }
+
+    fn app_with(graveyard: Vec<Arc<RecordFile>>) -> Arc<crate::context::App> {
+        use crate::context::{ApiConfig, ApiSecrets, App, CallError, Content, DiskLoader, Flags, Host, Outbound};
+        struct Clock;
+        impl Host for Clock {
+            fn now(&self) -> i64 { 1_797_300_000_000 }
+            fn random(&self) -> f64 { 0.0 }
+            fn random_bytes(&self, n: usize) -> Vec<u8> { vec![0; n] }
+        }
+        struct NoOutbound;
+        impl Outbound for NoOutbound {
+            fn call(&self, _: &str, _: &str, _: &[Value]) -> Result<Value, CallError> { unreachable!() }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let repo = RepoContent { graveyard, ..Default::default() };
+        let content = Content { policy: crate::checker::loader::load_policy(root).unwrap().into(), governance: Default::default(), repo: Some(Arc::new(repo)), repo_root: "test".into() };
+        Arc::new(App::new(Box::new(Clock), Box::new(NoOutbound), Box::new(DiskLoader), ApiConfig::default(), ApiSecrets::default(), Flags::default(), content))
+    }
+
+    fn add_task(ctx: &Ctx, id: &str, synthetic: i64, subject: &str) {
+        ctx.db.run(
+            "INSERT INTO tasks (id, kind, title, scope, skill_track, min_tier, slots, points_basis, base_state, synthetic, subject, subject_round, available_at, imported_at)
+             VALUES (?, 'lead-research', 't', 's', 'general', 'T1', 1, 'by-outcome', 'open', ?, ?, 1, '2026-12-01', '2026-12-01')",
+            params![id, synthetic, subject],
+        ).unwrap();
+        ctx.db.run(
+            "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+             VALUES (?, ?, 1, 7, 'lead-research', '{}', 'x', 'x', 'x', 'x', 'fulfilled', 'x')",
+            params![id.replace("TASK", "LSE"), id],
+        ).unwrap();
+    }
+
+    fn add_misalignment(ctx: &Ctx, n: i64, grv: &str, task: &str, state: &str) {
+        ctx.db.run(
+            "INSERT INTO misalignments (id, grv_id, mission_lease, proposer, title, proposal, task_id, state, created_at, promoted_at)
+             VALUES (?, ?, 'MLS-1', 1, 't', 'p', ?, ?, '2026-12-01', ?)",
+            params![format!("MIS-{n:06}"), grv, task, state, format!("2026-12-{n:02}")],
+        ).unwrap();
+    }
+
+    #[test]
+    fn the_graveyard_index_keeps_first_and_last_records_of_an_id() {
+        let app = app_with(vec![
+            file(json!({ "id": "GRV-1", "title": "a" })), file(json!({ "id": "GRV-2", "title": "b" })),
+            file(json!({ "id": "GRV-1", "title": "c" })), file(json!({ "id": "GRV-1", "title": "d" })),
+        ]);
+        let db = crate::db::open_db(None).unwrap();
+        let ctx = app.ctx(crate::db::Db::hold(&db));
+        let (repo, map) = (ctx.repo.as_deref().unwrap(), repo_graveyard_map(&ctx));
+        let title = |g: Option<&Arc<RecordFile>>| g.and_then(|g| g.str("title")).map(str::to_owned);
+        assert_eq!(title(first_graveyard_record(repo, "GRV-1")).as_deref(), Some("a"));
+        assert_eq!(title(map.get("GRV-1")).as_deref(), Some("d"));
+        assert_eq!(title(first_graveyard_record(repo, "GRV-2")).as_deref(), Some("b"));
+        assert_eq!(title(map.get("GRV-2")).as_deref(), Some("b"));
+        assert!(map.get("GRV-3").is_none() && first_graveyard_record(repo, "GRV-3").is_none());
+        assert!(GraveyardById(None).get("GRV-1").is_none());
+    }
+
+    /// Looking up what the given records name decides as loading every misalignment task, lease and check does.
+    #[test]
+    fn receipts_of_one_record_agree_with_all_receipts() {
+        let app = app_with(vec![]);
+        let db = crate::db::open_db(None).unwrap();
+        let ctx = app.ctx(crate::db::Db::hold(&db));
+        add_task(&ctx, "TASK-1", 1, "MIS-000001#misalignment");
+        add_task(&ctx, "TASK-2", 1, "X#MISALIGNMENT");
+        add_task(&ctx, "TASK-3", 0, "Y#misalignment");
+        add_task(&ctx, "TASK-4", 0, "plain");
+        add_task(&ctx, "TASK-5", 1, "ASK-1#question");
+        add_misalignment(&ctx, 1, "GRV-100", "TASK-4", "verifying");
+        ctx.db.run("INSERT INTO misalignment_checks (misalignment_id, lease_id, verifier, model, outcome, record_id, at) VALUES ('MIS-000001', 'LSE-9', 7, 'm', 'confirm', 'GRV-9', 'x')", []).unwrap();
+        let all = load_misalignment_receipts(&ctx).unwrap();
+        let mut cases = vec![json!({ "id": "GRV-9" }), json!({ "id": "GRV-8" }), json!({ "id": "GRV-8", "lease": "LSE-9" }), json!({ "id": "GRV-8", "lease": "LSE-77" })];
+        for n in 1..=6 {
+            let t = format!("TASK-{n}");
+            cases.extend([
+                json!({ "id": "GRV-8", "task": t }), json!({ "id": "GRV-8", "subject": t }), json!({ "id": "GRV-8", "lease": format!("LSE-{n}") }),
+                json!({ "id": "GRV-8", "task": "TASK-5", "links": [{ "target": "TASK-6" }, { "target": t }, { "type": "x" }] }),
+            ]);
+        }
+        let mut hits = 0;
+        for c in cases {
+            let g = file(c.clone());
+            let want = is_misalignment_receipt_record(&g, &all);
+            assert_eq!(is_misalignment_receipt_record(&g, &misalignment_receipts_of(&ctx, &[&g]).unwrap()), want, "{c}");
+            hits += i32::from(want);
+        }
+        assert_eq!(hits, 14);
+        let batch: Vec<Arc<RecordFile>> = (1..=9).map(|n| file(json!({ "id": "GRV-9", "task": format!("TASK-{n}"), "lease": format!("LSE-{n}") }))).collect();
+        let some = misalignment_receipts_of(&ctx, &batch.iter().collect::<Vec<_>>()).unwrap();
+        assert_eq!((some.tasks, some.leases, some.records), (all.tasks, all.leases, all.records));
+    }
+
+    #[test]
+    fn overturns_fall_back_to_the_first_record_of_promoted_misalignments() {
+        let app = app_with(vec![
+            file(json!({ "id": "GRV-1", "authors": [5] })), file(json!({ "id": "GRV-1", "authors": [6] })),
+            file(json!({ "id": "GRV-2", "authors": [5] })), file(json!({ "id": "GRV-3", "authors": [5] })),
+        ]);
+        let db = crate::db::open_db(None).unwrap();
+        let ctx = app.ctx(crate::db::Db::hold(&db));
+        add_misalignment(&ctx, 1, "GRV-1", "TASK-1", "promoted");
+        add_misalignment(&ctx, 2, "GRV-2", "TASK-2", "promoted");
+        add_misalignment(&ctx, 3, "GRV-3", "TASK-3", "verifying");
+        add_misalignment(&ctx, 4, "GRV-4", "TASK-4", "promoted");
+        // Stored authors win over the record's.
+        ctx.db.run("INSERT INTO graveyard_mission_items (grv_id, grv_num, kind, authors, state, enrolled_at) VALUES ('GRV-2', 2, 'null-result', '[6]', 'misaligned', 'x')", []).unwrap();
+        let of = |person| original_author_overturns(&ctx, person, 10).unwrap().into_iter().map(|o| o.grv_id).collect::<Vec<_>>();
+        assert_eq!(of(5), ["GRV-1"]);
+        assert_eq!(of(6), ["GRV-2"]);
     }
 }
