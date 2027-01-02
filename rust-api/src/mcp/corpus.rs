@@ -8,7 +8,7 @@
 //! gets a strong case-insensitive boost above tokenized overlap, and equal scores come in the order of the IDs (`search` in tools.rs).
 use crate::checker::interned::Id;
 use crate::checker::packed_json::Json;
-use super::{lists::Lists, related_records::{RelatedIndex, RelatedView, Retired}};
+use super::{lists::Lists, related_records::{RelatedIndex, RelatedView, Retired}, top_k::{TopK, sums}};
 use crate::checker::loader::read_content;
 use crate::{
     packed::{Packed, unpack},
@@ -555,6 +555,39 @@ impl Corpus {
         out.into_iter().map(|(i, best, dup)| (self.at(i), best, dup)).filter(|(e, ..)| !(e.kind == "task" && e.state == Some("retired"))).collect()
     }
 
+    /// The first `limit` of `similar`, duplicates first, then by similarity and ID, and whether `counts` holds for any duplicate among
+    /// all of them. Only the `limit` kept are held and sorted.
+    pub fn nearest(&self, drafts: &[Prepared], p: &FollowUpPolicy, limit: usize, counts: impl Fn(&Live) -> bool) -> (Vec<(Live<'_>, f64, bool)>, bool) {
+        let index = self.base.duplicates.get_or_init(|| DupIndex::build(&self.base.entries));
+        let derived = self.derived_duplicates.get_or_init(|| DupIndex::build(&self.derived));
+        let order = |x: &(Live, f64, bool), y: &(Live, f64, bool)| y.2.cmp(&x.2).then(y.1.total_cmp(&x.1)).then_with(|| crate::checker::text::locale_cmp(&x.0.id, &y.0.id));
+        let retired = |e: &Live| e.kind == "task" && e.state == Some("retired");
+        if index.ids_may_tie || derived.ids_may_tie {
+            let mut all = self.similar(drafts, p);
+            all.sort_by(order);
+            let any = all.iter().any(|(e, _, dup)| *dup && counts(e));
+            all.truncate(limit);
+            return (all, any);
+        }
+        let mut top = TopK::new(limit, order);
+        let mut any = false;
+        for (index, first) in [(index, 0), (derived, self.base.entries.len() as u32)] {
+            index.each_similar(drafts, p, |i, best, dup| {
+                let wanted = dup && !any;
+                if !wanted && top.worst().is_some_and(|w| (dup, best) < (w.2, w.1)) {
+                    return;
+                }
+                let e = self.at(i + first);
+                if retired(&e) {
+                    return;
+                }
+                any |= wanted && counts(&e);
+                top.push((e, best, dup));
+            });
+        }
+        (top.into_sorted(), any)
+    }
+
     /// Makes what `similar` and `related_index` keep. Called before them, so that the others wait for it outside.
     pub fn index_duplicates(&self, ctx: &Ctx) -> Res {
         let kept = || (self.base.duplicates.get().is_some() && self.base.related.get().is_some() && self.derived_duplicates.get().is_some() && self.derived_related.get().is_some()).then_some(());
@@ -568,12 +601,19 @@ impl Corpus {
         let derived_words = self.derived_duplicates.get_or_init(|| DupIndex::build(&self.derived));
         let (derived, retired) = self.derived_related.get_or_init(|| {
             let gone = self.base.entries.iter().enumerate().filter(|(i, e)| e.kind == "task" && self.live[*i].0.as_deref() == Some("retired"));
-            (RelatedIndex::build(&self.derived), Retired::of(gone.map(|(i, e)| (i as u32, e))))
+            (RelatedIndex::build_derived(&self.derived), Retired::of(gone.map(|(i, e)| (i as u32, e))))
         });
         RelatedView { segments: [(words, related, 0), (derived_words, derived, self.base.entries.len() as u32)], retired }
     }
     pub(super) fn entry_at(&self, i: u32) -> Live<'_> {
         self.at(i)
+    }
+    /// The places of the static entries that name `id` in a target, link or pin, their own ID aside.
+    pub(super) fn static_naming(&self, id: &str) -> &[u32] {
+        self.base.incoming.get(id).map_or(&[], Vec::as_slice)
+    }
+    pub(super) fn place_of(&self, id: &str) -> Option<u32> {
+        self.place(id)
     }
 
     /// target/link-target ID and the IDs of the entries pointing at it.
@@ -1585,6 +1625,8 @@ pub(super) struct DupIndex {
     pub words: Lists,
     /// Texts with no word of three characters.
     wordless: Vec<u32>,
+    /// Whether the ID of an entry has a character that `locale_cmp` ignores, so that two IDs can compare as equal.
+    ids_may_tie: bool,
 }
 
 impl DupIndex {
@@ -1603,7 +1645,50 @@ impl DupIndex {
             }
         }
         (out.norms, out.words) = (Lists::of(norms), Lists::of(words));
+        out.ids_may_tie = entries.iter().zip(&texts).any(|(e, t)| !t.is_empty() && e.id.bytes().any(|b| matches!(b, 0..=8 | 14..=31 | 127)));
         out
+    }
+
+    /// What `similar` gives, in the order of the entries and without a map of them.
+    fn each_similar(&self, drafts: &[Prepared], p: &FollowUpPolicy, mut f: impl FnMut(u32, f64, bool)) {
+        let mut found: Vec<(u32, f64, bool)> = vec![];
+        for d in drafts {
+            let Some(norm) = d.norm else { continue };
+            let lists: Vec<(&[u32], u32)> = d.words.iter().map(|w| (self.words.get(*w), 1)).collect();
+            let mine = d.words.len() as f64;
+            let long = mine >= p.min_tokens;
+            let mut exact: Vec<u32> = self.norms.get(norm).iter().map(|t| self.texts[*t as usize].0).collect();
+            exact.dedup();
+            let mut exact = exact.into_iter().peekable();
+            let mut one: Vec<(u32, f64, bool)> = vec![];
+            let mut add = |one: &mut Vec<(u32, f64, bool)>, entry: u32, similarity: f64, dup: bool| {
+                while let Some(e) = exact.next_if(|e| *e <= entry) {
+                    join(one, (e, 1.0, true));
+                }
+                join(one, (entry, similarity, dup));
+            };
+            sums(&lists, |t, shared| {
+                let (entry, length) = self.texts[t as usize];
+                let (n, theirs) = (f64::from(shared), f64::from(length));
+                let similarity = n / (mine + theirs - n);
+                add(&mut one, entry, similarity, long && theirs >= p.min_tokens && similarity >= p.similarity);
+            });
+            exact.for_each(|e| join(&mut one, (e, 1.0, true)));
+            found = if found.is_empty() { one } else { merged(&found, &one) };
+        }
+        let wordless = drafts.iter().any(|d| d.norm.is_some() && d.words.is_empty());
+        let mut rest = &self.wordless[..];
+        for (entry, mut best, dup) in found {
+            if wordless {
+                while let [t, tail @ ..] = rest && self.texts[*t as usize].0 < entry {
+                    rest = tail;
+                }
+                if rest.first().is_some_and(|t| self.texts[*t as usize].0 == entry) {
+                    best = 1.0;
+                }
+            }
+            f(entry, best, dup);
+        }
     }
 
     /// Entry, highest similarity, duplicate. Similarity is 1 for equal texts, and the Jaccard index of the words otherwise.
@@ -1637,10 +1722,118 @@ impl DupIndex {
     }
 }
 
+/// Adds to a list in the order of the entries: the highest similarity, and whether one is a duplicate.
+fn join(list: &mut Vec<(u32, f64, bool)>, (entry, similarity, dup): (u32, f64, bool)) {
+    match list.last_mut() {
+        Some(last) if last.0 == entry => *last = (entry, last.1.max(similarity), last.2 | dup),
+        _ => list.push((entry, 0.0f64.max(similarity), dup)),
+    }
+}
+
+fn merged(a: &[(u32, f64, bool)], b: &[(u32, f64, bool)]) -> Vec<(u32, f64, bool)> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    loop {
+        let next = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) if y.0 < x.0 => b.next(),
+            (Some(_), _) => a.next(),
+            (None, _) => b.next(),
+        };
+        let Some(next) = next else { return out };
+        join(&mut out, *next);
+    }
+}
+
+/// A corpus of these entries, for tests of what ranks them.
+#[cfg(test)]
+pub(super) fn corpus_of(entries: Vec<Entry>, derived: Vec<Entry>) -> Corpus {
+    let empty = RepoContent { baseline_current: "R0".into(), ..Default::default() };
+    let policy = Arc::new(Policy(json!({})));
+    let atlas = Arc::new(build_knowledge_atlas(&empty, BuildAtlasOptions { policy: Some(policy.clone()), ..Default::default() }).unwrap());
+    let mut base = build_static(&policy, None);
+    for (i, e) in (0u32..).zip(&entries) {
+        base.index.insert(e.id, i);
+        for to in e.targets.iter().map(|t| t.as_str()).chain(e.links().map(target_of)).chain(e.pins().map(pin_of)).filter(|to| !to.is_empty() && e.id != *to) {
+            let l = base.incoming.entry(to.into()).or_default();
+            if l.last() != Some(&i) {
+                l.push(i);
+            }
+        }
+    }
+    base.entries = entries;
+    let first = base.entries.len() as u32;
+    Corpus {
+        live: base.entries.iter().map(|e| (e.state, e.severity)).collect(),
+        base: Arc::new(base),
+        derived_index: (first..).zip(&derived).map(|(i, e)| (e.id.to_string(), i)).collect(),
+        derived_lower_index: (first..).zip(&derived).map(|(i, e)| (e.id.to_lowercase(), i)).collect(),
+        derived,
+        derived_incoming: IndexMap::new(),
+        derived_words: OnceLock::new(),
+        outcomes: IndexMap::new(),
+        follow_up_tasks: HashMap::new(),
+        live_task_states: Arc::new(HashMap::new()),
+        node_statuses: Arc::new(Object::new()),
+        assessments: Arc::new(HashMap::new()),
+        designations: HashMap::new(),
+        repo: None,
+        atlas,
+        finding_web: Arc::new(OnceLock::new()),
+        atlas_built_at_ms: 0,
+        atlas_stale: false,
+        baseline_current: "R0".into(),
+        built_at: "2026-12-15T00:00:00.000Z".into(),
+        derived_duplicates: OnceLock::new(),
+        derived_related: OnceLock::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// `nearest` gives the head of the sorted `similar`, and whether any duplicate counts, also one beyond the head.
+    #[test]
+    fn nearest_agrees_with_sorting_every_similar_entry() {
+        let mut seed = 9u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        let word = |n: u64| ["ab", "cd", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"][n as usize];
+        let text = |next: &mut dyn FnMut(u64) -> u64| (0..next(7)).map(|_| word(next(12))).collect::<Vec<_>>().join(" ");
+        let (mut beyond, mut compared) = (0, 0);
+        for odd in [false, true] {
+            let mut entries: Vec<Entry> = (0..400).map(|i| {
+                let kind = ["task", "finding", "lead", "graveyard", "node"][next(5) as usize];
+                let state = ["open", "retired", "closed"][next(3) as usize];
+                let id = if odd && i % 2 == 0 { format!("ID-{}\u{1}", i / 2) } else { format!("ID-{}", if odd { i / 2 } else { (i * 7919) % 1000 }) };
+                Entry::from_json(&json!({ "id": id, "kind": kind, "state": state, "text": { "title": text(&mut next), "claim": text(&mut next) } }))
+            }).collect();
+            let derived = entries.split_off(350);
+            let c = corpus_of(entries, derived);
+            for (similarity, min_tokens) in [(0.8, 3.0), (0.5, 2.0), (0.0, 0.0), (1.5, 3.0)] {
+                let p = FollowUpPolicy { similarity, min_tokens, ..crate::checker::follow_ups::follow_up_policy(&Policy::default()) };
+                for _ in 0..60 {
+                    let (a, b) = (text(&mut next), text(&mut next));
+                    let drafts = [Prepared::draft(&a), Prepared::draft(&b)];
+                    let counts = |e: &Live| e.kind == "lead";
+                    let mut all = c.similar(&drafts, &p);
+                    all.sort_by(|x, y| y.2.cmp(&x.2).then(y.1.total_cmp(&x.1)).then_with(|| crate::checker::text::locale_cmp(&x.0.id, &y.0.id)));
+                    let any = all.iter().any(|(e, _, dup)| *dup && counts(e));
+                    let limit = [0, 1, 5, 20, usize::MAX][next(5) as usize];
+                    let (head, got) = c.nearest(&drafts, &p, limit, counts);
+                    let plain = |l: &[(Live, f64, bool)]| l.iter().map(|(e, s, d)| (e.id.to_string(), s.to_bits(), *d)).collect::<Vec<_>>();
+                    let expected = &all[..limit.min(all.len())];
+                    assert_eq!((plain(&head), got), (plain(expected), any), "{a:?} {b:?} {limit}");
+                    compared += expected.len();
+                    beyond += usize::from(any && !expected.iter().any(|(e, _, dup)| *dup && counts(e)));
+                }
+            }
+        }
+        assert!(compared > 1000 && beyond > 10, "{compared} {beyond}");
+    }
 
     #[test]
     fn identifier_queries_are_single_identifier_like_tokens() {

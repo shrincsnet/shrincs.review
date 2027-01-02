@@ -1557,10 +1557,8 @@ fn duplicate_check(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
     }
     let is_self = |e: &Live| self_ids.contains(&*e.id);
     c.index_duplicates(ctx)?;
-    let mut scored = c.similar(&drafts.iter().map(|d| Prepared::draft(d)).collect::<Vec<_>>(), &p);
-    scored.sort_by(|x, y| y.2.cmp(&x.2).then(y.1.total_cmp(&x.1)).then_with(|| locale_cmp(&x.0.id, &y.0.id)));
-    let duplicate = scored.iter().any(|(e, _, dup)| *dup && !is_self(e) && (e.kind != "lead" || is_open_lead(e.state)) && e.kind != "graveyard");
     let limit = number(a, "limit").unwrap_or(5) as usize;
+    let (scored, duplicate) = c.nearest(&drafts.iter().map(|d| Prepared::draft(d)).collect::<Vec<_>>(), &p, limit, |e| !is_self(e) && (e.kind != "lead" || is_open_lead(e.state)) && e.kind != "graveyard");
     // Lease IDs on seed tasks: a prior record naming one of these leases answers a related question. Read-only, bounded.
     let leases = |tasks: &[&str]| Ok(ctx.db.all::<String>("SELECT id FROM leases WHERE task IN (SELECT value FROM json_each(?))", [js::stringify(&json!(tasks[..tasks.len().min(20)]))])?.into_iter().collect());
     let related: Vec<Value> = rank_related_records(&c, &drafts, limit, leases)?.into_iter().map(|m| {
@@ -1568,7 +1566,7 @@ fn duplicate_check(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> {
         v.as_object_mut().unwrap().extend(brief(ctx, m.entry, boundary));
         v
     }).collect();
-    let nearest: Vec<Value> = scored.iter().take(limit).map(|(e, best, dup)| {
+    let nearest: Vec<Value> = scored.iter().map(|(e, best, dup)| {
         let mut meta = Object::from_iter([
             ("similarity".to_owned(), js::num(js::round(best * 1000.0) / 1000.0)),
             ("duplicate".to_owned(), (*dup).into()),
