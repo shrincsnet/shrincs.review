@@ -8,8 +8,9 @@
 //!    `export`, or `GET /api/v1/questions/queue`.
 //! 2. **Anonymous contributor mode:** When `attribution == "anonymous"`, `asker_id` and `asker_login` are omitted (`NULL`)
 //!    even inside `question_intake`, and only `asker_hmac = HMAC-SHA256(address_hash_key, "shrincs-anon-asker-v1|<id>")`
-//!    is stored. Self-lookup (`GET /api/v1/me/questions`), per-asker quotas, and post-publication `independence:own-question`
-//!    enforce via `asker_hmac` without storing or publishing the submitter's GitHub ID or login.
+//!    is stored. Self-lookup (`GET /api/v1/me/questions`) and per-asker quotas use `asker_hmac`, which is the same for all
+//!    questions of a person and therefore private. Approval publishes `public_asker_code` instead, another one for every
+//!    question: `independence:own-question` is enforced with it, and nobody can tell from it which questions have one asker.
 //! 3. **Stateless Bedrock drafting (`POST /api/v1/questions/draft`):** Exclusive to Priority Lane 1 (Whitelisted /
 //!    Bitcoin Core / Implementer / Maintainer). Runs completely off-writer with zero SQLite, audit, or log writes.
 //! 4. **Anti-redirection & swarm budget bounds:** Stage 1 blocks external URLs, prompt-injection delimiters, and
@@ -26,11 +27,11 @@ use crate::{
     db::Args,
     github,
     implementers::{
-        ANONYMOUS_AUTHOR, AskInput, contributor_text, operator_audit, publish_approved_question,
+        ANONYMOUS_AUTHOR, AskInput, QUESTION_SUFFIX, contributor_text, operator_audit, publish_approved_question,
     },
     js::{self, DAY, Ms},
     linked_accounts::linked_accounts,
-    people::{is_implementer_id, is_maintainer, require_person, sync_exception},
+    people::{is_implementer_id, is_maintainer, private_login, require_person, with_exception},
     questions::{
         QUESTION_MAX, REJECT_REASONS, TITLE_MAX, WHY_MAX, check_net_node_question_paths, check_qt_question_scope,
         check_question_targets_exist, duplicate_of, targets_of,
@@ -125,6 +126,7 @@ pub fn intake_policy(ctx: &Ctx) -> IntakePolicy {
 }
 
 /// Domain-separated cryptographic blinding key for anonymous contributor questions, per-asker quotas, and self-claim checks.
+/// One value per person: never put it, or a part of it, into a public answer or the public audit log.
 pub fn asker_anon_hmac(ctx: &Ctx, person: i64) -> String {
     let secret = if ctx.secrets.address_hash_key.is_empty() {
         "shrincs-dev-anon-asker-fallback-key"
@@ -132,6 +134,13 @@ pub fn asker_anon_hmac(ctx: &Ctx, person: i64) -> String {
         ctx.secrets.address_hash_key.as_str()
     };
     hmac_hex(secret, format!("shrincs-anon-asker-v1|{person}"))
+}
+
+/// What the public log says of the anonymous asker of the published question `ask`: another value for every question. Its key is the
+/// private code of the asker, all that the queue knows of them, and no secret of the server: an operator command approves questions
+/// too, and has none (`ctl::app`).
+pub(crate) fn public_asker_code(asker_hmac: &str, ask: &str) -> String {
+    hmac_hex(asker_hmac, format!("shrincs-anon-asker-v2|{ask}"))
 }
 
 /// Check whether `task_id` is an anonymous `#question` task asked by `claimant_id` or any linked/cluster peer.
@@ -142,20 +151,28 @@ pub fn anonymous_question_block<'a>(
     claimant_id: i64,
     clusters: &[Vec<i64>],
 ) -> Res<Option<&'a str>> {
-    let Some(stored_hmac) = ctx.db.get::<String>("SELECT asker_hmac FROM anonymous_task_askers WHERE task = ?", [task_id])? else {
+    let Some((stored, subject)) = ctx.db.get::<(String, Option<String>)>(
+        "SELECT a.asker_hmac, t.subject FROM anonymous_task_askers a LEFT JOIN tasks t ON t.id = a.task WHERE a.task = ?", [task_id],
+    )? else {
         return Ok(None);
     };
-    if stored_hmac == asker_anon_hmac(ctx, claimant_id) {
+    let ask = subject.as_deref().and_then(|s| s.strip_suffix(QUESTION_SUFFIX));
+    // Questions approved before the public code was made per question have the private one (v1).
+    let asked_by = |person: i64| {
+        let own = asker_anon_hmac(ctx, person);
+        ask.is_some_and(|ask| stored == public_asker_code(&own, ask)) || stored == own
+    };
+    if asked_by(claimant_id) {
         return Ok(Some("independence:own-question"));
     }
     let links = linked_accounts(ctx, ctx.repo.as_deref())?;
     for peer in links.peers_of(claimant_id) {
-        if stored_hmac == asker_anon_hmac(ctx, peer) {
+        if asked_by(peer) {
             return Ok(Some("independence:flagged-cluster"));
         }
     }
     for members in clusters {
-        if members.contains(&claimant_id) && members.iter().any(|&m| m != claimant_id && stored_hmac == asker_anon_hmac(ctx, m)) {
+        if members.contains(&claimant_id) && members.iter().any(|&m| m != claimant_id && asked_by(m)) {
             return Ok(Some("independence:flagged-cluster"));
         }
     }
@@ -209,7 +226,7 @@ struct PrecheckConcurrency {
 }
 
 pub fn standing_of(ctx: &Ctx, person: i64) -> Res<AskerStanding> {
-    let p = sync_exception(ctx, require_person(ctx, person)?, "standing-sync")?;
+    let p = require_person(ctx, person)?;
     if p.suspended_reason.as_ref().is_some_and(|r| !r.is_empty()) {
         return fail(Category::NotEligible, "suspended");
     }
@@ -250,7 +267,7 @@ pub fn standing_of(ctx: &Ctx, person: i64) -> Res<AskerStanding> {
     let unlimited = matches!(source, "maintainer" | "implementer");
     Ok(AskerStanding {
         person_id: p.id,
-        login: p.login,
+        login: private_login(ctx, person)?.unwrap_or(p.login),
         lane: if whitelisted { LANE_TRUSTED } else { LANE_COMMUNITY },
         whitelisted,
         source,
@@ -460,6 +477,16 @@ pub fn my_stored_data(ctx: &Ctx, person: i64, current_session: &str) -> Res<Valu
         "SELECT COUNT(*) AS n FROM implementer_entries WHERE kind = 'question' AND author = ?",
         [person],
     )?;
+    let commit_check = ctx
+        .db
+        .get::<(String, String)>("SELECT repos_json, verified_at FROM verified_bitcoin_contributors WHERE person = ?", [person])?;
+    let invites = ctx.db.all::<Option<String>>("SELECT redeemed_at FROM asker_invites WHERE redeemed_by = ? ORDER BY redeemed_at", [person])?;
+    // From the private log, which keeps the text after the reservation is gone. The label of an invite is such a note too.
+    let noted_at = ctx.db.get::<String>(
+        "SELECT at FROM operator_audit WHERE object = ? AND (op = 'asker.invite.redeem' OR (op = 'asker.reserve' AND json_extract(data, '$.note') != ''))
+         ORDER BY seq DESC LIMIT 1",
+        [format!("u{person}")],
+    )?;
     let hmac = asker_anon_hmac(ctx, person);
     let intake_counts = ctx.db.all::<(String, String, i64)>(
         "SELECT state, attribution, COUNT(*) AS n FROM question_intake WHERE asker_hmac = ? GROUP BY state, attribution",
@@ -468,7 +495,7 @@ pub fn my_stored_data(ctx: &Ctx, person: i64, current_session: &str) -> Res<Valu
     Ok(json!({
         "person": {
             "id": p.id,
-            "login": p.login,
+            "login": private_login(ctx, person)?.unwrap_or(p.login),
             "github_account_created_at": p.created_at,
             "tier": p.tier,
             "tier_inputs": parse_json_or(&p.tier_inputs, json!({})),
@@ -485,6 +512,13 @@ pub fn my_stored_data(ctx: &Ctx, person: i64, current_session: &str) -> Res<Valu
             "token_storage": "sha256_hash_only",
         })).collect::<Vec<_>>(),
         "signin_addresses_recorded": signin_addr_count,
+        // What they did themselves: sign-ins to ask, ask tokens and named questions are in the private log only. What maintainers did
+        // about them is not counted: it can be an implementer reservation, which is not announced (ADR 0025).
+        "private_log_entries_recorded": ctx.db.count("SELECT COUNT(*) AS n FROM operator_audit WHERE actor = ?", [format!("u{person}")])?,
+        "commit_check": commit_check.map(|(repos, at)| json!({ "repositories": parse_json_or(&repos, json!([])), "checked_at": at })),
+        "invites_redeemed_at": invites,
+        // That there is one, and since when. A maintainer wrote its text for maintainers only.
+        "maintainer_note_recorded_at": noted_at,
         "published_named_questions": published_named_count,
         "question_intake_by_state": intake_counts.into_iter().map(|(state, attribution, count)| json!({
             "state": state,
@@ -1486,7 +1520,7 @@ pub fn submit_quarantined_batch(ctx: &Ctx, person: i64, body: &Object, request_i
     //   (`T0` unaged accounts keep submission working via deterministic screening, tagged `audit_state = "needs_review"` when clean).
     // - Cap synchronous Bedrock audits to the first 5 items of a batch and within the 12s deadline budget (`< 20s turns::PATIENCE`)
     //   so writer re-acquisition and `idempotency` receipt finalization never time out at `503`.
-    let person_row = require_person(ctx, person)?;
+    let person_row = with_exception(ctx, require_person(ctx, person)?)?;
     let meets_audit_bar =
         standing.whitelisted || crate::util::tier_rank(crate::people::effective_tier(ctx, &person_row)) >= 1;
     let community_cap_micros = (pol.community_audit_daily_cap_usd * 1_000_000.0) as i64;
@@ -1541,17 +1575,22 @@ pub fn submit_quarantined_batch(ctx: &Ctx, person: i64, body: &Object, request_i
             )
         };
         audited.push((id.clone(), verdict, dossier, suggested));
-        views.push(json!({
-            "id": id,
+        let mut view = json!({
             "lane": standing.lane,
             "attribution": q.attribution,
             "state": "pending-review",
             "public": false,
-            "title": q.title,
-            "question": q.question,
-            "why": q.why,
-            "targets": q.targets,
-        }));
+        });
+        // The answer is stored for a day beside the account that sent it (`idempotency`), so for an anonymous question it
+        // must not say which one it was. The asker finds it at GET /api/v1/me/questions.
+        if q.attribution != ATTRIBUTION_ANONYMOUS {
+            view["id"] = id.into();
+            view["title"] = q.title.into();
+            view["question"] = q.question.into();
+            view["why"] = q.why.into();
+            view["targets"] = q.targets.into();
+        }
+        views.push(view);
     }
 
     let audit_at = ctx.now_iso();
@@ -2045,7 +2084,9 @@ pub const INTAKE_DECLINE_REASONS: [&str; 7] = [
 #[derive(Clone, Debug)]
 pub struct IntakeTaskMeta {
     pub lane: String,
-    pub asker_hmac: String,
+    /// None for an anonymous question. The cap per asker leaves those out on both sides: a question that waits because its asker has
+    /// another one open is marked `backlog` in public, and that would link the two.
+    pub asker_hmac: Option<String>,
 }
 
 /// Shared active-window pacing state for `question_intake` tasks across approval (`should_defer_to_backlog`),
@@ -2095,8 +2136,8 @@ impl IntakeWindowState {
         let mut active_by_asker: HashMap<String, i64> = HashMap::new();
         let mut active_by_lane: HashMap<String, i64> = HashMap::new();
         let mut backlog_by_task: HashMap<String, IntakeTaskMeta> = HashMap::new();
-        for (task_id, lane, asker_hmac, backlog) in ctx.db.all::<(String, String, String, i64)>(
-            "SELECT qi.published_task_id, qi.lane, qi.asker_hmac, t.backlog
+        for (task_id, lane, asker_hmac, backlog) in ctx.db.all::<(String, String, Option<String>, i64)>(
+            "SELECT qi.published_task_id, qi.lane, CASE WHEN qi.asker_id IS NOT NULL THEN qi.asker_hmac END, t.backlog
              FROM question_intake qi
              JOIN tasks t ON t.id = qi.published_task_id
              WHERE qi.state = 'approved' AND qi.published_task_id IS NOT NULL AND t.base_state = 'open'",
@@ -2107,7 +2148,9 @@ impl IntakeWindowState {
             }
             if backlog == 0 {
                 active_ids.insert(task_id);
-                *active_by_asker.entry(asker_hmac).or_default() += 1;
+                if let Some(asker) = asker_hmac {
+                    *active_by_asker.entry(asker).or_default() += 1;
+                }
                 *active_by_lane.entry(lane).or_default() += 1;
             } else {
                 backlog_by_task.insert(task_id, IntakeTaskMeta { lane, asker_hmac });
@@ -2154,12 +2197,12 @@ impl IntakeWindowState {
     pub fn can_accept_lane_and_asker(
         &self,
         lane: &str,
-        asker_hmac: &str,
+        asker_hmac: Option<&str>,
         non_lane_promotable: i64,
         max_after_batch: i64,
     ) -> bool {
         let (max_per_asker, max_share) = self.caps_for_lane(lane);
-        let cur_asker = self.active_by_asker.get(asker_hmac).copied().unwrap_or(0);
+        let cur_asker = asker_hmac.and_then(|a| self.active_by_asker.get(a)).copied().unwrap_or(0);
         if cur_asker >= max_per_asker {
             return false;
         }
@@ -2193,19 +2236,21 @@ impl IntakeWindowState {
         } else {
             non_community_promotable
         };
-        self.can_accept_lane_and_asker(&meta.lane, &meta.asker_hmac, non_lane_promotable, max_after_batch)
+        self.can_accept_lane_and_asker(&meta.lane, meta.asker_hmac.as_deref(), non_lane_promotable, max_after_batch)
     }
 
     pub fn record_accepted_task(&mut self, task_id: &str) {
         self.total_active += 1;
         if let Some(meta) = self.backlog_by_task.get(task_id) {
-            *self.active_by_asker.entry(meta.asker_hmac.clone()).or_default() += 1;
+            if let Some(asker) = &meta.asker_hmac {
+                *self.active_by_asker.entry(asker.clone()).or_default() += 1;
+            }
             *self.active_by_lane.entry(meta.lane.clone()).or_default() += 1;
         }
     }
 }
 
-fn should_defer_to_backlog(ctx: &Ctx, _pol: &IntakePolicy, lane: &str, asker_hmac: &str) -> Res<bool> {
+fn should_defer_to_backlog(ctx: &Ctx, _pol: &IntakePolicy, lane: &str, asker_hmac: Option<&str>) -> Res<bool> {
     let state = IntakeWindowState::load(ctx)?;
     let max_after = state.total_active().saturating_add(1);
     Ok(!state.can_accept_lane_and_asker(lane, asker_hmac, 0, max_after))
@@ -2365,7 +2410,7 @@ fn review_one_intake(ctx: &Ctx, maintainer: i64, id: &str, d: &Value, request_id
         if !matches!(cur.as_deref(), Some("pending" | "held")) {
             return invalid("already decided");
         }
-        let defer_backlog = should_defer_to_backlog(ctx, &pol, &row.lane, &row.asker_hmac)?;
+        let defer_backlog = should_defer_to_backlog(ctx, &pol, &row.lane, (!is_anon).then_some(row.asker_hmac.as_str()))?;
         let actor = format!("u{maintainer}");
         let (entry, task_id) = publish_approved_question(
             ctx,

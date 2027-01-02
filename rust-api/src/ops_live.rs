@@ -1657,7 +1657,7 @@ pub fn build_admin_ops_live(ctx: &Ctx, viewer: MaintainerViewer) -> Res<Value> {
     let operator_audit: Vec<Value> = ctx
         .db
         .all::<(i64, String, String, String, String, Option<String>)>(
-            "SELECT seq, at, actor, op, object, reason FROM operator_audit ORDER BY seq DESC LIMIT 20",
+            "SELECT seq, at, actor, op, object, reason FROM operator_audit WHERE op NOT LIKE 'auth.session.%' ORDER BY seq DESC LIMIT 20",
             [],
         )?
         .into_iter()

@@ -380,7 +380,10 @@ fn run(ctx: &Ctx, c: &TaskRequest, a: &Auth, body: &Object, command: Command, (i
             // unverified-submissions, 403 question-queue-window, 409 reserved-pending-confirmation) must not lock the
             // Idempotency-Key for 24 h (issue #50950); release the pending row so callers can retry with the same key.
             let retryable = e.status >= 500 || e.retry_after.is_some();
-            let committed = retryable && ctx.db.exists("SELECT 1 AS x FROM audit WHERE request_id = ? LIMIT 1", [&c.request_id])?;
+            // What may not show in the public log is in the private one only: a question before approval, a token that can only ask.
+            let committed = retryable && ctx.db.exists(
+                "SELECT 1 AS x FROM audit WHERE request_id = ?1 UNION ALL SELECT 1 FROM operator_audit WHERE request_id = ?1 LIMIT 1", [&c.request_id],
+            )?;
             if matches!(e.category, Category::RateLimited | Category::Unauthenticated) || (retryable && !committed) {
                 release()?;
                 return Err(Error::Api(e));

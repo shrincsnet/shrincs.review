@@ -289,6 +289,27 @@ fn issue_223131_question_intake_rejects_nonexistent_targets_and_accepts_merged_t
         "{mcp_body}"
     );
 
+    // A question that is stored is private until it is approved, so the answer points to the asker's own page.
+    let stored = api.send(
+        "POST",
+        "/api/v1/mcp",
+        &[
+            ("x-forwarded-for", "10.9.1.3"),
+            ("content-type", "application/json"),
+            ("accept", "application/json, text/event-stream"),
+            ("authorization", &format!("Bearer {tok}")),
+        ],
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "ask_question", "arguments": {
+            "title": "Largest hypertree height that an encoder may choose",
+            "question": "Where does the text bound the tree height that the public parameters may carry?",
+            "targets": ["SPC-state"],
+        } } }).to_string(),
+    );
+    let stored: Value = serde_json::from_slice(&stored.body).unwrap();
+    let stored: Value = serde_json::from_str(stored["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{stored}"))).unwrap();
+    assert_eq!((&stored["submitted"], &stored["state"], &stored["public"]), (&json!(true), &json!("pending-review"), &json!(false)), "{stored}");
+    assert_eq!(stored["follow"], "https://shrincs.review/ask/");
+
     // 3. Existing merged targets (`SPC-state`, `PIN-R0-bip`, `FND-000001`) succeed: under rates-15 pre-publication
     //    quarantine they enter `question_intake` (`pending-review`, non-public) and open a task upon 1-click maintainer sign-off.
     let (status_ok, body_ok) = api.ask(

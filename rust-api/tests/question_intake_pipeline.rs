@@ -5,9 +5,9 @@ mod common;
 use common::{
     Temp,
     api::{Api, Who, claim, profile},
-    copy, fixture,
+    content_tree, copy, fixture,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use shrincs_api::{audit::all_audit, db::{Db, open_db}, snapshot::rebuild_from_audit};
 use std::fs;
 
@@ -127,6 +127,11 @@ fn end_to_end_whitelisted_ask_studio_privacy_quarantine_anonymous_and_token_scop
     assert_eq!(b_code, 200, "{b_res}");
     assert_eq!(b_res["count"], 2);
     assert_eq!(b_res["public"], false);
+    // The stored answer names the account for a day, so it does not say which anonymous questions these are.
+    assert_eq!(b_res["submitted"][0], json!({ "lane": "trusted", "attribution": "anonymous", "state": "pending-review", "public": false }));
+    let kept: Vec<String> = Db::hold(&api.env.db).all("SELECT body FROM idempotency WHERE identity = 'u10217' AND body LIKE '%submitted%'", []).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].contains("QIN-") && !kept[0].contains("backup"), "{kept:?}");
 
     // Unapproved user can also submit plain text at lower priority into quarantine.
     let (c_code, c_res) = api.ask(
@@ -142,6 +147,7 @@ fn end_to_end_whitelisted_ask_studio_privacy_quarantine_anonymous_and_token_scop
     assert_eq!(c_code, 200, "{c_res}");
     assert_eq!(c_res["lane"], "community");
     assert_eq!(c_res["public"], false);
+    assert_eq!(c_res["intake_id"], "QIN-000003", "a named question comes back whole: {c_res}");
 
     // Verify ZERO public visibility across `/api/v1/questions`, `/api/v1/questions/queue`, and public `audit`!
     let (_, pub_qs) = api.get(&Who::Nobody, "/api/v1/questions");
@@ -271,6 +277,10 @@ fn end_to_end_whitelisted_ask_studio_privacy_quarantine_anonymous_and_token_scop
     assert_eq!(red_code, 200, "{red_body}");
     assert_eq!(red_body["standing"]["whitelisted"], true);
     assert_eq!(red_body["standing"]["source"], "private-whitelist");
+    // They see that, but not what a maintainer wrote for maintainers: the label, or a note.
+    let (_, stored) = api.get(&unapproved, "/api/v1/me/stored-data");
+    assert_eq!((stored["invites_redeemed_at"].as_array().unwrap().len(), stored["maintainer_note_recorded_at"].is_string()), (1, true), "{stored}");
+    assert!(stored["commit_check"].is_null() && !stored.to_string().contains("cryptographer-dm"), "{stored}");
 
     let recent_core_dev = api.browser_ask(777_001);
     let (ver_code, ver_body) = api.ask(&recent_core_dev, "POST", "/api/v1/questions/verify-contributor", json!({}));
@@ -278,6 +288,23 @@ fn end_to_end_whitelisted_ask_studio_privacy_quarantine_anonymous_and_token_scop
     assert_eq!(ver_body["verified"], true);
     assert_eq!(ver_body["standing"]["whitelisted"], true);
     assert_eq!(ver_body["standing"]["source"], "bitcoin-contributor-verified");
+    let (_, stored) = api.get(&recent_core_dev, "/api/v1/me/stored-data");
+    assert_eq!(stored["commit_check"]["repositories"], ver_body["repos"], "{stored}");
+    assert!(stored["commit_check"]["checked_at"].is_string() && stored["maintainer_note_recorded_at"].is_null(), "{stored}");
+
+    // The private log keeps a note after the reservation is gone, and so says stored-data. Maintainers do not see sign-ins there.
+    for more in [json!({ "note": "met at a conference" }), json!({ "unreserve": true })] {
+        let mut body = json!({ "action": "asker-reserve", "person": 777_001, "reason": "a test" });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (status, out) = api.ask(&fresh_maintainer, "POST", "/api/v1/admin/control", body);
+        assert_eq!(status, 200, "{out}");
+    }
+    let (_, stored) = api.get(&recent_core_dev, "/api/v1/me/stored-data");
+    assert!(stored["maintainer_note_recorded_at"].is_string() && !stored.to_string().contains("conference"), "{stored}");
+    let (status, controls) = api.get(&fresh_maintainer, "/api/v1/admin/controls");
+    assert_eq!(status, 200);
+    let ops: Vec<&str> = controls["operator_audit"].as_array().unwrap().iter().map(|e| e["op"].as_str().unwrap()).collect();
+    assert!(ops.contains(&"asker.unreserve") && !ops.iter().any(|op| op.starts_with("auth.session")), "{ops:?}");
 }
 
 #[test]
@@ -613,4 +640,318 @@ fn issue_265599_window_refill_enforces_lane_window_share_and_still_promotes_othe
         assert_eq!(b1, 1);
         assert_eq!(b2, 1);
     }
+}
+
+/// One question, sent by `who` and approved by `maintainer`: `(ask, task)`.
+/// The answer to an anonymous question does not name it; the asker's own list does.
+fn newest_of(api: &Api, who: &Who) -> Value {
+    api.get(who, "/api/v1/me/questions").1["questions"][0]["id"].clone()
+}
+fn ask_and_approve(api: &Api, who: &Who, maintainer: &Who, question: Value) -> (String, String) {
+    let (status, sent) = api.ask(who, "POST", "/api/v1/questions", question);
+    assert_eq!(status, 200, "{sent}");
+    let (status, out) = api.ask(maintainer, "POST", "/api/v1/admin/questions/intake/review", json!({ "decisions": [{ "id": newest_of(api, who), "decision": "approve" }] }));
+    assert_eq!(status, 200, "{out}");
+    let text = |k: &str| out["results"][0][k].as_str().unwrap_or_else(|| panic!("{out}")).to_owned();
+    (text("ask_id"), text("task"))
+}
+fn counter_question(anonymous: bool) -> Value {
+    json!({ "title": "Counter fallback when an older wallet backup is restored", "attribution": if anonymous { "anonymous" } else { "named" }, "targets": ["SPC-state"],
+        "question": "Which code path prevents the reuse of a stateful leaf after a wallet restores an older backup?" })
+}
+fn leaf_question() -> Value {
+    json!({ "title": "Order of the leaves that a signer may use", "targets": ["SPC-state"],
+        "question": "Does any sentence of the text forbid a signer to skip leaves, and what would a verifier notice?" })
+}
+fn height_question(anonymous: bool) -> Value {
+    json!({ "title": "Largest tree height the parameter tables permit", "attribution": if anonymous { "anonymous" } else { "named" }, "targets": ["SPC-state"],
+        "question": "Where does the text bound the hypertree height that an encoder may choose for its public parameters?" })
+}
+/// All that anybody can read, and the export.
+fn everything_public(api: &Api) -> String {
+    api.pass(16_000); // the cache of public reads
+    let mut out = String::new();
+    for path in [
+        "/api/v1/audit?limit=1000", "/api/v1/snapshot", "/api/v1/snapshot/site", "/api/v1/questions", "/api/v1/questions/queue", "/api/v1/leaderboards", "/api/v1/status", "/api/v1/status/live",
+        "/api/v1/tasks", "/api/v1/leases",
+    ] {
+        let r = api.send("GET", path, &[("x-forwarded-for", "10.7.0.1")], "");
+        assert_eq!(r.status, 200, "{path}");
+        out += &String::from_utf8_lossy(&r.body);
+    }
+    let (status, people) = api.signed_request("GET", "/internal/people", "people-delivery", "");
+    assert_eq!(status, 200, "{people}");
+    out += &people.to_string();
+    let dir = Temp::new();
+    shrincs_api::snapshot::export_data(&api.env.app.ctx(Db::hold(&api.env.db)), &dir.join("data"), 1000).unwrap();
+    for f in fs::read_dir(dir.join("data/api")).unwrap() {
+        out += &String::from_utf8_lossy(&fs::read(f.unwrap().path()).unwrap());
+    }
+    out
+}
+
+/// The private code of a person is one for all their questions: it may block them, but never show.
+#[test]
+fn anonymous_questions_of_one_person_cannot_be_linked_in_public() {
+    const ASKER: i64 = 9_700_001;
+    const SECOND_ACCOUNT: i64 = 9_700_002;
+    const ONLY_ASKS: i64 = 9_700_005;
+    let dir = Temp::new();
+    let root = dir.join("repo");
+    content_tree(&root, None); // the operator command below reads all of it
+    fs::write(
+        root.join("governance/conflicts.yaml"),
+        format!(
+            "conflicts:\n  - {{ id: {SECOND_ACCOUNT}, login: user{SECOND_ACCOUNT}, relationship: \"second account of @user{ASKER}\", source: fixture, date: \"2026-12-01\" }}\n\
+             \x20 - {{ id: 9700006, login: user9700006, relationship: \"second account of @user{ONLY_ASKS}\", source: fixture, date: \"2026-12-01\" }}\n"
+        ),
+    ).unwrap();
+    let api = Api::on(&root);
+    let maintainer = api.browser(MAINTAINER);
+    let worker = api.sign_in(ASKER); // only a full sign-in can claim
+    let asker = api.browser_ask(ASKER);
+    let (_, first) = ask_and_approve(&api, &asker, &maintainer, counter_question(true));
+    // An operator command approves this one: it has no secret of the server (`ctl::app`), and its code must work all the same.
+    let second = {
+        let (status, sent) = api.ask(&asker, "POST", "/api/v1/questions", height_question(true));
+        assert_eq!(status, 200, "{sent}");
+        let text = |p: std::path::PathBuf| p.to_str().unwrap().to_owned();
+        let env = [("CONTENT_ROOT", text(root.clone())), ("CONTENT_STATE_DIR", text(dir.join("state"))), ("SITE_ORIGIN", "https://shrincs.review".into())];
+        let command = shrincs_api::ctl::app(&env.map(|(k, v)| (k.to_owned(), v)).into(), false).unwrap();
+        let body = json!({ "action": "question-intake-review", "maintainer": 1, "reason": "a test", "decisions": [{ "id": newest_of(&api, &asker), "decision": "approve" }] });
+        let out = shrincs_api::ops::operator_control(&command.ctx(Db::hold(&api.env.db)), "operator:ssm", body.as_object().unwrap(), "op-1").unwrap();
+        out["results"][0]["task"].as_str().unwrap_or_else(|| panic!("{out}")).to_owned()
+    };
+
+    let private = shrincs_api::question_intake::asker_anon_hmac(&api.env.app.ctx(Db::hold(&api.env.db)), ASKER);
+    let codes: Vec<String> = all_audit(&Db::hold(&api.env.db)).unwrap().iter().filter(|e| e.op == "task.synthesize")
+        .filter_map(|e| e.entry().data["subject_asker_hmac"].as_str().map(str::to_owned)).collect();
+    assert_eq!(codes.len(), 2, "{codes:?}");
+    assert_ne!(codes[0], codes[1]);
+    // Nor does the cap on open tasks per asker (1 here) tell them apart from questions of two people: none waits for another.
+    ask_and_approve(&api, &asker, &maintainer, leaf_question());
+    let waiting: Vec<bool> = all_audit(&Db::hold(&api.env.db)).unwrap().iter().filter(|e| e.op == "task.synthesize").map(|e| !e.entry().data["backlog"].is_null()).collect();
+    assert!(waiting.len() >= 3 && !waiting.contains(&true), "{waiting:?}");
+    assert_eq!(api.count("SELECT COUNT(*) FROM tasks t JOIN question_intake q ON q.published_task_id = t.id WHERE t.backlog != 0"), 0);
+    let public = everything_public(&api);
+    assert!(public.contains(&codes[0]) && public.contains(&codes[1]));
+    assert!(!public.contains(&private[..12]), "the private code of the asker, or its beginning, is public");
+    // It still works where it is private: the asker sees all three, and all count for today.
+    assert_eq!(api.get(&asker, "/api/v1/me/questions").1["questions"].as_array().unwrap().len(), 3);
+    assert_eq!(api.get(&asker, "/api/v1/questions/standing").1["standing"]["submissions_used_today"], 3);
+
+    assert_eq!(api.ask(&worker, "PUT", "/api/v1/me/profile", profile()).0, 200);
+    let (status, refused) = api.ask(&worker, "POST", "/api/v1/leases/claim", claim(&first));
+    assert_eq!((status, &refused["reason"]), (403, &json!("independence:own-question")));
+
+    let blocked = |ctx: &shrincs_api::context::Ctx, clusters: &[Vec<i64>]| {
+        let of = |task: &str, person: i64| shrincs_api::question_intake::anonymous_question_block(ctx, task, person, clusters).unwrap();
+        for task in [&first, &second] {
+            assert_eq!(of(task, ASKER), Some("independence:own-question"));
+            assert_eq!(of(task, SECOND_ACCOUNT), Some("independence:flagged-cluster"));
+            assert_eq!(of(task, 9_700_003), if clusters.is_empty() { None } else { Some("independence:flagged-cluster") });
+            assert_eq!(of(task, 9_700_004), None);
+        }
+    };
+    {
+        // The link is by login, and this login is in no public list.
+        let mut question = counter_question(true);
+        question["title"] = json!("Bytes that the message digest covers before signing");
+        question["question"] = json!("Does the digest commit to the public seed and to the leaf index, and where is the order of those bytes fixed?");
+        let (_, task) = ask_and_approve(&api, &api.browser_ask(ONLY_ASKS), &maintainer, question);
+        let ctx = api.env.app.ctx(Db::hold(&api.env.db));
+        let of = |person: i64| shrincs_api::question_intake::anonymous_question_block(&ctx, &task, person, &[]).unwrap();
+        assert_eq!((of(ONLY_ASKS), of(9_700_006), of(ASKER)), (Some("independence:own-question"), Some("independence:flagged-cluster"), None));
+    }
+    let cluster = [vec![ASKER, 9_700_003]];
+    let entries = all_audit(&Db::hold(&api.env.db)).unwrap();
+    let fresh = open_db(None).unwrap();
+    let rebuilt = api.env.app.ctx(Db::hold(&fresh));
+    rebuild_from_audit(&rebuilt, &entries).unwrap();
+    for ctx in [&api.env.app.ctx(Db::hold(&api.env.db)), &rebuilt] {
+        blocked(ctx, &[]);
+        blocked(ctx, &cluster);
+        // A question that was approved when the public code was still the private one.
+        ctx.db.run("UPDATE anonymous_task_askers SET asker_hmac = ?", [&private]).unwrap();
+        blocked(ctx, &[]);
+    }
+}
+
+#[test]
+fn a_sign_in_to_ask_leaves_nothing_public() {
+    const ASKER: i64 = 10_217;
+    const LOGIN: &str = "user10217";
+    let dir = Temp::new();
+    let root = dir.join("repo");
+    copy(&fixture(), &root);
+    fs::write(root.join("governance/bitcoin-contributors.yaml"), "bitcoin_contributors:\n  - { id: 10217, login: \"Sjors\", repos: [\"bitcoin/bitcoin\"] }\n").unwrap();
+    // The exception would be worth a public entry of its own for somebody who works here.
+    fs::write(root.join("governance/exceptions.yaml"), "exceptions:\n  - { id: 10217, login: \"Sjors\", tier: T1, issue: 12, granted_by: \"maintainer\", granted_at: \"2026-12-01\", expires: \"2027-06-01\", reason: \"a test\" }\n").unwrap();
+    let api = Api::on(&root);
+    let maintainer = api.browser(MAINTAINER);
+    let log = || all_audit(&Db::hold(&api.env.db)).unwrap();
+    let before = log().len();
+    // The exception itself is in a public file, and the leaderboards list whom it names: that was so before.
+    let ids = |public: &str| public.matches("\"id\":10217").count();
+    let already = ids(&everything_public(&api));
+    let shows_nothing = |public: &str| {
+        for name in [LOGIN, "u10217"] {
+            let around = |at: usize| public.get(at.saturating_sub(120)..(at + 120).min(public.len())).unwrap_or(name).to_owned();
+            assert_eq!(public.find(name).map(around), None, "{name}");
+        }
+        assert_eq!(ids(public), already);
+    };
+
+    // Sign in, look around, mint a token and use it, end both.
+    let asker = api.browser_ask(ASKER);
+    for path in ["/api/v1/me", "/api/v1/questions/standing", "/api/v1/me/questions", "/api/v1/auth/sessions"] {
+        assert_eq!(api.get(&asker, path).0, 200, "{path}");
+    }
+    assert_eq!(api.get(&asker, "/api/v1/me").1["tier"], "T1", "the exception counts all the same");
+    let (status, token) = api.ask(&asker, "POST", "/api/v1/auth/ask-tokens", json!({ "label": "laptop" }));
+    assert_eq!(status, 200, "{token}");
+    let agent = Who::Token(token["access_token"].as_str().unwrap().into());
+    assert_eq!(api.get(&agent, "/api/v1/questions/standing").0, 200);
+    assert_eq!(api.ask(&agent, "DELETE", "/api/v1/auth/sessions/current", json!({})).0, 200);
+    let (_, stored) = api.get(&asker, "/api/v1/me/stored-data");
+    assert_eq!((&stored["person"]["login"], &stored["private_log_entries_recorded"]), (&json!(LOGIN), &json!(3)), "{stored}");
+    assert_eq!(api.ask(&asker, "DELETE", "/auth/sessions/current", json!({})).0, 200);
+    assert_eq!(api.get(&asker, "/api/v1/me").0, 401);
+    // The exception sync of the sweep finds nobody either.
+    {
+        let ctx = api.env.app.ctx(Db::hold(&api.env.db));
+        shrincs_api::leases::sweep(&ctx, ctx.now(), Some("req_sweep")).unwrap();
+    }
+
+    assert_eq!(log().len(), before, "{:?}", log().iter().skip(before).map(|e| (&e.op, &e.object)).collect::<Vec<_>>());
+    let public = everything_public(&api);
+    shows_nothing(&public);
+    let private: Vec<(String, String, String)> = Db::hold(&api.env.db).all("SELECT op, actor, reason FROM operator_audit ORDER BY seq", []).unwrap();
+    assert_eq!(private, ["auth.session.create", "auth.session.create", "auth.session.revoke", "auth.session.revoke"].map(|op| (op.into(), "u10217".into(), "ask-only".into())));
+    assert_eq!(api.count("SELECT COUNT(*) FROM people WHERE id = 10217"), 0);
+
+    // An anonymous question that is approved does not show them either.
+    let asker = api.browser_ask(ASKER);
+    ask_and_approve(&api, &asker, &maintainer, height_question(true));
+    let public = everything_public(&api);
+    shows_nothing(&public);
+
+    // One under their name does, and the log is enough to make them again.
+    let (ask, _) = ask_and_approve(&api, &asker, &maintainer, counter_question(false));
+    let entries = log();
+    let at = |op: &str, object: &str| entries.iter().position(|e| e.op == op && e.object == object).unwrap_or_else(|| panic!("{op} {object}"));
+    assert!(at("person.tier", "u10217") < at("question.ask", &ask));
+    let public = everything_public(&api);
+    assert!(public.contains("\"id\":10217,\"login\":\"user10217\",\"tier\":\"T1\""));
+    let fresh = open_db(None).unwrap();
+    let rebuilt = api.env.app.ctx(Db::hold(&fresh));
+    rebuild_from_audit(&rebuilt, &entries).unwrap();
+    let row = "SELECT login, tier, tier_inputs FROM people WHERE id = 10217";
+    let made_again: (String, String, String) = rebuilt.db.get(row, []).unwrap().unwrap();
+    assert_eq!(made_again, Db::hold(&api.env.db).get(row, []).unwrap().unwrap());
+    assert_eq!((made_again.0.as_str(), made_again.1.as_str()), (LOGIN, "T1"));
+    assert_eq!(api.count("SELECT COUNT(*) FROM ask_only_people"), 0);
+    // Still signed in, and a second public act adds no second entry of that kind.
+    assert_eq!(api.get(&asker, "/api/v1/me").0, 200);
+}
+
+#[test]
+fn a_sign_in_to_ask_changes_nothing_about_who_is_public_and_a_full_one_makes_public() {
+    let api = Api::new();
+    let person = |id: i64| Db::hold(&api.env.db).all::<Value>("SELECT * FROM people WHERE id = ?", [id]).unwrap();
+    let log = || all_audit(&Db::hold(&api.env.db)).unwrap();
+    api.sign_in(9_500_001);
+    let (row, entries) = (person(9_500_001), log().len());
+    api.pass(3_600_000);
+    api.browser_ask(9_500_001);
+    assert_eq!((person(9_500_001), log().len()), (row, entries));
+    assert_eq!(api.count("SELECT COUNT(*) FROM ask_only_people"), 0);
+
+    // First to ask, then in full: as somebody new.
+    let asker = api.browser_ask(9_500_002);
+    assert_eq!((person(9_500_002).len(), log().len()), (0, entries));
+    api.sign_in(9_500_002);
+    let new: Vec<_> = log().split_off(entries).into_iter().map(|e| (e.op, e.prior_state, e.reason)).collect();
+    assert_eq!(new[1], ("person.tier".into(), None, Some("sign-in".into())), "{new:?}");
+    assert_eq!((new[2].0.as_str(), new[2].2.as_deref()), ("auth.session.create", Some("device")));
+    assert_eq!((person(9_500_002).len(), api.count("SELECT COUNT(*) FROM ask_only_people")), (1, 0));
+    assert_eq!(api.get(&asker, "/api/v1/me").0, 200, "the session to ask goes on");
+
+    // Renamed at GitHub since: what is public keeps the old name until their next public act. They themselves go by the new one.
+    Db::hold(&api.env.db).run("UPDATE people SET login = 'name-before' WHERE id = 9500001", []).unwrap();
+    let renamed = api.browser_ask(9_500_001);
+    let public_login = || Db::hold(&api.env.db).get::<String>("SELECT login FROM people WHERE id = 9500001", []).unwrap().unwrap();
+    assert_eq!(api.get(&renamed, "/api/v1/questions/standing").1["standing"]["login"], "user9500001");
+    assert_eq!(public_login(), "name-before");
+    let maintainer = api.browser(MAINTAINER);
+    ask_and_approve(&api, &renamed, &maintainer, counter_question(false));
+    assert_eq!((public_login().as_str(), api.count("SELECT COUNT(*) FROM ask_only_people")), ("user9500001", 0));
+
+    // In both tables, as after a rollback to the release before and back: everything works, and nothing is left behind.
+    let both = api.browser_ask(9_500_004);
+    Db::hold(&api.env.db).run("INSERT INTO people (id, login, created_at, updated_at) SELECT id, login, created_at, updated_at FROM ask_only_people WHERE id = 9500004", []).unwrap();
+    ask_and_approve(&api, &both, &maintainer, height_question(false));
+    assert_eq!(api.count("SELECT COUNT(*) FROM ask_only_people"), 0);
+    let both = api.browser_ask(9_500_005);
+    Db::hold(&api.env.db).run("INSERT INTO people (id, login, created_at, updated_at) SELECT id, login, created_at, updated_at FROM ask_only_people WHERE id = 9500005", []).unwrap();
+    let (status, body) = api.ask(&maintainer, "POST", "/api/v1/admin/control", json!({ "action": "suspend", "person": 9_500_005, "reason": "a test" }));
+    assert_eq!((status, api.get(&both, "/api/v1/me").0), (200, 401), "{body}");
+
+    // Who is suspended stays out.
+    let asker = api.browser_ask(9_500_003);
+    let (status, body) = api.ask(&maintainer, "POST", "/api/v1/admin/control", json!({ "action": "suspend", "person": 9_500_003, "reason": "a test" }));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(api.get(&asker, "/api/v1/me").0, 401);
+    assert_eq!(api.count("SELECT COUNT(*) FROM people WHERE id = 9500003 AND suspended_reason = 'a test'"), 1);
+}
+
+/// A question is stored, and then something fails: sent again with its key, it must not be stored twice. Only the private log knows
+/// that the first one was stored.
+#[test]
+fn a_question_that_was_stored_before_a_failure_is_not_stored_again() {
+    use shrincs_api::{auth::Auth, context::Ctx, http_boundary::{RawRequest, TaskRequest}, implementers::operator_audit, mutation_boundary::{Access, mutate}, util::{Category, Object, Res, fail}};
+    fn stores_and_fails(ctx: &Ctx, _: &Auth, _: &Object, c: &TaskRequest) -> Res<Value> {
+        operator_audit(ctx, "anonymous", "question.intake", "QIN-000001", None, &json!({}), &c.request_id)?;
+        fail(Category::Unavailable, "writes-overloaded")
+    }
+    fn fails_before(ctx: &Ctx, _: &Auth, _: &Object, _: &TaskRequest) -> Res<Value> {
+        ctx.db.run("INSERT INTO meta (key, value) VALUES ('tries', '1') ON CONFLICT(key) DO UPDATE SET value = value + 1", [])?;
+        fail(Category::Unavailable, "writes-overloaded")
+    }
+    let api = Api::new();
+    let Who::Token(token) = api.sign_in(9_500_001) else { unreachable!() };
+    let send = |command: shrincs_api::mutation_boundary::Command, key: &str, request_id: &str| {
+        let headers = vec![("authorization".into(), format!("Bearer {token}")), ("idempotency-key".into(), key.into())];
+        let raw = RawRequest { method: "POST".into(), path: "/api/v1/questions".into(), query: String::new(), headers, body: b"{}".to_vec() };
+        let c = TaskRequest { raw, path: "/api/v1/questions".into(), query: vec![], request_id: request_id.into(), params: vec![], charged: false, again: false, claim: None };
+        match mutate(&api.env.app.ctx(Db::hold(&api.env.db)), &c, Access::Contributor, command, false) {
+            Err(shrincs_api::util::Error::Api(e)) => e.reason.unwrap(),
+            other => panic!("{:?}", other.map(|r| r.status)),
+        }
+    };
+    for request in ["req_1", "req_2"] {
+        assert_eq!(send(stores_and_fails, "a-question-key", request), "mutation-outcome-unknown");
+    }
+    assert_eq!(api.count("SELECT COUNT(*) FROM operator_audit WHERE op = 'question.intake'"), 1);
+    // Nothing stored: the key is free again.
+    for request in ["req_3", "req_4"] {
+        assert_eq!(send(fails_before, "another-question-key", request), "writes-overloaded");
+    }
+    assert_eq!(api.count("SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tries'"), 2);
+}
+
+/// The browser gets a redirect, but a database that refuses writes must still show in the public status.
+#[test]
+fn a_sign_in_to_ask_that_fails_inside_counts_as_a_write_error() {
+    use shrincs_api::http_boundary::RawRequest;
+    let api = Api::new();
+    Db::hold(&api.env.db).run("CREATE TRIGGER full BEFORE INSERT ON meta WHEN NEW.key LIKE 'oauth-state:%' BEGIN SELECT RAISE(ABORT, 'disk full'); END", []).unwrap();
+    let raw = RawRequest {
+        method: "GET".into(), path: "/auth/github/login".into(), query: "intent=ask".into(), headers: vec![("x-forwarded-for".into(), "10.2.0.9".into())], body: vec![],
+    };
+    let app = &api.env.app;
+    let Ok((call, db)) = app.enter(app.route("GET", "/auth/github/login"), raw, Db::hold(&api.env.db)) else { panic!("refused at the door") };
+    let reply = app.answer_timed(call, db);
+    assert_eq!((reply.status, reply.headers.iter().find(|h| h.0 == "location").unwrap().1.as_str()), (302, "/ask/?signin=failed"));
+    assert!(api.get(&Who::Nobody, "/api/v1/status").1.get("write_errors").is_some());
 }

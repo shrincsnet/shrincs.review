@@ -102,7 +102,7 @@ pub fn linked_accounts(ctx: &Ctx, repo: Option<&RepoContent>) -> Res<LinkedAccou
             push_unique(&mut authoritative, &m.login, m.id);
         }
         let mut db_by_login: HashMap<String, Vec<i64>> = HashMap::new();
-        for (login, id) in ctx.db.all::<(String, i64)>("SELECT login, id FROM people", [])? {
+        for (login, id) in ctx.db.all::<(String, i64)>("SELECT login, id FROM people UNION ALL SELECT login, id FROM ask_only_people", [])? {
             push_unique(&mut db_by_login, &login, id);
         }
         let resolve = |login: &str| -> &[i64] {

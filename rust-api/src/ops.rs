@@ -8,7 +8,7 @@ use crate::{
     implementers::{offer_for, operator_audit, operator_audit_entries, pending_roster, reservations, reserve, verify_fixed}, internal::release_on_close, js, ledger_reads::{read_ledger_entries, read_ledger_watermark},
     leases::{campaign_ignores_zero_follow_up_max, in_grace, in_no_progress_grace, lease_is_api_only_misalignment, lease_public, lease_row, link_submission, terminal_task_follow_up_max, void_foreign_submissions}, onboarding::standing,
     people::{
-        REVERSAL_EVENT, effective_tier, is_badge, is_maintainer, limits, limits_key, new_account_allowance, on_probation, person_row, public_exception, public_implementer, refresh_tier, require_person, sync_exception,
+        PersonRow, REVERSAL_EVENT, effective_tier, is_badge, is_maintainer, limits, limits_key, make_public, new_account_allowance, on_probation, person_row, public_exception, public_implementer, refresh_tier, require_person, sync_exception, with_exception,
     },
     questions::review_questions, replenish::SOURCING_SUFFIX, tasks::{closed_as_decided, import_repo, record_review_history, retired_as_answered, settle_answered}, throughput::{EMERGENCY_MAX_DAYS, throughput},
     util::{
@@ -82,7 +82,15 @@ pub fn update_profile(ctx: &Ctx, person: i64, body: &Object, request_id: &str) -
 
 /// GET /me.
 pub fn me(ctx: &Ctx, person: i64, request_id: &str) -> Res<Value> {
-    let p = sync_exception(ctx, require_person(ctx, person)?, request_id)?;
+    me_of(ctx, sync_exception(ctx, require_person(ctx, person)?, request_id)?)
+}
+
+/// GET /me of a session that can only ask: an exception that is new counts, but this writes no public entry of it.
+pub fn me_to_ask(ctx: &Ctx, person: i64) -> Res<Value> {
+    me_of(ctx, with_exception(ctx, require_person(ctx, person)?)?)
+}
+
+fn me_of(ctx: &Ctx, p: PersonRow) -> Res<Value> {
     let now = ctx.now();
     let now_iso = iso(now);
     let day = utc_day(now);
@@ -553,6 +561,9 @@ fn change_control(ctx: &Ctx, c: &Change) -> Res<Value> {
         "suspend" => {
             let target = person()?;
             let id = number(target);
+            if let Some(id) = js::integer(body.get("person")) {
+                make_public(ctx, id, c.request_id)?; // the suspension is kept in `people`
+            }
             let leases = ctx.db.all::<String>("SELECT id FROM leases WHERE holder = ? AND state = 'active' ORDER BY id", [&id])?;
             ctx.db.run("UPDATE people SET suspended_reason = ? WHERE id = ?", params![c.reason, id])?;
             ctx.db.run("UPDATE sessions SET revoked_at = ? WHERE person = ? AND revoked_at IS NULL", params![now, id])?;

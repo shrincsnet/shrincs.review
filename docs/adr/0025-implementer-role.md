@@ -86,8 +86,8 @@ non-deciding role.
 ### Data and rebuild
 16. API tables (migration v5): `implementer_entries` (add-only; `supersedes` unique, so versions form a chain),
     `implementer_accepted`, `implementer_reservations` (private), `operator_audit` (private, not hash-chained with the
-    public log). The rebuild from the public audit (REQ-614) restores entries and accepted roles, and by design never
-    restores reservations.
+    public log; it also holds the sign-ins that can only ask, ADR 0041). The rebuild from the public audit (REQ-614)
+    restores entries and accepted roles, and by design never restores reservations.
 
 ## Consequences
 - The register in `governance/conflicts.yaml` stays as is. Implementers are a second, voluntary, roster-based path.

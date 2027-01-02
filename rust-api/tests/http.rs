@@ -1,10 +1,10 @@
 //! Rules that no change may break by accident: who may do what, what a caller is limited to, and that points can be made again from
 //! the content and the audit log. `tests/replay` has many more cases, but its answers can be written anew; these say why.
 mod common;
-use common::{Env, Temp, api::{Api, MIN, Signed, Who, answer, claim, profile}, checkout, copy};
+use common::{Env, Temp, api::{Api, GitHub, MIN, Signed, Who, answer, claim, profile}, checkout, copy};
 use serde_json::{Value, json};
-use shrincs_api::{audit::all_audit, db::{Db, open_db}, http_boundary::Reply, js, snapshot::rebuild_from_audit, tasks::{derive_ctx, import_repo}};
-use std::path::Path;
+use shrincs_api::{audit::all_audit, context::{CallError, Outbound}, db::{Db, open_db}, http_boundary::Reply, js, snapshot::rebuild_from_audit, tasks::{derive_ctx, import_repo}, util::{ApiError, Category}};
+use std::{path::Path, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
 
 const HOUR: i64 = 60 * MIN;
 /// The fixture's governance names them.
@@ -172,6 +172,165 @@ fn a_web_sign_in_of_somebody_else_is_refused() {
     api.pass(10 * MIN + 1);
     assert_eq!(api.send("GET", &path, &[("x-forwarded-for", "10.2.0.2"), ("cookie", &format!("__Host-shrincs_oauth={state}"))], "").status, 401);
     assert_eq!(api.count("SELECT COUNT(*) FROM sessions"), 0);
+}
+
+/// GitHub with a fault: 0 none, 1 it refuses the code, 2 it is down.
+struct Faulty(GitHub, Arc<AtomicUsize>);
+impl Outbound for Faulty {
+    fn call(&self, dep: &str, function: &str, args: &[Value]) -> Result<Value, CallError> {
+        match (function, self.1.load(Ordering::SeqCst)) {
+            ("exchangeWebCode", 1) => Ok(Value::Null),
+            ("exchangeWebCode", 2) => Err(CallError::Api(ApiError::new(Category::Unavailable, "github-oauth-exchange-timeout"))),
+            _ => self.0.call(dep, function, args),
+        }
+    }
+}
+fn with_faulty_github() -> (Api, Arc<AtomicUsize>) {
+    let (next, fault) = (GitHub::default(), Arc::new(AtomicUsize::new(0)));
+    *next.0.lock().unwrap() = 9_500_001;
+    (Api { env: Env::with(&common::fixture(), Box::new(Faulty(next.clone(), fault.clone()))), next }, fault)
+}
+fn all_headers<'a>(r: &'a Reply, name: &str) -> Vec<&'a str> {
+    r.headers.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect()
+}
+/// Begins a sign-in and gives its state.
+fn begin_sign_in(api: &Api, query: &str) -> String {
+    let login = api.send("GET", &format!("/auth/github/login{query}"), &[("x-forwarded-for", "10.2.0.1")], "");
+    assert_eq!(login.status, 302);
+    all_headers(&login, "set-cookie")[0].split(['=', ';']).nth(1).unwrap().to_owned()
+}
+fn come_back(api: &Api, query: &str, cookie: Option<&str>) -> Reply {
+    let cookie = cookie.map(|c| format!("__Host-shrincs_oauth={c}"));
+    let mut headers = vec![("x-forwarded-for", "10.2.0.2")];
+    headers.extend(cookie.as_deref().map(|c| ("cookie", c)));
+    api.send("GET", &format!("/auth/github/callback?{query}"), &headers, "")
+}
+
+/// Whatever goes wrong with a sign-in to ask, the browser ends on /ask/ with a word for it, not on JSON.
+#[test]
+fn a_failed_sign_in_to_ask_goes_back_to_the_page() {
+    // The address to return to is for a sign-in that worked.
+    const ASK: &str = "?intent=ask&return_to=/questions/";
+    /// The cookie of the sign-in that failed goes. One that is not of it stays, and so does one that a refused start did not set.
+    const CLEARED: &[&str] = &["__Host-shrincs_oauth=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"];
+    const KEPT: &[&str] = &[];
+    let (api, fault) = with_faulty_github();
+    let sessions = || api.count("SELECT COUNT(*) FROM sessions");
+    let goes_to = |r: &Reply, word: &str, cookie: &[&str]| {
+        assert_eq!((r.status, all_headers(r, "location")), (302, vec![format!("/ask/?signin={word}").as_str()]));
+        assert_eq!(all_headers(r, "set-cookie"), cookie);
+        assert_eq!(all_headers(r, "cache-control"), ["no-store"]);
+        assert!(r.body.is_empty());
+    };
+
+    // Refused at GitHub: also when it comes too late, or a second time.
+    let state = begin_sign_in(&api, ASK);
+    assert!(state.starts_with("ask."));
+    fault.store(2, Ordering::SeqCst); // nobody asks GitHub about it
+    for _ in 0..2 {
+        goes_to(&come_back(&api, &format!("error=access_denied&error_description=x&state={state}"), Some(&state)), "cancelled", CLEARED);
+    }
+    assert_eq!(api.count("SELECT COUNT(*) FROM meta WHERE key LIKE 'oauth-state:%'"), 0);
+    let state = begin_sign_in(&api, ASK);
+    goes_to(&come_back(&api, &format!("error=application_suspended&state={state}"), Some(&state)), "failed", CLEARED);
+
+    // No cookie, the cookie of another sign-in, used before, too old, and so old that another sign-in removed it.
+    fault.store(0, Ordering::SeqCst);
+    let state = begin_sign_in(&api, ASK);
+    let back = format!("code=c&state={state}");
+    goes_to(&come_back(&api, &back, None), "expired", KEPT);
+    goes_to(&come_back(&api, &back, Some("ask.other")), "expired", KEPT);
+    assert_eq!(all_headers(&come_back(&api, &back, Some(&state)), "location"), ["/questions/"]);
+    goes_to(&come_back(&api, &back, Some(&state)), "expired", CLEARED);
+    let state = begin_sign_in(&api, ASK);
+    api.pass(10 * MIN + 1);
+    goes_to(&come_back(&api, &format!("code=c&state={state}"), Some(&state)), "expired", CLEARED);
+    begin_sign_in(&api, ASK);
+    assert_eq!(api.count("SELECT COUNT(*) FROM meta WHERE key LIKE 'oauth-state:%'"), 1);
+    goes_to(&come_back(&api, &format!("code=c&state={state}"), Some(&state)), "expired", CLEARED);
+    // Made up: the same harmless page, whatever else it says.
+    goes_to(&come_back(&api, "code=c&state=ask.https://evil.example&return_to=https://evil.example&intent=ask", Some("ask.x")), "expired", KEPT);
+    assert_eq!(sessions(), 1);
+    // Two tabs: the browser has the cookie of the one that began last, and that one still works, whatever it is for.
+    for (last, status) in [(ASK, 302), ("", 200)] {
+        let (first, last) = (begin_sign_in(&api, ASK), begin_sign_in(&api, last));
+        goes_to(&come_back(&api, &format!("code=c&state={first}"), Some(&last)), "expired", KEPT);
+        let r = come_back(&api, &format!("code=c&state={last}"), Some(&last));
+        assert_eq!((r.status, all_headers(&r, "location").first().copied()), (status, (status == 302).then_some("/questions/")));
+    }
+
+    // GitHub refuses the code, or is down.
+    for (kind, word) in [(1, "failed"), (2, "busy")] {
+        fault.store(0, Ordering::SeqCst);
+        let state = begin_sign_in(&api, ASK);
+        fault.store(kind, Ordering::SeqCst);
+        goes_to(&come_back(&api, &format!("code=c&state={state}"), Some(&state)), word, CLEARED);
+    }
+    fault.store(0, Ordering::SeqCst);
+
+    // Suspended, as somebody public and as somebody who only ever asked.
+    let maintainer = api.browser(MAINTAINER);
+    *api.next.0.lock().unwrap() = 9_500_001;
+    assert_eq!(api.ask(&maintainer, "POST", "/api/v1/admin/control", json!({ "action": "suspend", "person": 9_500_001, "reason": "a test" })).0, 200);
+    let before = sessions();
+    let state = begin_sign_in(&api, ASK);
+    goes_to(&come_back(&api, &format!("code=c&state={state}"), Some(&state)), "suspended", CLEARED);
+    assert_eq!(sessions(), before);
+
+    // Too many of one address, at both ends.
+    let many = |path: &str| {
+        let send = || api.send("GET", path, &[("x-forwarded-for", "10.2.0.3")], "");
+        for _ in 0..60 {
+            send();
+        }
+        send()
+    };
+    goes_to(&many("/auth/github/login?intent=ask"), "busy", KEPT);
+    assert_eq!(api.send("GET", "/auth/github/login", &[("x-forwarded-for", "10.2.0.3")], "").status, 429);
+    goes_to(&many("/auth/github/callback?code=c&state=ask.x"), "busy", KEPT);
+    // Too many sign-ins under way.
+    {
+        let db = Db::hold(&api.env.db);
+        let now = api.env.app.ctx(Db::hold(&open_db(None).unwrap())).now_iso();
+        for i in 0..2_000 {
+            db.run("INSERT INTO meta (key, value) VALUES (?, ?)", [&format!("oauth-state:{i}"), &now]).unwrap();
+        }
+    }
+    goes_to(&api.send("GET", "/auth/github/login?intent=ask", &[("x-forwarded-for", "10.2.0.4")], ""), "busy", KEPT);
+    let r = api.send("GET", "/auth/github/login", &[("x-forwarded-for", "10.2.0.4")], "");
+    assert_eq!((r.status, &answer(&r).1["reason"]), (429, &json!("oauth-state-capacity")));
+    // Only these two pages: a command with such a query fails as ever.
+    assert_eq!(api.send("POST", "/auth/github/login?intent=ask", &[("x-forwarded-for", "10.2.0.5")], "").status, 404);
+}
+
+#[test]
+fn any_other_failed_sign_in_answers_as_before() {
+    let (api, fault) = with_faulty_github();
+    let says = |r: &Reply, status: u16, reason: &str| {
+        let (got, body) = answer(r);
+        assert_eq!((got, &body["reason"]), (status, &json!(reason)), "{body}");
+        assert!(all_headers(r, "location").is_empty() && all_headers(r, "set-cookie").is_empty());
+    };
+    for query in ["", "?return_to=/ask/", "?intent=other"] {
+        let state = begin_sign_in(&api, query);
+        assert!(!state.contains('.'));
+        says(&come_back(&api, &format!("code=c&state={state}"), None), 401, "oauth-state-invalid");
+        // As ever, GitHub is asked about the code that is not there.
+        fault.store(1, Ordering::SeqCst);
+        says(&come_back(&api, &format!("error=access_denied&state={state}"), Some(&state)), 401, "oauth-code-invalid");
+        says(&come_back(&api, &format!("error=access_denied&state={state}"), Some(&state)), 401, "oauth-state-invalid");
+        fault.store(0, Ordering::SeqCst);
+        let state = begin_sign_in(&api, query);
+        fault.store(2, Ordering::SeqCst);
+        says(&come_back(&api, &format!("code=c&state={state}"), Some(&state)), 503, "github-oauth-exchange-timeout");
+        fault.store(0, Ordering::SeqCst);
+    }
+    // The state says only where a failure goes. What the sign-in is for stands in the stored state.
+    let now = api.env.app.ctx(Db::hold(&api.env.db)).now_iso();
+    Db::hold(&api.env.db).run("INSERT INTO meta (key, value) VALUES (?, ?)", [format!("oauth-state:{}", shrincs_api::util::sha256("ask.stored")), now]).unwrap();
+    assert_eq!(come_back(&api, "code=c&state=ask.stored", Some("ask.stored")).status, 200);
+    let channels: Vec<String> = Db::hold(&api.env.db).all("SELECT channel FROM sessions", []).unwrap();
+    assert_eq!(channels, ["browser"]);
 }
 
 // ---- rights --------------------------------------------------------------------------------------------------------------------------

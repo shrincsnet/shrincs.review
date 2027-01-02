@@ -41,12 +41,62 @@ const TEMPORARY_SYNC_SEQ: std::ops::RangeInclusive<i64> = 156_850..=166_654;
 use crate::checker::points::{RECONCILE_ADJUST_EVENT, is_reversal_event};
 pub use crate::checker::points::REVERSAL_EVENT;
 
+/// Somebody in the public lists. Not who only signed in to ask: see `known_person`.
 pub fn person_row(ctx: &Ctx, id: i64) -> Res<Option<PersonRow>> {
     ctx.db.get("SELECT * FROM people WHERE id = ?", [id])
 }
 
+/// As `person_row`, and also who only signed in to ask: at T0, with nothing stored but what GitHub says of the account. For what
+/// a person does or sees themselves, never for a public answer.
+pub fn known_person(ctx: &Ctx, id: i64) -> Res<Option<PersonRow>> {
+    if let Some(p) = person_row(ctx, id)? {
+        return Ok(Some(p));
+    }
+    ctx.db.get(
+        "SELECT id, login, created_at, 'T0' AS tier, '{}' AS tier_inputs, NULL AS tier_checked_at, '{}' AS capability, NULL AS cooldown_until,
+          NULL AS probation_started, NULL AS suspended_reason, updated_at FROM ask_only_people WHERE id = ?",
+        [id],
+    )
+}
+
+/// Whether all that is known of them is that they signed in to ask. Then no public entry may name them. `people` wins when both
+/// tables have them: the release before, which runs after a rollback, writes only that one.
+pub fn only_asks(ctx: &Ctx, id: i64) -> Res<bool> {
+    Ok(private_login(ctx, id)?.is_some() && person_row(ctx, id)?.is_none())
+}
+
+/// The login of the last sign-in to ask, when the public lists do not have it: of somebody who is not in them, or who is there
+/// under an older name.
+pub fn private_login(ctx: &Ctx, id: i64) -> Res<Option<String>> {
+    ctx.db.get("SELECT login FROM ask_only_people WHERE id = ?", [id])
+}
+
 pub fn require_person(ctx: &Ctx, id: i64) -> Res<PersonRow> {
-    person_row(ctx, id)?.ok_or_else(|| ApiError::new(Category::Unauthenticated, "unknown-person").into())
+    known_person(ctx, id)?.ok_or_else(|| ApiError::new(Category::Unauthenticated, "unknown-person").into())
+}
+
+/// A new row in `people`. From here on the person is in the public lists.
+pub fn add_person(ctx: &Ctx, id: i64, login: &str, created_at: &str) -> Res {
+    ctx.db.run("INSERT INTO people (id, login, created_at, updated_at) VALUES (?, ?, ?, ?)", params![id, login, created_at, ctx.now_iso()])?;
+    ctx.db.run("DELETE FROM ask_only_people WHERE id = ?", [id]).map(drop)
+}
+
+/// The first public act of somebody who only signed in to ask, such as an approved question under their name: the public log gets
+/// the `person.tier` entry from which a rebuild makes them (REQ-614). Does nothing for everybody else. Call it in the transaction
+/// of the act, before its own entry. Somebody who is public under an older name gets the new one.
+pub fn make_public(ctx: &Ctx, id: i64, request_id: &str) -> Res {
+    let Some(login) = private_login(ctx, id)? else { return Ok(()) };
+    if person_row(ctx, id)?.is_some() {
+        ctx.db.run("UPDATE people SET login = ?, updated_at = ? WHERE id = ?", params![login, ctx.now_iso(), id])?;
+        return ctx.db.run("DELETE FROM ask_only_people WHERE id = ?", [id]).map(drop);
+    }
+    let p = require_person(ctx, id)?;
+    add_person(ctx, id, &p.login, &p.created_at)?;
+    let t = refresh_tier(ctx, id, None, request_id)?;
+    append_audit(ctx, AuditInput {
+        at: ctx.now_iso(), actor: "system:tier".into(), op: "person.tier", object: format!("u{id}"), prior_state: None, new_state: Some(t.tier),
+        reason: Some("first-public-act".into()), request_id: request_id.into(), data: json!({ "login": p.login, "inputs": t.inputs }),
+    }).map(drop)
 }
 
 pub fn is_maintainer(ctx: &Ctx, id: i64) -> bool {
@@ -600,11 +650,24 @@ pub(crate) fn exception_needs_sync(ctx: &Ctx, p: &PersonRow) -> bool {
     exception_key(stored.get("exception").filter(|v| v.is_object())) != ex
 }
 
+/// The person with the tier that the exception in force today gives them, worked out without storing or logging anything.
+pub fn with_exception(ctx: &Ctx, p: PersonRow) -> Res<PersonRow> {
+    if !exception_needs_sync(ctx, &p) {
+        return Ok(p);
+    }
+    let now = ctx.now();
+    let t = compute_tier_refresh(ctx, &p, now, &project_inputs(ctx, p.id, now)?, None, "", true);
+    Ok(PersonRow { tier: t.tier, tier_inputs: t.next_inputs, ..p })
+}
+
 /// Apply or expire an exception without waiting for the next sign-in, when the stored state disagrees with
 /// governance/exceptions.yaml today. Cheap when nothing changed (one JSON parse). Returns the fresh row.
 pub fn sync_exception(ctx: &Ctx, p: PersonRow, request_id: &str) -> Res<PersonRow> {
     if !exception_needs_sync(ctx, &p) {
         return Ok(p);
+    }
+    if only_asks(ctx, p.id)? {
+        return with_exception(ctx, p);
     }
     ctx.db.tx(|| {
         let t = refresh_tier(ctx, p.id, None, request_id)?;
@@ -956,16 +1019,15 @@ pub fn new_account_allowance(ctx: &Ctx, p: &PersonRow, on_probation: Option<bool
     Ok(Some(NewAccountAllowance { total, used, under_days: under }))
 }
 
-/// Returns whether the person is new.
+/// Returns whether the person is new, which who only signed in to ask before still is.
 pub fn upsert_from_viewer(ctx: &Ctx, v: &Viewer) -> Res<bool> {
-    let now = ctx.now_iso();
     let created = person_row(ctx, v.database_id)?.is_none();
-    let sql = if created {
-        "INSERT INTO people (login, created_at, updated_at, id) VALUES (?, ?, ?, ?)"
+    if created {
+        add_person(ctx, v.database_id, &v.login, &v.created_at)?;
     } else {
-        "UPDATE people SET login = ?, created_at = ?, updated_at = ? WHERE id = ?"
-    };
-    ctx.db.run(sql, params![v.login, v.created_at, now, v.database_id])?;
+        ctx.db.run("UPDATE people SET login = ?, created_at = ?, updated_at = ? WHERE id = ?", params![v.login, v.created_at, ctx.now_iso(), v.database_id])?;
+        ctx.db.run("DELETE FROM ask_only_people WHERE id = ?", [v.database_id])?;
+    }
     Ok(created)
 }
 

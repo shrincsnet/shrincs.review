@@ -502,6 +502,7 @@ fn mcp_ask_question_binds_to_active_sourcing_lease_and_work_packet_lists_ext_pin
         .unwrap_or_else(|| panic!("expected tool text, got {rpc_json}"));
     let tool_json: Value = serde_json::from_str(tool_text).unwrap();
     assert_eq!(tool_json["submitted"], true, "{tool_json}");
+    assert_eq!(tool_json["follow"], "https://shrincs.review/questions/", "public at once: {tool_json}");
     let ctx = app.ctx(Db::hold(&db));
 
     // sourcing_done now succeeds (not no-questions)!

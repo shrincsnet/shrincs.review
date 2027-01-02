@@ -8,7 +8,7 @@
 //! productive contributor is never bottlenecked below either their manual grant or their earned velocity.
 use crate::{
     audit::{AuditInput, append_audit}, checker::throughput::{THROUGHPUT_KEYS, ThroughputLimits, resolve_throughput, throughput_grant}, context::Ctx,
-    controls::get_control, db::params_from_iter, js, people::{PersonRow, effective_tier, limits_key, on_probation}, util::{HOUR, Object, Res, iso, parse_object, tier_rank},
+    controls::get_control, db::params_from_iter, js, people::{PersonRow, effective_tier, limits_key, on_probation, only_asks}, util::{HOUR, Object, Res, iso, parse_object, tier_rank},
 };
 use rusqlite::types::Value as Sql;
 use serde_json::{Value, json};
@@ -191,7 +191,8 @@ fn has_throughput_audit(ctx: &Ctx, op: &str, object: &str, label: &str) -> Res<b
 fn audit_once(ctx: &Ctx, op: &'static str, id: i64, p: &ThroughputProfile, data: Object) -> Res {
     let label = format!("{} until {}", p.name, p.expires);
     let object = format!("u{id}");
-    if has_throughput_audit(ctx, op, &object, &label)? || ctx.defer_throughput_audit(id) {
+    // Who only signed in to ask gets the entry with their first full sign-in.
+    if has_throughput_audit(ctx, op, &object, &label)? || only_asks(ctx, id)? || ctx.defer_throughput_audit(id) {
         return Ok(());
     }
     ctx.db.tx(|| {

@@ -468,4 +468,16 @@ pub const MIGRATIONS: &[&str] = &[
      asker_hmac TEXT NOT NULL
    );
    CREATE INDEX IF NOT EXISTS anonymous_task_askers_hmac ON anonymous_task_askers(asker_hmac);"#,
+  // v34: who only signed in to ask (`/auth/github/login?intent=ask`). Private: in no public list, export or audit entry, and not
+  // rebuilt. Their first public act moves them to `people` (`people::make_public`). The index on `request_id` is for `mutation_boundary::run`,
+  // the other two are for `question_intake::my_stored_data`.
+  r#"CREATE TABLE IF NOT EXISTS ask_only_people (
+     id INTEGER PRIMARY KEY,
+     login TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS operator_audit_request_id ON operator_audit(request_id);
+   CREATE INDEX IF NOT EXISTS operator_audit_actor ON operator_audit(actor);
+   CREATE INDEX IF NOT EXISTS operator_audit_object ON operator_audit(object);"#,
 ];

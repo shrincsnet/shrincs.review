@@ -4,7 +4,7 @@
 //! `App::run` answers the request on a connection the caller chose by the route's lane.
 use crate::{
     auth::{self, Auth}, checker::policy::Policy, http_internal, http_mcp, http_session_writes, context::{ApiSecrets, App, Ctx}, db::Db, http_boundary::{self as http, RawRequest, Reply, TaskRequest}, js, mutation_boundary::{self, Access, Command},
-    people::{person_row, sync_exception}, latch::Latch, snapshot_service::{self, BuiltSnapshot, Look, SnapshotService}, throughput::{PersonThroughput, is_schnitzel, throughput}, turns::{Class, class_of}, util::{ApiError, Category, Error, MIN, Res, hmac_hex, not_found},
+    people::{known_person, person_row, sync_exception}, latch::Latch, snapshot_service::{self, BuiltSnapshot, Look, SnapshotService}, throughput::{PersonThroughput, is_schnitzel, throughput}, turns::{Class, class_of}, util::{ApiError, Category, Error, MIN, Res, hmac_hex, not_found},
 };
 use parking_lot::Mutex;
 use regex::Regex;
@@ -181,8 +181,10 @@ impl App {
             let (_, retry) = self.record_write_refusal_now(Some(crate::turns::class_of(route.method, route.path)), "regain");
             refusal(&c, crate::turns::busy_with(retry).into())
         } else {
+            // A failed sign-in to ask answers with a redirect, so look before `finish`.
+            let broke = matches!(&out, Err(Error::Internal(_))) || matches!(&out, Err(Error::Api(e)) if e.reason.as_deref() == Some("internal-error"));
             let reply = finish(&c, out);
-            if is_internal_error_reply(&reply) {
+            if broke || is_internal_error_reply(&reply) {
                 self.record_write_internal_error();
             }
             crate::links::sync_after_write(&ctx);
@@ -394,7 +396,12 @@ fn answer(ctx: &Ctx, c: &TaskRequest, route: &'static Route) -> Res<Reply> {
 }
 
 fn finish(c: &TaskRequest, out: Res<Reply>) -> Reply {
-    let mut reply = http::response_headers(c, out.unwrap_or_else(|e| http::failure(e, c)));
+    let failed = |e: Error| {
+        let page = http_session_writes::ask_sign_in_failed(c, &e);
+        let json = http::failure(e, c);
+        page.unwrap_or(json)
+    };
+    let mut reply = http::response_headers(c, out.unwrap_or_else(failed));
     if reply.encoded {
         let n = reply.body.len().to_string();
         reply = reply.header("content-length", n);
@@ -475,8 +482,9 @@ pub fn addr_key(ctx: &Ctx, c: &TaskRequest) -> String {
 pub fn require_auth(ctx: &Ctx, c: &TaskRequest) -> Res<Auth> {
     let a = auth::authenticate(ctx, c.header("authorization").as_deref(), c.header("cookie").as_deref())?.ok_or(ApiError::bare(Category::Unauthenticated))?;
     auth::check_channel_scope(&a, &c.raw.method, &c.path)?;
-    // ADR 0019: an exception that expired (or was granted) since the last refresh takes effect on the next call.
-    if let Some(p) = person_row(ctx, a.person)? {
+    // ADR 0019: an exception that expired (or was granted) since the last refresh takes effect on the next call. Not for a session
+    // that can only ask: its public audit entry would show when somebody used it, and the sweep writes the same one soon.
+    if a.session.channel != auth::ASK_ONLY_CHANNEL && let Some(p) = person_row(ctx, a.person)? {
         sync_exception(ctx, p, "auth-sync")?;
     }
     Ok(a)
@@ -514,7 +522,7 @@ pub fn person_limit(ctx: &Ctx, person: i64, key: &str, fallback: f64) -> Res<f64
 /// Spends one token of the person's mutation bucket and returns the computed throughput so callers can reuse it.
 pub fn contributor_mutation_with_throughput(ctx: &Ctx, person: i64) -> Res<Option<PersonThroughput>> {
     let fallback = ctx.policy.rate("contributor_mutations_per_minute", 30.0);
-    let th = match person_row(ctx, person)? {
+    let th = match known_person(ctx, person)? {
         Some(p) => Some(throughput(ctx, &p, false, None)?),
         None => None,
     };

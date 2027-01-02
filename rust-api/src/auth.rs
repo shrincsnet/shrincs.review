@@ -4,9 +4,9 @@
 //! Not here: cancellation. TypeScript stops an outbound call when the client disconnects or the server drains; these
 //! handlers finish what they started.
 use crate::{
-    audit::{AuditInput, append_audit}, context::Ctx, github::{self, DeviceFlowPoll, DeviceFlowStart}, js,
+    audit::{AuditInput, append_audit}, context::Ctx, github::{self, DeviceFlowPoll, DeviceFlowStart}, implementers::operator_audit, js,
     onboarding::{max_rechecks_per_day, parse_recheck_count, standing},
-    people::{entry_bar, is_maintainer, person_row, refresh_tier, require_person, upsert_from_viewer},
+    people::{add_person, entry_bar, is_maintainer, known_person, person_row, refresh_tier, require_person, upsert_from_viewer},
     util::{ApiError, Category, DAY, Error, HOUR, MIN, Ms, Object, Res, base64url, fail, hmac_sha256_bytes, invalid, iso, safe_equal, sha256, utc_day},
 };
 use base64::Engine as _;
@@ -23,7 +23,7 @@ crate::row! {
         pub person: i64,
         /// "contributor" | "maintainer" | "orchestrator"
         pub role: String,
-        /// "device" | "browser" | "run" | "patron-bot"
+        /// "device" | "browser" | "run" | "patron-bot" | "ask-only"
         pub channel: String,
         pub access_hash: String,
         pub access_expires: String,
@@ -119,6 +119,15 @@ pub fn create_session(ctx: &Ctx, person: i64, role: &str, channel: &str, opts: S
     Ok(t)
 }
 
+/// The entry of a session that begins or ends. One that can only ask leaves it in the private log: nobody outside learns who
+/// signed in to ask.
+fn log_session(ctx: &Ctx, channel: &str, e: AuditInput) -> Res {
+    if channel == ASK_ONLY_CHANNEL {
+        return operator_audit(ctx, &e.actor, e.op, &e.object, Some(ASK_ONLY_CHANNEL), &json!({}), &e.request_id);
+    }
+    append_audit(ctx, e).map(drop)
+}
+
 pub fn session_by_access(ctx: &Ctx, token: &str) -> Res<Option<SessionRow>> {
     ctx.db.get("SELECT * FROM sessions WHERE access_hash = ?", [sha256(token)])
 }
@@ -139,7 +148,7 @@ pub fn authenticate(ctx: &Ctx, authorization: Option<&str>, cookies: Option<&str
     if s.revoked_at.is_some() || s.access_expires <= ctx.now_iso() {
         return Ok(None);
     }
-    let p = person_row(ctx, s.person)?;
+    let p = known_person(ctx, s.person)?;
     if s.role != "orchestrator" && p.is_none_or(|p| p.suspended_reason.is_some_and(|r| !r.is_empty())) {
         return Ok(None);
     }
@@ -688,29 +697,24 @@ pub fn sign_in(ctx: &Ctx, github_token: &str, channel: &str, request_id: &str, p
 
 /// Privacy-hardened browser sign-in for `/auth/github/login?intent=ask`:
 /// reads ONLY the 3-field `GET /user` response (`{ id, login, created_at }`) without querying the 365-day
-/// `contributionsCollection` GraphQL calendar, discards the GitHub token immediately, and skips `person.tier`
-/// calendar-input disclosure when the account already exists.
-pub fn sign_in_minimal(ctx: &Ctx, github_token: &str, channel: &str, request_id: &str) -> Res<Object> {
-    let now = ctx.now();
+/// `contributionsCollection` GraphQL calendar, and discards the GitHub token immediately. It leaves nothing that is public: a new
+/// person goes to `ask_only_people`, the row of one who is in the public lists stays as it is (a new login waits in the private table
+/// for their next public act), and the session is in the private log.
+pub fn sign_in_minimal(ctx: &Ctx, github_token: &str, request_id: &str) -> Res<Object> {
     let viewer = github::fetch_viewer_minimal(ctx, github_token)?;
     ctx.db.tx(|| {
-        let created = upsert_from_viewer(ctx, &viewer)?;
-        if require_person(ctx, viewer.database_id)?.suspended_reason.is_some_and(|r| !r.is_empty()) {
-            return fail(Category::Unauthenticated, "account-suspended");
+        match person_row(ctx, viewer.database_id)? {
+            Some(p) if p.suspended_reason.as_ref().is_some_and(|r| !r.is_empty()) => return fail(Category::Unauthenticated, "account-suspended"),
+            Some(p) if p.login == viewer.login => drop(ctx.db.run("DELETE FROM ask_only_people WHERE id = ?", [p.id])?),
+            _ => drop(ctx.db.run(
+                "INSERT OR REPLACE INTO ask_only_people (id, login, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                params![viewer.database_id, viewer.login, viewer.created_at, ctx.now_iso()],
+            )?),
         }
-        let t = refresh_tier(ctx, viewer.database_id, None, request_id)?;
-        let role = if channel == "browser" && is_maintainer(ctx, viewer.database_id) { "maintainer" } else { "contributor" };
-        let tokens = create_session(ctx, viewer.database_id, role, channel, SessionOptions::default())?;
-        let actor = format!("u{}", viewer.database_id);
-        if created {
-            append_audit(ctx, AuditInput {
-                at: iso(now), actor: actor.clone(), op: "person.tier", object: actor.clone(), prior_state: None, new_state: Some(t.tier),
-                reason: Some("sign-in-minimal".into()), request_id: request_id.into(), data: json!({ "login": viewer.login, "inputs": {} }),
-            })?;
-        }
-        append_audit(ctx, AuditInput {
-            at: iso(now), actor, op: "auth.session.create", object: tokens.session_id.clone(), new_state: Some(role.into()), reason: Some(channel.into()),
-            request_id: request_id.into(), ..Default::default()
+        let role = "contributor";
+        let tokens = create_session(ctx, viewer.database_id, role, ASK_ONLY_CHANNEL, SessionOptions::default())?;
+        log_session(ctx, ASK_ONLY_CHANNEL, AuditInput {
+            actor: format!("u{}", viewer.database_id), op: "auth.session.create", object: tokens.session_id.clone(), request_id: request_id.into(), ..Default::default()
         })?;
         let mut out = object(json!({ "status": "ok" }));
         out.extend(tokens.to_object());
@@ -751,10 +755,8 @@ pub fn create_ask_token(ctx: &Ctx, person: i64, label: Option<&str>, request_id:
              VALUES (?, ?, 'contributor', ?, ?, ?, ?, ?, ?)",
             params![session_id, person, ASK_ONLY_CHANNEL, sha256(&access_token), access_expires_at, clean_label, now_iso, now_iso],
         )?;
-        append_audit(ctx, AuditInput {
-            at: now_iso, actor: format!("u{person}"), op: "auth.session.create", object: session_id.clone(),
-            new_state: Some("contributor".into()), reason: Some(ASK_ONLY_CHANNEL.into()),
-            request_id: request_id.into(), ..Default::default()
+        log_session(ctx, ASK_ONLY_CHANNEL, AuditInput {
+            actor: format!("u{person}"), op: "auth.session.create", object: session_id.clone(), request_id: request_id.into(), ..Default::default()
         })?;
         Ok(json!({
             "status": "ok",
@@ -947,7 +949,7 @@ pub fn revoke_session(ctx: &Ctx, person: i64, session: &str, request_id: &str) -
         if s.revoked_at.is_none() {
             let at = ctx.now_iso();
             ctx.db.run("UPDATE sessions SET revoked_at = ? WHERE id = ?", [&at, &s.id])?;
-            append_audit(ctx, AuditInput {
+            log_session(ctx, &s.channel, AuditInput {
                 at, actor: format!("u{person}"), op: "auth.session.revoke", object: s.id.clone(), prior_state: Some("active".into()), new_state: Some("revoked".into()),
                 request_id: request_id.into(), ..Default::default()
             })?;
@@ -1040,10 +1042,7 @@ pub fn mint_patron_bot_session(ctx: &Ctx, id: i64, login: &str, reason: &str, re
             }
             ctx.db.run("UPDATE people SET login = ?, updated_at = ? WHERE id = ?", params![login, now_iso, id])?;
         } else {
-            ctx.db.run(
-                "INSERT INTO people (id, login, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                params![id, login, now_iso, now_iso],
-            )?;
+            add_person(ctx, id, login, &now_iso)?;
         }
         let has_stored_entry = existing
             .as_ref()

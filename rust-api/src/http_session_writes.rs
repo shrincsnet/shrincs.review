@@ -1,7 +1,7 @@
 //! Sign-in, refresh, recheck and sign-out.
 use crate::{
     app::{self, Lane, Route, mutation, plain}, auth::{self, Auth}, context::Ctx, github, http_boundary::{PUBLIC_BODY_LIMIT, Reply, TaskRequest, attempt, parse_json_object, read_body},
-    js, mutation_boundary::{self, Access}, util::{ApiError, Category, HOUR, MIN, Object, Res, fail, invalid, iso, safe_equal, sha256},
+    js, mutation_boundary::{self, Access}, util::{ApiError, Category, Error, HOUR, MIN, Object, Res, fail, invalid, iso, safe_equal, sha256},
 };
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -105,6 +105,10 @@ fn mint_ask_token(ctx: &Ctx, a: &Auth, body: &Object, c: &TaskRequest) -> Res<Va
 
 const CLEAR_SESSION_COOKIE: &str = "__Host-shrincs_session=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax";
 const CLEAR_CSRF_COOKIE: &str = "__Host-shrincs_csrf=; Max-Age=0; Path=/; Secure; SameSite=Lax";
+const CLEAR_OAUTH_COOKIE: &str = "__Host-shrincs_oauth=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+/// How the state of a sign-in to ask begins. It says where the browser goes when that sign-in fails (`ask_sign_in_failed`), also
+/// when the stored state is gone, and nothing else: anybody can write it. What a sign-in is for is in the stored state.
+const ASK_STATE: &str = "ask.";
 /// Upper bound on concurrent live OAuth state entries in `meta` to bound storage and prune work.
 const MAX_OAUTH_STATES: usize = 2_000;
 
@@ -157,12 +161,41 @@ fn parse_stored_oauth_state(raw: &str) -> (String, Option<String>, Option<String
     (raw.to_owned(), None, None)
 }
 
+/// The answer to a sign-in to ask that failed, wherever it failed: back to /ask/ with one of five words, instead of JSON in the
+/// browser. Never to an address of the request or of the stored state. None for every other request. The cookie goes only if it is
+/// of this sign-in: a browser has one, and it can be of another that is still under way.
+pub fn ask_sign_in_failed(c: &TaskRequest, e: &Error) -> Option<Reply> {
+    let callback = c.path == "/auth/github/callback";
+    let to_ask = match c.path.as_str() {
+        "/auth/github/login" => c.query("intent") == Some("ask"),
+        "/auth/github/callback" => c.query("state").is_some_and(|s| s.starts_with(ASK_STATE)),
+        _ => false,
+    };
+    if !to_ask || !matches!(c.raw.method.as_str(), "GET" | "HEAD") {
+        return None;
+    }
+    let word = match e {
+        _ if callback && c.query("error") == Some("access_denied") => "cancelled",
+        Error::Api(e) => match (e.category, e.reason.as_deref()) {
+            (_, Some("oauth-state-invalid")) => "expired",
+            (_, Some("account-suspended")) => "suspended",
+            (_, Some("internal-error")) => "failed",
+            (Category::RateLimited | Category::Unavailable, _) => "busy",
+            _ => "failed",
+        },
+        _ => "failed",
+    };
+    let reply = Reply::new(302, "", "").header("location", format!("/ask/?signin={word}"));
+    let own = callback && auth::cookie(c.header("cookie").as_deref(), "__Host-shrincs_oauth").is_some_and(|known| c.query("state") == Some(known.as_str()));
+    Some(if own { reply.append("set-cookie", CLEAR_OAUTH_COOKIE) } else { reply })
+}
+
 fn login(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     limit_oauth_start(ctx, c)?;
-    let state = ctx.random_token(18);
-    let (now, cutoff) = (ctx.now_iso(), iso(ctx.now() - 10 * MIN));
     let return_to = sanitize_return_to(c.query("return_to"));
     let intent = c.query("intent").filter(|i| *i == "ask");
+    let state = format!("{}{}", if intent.is_some() { ASK_STATE } else { "" }, ctx.random_token(18));
+    let (now, cutoff) = (ctx.now_iso(), iso(ctx.now() - 10 * MIN));
     let stored = match (return_to, intent) {
         (None, None) => now,
         (Some(to), None) => js::stringify(&json!({ "at": now, "return_to": to })),
@@ -204,10 +237,13 @@ fn callback(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
         return fail(Category::Unauthenticated, "oauth-state-invalid");
     };
     ctx.db.run("DELETE FROM meta WHERE key = ?", [&key])?;
-    let Some(token) = github::exchange_web_code(ctx, c.query("code").unwrap_or(""))? else { return fail(Category::Unauthenticated, "oauth-code-invalid") };
     let ask_intent = intent.as_deref() == Some("ask");
+    if ask_intent && c.query("error").is_some() {
+        return fail(Category::Unauthenticated, "oauth-refused"); // GitHub sent no code to exchange
+    }
+    let Some(token) = github::exchange_web_code(ctx, c.query("code").unwrap_or(""))? else { return fail(Category::Unauthenticated, "oauth-code-invalid") };
     let r = if ask_intent {
-        auth::sign_in_minimal(ctx, &token, auth::ASK_ONLY_CHANNEL, &c.request_id)?
+        auth::sign_in_minimal(ctx, &token, &c.request_id)?
     } else {
         let out = auth::sign_in(ctx, &token, "browser", &c.request_id, None)?;
         let person = out["person"]["id"].as_i64();
@@ -217,7 +253,7 @@ fn callback(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     let cookies = |reply: Reply| {
         reply.append("set-cookie", format!("__Host-shrincs_session={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=86400", text("access_token")))
-            .append("set-cookie", "__Host-shrincs_oauth=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0")
+            .append("set-cookie", CLEAR_OAUTH_COOKIE)
     };
     let with_csrf = |reply: Reply| {
         cookies(reply).append("set-cookie", format!("__Host-shrincs_csrf={}; Path=/; Secure; SameSite=Lax; Max-Age=86400", text("csrf_token")))

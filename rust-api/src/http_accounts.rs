@@ -1,6 +1,6 @@
 //! Private account reads, including the browser alias for listing sessions.
 use crate::{
-    app::{self, Lane, Route, plain}, auth::list_sessions, context::Ctx, http_boundary::{Reply, TaskRequest}, leases::attention, ops, util::Res,
+    app::{self, Lane, Route, plain}, auth::{ASK_ONLY_CHANNEL, list_sessions}, context::Ctx, http_boundary::{Reply, TaskRequest}, leases::attention, ops, util::Res,
 };
 use serde_json::json;
 
@@ -19,7 +19,7 @@ pub const ROUTES: &[Route] = &[
 
 fn me(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let a = app::require_auth(ctx, c)?;
-    Ok(Reply::json_reply(&ops::me(ctx, a.person, &c.request_id)?))
+    Ok(Reply::json_reply(&if a.session.channel == ASK_ONLY_CHANNEL { ops::me_to_ask(ctx, a.person)? } else { ops::me(ctx, a.person, &c.request_id)? }))
 }
 
 fn my_attention(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {

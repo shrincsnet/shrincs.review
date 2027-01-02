@@ -88,3 +88,29 @@ quick way for Bitcoin developers to direct the swarm:
 - **Release.** The route change, schema v14, the MCP tools and the snapshot filter take effect with the next API
   release. `rates-11` is read from main by content sync (ADR 0031): the implementer cap is lifted at once; the queue
   keys do nothing until the release.
+
+## Amendment 2026-12-31: what asking leaves behind
+Owner request: signing in to ask must be auditable, with nothing recorded beyond the bare minimum.
+- **Sign-in to ask** (`/auth/github/login?intent=ask`, and the tokens made from it) writes nothing public. Its sessions are in
+  the private operator log (`operator_audit`), no longer `auth.session.*` in the public audit log. Somebody new is stored in
+  `ask_only_people` (schema v34: GitHub ID, login, account date), in no public list and not in the export. The public log gets
+  their `person.tier` entry, which a rebuild needs (REQ-614), with their first public act: a question published under their
+  name, a full sign-in, or a suspension. A rebuild from the public log therefore forgets who only signed in to ask; they
+  sign in again. Until then it also misses a link that `governance/conflicts.yaml` declares to them by login alone. Entries
+  written before this release stay, because the log only grows.
+- **Anonymous questions.** `subject_asker_hmac` in `task.synthesize` is another value for every question, so that the public log
+  does not show which of them have one asker. The server still refuses the task to the asker and to linked accounts. The
+  private queue keeps one keyed value per person, for the daily limits and "my questions". Reviewers see its first 12
+  characters with every question, named ones too: that does not change here. For 24 hours the record that makes a retry safe
+  names the account (`idempotency`), with a hash of the request. Its answer no longer has the text or the `QIN-` ID of an
+  anonymous question; the asker finds both at `GET /api/v1/me/questions`. The cap on open tasks per asker
+  (`question_intake`) does not count or hold back anonymous questions: a task held back by it is marked `backlog` in public,
+  which linked it to the asker's other question. The daily limit, the share of each lane and the approval still apply.
+- **Before this release, and after going back.** No anonymous question was approved before this release. One that was would have
+  the person's fixed value in the public log, and from that value anybody could compute the codes of their later ones. The
+  release before cannot read the new codes: while it runs again, it would give the task of an anonymous question to its asker.
+  Pause those tasks (`anonymous_task_askers`) before going back.
+- **What we store about you** (`GET /api/v1/me/stored-data`) also shows the commit check, redeemed invites and how many private
+  log entries the account made itself. Of a maintainer's note it shows only that there is one: it was written for maintainers.
+- **Maintainers' listings** of the private log (`/api/v1/admin/controls`, `/api/v1/admin/ops/live`) leave the sign-ins to ask out.
+- **A failed sign-in to ask** returns to `/ask/?signin=cancelled|expired|suspended|busy|failed`, never to a given address.

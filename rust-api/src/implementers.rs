@@ -11,7 +11,7 @@ use crate::{
         governance::{active_implementers, is_implementer_scope, is_pin_id, pin_in_scope, pin_key_of},
         model::{RecordFile, SEVERITIES}, text::{locale_cmp, neutralize},
     },
-    context::Ctx, js, lint::lint_text, people::{is_maintainer, person_row, public_implementer, require_person},
+    context::Ctx, js, lint::lint_text, people::{is_maintainer, make_public, person_row, public_implementer, require_person}, question_intake::public_asker_code,
     tasks::{Restore, SynthSpec, TaskRow, derive_ctx, ensure_synthetic, live_state, memoized_reads, next_id, normalize_pins_for_baseline, unique_pin_ids},
     util::{Category, Error, Object, Res, base64url, fail, invalid, not_found, parse_json_or, sev_rank, string_array, strings},
 };
@@ -74,7 +74,8 @@ pub fn offer_for(ctx: &Ctx, person: i64) -> Res<Value> {
 
 // ---- private operator audit (never exported) ----------------------------------------------------------------------------
 
-/// Private operator audit: reservations only. Not hash-chained into the public log, never exported or served.
+/// Private operator audit: reservations, questions before approval, and the sessions that can only ask (`auth::log_session`). Not
+/// hash-chained into the public log, never exported, and served to maintainers only.
 pub fn operator_audit(ctx: &Ctx, actor: &str, op: &str, object: &str, reason: Option<&str>, data: &Value, request_id: &str) -> Res {
     ctx.db.run(
         "INSERT INTO operator_audit (at, actor, op, object, reason, data, request_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -88,8 +89,10 @@ crate::row! {
     }
 }
 
+/// What operators and maintainers did. Not the sign-ins to ask (`auth::log_session`): there are many, and next to an anonymous
+/// question they would suggest who sent it.
 pub fn operator_audit_entries(ctx: &Ctx) -> Res<Vec<Value>> {
-    let rows = ctx.db.all::<OperatorAuditRow>("SELECT * FROM operator_audit ORDER BY seq", [])?;
+    let rows = ctx.db.all::<OperatorAuditRow>("SELECT * FROM operator_audit WHERE op NOT LIKE 'auth.session.%' ORDER BY seq", [])?;
     Ok(rows.into_iter().map(|r| json!({
         "seq": r.seq, "at": r.at, "actor": r.actor, "op": r.op, "object": r.object, "reason": r.reason, "data": parse_json_or(&r.data, json!({})), "request_id": r.request_id,
     })).collect())
@@ -263,6 +266,7 @@ fn insert_entry(ctx: &Ctx, e: NewEntry, request_id: &str, prefix: &str) -> Res<E
         }
         version = prior.version + 1;
     }
+    make_public(ctx, e.author, request_id)?;
     let own = |s: Option<&str>| s.map(str::to_owned);
     let r = EntryRow {
         id: next_id(ctx, prefix)?, kind: e.kind.into(), subject: e.subject.into(), author: e.author, version, supersedes: own(e.supersedes), category: own(e.category), body: e.body,
@@ -659,14 +663,15 @@ pub fn restore_ask_task(ctx: &Ctx, task: &str, data: &Object) -> Res {
 }
 
 /// Publish a maintainer-approved `question_intake` item into `implementer_entries`, the public `audit` log, and `tasks`.
-/// Runs inside the caller's transaction.
+/// Runs inside the caller's transaction. `asker_hmac`: the private code of an anonymous asker. What is published as
+/// `subject_asker_hmac` is made from it for this question alone.
 pub fn publish_approved_question(
     ctx: &Ctx,
     author: i64,
     input: AskInput,
     slots: f64,
     priority: f64,
-    subject_asker_hmac: Option<&str>,
+    asker_hmac: Option<&str>,
     force_backlog: bool,
     actor: &str,
     request_id: &str,
@@ -688,8 +693,9 @@ pub fn publish_approved_question(
     let mut recorded = Object::new();
     recorded.insert("slots".into(), js::num(slots));
     recorded.insert("priority".into(), js::num(priority));
-    if let Some(hmac) = subject_asker_hmac {
-        recorded.insert("subject_asker_hmac".into(), hmac.into());
+    let code = asker_hmac.map(|h| public_asker_code(h, &e.id));
+    if let Some(code) = &code {
+        recorded.insert("subject_asker_hmac".into(), code.as_str().into());
     }
     let mut spec = ask_spec(ctx, AskKind::Question, &e, None, Some(&recorded));
     if force_backlog {
@@ -701,8 +707,8 @@ pub fn publish_approved_question(
         .db
         .get::<String>("SELECT id FROM tasks WHERE synthetic = 1 AND kind = 'lead-research' AND subject = ?", [&spec.subject])?
         .ok_or_else(|| Error::Internal(format!("no task for {}", spec.subject)))?;
-    if let Some(hmac) = subject_asker_hmac {
-        ctx.db.run("INSERT OR REPLACE INTO anonymous_task_askers (task, asker_hmac) VALUES (?, ?)", params![task, hmac])?;
+    if let Some(code) = &code {
+        ctx.db.run("INSERT OR REPLACE INTO anonymous_task_askers (task, asker_hmac) VALUES (?, ?)", params![task, code])?;
     }
     set_round_task(ctx, &e.id, &task)?;
     e.round_task = Some(task.clone());

@@ -243,3 +243,10 @@ fn question_size_ask_prompt_shortens_visibly_without_splitting_surrogate_pair() 
     assert!(!prompt.contains("shortened to the first"), "{prompt}");
     assert_eq!(prompt_draft_as_asked(&prompt), full);
 }
+
+#[test]
+fn the_ask_prompt_says_that_a_question_is_private_until_approved() {
+    let prompt = ask_prompt(&Api::new(), "can it sign twice after a restore?");
+    assert!(prompt.contains("a maintainer must approve it first") && prompt.contains("https://shrincs.review/ask/"), "{prompt}");
+    assert!(!prompt.contains("open for the swarm now"), "{prompt}");
+}
