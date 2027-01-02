@@ -155,7 +155,7 @@ fn read_occupancy(ctx: &Ctx, now: &str, id: Option<&str>) -> Res<HashMap<String,
 }
 
 /// Bounded occupancy lookup for a small set of task IDs, using `leases_task` instead of scanning all fulfilled leases.
-const SCOPED_OCCUPANCY_MAX: usize = 2_000;
+const SCOPED_OCCUPANCY_MAX: usize = 20_000;
 
 fn read_occupancy_for(ctx: &Ctx, now: &str, ids: &[&str]) -> Res<HashMap<String, Occupancy>> {
     if ids.is_empty() {

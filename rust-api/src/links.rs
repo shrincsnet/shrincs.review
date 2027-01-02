@@ -48,9 +48,7 @@ struct Kept {
     db_answered: IndexSet<String>,
     /// Tasks answered by `ctx.repo` (`answer_index`), recomputed in memory on content-sync swaps.
     repo_answered: IndexSet<String>,
-    /// Answered tasks that are open again, because no record that answers them counts.
-    reopened: HashSet<String>,
-    /// `Links::judged` when `sets.disqualified` and `reopened` were worked out.
+    /// `Links::judged` when `sets.disqualified` and `sets.reopened` were worked out.
     judged: u64,
     /// Pull request -> the task of the lease it names.
     pr_task: FxHashMap<i64, Id>,
@@ -322,9 +320,9 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
             for task in &reopened {
                 all_answered.shift_remove(task);
             }
-            let sets = AnsweredOrPending { answered: all_answered.into(), pending: db_pending.into(), disqualified: disqualified.into() };
+            let sets = AnsweredOrPending { answered: all_answered.into(), pending: db_pending.into(), disqualified: disqualified.into(), reopened: reopened.into() };
             Kept {
-                repo: ctx.repo.as_ref().map(Arc::downgrade), version, external_epoch, sets, db_answered, repo_answered, reopened, judged, pr_task, submission_task, lease_state, lease_by_id,
+                repo: ctx.repo.as_ref().map(Arc::downgrade), version, external_epoch, sets, db_answered, repo_answered, judged, pr_task, submission_task, lease_state, lease_by_id,
             }
         }
     };
@@ -339,7 +337,7 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
     let sets = next.sets.clone();
     if cfg!(debug_assertions) {
         let read = FullPasses::uncounted(ctx.repo.as_deref(), || read_answered_or_pending(ctx))?;
-        assert!(*sets.answered == *read.answered && *sets.pending == *read.pending && *sets.disqualified == *read.disqualified, "the kept answers differ from the tables");
+        assert!(*sets.answered == *read.answered && *sets.pending == *read.pending && *sets.disqualified == *read.disqualified && *sets.reopened == *read.reopened, "the kept answers differ from the tables");
     }
     if clean && !ctx.db.in_transaction() {
         let mut pub_guard = links.published.lock();
@@ -348,6 +346,7 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
                 && Arc::ptr_eq(&p.sets.answered, &sets.answered)
                 && Arc::ptr_eq(&p.sets.pending, &sets.pending)
                 && Arc::ptr_eq(&p.sets.disqualified, &sets.disqualified)
+                && Arc::ptr_eq(&p.sets.reopened, &sets.reopened)
         });
         if !unchanged {
             let seq = links.sets_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -373,7 +372,7 @@ impl Kept {
     fn refresh_reopened(&mut self, ctx: &Ctx, records: bool) -> Res {
         let disqualified = disqualified_findings(ctx)?;
         let reopened = overturned_reopened_tasks(ctx, &disqualified)?;
-        if records || reopened != self.reopened {
+        if records || reopened != *self.sets.reopened {
             let mut all = self.repo_answered.clone();
             all.extend(self.db_answered.iter().cloned());
             for t in &reopened {
@@ -382,7 +381,9 @@ impl Kept {
             if all != *self.sets.answered {
                 self.sets.answered = all.into();
             }
-            self.reopened = reopened;
+            if reopened != *self.sets.reopened {
+                self.sets.reopened = reopened.into();
+            }
         }
         if disqualified != *self.sets.disqualified {
             self.sets.disqualified = disqualified.into();
@@ -463,7 +464,10 @@ impl Kept {
             )?;
             let has = |state: &str| states.iter().any(|s| s == state);
             let is_reopened = is_overturned_reopened_task(ctx, &task, &self.sets.disqualified)?;
-            if is_reopened { self.reopened.insert(task.clone()); } else { self.reopened.remove(&task); }
+            if is_reopened != self.sets.reopened.contains(&task) {
+                let set = Arc::make_mut(&mut self.sets.reopened);
+                if is_reopened { set.insert(task.clone()); } else { set.remove(&task); }
+            }
             let raw_db_ans = has("merged");
             if raw_db_ans { self.db_answered.insert(task.clone()); } else { self.db_answered.shift_remove(&task); }
             let raw_repo_ans = raw_repo_answers(ctx, &task)?;

@@ -229,6 +229,11 @@ impl DesignationLookup {
     }
 }
 
+/// What `designation_lookup` gives for one record that has a row of its own. None when it has no row: then a promoted misalignment decides.
+pub fn one_designation(ctx: &Ctx, id: &str, repo: Option<&Arc<RepoContent>>) -> Res<Option<Option<Designation>>> {
+    designation_row(ctx, id)?.map(|r| Ok(r.to_designation(repo.map(Arc::as_ref), row_execution_verified(ctx, &r)?))).transpose()
+}
+
 fn row_execution_verified(ctx: &Ctx, r: &DesignationRow) -> Res<bool> {
     if r.kind == "object" && is_execution_deliverable(&r.object) {
         has_live_passing_attestation(ctx, &r.object, "crosstest", Some(&r.content_hash))

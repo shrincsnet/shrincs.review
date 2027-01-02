@@ -2,7 +2,7 @@
 //! The public catalog goes into task_catalog.rs (part 9).
 use crate::checker::{interned::Id, packed_json::{Fields, Json}};
 use crate::{
-    audit::{AuditInput, append_audit}, autoreview::{designation_lookup, enqueue_from_import},
+    audit::{AuditInput, append_audit}, autoreview::{designation_lookup, enqueue_from_import, one_designation},
     checker::{
         campaigns::{bypass_window_campaign_ids, campaign_by_id},
         derive::{ById, CountedReview, DeriveContext, FindingOutcome, ReviewerInfo, classify_reviews, derive_finding, derive_node_status, is_amnesty_promoted_graveyard},
@@ -23,7 +23,7 @@ use regex::Regex;
 use rusqlite::params;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
-use std::{cell::{OnceCell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, sync::{Arc, LazyLock, Weak}};
+use std::{cell::{Cell, OnceCell, RefCell}, collections::{HashMap, HashSet}, rc::Rc, sync::{Arc, LazyLock, Weak}};
 
 crate::row! {
     pub struct TaskRow {
@@ -1454,6 +1454,8 @@ pub struct AnsweredOrPending {
     pub pending: Arc<IndexSet<String>>,
     /// The findings that `answered` does not count.
     pub(crate) disqualified: Arc<FxHashSet<Id>>,
+    /// The tasks that are open again, because no record that answers them counts (`overturned_reopened_tasks`).
+    pub(crate) reopened: Arc<HashSet<String>>,
 }
 
 pub fn answered_or_pending_task_ids(ctx: &Ctx) -> Res<AnsweredOrPending> {
@@ -1499,10 +1501,11 @@ pub fn read_answered_or_pending(ctx: &Ctx) -> Res<AnsweredOrPending> {
         if state == "merged" { answered.insert(task) } else { pending.insert(task) };
     }
     let disqualified = disqualified_findings(ctx)?;
-    for reopened in overturned_reopened_tasks(ctx, &disqualified)? {
-        answered.shift_remove(&reopened);
+    let reopened = overturned_reopened_tasks(ctx, &disqualified)?;
+    for task in &reopened {
+        answered.shift_remove(task);
     }
-    Ok(AnsweredOrPending { answered: answered.into(), pending: pending.into(), disqualified: disqualified.into() })
+    Ok(AnsweredOrPending { answered: answered.into(), pending: pending.into(), disqualified: disqualified.into(), reopened: reopened.into() })
 }
 
 /// The tasks that the content answers, for the public task list (`readCatalogWithheldSets`). Unlike `answered_or_pending_task_ids`,
@@ -1518,9 +1521,15 @@ pub fn answered_in_catalog(ctx: &Ctx) -> Res<HashSet<String>> {
             }
         }
     }
-    let disqualified = match shared_disqualified_findings(ctx)? { Some(shared) => shared, None => disqualified_findings(ctx)?.into() };
-    for reopened in overturned_reopened_tasks(ctx, &disqualified)? {
-        out.remove(&reopened);
+    let reopened = match links::kept(ctx)? {
+        Some(kept) => kept.reopened,
+        None => {
+            let disqualified = match shared_disqualified_findings(ctx)? { Some(shared) => shared, None => disqualified_findings(ctx)?.into() };
+            overturned_reopened_tasks(ctx, &disqualified)?.into()
+        }
+    };
+    for task in reopened.iter() {
+        out.remove(task);
     }
     Ok(out)
 }
@@ -1784,8 +1793,39 @@ pub fn require_final_auto_review(ctx: &Ctx) -> bool {
 /// The derivation context for `repo`: pass `ctx.repo.as_ref()` unless you derive other content. `repo` is where review
 /// IDs are resolved to their reviewer and subject authors for the linked-account rule.
 pub fn derive_ctx(ctx: &Ctx, repo: Option<&Arc<RepoContent>>) -> Res<DeriveContext> {
-    let designations = designation_lookup(ctx, true, repo)?;
-    Ok(DeriveContext { designation: Some(Rc::new(move |id| Ok(designations.get(id)))), ..derive_ctx_without_designations(ctx, repo) })
+    let base = derive_ctx_without_designations(ctx, repo);
+    if !ctx.db.is_reader() {
+        // The writer may change designations while it derives: every state is of the moment the pass began.
+        let designations = designation_lookup(ctx, true, repo)?;
+        return Ok(DeriveContext { designation: Some(Rc::new(move |id| Ok(designations.get(id)))), ..base });
+    }
+    let (ctx, repo) = (ctx.clone(), repo.cloned());
+    let (few, all, promoted) = (Few::default(), OnceCell::new(), OnceCell::new());
+    Ok(DeriveContext {
+        designation: Some(Rc::new(move |id| {
+            if few.more() {
+                return Ok(match one_designation(&ctx, id, repo.as_ref())? {
+                    Some(own) => own,
+                    None => once(&promoted, || crate::graveyard_mission::promoted_misalignment_designations(&ctx))?.get(id).cloned(),
+                });
+            }
+            Ok(once(&all, || designation_lookup(&ctx, true, repo.as_ref()))?.get(id))
+        })),
+        ..base
+    })
+}
+
+/// For a request that judges one record: its first reads ask for that record's rows by their index. A pass over many records reads the
+/// tables once instead. Only for readers: the snapshot of one does not change, so both give the same.
+#[derive(Default)]
+struct Few(Cell<u32>);
+
+impl Few {
+    const MAX: u32 = 32;
+    fn more(&self) -> bool {
+        self.0.set(self.0.get().saturating_add(1));
+        self.0.get() <= Few::MAX
+    }
 }
 
 /// The value of a cell, made on first use. A failure is not kept.
@@ -1803,6 +1843,26 @@ struct ReviewTimes {
 }
 
 impl ReviewTimes {
+    /// What `read` gives for one review, from the indexes. `history` keeps what was read of a reviewer: (subject, time).
+    fn one(ctx: &Ctx, history: &RefCell<HashMap<i64, Vec<(String, String)>>>, review: &str, reviewer: i64, subject: &str) -> Res<Option<String>> {
+        if review.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("REV-")) {
+            let at = ctx.db.get::<Option<String>>(
+                "SELECT COALESCE((SELECT MAX(s.at) FROM submissions s WHERE s.lease = l.id), l.ended_at) AS recorded_at
+                FROM lease_ids i JOIN leases l ON l.id = i.lease WHERE i.id = ?", [review],
+            )?.flatten();
+            if let Some(at) = at.filter(|at| crate::snapshot::is_snapshot_instant(at)) {
+                return Ok(Some(at));
+            }
+        }
+        if !history.borrow().contains_key(&reviewer) {
+            let rows = ctx.db.all::<(String, String)>("SELECT subject, at FROM review_history WHERE reviewer = ? AND at LIKE '%T%' AND source != 'repo'", [reviewer])?;
+            history.borrow_mut().insert(reviewer, rows);
+        }
+        let history = history.borrow();
+        let of_subject = history[&reviewer].iter().filter(|(of, at)| of.split('#').next() == Some(subject) && crate::snapshot::is_snapshot_instant(at));
+        Ok(of_subject.map(|(_, at)| at).max().cloned())
+    }
+
     fn read(ctx: &Ctx) -> Res<ReviewTimes> {
         fn latest<K: std::hash::Hash + Eq>(m: &mut HashMap<K, String>, key: K, at: String) {
             let slot = m.entry(key).or_default();
@@ -1850,7 +1910,10 @@ pub fn derive_ctx_without_designations(ctx: &Ctx, repo: Option<&Arc<RepoContent>
         // cluster, recorded violation, declared second account) does not count toward quorum. Without links nothing changes.
         not_counted: Some(linked_account_not_counted(ctx, repo)),
         require_final_auto_review: require_final_auto_review(ctx),
-        review_recorded_at: Some({ let (ctx, times) = (own(), OnceCell::new()); Rc::new(move |review, reviewer, subject| {
+        review_recorded_at: Some({ let (ctx, times, few, history) = (own(), OnceCell::new(), Few::default(), RefCell::default()); Rc::new(move |review, reviewer, subject| {
+            if ctx.db.is_reader() && few.more() {
+                return ReviewTimes::one(&ctx, &history, review, reviewer, subject);
+            }
             let times = once(&times, || ReviewTimes::read(&ctx))?;
             Ok(times.by_review.get(review).or_else(|| times.by_pair.get(&(reviewer, subject.to_owned()))).cloned())
         }) }),
@@ -4002,7 +4065,7 @@ fn record_imported_digests(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res {
 fn settle_answered_tasks(ctx: &Ctx, by: &Change) -> Res {
     let strict = single_answer_kinds(ctx);
     let kinds: IndexSet<String> = ANSWERABLE_KINDS.iter().map(|k| (*k).to_owned()).chain(strict.iter().cloned()).collect();
-    let AnsweredOrPending { answered, pending, disqualified } = answered_or_pending_task_ids(ctx)?;
+    let AnsweredOrPending { answered, pending, disqualified, .. } = answered_or_pending_task_ids(ctx)?;
     // The first import after a rule change looks at thousands of tasks here.
     let settle = |id: &str, duplicate| settle_answered_among(ctx, id, Change { actor: by.actor, request_id: by.request_id }, duplicate, Some(&disqualified));
     let last_op: FxHashMap<String, String> =
