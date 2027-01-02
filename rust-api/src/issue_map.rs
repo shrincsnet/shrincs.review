@@ -602,6 +602,13 @@ pub(crate) fn add_known_sublayers(ctx: &Ctx, leases: &mut Value) {
     }
 }
 
+/// The title of a task as the search shows it: in an envelope when a contributor wrote it. From the same index, also without making it.
+pub(crate) fn known_title(ctx: &Ctx, task: &str) -> Option<Value> {
+    let index = ctx.app.state.get(IndexCache::default).0.lock().clone()?;
+    let item = index.get(task)?;
+    Some(if item.trusted { item.neutral_title.as_str().into() } else { envelope(ctx, &item.neutral_title, task, item.author_for_envelope, Some(&new_boundary(ctx))) })
+}
+
 fn static_open_task_index(ctx: &Ctx) -> Res<Arc<StaticOpenTaskIndex>> {
     let stamp = db_index_stamp(ctx)?;
     let cache = ctx.app.state.get(IndexCache::default);

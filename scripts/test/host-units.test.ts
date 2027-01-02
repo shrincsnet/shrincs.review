@@ -83,11 +83,11 @@ describe("systemd units", () => {
     const api = units["shrincs-api.service"]!.unit.Service!;
     const set = Object.fromEntries(api.Environment!.map((e) => e.split(/=(.*)/s)));
     expect(set).toMatchObject({
-      ALLOW_REAL_CLIENTS: "1", GITHUB_WEB_BASE: "https://github.com", GITHUB_API_BASE: "https://api.github.com", GITHUB_DOWNLOAD_BASE: "https://codeload.github.com", SHRINCS_CREDENTIAL_FILE: "/run/shrincs-roles/api.json",
+      ALLOW_REAL_CLIENTS: "1", GITHUB_WEB_BASE: "https://github.com", GITHUB_API_BASE: "https://api.github.com", GITHUB_DOWNLOAD_BASE: "https://codeload.github.com", GITHUB_AVATAR_BASE: "https://avatars.githubusercontent.com", SHRINCS_CREDENTIAL_FILE: "/run/shrincs-roles/api.json",
     });
     expect(api.UnsetEnvironment).toEqual(["FIXED_NOW"]);
     const read = [...readFileSync(join(hostDir, "../../rust-api/src/api_config.rs"), "utf8").matchAll(/base\("([A-Z_]+)"/g)].map((m) => m[1]!);
-    expect([...new Set(read)].sort()).toEqual(["AWS_METADATA_BASE", "GITHUB_API_BASE", "GITHUB_DOWNLOAD_BASE", "GITHUB_WEB_BASE", "LAMBDA_BASE"]);
+    expect([...new Set(read)].sort()).toEqual(["AWS_METADATA_BASE", "GITHUB_API_BASE", "GITHUB_AVATAR_BASE", "GITHUB_DOWNLOAD_BASE", "GITHUB_WEB_BASE", "LAMBDA_BASE"]);
     expect(api.ExecStart![0]).toContain("LAMBDA_BASE=");
   });
 

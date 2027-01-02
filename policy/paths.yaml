@@ -10,6 +10,9 @@ image_types: [png, webp]
 platform_brand_assets:
   site/brand/og.svg: 32768
   site/public/og.png: 98304
+  site/public/og-live-swarm.png: 98304
+  site/public/og-live-api.png: 98304
+  site/public/og-live-mcp.png: 98304
   site/public/favicon.svg: 4096
   site/public/favicon-32.png: 4096
   site/public/apple-touch-icon.png: 8192

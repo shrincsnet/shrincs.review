@@ -2,8 +2,9 @@
 (() => {
   const V = window.shrincsViz;
   if (!V || !["api", "mcp"].includes(V.root.dataset.viz)) return;
-  const { $, el, svg, set, fill, tag, num, time, chart, bars, gauge, colour } = V;
+  const { $, el, set, fill, tag, num, time, chart, bars, gauge, colour } = V;
   const view = V.root.dataset.viz;
+  const POLL_MS = 2000;
   const LANES = view === "api" ? 16 : 14;
   const body = $('[data-vz-body="lanes"]');
   const lanes = new Map();
@@ -24,12 +25,12 @@
         row.append(th, track, ...cells);
         lanes.set(key(r), (l = { row, track, cells }));
       }
-      [num(r.count), time(r.avg_ms), time(r.p95_ms), num(r.errors)].forEach((t, i) => { if (l.cells[i].textContent !== t) l.cells[i].textContent = t; });
+      [num(r.count), time(r.avg_ms), time(r.p95_ms), num(r.errors)].forEach((t, i) => { if (l.cells[i].textContent !== t) { l.cells[i].textContent = t; stage.dirty(); } });
       l.cells[3].classList.toggle("is-bad", r.errors > 0);
     }
     // Rows are moved only when their order changed, so a reader's selection survives a poll.
     const order = want.map((r) => lanes.get(key(r)).row);
-    if (order.some((row, i) => body.children[i] !== row) || body.children.length !== order.length) body.replaceChildren(...order);
+    if (order.some((row, i) => body.children[i] !== row) || body.children.length !== order.length) { body.replaceChildren(...order); stage.dirty(); }
   }
 
   function takeCalls(recent) {
@@ -38,24 +39,50 @@
     const first = fresh[0].t;
     for (const c of fresh) {
       // A 1 ms call crosses in 0.7 s, a 10 s call in about 6 s.
-      dots.push({ key: key(c), ok: c.ok, ms: c.ms, wait: Math.min(3, (c.t - first) / 1000), x: 0, d: 0.7 + Math.log10(1 + c.ms) * 1.35, y: Math.random() * 10 - 5 });
+      dots.push({ key: key(c), ok: c.ok, ms: c.ms, wait: Math.min(POLL_MS / 1000, (c.t - first) / 1000), x: 0, d: 0.7 + Math.log10(1 + c.ms) * 1.35, y: Math.random() * 10 - 5 });
     }
     lastAt = fresh[fresh.length - 1].t;
-    dots = dots.slice(-400);
+    dots = V.reduced.matches ? [] : dots.slice(-400);
+    stage.wake();
   }
 
-  V.stage($("[data-vz-lines]"), (ctx, dt, now) => {
-    const base = $("[data-vz-lanes]").getBoundingClientRect(), side = $("[data-vz-lanes]").scrollLeft;
-    const at = new Map();
+  /** lane -> where its track is, measured after a change of the page and not for each frame */
+  const at = new Map();
+  let tracks = new Path2D();
+  function layout() {
+    const box = $("[data-vz-lanes]"), base = box.getBoundingClientRect();
+    at.clear();
+    tracks = new Path2D();
     for (const [k, l] of lanes) {
-      const b = l.track.getBoundingClientRect();
-      const p = { x: b.left - base.left + side + 14, w: b.width - 28, y: b.top - base.top + b.height / 2 };
+      const b = l.track.getBoundingClientRect(), p = { x: b.left - base.left + box.scrollLeft + 14, w: b.width - 28, y: b.top - base.top + b.height / 2 };
       at.set(k, p);
-      ctx.strokeStyle = colour("line-strong");
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + p.w, p.y); ctx.stroke();
-      const glow = l.glow || 0;
+      tracks.moveTo(p.x, p.y); tracks.lineTo(p.x + p.w, p.y);
+    }
+  }
+  /** The fading tail of a dot, drawn once for each colour. */
+  const TAIL = 46, tails = new Map();
+  function tail(c) {
+    let t = tails.get(c);
+    if (!t) {
+      t = Object.assign(document.createElement("canvas"), { width: TAIL * 2, height: 5 });
+      const x = t.getContext("2d"), g = x.createLinearGradient(0, 0, TAIL * 2, 0);
+      g.addColorStop(0, "transparent"); g.addColorStop(1, c);
+      x.fillStyle = g; x.fillRect(0, 0, TAIL * 2, 5);
+      tails.set(c, t);
+    }
+    return t;
+  }
+
+  const stage = V.stage($("[data-vz-lines]"), layout, (ctx, dt, now) => {
+    ctx.strokeStyle = colour("line-strong");
+    ctx.lineWidth = 1;
+    ctx.stroke(tracks);
+    let glows = false;
+    for (const [k, l] of lanes) {
+      const p = at.get(k), glow = l.glow || 0;
+      if (!p) continue;
       l.glow = Math.max(0, glow - dt * 1.4);
+      glows ||= glow > 0;
       ctx.fillStyle = colour(l.bad ? "bad" : "good");
       ctx.globalAlpha = 0.35 + glow * 0.65;
       ctx.beginPath(); ctx.arc(p.x + p.w, p.y, 4 + glow * 5, 0, 7); ctx.fill();
@@ -69,10 +96,8 @@
       if (!p) continue;
       const x = p.x + Math.min(1, d.x) * p.w, y = p.y + d.y * Math.sin(Math.min(1, d.x) * Math.PI);
       const c = colour(!d.ok ? "bad" : d.ms > 2000 ? "accent" : "good");
-      const g = ctx.createLinearGradient(x - 46, y, x, y);
-      g.addColorStop(0, "transparent"); g.addColorStop(1, c);
-      ctx.strokeStyle = g; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.moveTo(Math.max(p.x, x - 46), y); ctx.lineTo(x, y); ctx.stroke();
+      const long = Math.min(TAIL, x - p.x);
+      if (long > 0) ctx.drawImage(tail(c), (TAIL - long) * 2, 0, long * 2, 5, x - long, y - 1.25, long, 2.5);
       ctx.fillStyle = c;
       ctx.beginPath(); ctx.arc(x, y, 3.6 + Math.sin(now * 8 + d.y) * 0.5, 0, 7); ctx.fill();
       if (d.ms > 1000 && d.x < 0.9 && !(labelled.get(d.key) || []).some((o) => Math.abs(o - x) < 76)) {
@@ -83,6 +108,7 @@
       if (d.x >= 1) { const l = lanes.get(d.key); if (l) { l.glow = 1; l.bad = !d.ok; } }
     }
     dots = dots.filter((d) => d.x < 1);
+    return glows || dots.length > 0 || [...lanes.values()].some((l) => l.glow);
   });
 
   function takeTelemetry(t) {
@@ -133,7 +159,7 @@
       const mem = m?.cgroup?.max_mb ? (m.rss_mb / m.cgroup.max_mb) * 100 : NaN;
       row.append(gauge(s.writer?.busy_pct_1m, "Database writer", "busy, last minute", s.writer?.busy_pct_1m > 80), gauge(mem, "Memory", m?.cgroup ? `${(m.rss_mb / 1024).toFixed(1)} of ${Math.round(m.cgroup.max_mb / 1024)} GB` : "not reported", mem > 85));
       if (Number.isFinite(cpu)) row.append(gauge(cpu, "Host CPU", "alarm at 85%", cpu > 85));
-      fill("service", row, el("p", "vz-line", `Up ${V.ago(s.uptime_seconds * 1000)} · release ${s.release}`));
+      fill("service", row, el("p", "vz-line", `Up ${V.ago(s.uptime_seconds * 1000)} · release ${s.release}${V.age(live) > 60_000 ? ` · seen ${V.ago(V.age(live))} ago` : ""}`));
     }
     if (s && view === "api") {
       const wait = (s.writer?.waits_5m || []).map((x) => ({ label: x.label, value: x.total_ms / Math.max(1, x.count), text: `${time(x.total_ms / Math.max(1, x.count))} / ${time(x.max_ms)}`, bad: x.max_ms > 5000 }));
@@ -155,18 +181,20 @@
     }
   }
 
-  let missing = false;
-  V.poll(3000, async () => {
-    // Before the release that has the route, ask once a minute instead of every 3 seconds.
-    if (missing && Date.now() % 60_000 > 4000) return;
+  let missing = false, again = 0;
+  V.poll(POLL_MS, async () => {
+    // Before the release that has the route, ask once a minute.
+    if (missing && performance.now() < again) return;
     try {
       takeTelemetry(await V.getJson("/api/v1/telemetry/live", 8000));
       missing = false;
       V.connection(true, "Live");
     } catch (e) {
       missing = e.status === 404;
-      if (!missing) V.connection(false, "No answer, trying again");
-      else fallback();
+      again = performance.now() + 60_000;
+      if (missing) return fallback();
+      V.connection(false, "No answer, trying again");
+      throw e;
     }
   });
   V.poll(10_000, async () => {

@@ -8,7 +8,8 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
-pub const ROUTES: &[Route] = &[plain("GET", "/api/v1/telemetry/live", Lane::Read, telemetry_live)];
+pub const PATH: &str = "/api/v1/telemetry/live";
+pub const ROUTES: &[Route] = &[plain("GET", PATH, Lane::Read, telemetry_live)];
 
 /// One point of a series, in seconds, and how many of them are kept: ten minutes.
 const STEP_SECS: i64 = 10;
@@ -183,10 +184,13 @@ pub(crate) fn note_mcp(app: &App, name: &'static str, method: &'static str, ms: 
 
 fn telemetry_live(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     public_read(ctx, c)?;
-    let now = ctx.now();
-    let t = ctx.app.state.get(Telemetry::default);
+    Ok(Reply::json(200, &body(&ctx.app)).header("cache-control", "no-store"))
+}
+
+pub fn body(app: &App) -> Value {
+    let (now, t) = (app.host.now(), app.state.get(Telemetry::default));
     let (api, mcp) = (t.api.lock().to_json(now), t.mcp.lock().to_json(now));
-    Ok(Reply::json(200, &json!({ "schema": "shrincs-live-telemetry/1", "generated_at": js::iso(now), "api": api, "mcp": mcp })).header("cache-control", "no-store"))
+    json!({ "schema": "shrincs-live-telemetry/1", "generated_at": js::iso(now), "api": api, "mcp": mcp })
 }
 
 #[cfg(test)]

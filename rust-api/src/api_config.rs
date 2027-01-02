@@ -113,6 +113,8 @@ pub struct Outside {
     pub github_api: Option<Base>,
     /// https://codeload.github.com, where GitHub sends a request for a tarball.
     pub github_downloads: Option<Base>,
+    /// https://avatars.githubusercontent.com, for `avatars`.
+    pub github_avatars: Option<Base>,
     pub sign_in: Option<SignIn>,
     /// GITHUB_APP_READ_TOKEN: a fixed token for public reads, before the broker's.
     pub read_token: Option<String>,
@@ -145,6 +147,8 @@ pub struct Settings {
     pub fixed_now: Option<Ms>,
     /// READ_WORKERS other than 0: snapshots are built beside the requests.
     pub snapshots_aside: bool,
+    /// LIVE_AHEAD other than 0: the answers of the live pages are made beside the requests (`live_ahead`).
+    pub live_ahead: bool,
     /// MAX_CONNECTIONS: more wait in the listen queue.
     pub max_connections: usize,
     /// SQLITE_WAL_AUTOCHECKPOINT: `PRAGMA wal_autocheckpoint` in pages; None leaves SQLite's 1000. With 0 nothing but Litestream
@@ -193,7 +197,7 @@ fn outside(env: &Env) -> Result<Outside, String> {
     };
     let ssr_assets = if real && env.get("SSR_ASSETS_POLL").is_none_or(|v| v != "0") { ssr_assets_source(env, ssr_metadata)? } else { None };
     Ok(Outside {
-        github_api, github_downloads: base("GITHUB_DOWNLOAD_BASE", false)?, sign_in, lambda, broker, broker_reporter_mode, read_token: env.get("GITHUB_APP_READ_TOKEN").filter(|t| !t.is_empty()).cloned(), ssr_assets, proxy,
+        github_api, github_avatars: base("GITHUB_AVATAR_BASE", false)?, github_downloads: base("GITHUB_DOWNLOAD_BASE", false)?, sign_in, lambda, broker, broker_reporter_mode, read_token: env.get("GITHUB_APP_READ_TOKEN").filter(|t| !t.is_empty()).cloned(), ssr_assets, proxy,
     })
 }
 
@@ -291,6 +295,7 @@ pub fn load_api_config(env: &Env, log: &dyn Fn(&str)) -> Result<Settings, String
         export_dir: env.get("EXPORT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from),
         ssr_assets_path: env.get("SSR_ASSETS_PATH").filter(|d| !d.is_empty()).map(PathBuf::from),
         fixed_now: env.get("FIXED_NOW").map(|s| js::parse_date(s).ok_or("invalid environment variable FIXED_NOW")).transpose()?,
+        live_ahead: env.get("LIVE_AHEAD").is_none_or(|v| v != "0"),
         snapshots_aside: env.get("READ_WORKERS").is_none_or(|v| v != "0"),
         max_connections: number(env, "MAX_CONNECTIONS", |n| n.fract() == 0.0 && (1.0..=100_000.0).contains(&n))?.map_or(800, |n| n as usize),
         sqlite_wal_autocheckpoint,

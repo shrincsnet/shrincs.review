@@ -38,12 +38,13 @@ describe("live views", () => {
     }
   });
 
-  it("asks for the operator feed and for avatars only on the local cockpit", () => {
+  it("asks for the operator feed only on the local cockpit, and for profile pictures only on its own origin", () => {
     for (const src of [swarm, telemetry]) {
       for (const line of src.split("\n").filter((l) => l.includes("/ops.json"))) expect(line).toMatch(/^\s*if \(V\.isLocal\)/);
     }
-    expect(swarm.indexOf("V.isLocal && Number.isInteger(id)")).toBeGreaterThan(0);
-    expect(swarm.indexOf("/avatar/")).toBeGreaterThan(swarm.indexOf("V.isLocal && Number.isInteger(id)"));
+    expect(common).toContain('base: isLocal ? "/avatar/" : "/api/v1/avatars/"');
+    expect(common).toContain("if (!Number.isInteger(id)) return;");
+    for (const src of [common, swarm, telemetry]) expect(src).not.toMatch(/githubusercontent|\.src = [`"']https?:/);
     for (const m of pages.swarm.matchAll(/<article[^>]*data-ops-only[^>]*>/g)) expect(m[0]).toContain("hidden");
   });
 
@@ -51,6 +52,21 @@ describe("live views", () => {
     const server = readFileSync(join(__dirname, "../../scripts/ops/cockpit.ts"), "utf8");
     expect(server).not.toMatch(/\bi-[0-9a-f]{8,}\b|"E[A-Z0-9]{12,}"|\b\d{12}\b/);
     expect(server).toContain('.listen(PORT, "127.0.0.1"');
+  });
+
+  it("stays within the public limit of an address with three visible tabs (policy/protocol.yaml)", () => {
+    const ms = (name: string, src: string) => Number(new RegExp(`${name} = ([\\d_]+)`).exec(src)![1]!.replace("_", ""));
+    const perMinute = 60_000 / ms("EVENTS_MS", swarm) + 60_000 / ms("STATUS_MS", swarm) + 60 / 20 + 60 / 90;
+    expect(perMinute * 3).toBeLessThanOrEqual(120);
+    expect((60_000 / ms("POLL_MS", telemetry) + 6) * 3).toBeLessThanOrEqual(120);
+  });
+
+  it("measures the page only after it changed, never for each frame", () => {
+    for (const src of [swarm, telemetry]) {
+      const draw = src.slice(src.indexOf("V.stage("), src.indexOf("\n  });\n", src.indexOf("V.stage(")));
+      expect(draw.length).toBeGreaterThan(500);
+      expect(draw).not.toMatch(/getBoundingClientRect|offset(Left|Top|Width|Height)|scroll(Left|Width|Height)|getComputedStyle/);
+    }
   });
 
   it("says that the dots are real events and honours reduced motion", () => {

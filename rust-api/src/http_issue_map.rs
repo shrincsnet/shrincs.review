@@ -56,6 +56,11 @@ fn tasks_map(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     private(&build_open_tasks_map(ctx, &viewer_with_aliases(ctx, c)?, None)?)
 }
 
+/// The body of `tasks_map` for a caller without a session or a query.
+pub fn anonymous_map(ctx: &Ctx) -> Res<std::sync::Arc<[u8]>> {
+    Ok(private(&build_open_tasks_map(ctx, &CallerFilterInput::default(), None)?)?.body)
+}
+
 fn tasks_search(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     let mut caller = viewer(ctx, c)?;
     let status = c.query("status").filter(|s| !s.is_empty()).map(str::to_owned);

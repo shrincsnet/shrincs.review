@@ -18,6 +18,8 @@ const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
 // ---- the outside ----------------------------------------------------------------------------------------------------------------------
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\npicture";
+
 /// GitHub and Lambda in one. Each device code signs in a person of its own, old enough for a first lease.
 #[derive(Default)]
 struct World {
@@ -63,6 +65,10 @@ async fn outside(w: Arc<World>) -> Fake {
                 }
             }
             (p, _) if p.starts_with("/2015-03-31/functions/reviewer/") => status(202),
+            (p, _) if p.starts_with("/u/1001") => Answer::Http(200, vec![], PNG.to_vec()),
+            (p, _) if p.starts_with("/u/1002") => Answer::Http(200, vec![("content-type", "image/png".into())], b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()),
+            (p, _) if p.starts_with("/u/1003") => Answer::Http(200, vec![], [PNG, &vec![0; 70_000]].concat()),
+            (p, _) if p.starts_with("/u/1004") => Answer::Http(302, vec![("location", "/u/1001".into())], vec![]),
             (_, Some("commits/main")) => ok(json!({ "sha": main.map_or(A.to_owned(), |m| m.0), "commit": { "committer": { "date": "2026-12-14T00:00:00Z" } } })),
             (_, Some(p)) if p.starts_with("commits/") => ok(json!({ "sha": &p[8..] })),
             (_, Some(p)) if p.starts_with("compare/") => ok(json!({ "status": "diverged" })),
@@ -89,7 +95,7 @@ struct Api {
 
 fn environment(tmp: &Temp) -> Env {
     [("CONTENT_ROOT", tmp.join("rel/content").to_str().unwrap()), ("DB_PATH", tmp.join("api.sqlite").to_str().unwrap()), ("API_PORT", "0"), ("INTERNAL_HMAC_KEY", "hmac"), ("ADDRESS_HASH_KEY", "addr"),
-        ("BOT_REQUEST_KEY", "bot")].iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        ("BOT_REQUEST_KEY", "bot"), ("LIVE_AHEAD", "0")].iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
 }
 /// Every client on.
 fn wired(env: &mut Env, base: &str, state: &Path) {
@@ -845,6 +851,126 @@ async fn live_telemetry_counts_answers_by_route_template() {
     for hidden in [lease.as_str(), token.as_str(), "4711", "/internal", "/admin"] {
         assert!(!text.contains(hidden), "{hidden} is in the public telemetry");
     }
+    api.stop().await;
+}
+
+/// The live pages get prepared answers: new audit entries with their lease at once, the status without a new build for each
+/// request, and what goes wrong without a delay. Each answer still costs the address one of its reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prepared_live_answers() {
+    use shrincs_api::turns::Class;
+    let mut api = Start::new(2).set("LIVE_AHEAD", "1").go().await;
+    let token = api.sign_in().await;
+    let read = async |path: &str| answer(api.get(path).await).await;
+    // The map's index has the titles and topics.
+    assert_eq!(read("/api/v1/tasks/map?x=1").await.0, 200);
+    let (_, before) = read("/api/v1/telemetry/events").await;
+    let seq = before["latest_seq"].as_i64().unwrap();
+    let lease = claim(&api, &token, 0).await;
+    let t = Instant::now();
+    let event = loop {
+        let (status, body) = read(&format!("/api/v1/telemetry/events?after={seq}")).await;
+        assert_eq!((status, &body["schema"], &body["complete"]), (200, &json!("shrincs-live-events/1"), &json!(true)), "{body}");
+        if let Some(e) = body["events"].as_array().unwrap().iter().find(|e| e["op"] == "lease.issue") { break e.clone() }
+        assert!(t.elapsed() < Duration::from_secs(5), "no event: {body}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!((&event["object"], &event["actor"]), (&json!(lease), &json!("user-1")), "{event}");
+    let l = &event["lease"];
+    assert_eq!((&l["id"], &l["task"], &l["holder"], &l["holder_login"], &l["state"]), (&json!(lease), &json!("TASK-000500"), &json!(1001), &json!("user-1"), &json!("active")), "{event}");
+    assert!((l["title"].is_string() || l["title"]["_untrusted"] == true) && l["issued_at"].is_string() && l["agent_declared"]["tool"] == "test-agent", "{event}");
+    assert!(!event.to_string().contains(&token) && event.get("data").is_none() && event.get("reason").is_none(), "{event}");
+    let refused = read("/api/v1/telemetry/events?after=1%20OR%201").await;
+    assert_eq!((refused.0, refused.1["error"].as_str()), (400, Some("invalid-input")), "{refused:?}");
+
+    // One status for many requests, past the 2 s that the memo alone would keep it.
+    let made = async || read("/api/v1/status/live").await.1["generated_at"].clone();
+    let t = Instant::now();
+    let first = made().await;
+    while made().await == first {
+        assert!(t.elapsed() < Duration::from_secs(30), "the status is never made again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let second = made().await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(made().await, second);
+    // A refused write shows at once.
+    let server = api.server.upgrade().unwrap();
+    {
+        let _slots: Vec<_> = std::iter::from_fn(|| server.turns.admit(Class::Assign)).collect();
+        for _ in 0..2 { assert_eq!(api.post("/api/v1/leases/claim", Some(&token), agent("TASK-000501")).await.0, 503); }
+    }
+    assert_eq!(read("/api/v1/status/live").await.1["service"]["components"][0]["state"], "degraded");
+    drop(server);
+
+    // The same map as the handler makes, with the same headers. A session or a query goes to the handler.
+    let map = api.get("/api/v1/tasks/map").await;
+    assert_eq!((map.headers()["cache-control"].to_str().unwrap(), map.headers()["vary"].to_str().unwrap()), ("no-store", "Authorization, Cookie"));
+    let own = answer(api.request(Method::GET, "/api/v1/tasks/map", None, None).header("cookie", "a=b").send().await.unwrap()).await.1;
+    let map = answer(map).await.1;
+    assert!(map["areas"].is_array() && map.as_object().unwrap().keys().eq(own.as_object().unwrap().keys()));
+
+    // 30 at once and no more for one address, whichever of them it asks for.
+    let mut codes = vec![];
+    for n in 0..40 {
+        let path = ["/api/v1/telemetry/events", "/api/v1/status/live", "/api/v1/telemetry/live", "/api/v1/tasks/map"][n % 4];
+        codes.push(api.http.get(format!("http://{}{path}", api.addr)).header("x-forwarded-for", "192.0.2.7").send().await.unwrap().status().as_u16());
+    }
+    assert!(codes[..30].iter().all(|c| *c == 200) && codes[30..].contains(&429), "{codes:?}");
+    assert!(api.stop().await < Duration::from_secs(5));
+    assert!(api.server.upgrade().is_none());
+}
+
+/// Without the loops the events route answers from the database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_events_without_preparation() {
+    let mut api = Start::new(1).go().await;
+    let token = api.sign_in().await;
+    let lease = claim(&api, &token, 0).await;
+    let (status, body) = answer(api.get("/api/v1/telemetry/events").await).await;
+    let last = body["events"].as_array().unwrap().iter().find(|e| e["op"] == "lease.issue").unwrap();
+    assert_eq!((status, &last["lease"]["id"]), (200, &json!(lease)), "{body}");
+    let (_, body) = answer(api.get(&format!("/api/v1/telemetry/events?after={}", body["latest_seq"])).await).await;
+    assert_eq!((&body["events"], &body["complete"]), (&json!([]), &json!(true)));
+    api.stop().await;
+}
+
+/// Pictures of known people only, from one host, once, and only when they are small pictures.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn avatars_of_known_people() {
+    let asked = |api: &Api| api.outside.requests().iter().filter(|r| r.path.starts_with("/u/")).count();
+    let mut off = Start::new(0).go().await;
+    off.sign_in().await;
+    assert_eq!(off.get("/api/v1/avatars/1001").await.status(), 404);
+    assert_eq!(asked(&off), 0);
+    off.stop().await;
+
+    let world: Arc<World> = Arc::default();
+    let pictures = outside(world.clone()).await;
+    let mut api = Start::new(0).set("GITHUB_AVATAR_BASE", &pictures.base).go().await;
+    let asked = || pictures.requests().iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+    // Nobody here has signed in yet.
+    assert_eq!(api.get("/api/v1/avatars/1001").await.status(), 404);
+    for bad in ["0", "01001", "-1", "1001.png", "9999999999999", "..%2Fx", "https:%2F%2Fexample.com"] {
+        assert!(matches!(api.get(&format!("/api/v1/avatars/{bad}")).await.status().as_u16(), 400 | 404), "{bad}");
+    }
+    assert!(asked().is_empty());
+    for _ in 0..4 { api.sign_in().await; }
+    let all = futures_util::future::join_all((0..8).map(|_| api.get("/api/v1/avatars/1001"))).await;
+    for r in all {
+        assert_eq!(r.status(), 200);
+        let header = |k: &str| r.headers()[k].to_str().unwrap().to_owned();
+        assert_eq!((header("content-type").as_str(), header("x-content-type-options").as_str()), ("image/png", "nosniff"));
+        assert!(header("cache-control").starts_with("public, max-age=86400"));
+        assert_eq!(r.bytes().await.unwrap(), PNG);
+    }
+    assert_eq!(asked().len(), 1, "{:?}", asked());
+    assert!(asked()[0].starts_with("/u/1001"));
+    // An SVG that calls itself a PNG, one that is too large, and a redirect, each asked for once.
+    for id in [1002, 1003, 1004, 1002, 1003, 1004] {
+        assert_eq!(api.get(&format!("/api/v1/avatars/{id}")).await.status(), 404, "{id}");
+    }
+    assert_eq!(asked().len(), 4, "{:?}", asked());
     api.stop().await;
 }
 

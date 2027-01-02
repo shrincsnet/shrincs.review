@@ -59,7 +59,7 @@ Read by neither server, only by `hostctl`, `install.sh` or Litestream: `PLATFORM
 
 | Variable | Difference in Rust | On the host |
 |---|---|---|
-| `GITHUB_WEB_BASE`, `GITHUB_API_BASE`, `GITHUB_DOWNLOAD_BASE`, `LAMBDA_BASE`, `AWS_METADATA_BASE`, `ALLOW_REAL_CLIENTS` | Only in Rust. Without them the service behind each is off, some of them without an error | `start.sh` sets them |
+| `GITHUB_WEB_BASE`, `GITHUB_API_BASE`, `GITHUB_DOWNLOAD_BASE`, `GITHUB_AVATAR_BASE`, `LAMBDA_BASE`, `AWS_METADATA_BASE`, `ALLOW_REAL_CLIENTS` | Only in Rust. Without them the service behind each is off, some of them without an error | `start.sh` sets them |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Needed only when `GITHUB_WEB_BASE` is set; always in TypeScript | Set |
 | `AWS_REGION` | Must be set when `LAMBDA_BASE` is | Set; `start.sh` stops without it |
 | `AWS_ACCESS_KEY_ID` and the like | Ignored when `AWS_METADATA_BASE` is set: always the role of the instance | Not set |
@@ -67,6 +67,7 @@ Read by neither server, only by `hostctl`, `install.sh` or Litestream: `PLATFORM
 | `CONTENT_ROOT` | Required; TypeScript has a default | The unit sets it |
 | `HOST` | 127.0.0.1 by default, not 0.0.0.0 | The unit sets 0.0.0.0 |
 | `READ_WORKERS` | `0` affects only the building of snapshots, not MCP searches | Not set |
+| `LIVE_AHEAD` | Only in Rust: `0` stops making the answers of the live pages beside the requests, and each request makes its own | Not set |
 | `MAX_CONNECTIONS` | Only in Rust: 800 open connections, more wait | Not set |
 | `SQLITE_WAL_AUTOCHECKPOINT` | Only in Rust: pages of WAL at which SQLite checkpoints by itself. `0` leaves it to Litestream alone, and the WAL then grows while Litestream is down | Not set: 1000 |
 | `FIXED_NOW` | Only in Rust: stops the clock | `start.sh` removes it |

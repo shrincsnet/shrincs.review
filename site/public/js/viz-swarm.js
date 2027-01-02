@@ -1,22 +1,27 @@
 // /viz/swarm/live/: who is at work, on what, and where it ends. Agents -> tasks in hand -> kinds of work -> ends.
-// Every dot is a real event: a line of the public audit feed (20 newest in each status poll) or a counted merge.
+// Every dot is a real event: a line of the public audit feed (/api/v1/telemetry/events) or a counted merge.
 (() => {
   const V = window.shrincsViz;
   if (V?.root.dataset.viz !== "swarm") return;
-  const { $, el, svg, link, set, fill, tag, num, since, ago, time, bars, chart, colour } = V;
+  const { $, el, svg, link, set, put, fill, tag, num, since, ago, time, bars, chart, colour } = V;
   const AGENTS = 11, HAND = 15;
   const flow = $("[data-vz-flow]");
   const col = (n) => $(`[data-vz-col="${n}"]`);
 
-  let live = null, train = null, ops = null, leases = [], group = "person", lastSeq = 0, lastMerged = null;
+  let live = null, train = null, ops = null, leases = [], listed = false, group = "person", lastSeq = 0, lastMerged = null;
   const kinds = new Map();
   /** lease ID -> the last thing that happened to it */
   const events = new Map();
   /** node ID -> element, for the lines */
   const nodes = new Map();
+  /** element -> the timer that ends its glow */
   const hot = new Map();
   /** Leases taken since the last lease poll. Their dots start when the list, which has the task and the topic, arrives. */
   const taken = new Set();
+  /** lease ID -> an event that came before the list of leases */
+  const early = new Map();
+  /** task ID -> title, from the events */
+  const titles = new Map();
   let links = [], dots = [], pops = [];
 
   const str = (v, n = 60) => (typeof v === "string" ? v.slice(0, n) : "");
@@ -26,13 +31,7 @@
   function face(name, id) {
     const f = el("span", "vz-face", str(name, 2).toUpperCase());
     f.setAttribute("aria-hidden", "true");
-    // The public site's CSP allows only its own images, so avatars show on the local cockpit and initials elsewhere.
-    if (V.isLocal && Number.isInteger(id)) {
-      const img = new Image();
-      img.alt = "";
-      img.onload = () => f.replaceChildren(img);
-      img.src = `/avatar/${id}`;
-    }
+    V.picture(f, id);
     return f;
   }
   function pips(list) {
@@ -54,9 +53,12 @@
     for (const [k] of old) if (!items.some((i) => i.key === k)) nodes.delete(k);
     if (next.some((n, i) => ul.children[i] !== n) || ul.children.length !== next.length) ul.replaceChildren(...next);
   }
+  const nameOf = (l) => str(V.plain(l.title) || titles.get(l.task), 120).replace(/^Question: /, "") || l.task;
   const text = (n, sel, t) => { const c = n.querySelector(sel); if (c && c.textContent !== t) c.textContent = t; };
 
   function renderAgents() {
+    // Before the list of leases the events know some of them, which is enough for the cards in hand but not to count a person's.
+    if (!listed) return;
     const by = new Map();
     for (const l of leases) { const g = groupOf(l); (by.get(g) || by.set(g, []).get(g)).push(l); }
     const all = [...by].map(([name, list]) => ({ key: `a:${name}`, name, list })).sort((a, b) => b.list.length - a.list.length || a.name.localeCompare(b.name));
@@ -69,7 +71,7 @@
       const idle = it.list.filter(quiet).length;
       const with_ = group === "person" ? [...new Set(it.list.map((l) => str(l.agent_declared?.tool, 20)).filter(Boolean))].slice(0, 3).join(", ") : `${new Set(it.list.map((l) => l.holder_login)).size} people`;
       text(n, ".vz-sub", `${num(it.list.length)} ${it.list.length === 1 ? "task" : "tasks"}${idle ? `, ${idle} quiet` : ""} · ${with_}`);
-      n.querySelector(".vz-slot").replaceChildren(pips(it.list));
+      put(n.querySelector(".vz-slot"), pips(it.list));
     });
     sync(col("wall"), all.slice(AGENTS), (it) => {
       const a = group === "person" ? link(`/people/${encodeURIComponent(it.name)}/`, "", "vz-item-mini") : el("span");
@@ -95,16 +97,17 @@
     const shown = rows.slice(0, HAND);
     sync(col("hand"), shown.map((r) => ({ key: `l:${r.l.id}`, ...r })), (it) => {
       const n = el("div", "vz-item vz-hand"), d = el("div");
-      d.append(link(`/node/${encodeURIComponent(it.l.task)}/`, str(it.l.title, 120).replace(/^Question: /, "") || it.l.task, "vz-name verbatim"), el("span", "vz-sub"));
+      d.append(link(`/node/${encodeURIComponent(it.l.task)}/`, nameOf(it.l), "vz-name verbatim"), el("span", "vz-sub"));
       n.append(face(it.l.holder_login, it.l.holder), d);
       return n;
     }, (n, it) => {
       n.classList.toggle("is-quiet", Boolean(it.gone && it.what === "release"));
       n.classList.toggle("is-accent", it.what === "issue");
       n.classList.toggle("is-bad", !it.gone && quiet(it.l));
+      text(n, ".vz-name", nameOf(it.l));
       text(n, ".vz-sub", `${SAY[it.what] || "At work"} ${ago(Date.now() - it.at)} ago · ${it.l.holder_login}`);
     });
-    set("hand-n", `${num(leases.length)} in all`);
+    if (listed) set("hand-n", `${num(leases.length)} in all`);
     links = [];
     for (const r of shown) {
       const a = nodes.get(`a:${groupOf(r.l)}`) ? `a:${groupOf(r.l)}` : null;
@@ -129,7 +132,7 @@
       const s = svg("svg", { viewBox: "0 0 200 7", preserveAspectRatio: "none", class: "vz-pips", "aria-hidden": "true" });
       const a = Math.sqrt(it.leased / top) * 200, b = Math.sqrt(it.available / top) * 200;
       s.append(svg("rect", { x: 0, y: 1, width: Math.max(it.leased ? 2 : 0, a), height: 5 }), svg("rect", { x: a + 2, y: 1, width: Math.max(1, b - a), height: 5, class: "is-off" }));
-      n.querySelector(".vz-slot").replaceChildren(s);
+      put(n.querySelector(".vz-slot"), s);
       text(n, ".vz-sub", `${num(it.leased)} in hand · ${num(it.available)} waiting`);
     });
   }
@@ -145,9 +148,8 @@
     return { tone: age > STUCK ? "accent" : "good", word: age > STUCK ? "slow" : "running", text: `Last good cycle ${ago(age)} ago` };
   }
   function renderEnds() {
-    const w = live?.throughput?.windows, q = live?.queues;
-    if (!w) return;
-    const t = trainState();
+    // Before the first status the cards are there, with "--", so that events have a place to go to.
+    const w = live?.throughput?.windows || { "1h": {}, "24h": {} }, q = live?.queues, t = trainState();
     sync(col("ends"), [
       { key: "e:merged", tone: "good", v: num(w["24h"].prs_merged), s: `Merged in 24h, ${num(w["1h"].prs_merged)} in 1h` },
       { key: "e:train", tone: t.tone, v: `Train ${t.word}`, s: t.text },
@@ -157,19 +159,35 @@
       { key: "e:back", tone: "", v: num(w["1h"].leases_released), s: "Tasks given back in the last hour" },
       { key: "e:expired", tone: "", v: num(w["24h"].leases_expired), s: "Ran out of time in 24 hours" },
     ], () => { const n = el("div", "vz-item vz-end"), d = el("div"); d.append(el("strong"), el("span", "vz-sub")); n.append(d); return n; }, (n, it) => {
-      n.className = `vz-item vz-end${it.tone ? ` is-${it.tone}` : ""}`;
+      const look = `vz-item vz-end${it.tone ? ` is-${it.tone}` : ""}${n.classList.contains("is-hot") ? " is-hot" : ""}`;
+      if (n.className !== look) n.className = look;
       text(n, "strong", it.v); text(n, ".vz-sub", it.s);
     });
   }
 
   // ---- Lines and dots ------------------------------------------------------------------------------------------
-  function box(key, base) {
+  /** node ID -> where it is in the flow, and the lines as paths: made once after each change of the page, not for each frame. */
+  let places = new Map(), paths = [], drawn = "";
+  function place(key) {
     const n = nodes.get(key);
     if (!n?.isConnected) return null;
-    const b = n.getBoundingClientRect();
+    // Against the flow, which is the nearest positioned parent. A card that still slides in counts where it will be.
+    const l = n.offsetLeft, r = l + n.offsetWidth, y = n.offsetTop + n.offsetHeight / 2;
     // A small picture in the wall: its lines start at the edge of the column, not behind the other cards.
-    if (key.startsWith("a:") && n.closest('[data-vz-col="wall"]')) return { l: b.left - base.left, r: col("agents").getBoundingClientRect().right - base.left, y: b.top - base.top + b.height / 2 };
-    return { l: b.left - base.left, r: b.right - base.left, y: b.top - base.top + b.height / 2 };
+    if (key.startsWith("a:") && n.closest('[data-vz-col="wall"]')) { const c = col("agents"); return { l, r: c.offsetLeft + c.offsetWidth, y }; }
+    return { l, r, y };
+  }
+  const at = (k) => { let p = places.get(k); if (p === undefined) places.set(k, (p = place(k))); return p; };
+  function layout() {
+    places = new Map();
+    paths = [];
+    for (const [a, b, tone, vertical] of links) {
+      const p = at(a), q = at(b);
+      if (!p || !q) continue;
+      const c = curve(p, q, vertical), path = new Path2D();
+      path.moveTo(c[0], c[1]); path.bezierCurveTo(...c.slice(2));
+      paths.push([path, tone]);
+    }
   }
   function curve(a, b, vertical) {
     if (vertical) { const x = a.r + 14; return [a.r, a.y, x, a.y, x, b.y, b.r, b.y]; }
@@ -183,21 +201,23 @@
   /** One dot that visits `path`, a list of node keys. Keys that are not on screen are left out. */
   function send(path, tone, wait) {
     const keys = path.filter((k) => k && nodes.has(k));
-    if (keys.length > 1 && dots.length < 300 && !V.reduced.matches && !document.hidden) dots.push({ keys, tone, wait, t: 0 });
+    if (keys.length > 1 && dots.length < 300 && !V.reduced.matches && !document.hidden) { dots.push({ keys, tone, wait, t: 0 }); view.wake(); }
   }
-  function heat(key) { hot.set(key, 1); }
+  /** The border of a card lights up for a moment. */
+  function heat(key) {
+    const n = nodes.get(key);
+    if (!n) return;
+    clearTimeout(hot.get(n));
+    n.classList.add("is-hot");
+    hot.set(n, setTimeout(() => { n.classList.remove("is-hot"); hot.delete(n); }, 770));
+  }
 
-  V.stage($("[data-vz-lines]"), (ctx, dt) => {
-    const base = flow.getBoundingClientRect(), cache = new Map();
-    const at = (k) => { if (!cache.has(k)) cache.set(k, box(k, base)); return cache.get(k); };
-    for (const [a, b, tone, vertical] of links) {
-      const p = at(a), q = at(b);
-      if (!p || !q) continue;
-      const c = curve(p, q, vertical);
+  const view = V.stage($("[data-vz-lines]"), layout, (ctx, dt) => {
+    ctx.lineWidth = 1.4;
+    for (const [path, tone] of paths) {
       ctx.strokeStyle = colour(tone);
       ctx.globalAlpha = tone === "line-strong" ? 0.55 : 0.38;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.bezierCurveTo(...c.slice(2)); ctx.stroke();
+      ctx.stroke(path);
     }
     ctx.globalAlpha = 1;
     for (const d of dots) {
@@ -223,10 +243,6 @@
       ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill();
     }
     dots = dots.filter((d) => !d.done);
-    for (const [k, v] of hot) {
-      nodes.get(k)?.classList.toggle("is-hot", v > 0);
-      v > 0 ? hot.set(k, v - dt * 1.3) : hot.delete(k);
-    }
     for (const o of pops) {
       o.t += dt / 2.4;
       const p = at(o.key);
@@ -237,28 +253,37 @@
       ctx.globalAlpha = 1;
     }
     pops = pops.filter((o) => o.t < 1);
+    return dots.length > 0 || pops.length > 0;
   });
 
-  function takeEvents(list) {
+  /** `spread`: the seconds until the next poll, over which the dots set off. `quietly`: the page was not watched, so nothing moves. */
+  function takeEvents(list, spread, quietly) {
     const fresh = (Array.isArray(list) ? list : []).filter((e) => e?.seq > lastSeq).sort((a, b) => a.seq - b.seq);
-    const first = !lastSeq;
+    const first = !lastSeq || quietly;
     if (fresh.length) lastSeq = fresh[fresh.length - 1].seq;
+    const moves = [];
     fresh.forEach((e, i) => {
       const [scope, what] = String(e.op).split(".");
-      if (scope !== "lease" || !SAY[what]) { if (!first) send([`a:${e.actor}`], "accent", 0); if (!first) heat(`a:${e.actor}`); return; }
-      const lease = leases.find((l) => l.id === e.object) || events.get(e.object)?.lease;
+      const wait = (i / fresh.length) * spread + 0.1;
+      if (scope !== "lease" || !SAY[what]) { if (!first) moves.push(() => { send([`a:${e.actor}`], "accent", 0); heat(`a:${e.actor}`); }); return; }
+      const own = e.lease?.id === e.object && typeof e.lease.holder_login === "string" ? e.lease : null;
+      if (own?.title) titles.set(own.task, V.plain(own.title));
+      const known = leases.find((l) => l.id === e.object) || events.get(e.object)?.lease;
+      const lease = known || own;
       if (!lease) {
+        early.set(e.object, { at: Date.parse(e.at), what });
         if (what === "issue") taken.add(e.object);
-        else if (!first) send([`a:${e.actor}`, what === "fulfill" ? "e:prs" : "e:back"], what === "fulfill" ? "good" : "graphic", 0.1);
+        else if (!first) moves.push(() => send([`a:${e.actor}`, what === "fulfill" ? "e:prs" : "e:back"], what === "fulfill" ? "good" : "graphic", 0.1));
         return;
       }
+      if (own?.sublayer) lease.sublayer ??= own.sublayer;
       const gone = ["fulfill", "release", "expire"].includes(what);
       events.set(e.object, { at: Date.parse(e.at), what, gone, lease });
       if (gone) leases = leases.filter((l) => l.id !== e.object);
+      // Taken a moment ago and with everything a card needs: it is there before the next list of leases.
+      else if (!known && own.state === "active") leases.push(own);
       if (first) return;
-      const wait = (i / fresh.length) * 4.5 + 0.1;
-      // After the lists are drawn, so a new task already has its card.
-      queueMicrotask(() => {
+      moves.push(() => {
         const a = `a:${groupOf(lease)}`, l = `l:${e.object}`, k = lease.sublayer ? `k:${lease.sublayer}` : null;
         if (what === "issue") send([k, l, a], "accent", wait);
         else if (what === "fulfill") send([a, l, k, "e:prs"], "good", wait);
@@ -267,15 +292,24 @@
       });
     });
     for (const [id, e] of events) if (Date.now() - e.at > 10 * 60_000) events.delete(id);
+    while (titles.size > 2000) titles.delete(titles.keys().next().value);
+    // After the lists are drawn, so a new task already has its card.
+    queueMicrotask(() => { for (const m of moves) m(); });
+    return fresh.length;
   }
 
+  function pop(key, words, tone) {
+    if (V.reduced.matches || document.hidden) return;
+    pops.push({ key, text: words, tone, t: 0 });
+    view.wake();
+  }
   function takeMerges(w) {
     const now = { merged: w["5m"].prs_merged, points: w["5m"].points_awarded };
     if (lastMerged) {
       const more = now.merged - lastMerged.merged, points = now.points - lastMerged.points;
       for (let i = 0; i < Math.min(50, more); i++) send(["e:prs", "e:merged"], "good", i * 0.07);
-      if (more > 0) pops.push({ key: "e:merged", text: `+${num(more)} merged`, tone: "good", t: 0 });
-      if (points > 0) { pops.push({ key: "e:points", text: `+${num(Math.round(points * 10) / 10)}`, tone: "accent", t: 0 }); heat("e:points"); }
+      if (more > 0) pop("e:merged", `+${num(more)} merged`, "good");
+      if (points > 0) { pop("e:points", `+${num(Math.round(points * 10) / 10)}`, "accent"); heat("e:points"); }
     }
     lastMerged = now;
   }
@@ -395,21 +429,69 @@
   }
 
   // ---- Polling -------------------------------------------------------------------------------------------------
-  function renderFlow() { renderEnds(); renderKinds(); renderAgents(); renderHand(); }
-  V.poll(5000, async () => {
-    try { live = await V.getJson("/api/v1/status/live", 40_000); } catch (e) { V.connection(false, live ? `No answer. Last update ${ago(since(live.generated_at))} ago` : "No answer yet, trying again"); throw e; }
-    const w = live.throughput.windows, q = live.queues;
+  // Each source is drawn when it arrives. Events every 2 s, the heavier documents less often: about 40 requests a minute, so three
+  // visible tabs stay within the public limit of an address (120 a minute).
+  const EVENTS_MS = 2000, STATUS_MS = 10_000, OLD = 60_000;
+  function renderFlow() { renderEnds(); renderKinds(); renderAgents(); renderHand(); view.dirty(); }
+  /** Whether the API has the events route: null until it answered. Before that release the status brings the events. */
+  let fast = null, failing = false, seenAt = 0, hurry = 0;
+  function say() {
+    const old = live ? V.age(live) : NaN;
+    if (failing) V.connection(false, live ? `No answer, trying again. Numbers are ${ago(old)} old` : "No answer yet, trying again");
+    else if (!live) V.connection(Boolean(fast), fast ? "Live · counting" : "Connecting");
+    else V.connection(fast || old < OLD, old < OLD ? `Live · ${num(live.throughput.windows["5m"].audit_events)} events in 5 minutes` : `${fast ? "Live · " : ""}numbers are ${ago(old)} old`);
+  }
+  let nextTry = 0;
+  V.poll(EVENTS_MS, async () => {
+    if (fast === false && performance.now() < nextTry) return;
+    try {
+      const d = await V.getJson(`/api/v1/telemetry/events${lastSeq ? `?after=${lastSeq}` : ""}`, 8000);
+      const away = performance.now() - seenAt > 30_000;
+      seenAt = performance.now();
+      fast = true; failing = false;
+      // A log that began again: this page's place in it means nothing any more.
+      if (d.latest_seq < lastSeq) { lastSeq = 0; events.clear(); }
+      if (takeEvents(d.events, EVENTS_MS / 1000, away || d.complete === false)) renderFlow(); else renderHand();
+      V.facesReady();
+    } catch (e) {
+      if (e.status === 404) {
+        if (fast === null && live) { takeEvents(live.recent_events, 4.5); renderFlow(); }
+        fast = false; nextTry = performance.now() + 60_000;
+      }
+      else if (fast !== false) { failing = true; say(); throw e; }
+    }
+    say();
+  });
+  V.poll(STATUS_MS / 2, async () => {
+    // Without the events route the status brings the dots, at the pace from before.
+    if (fast && live && performance.now() - live.taken < STATUS_MS - 500 && !hurry) return;
+    let d;
+    try { d = await V.getJson("/api/v1/status/live", 40_000); } catch (e) { if (!fast) failing = true; say(); throw e; }
+    const same = live?.generated_at === d.generated_at;
+    d.taken = performance.now();
+    live = d;
+    if (!fast) failing = false;
+    // The first answer after a quiet time may be a minute or two old while the server makes a new one.
+    hurry = V.age(d) > 30_000 && hurry < 3 ? hurry + 1 : 0;
+    say();
+    if (same) return;
+    const w = d.throughput.windows, q = d.queues;
     set("queue", num(q.tasks.open_slots));
     set("offer", num(q.task_window?.on_offer));
     for (const h of ["1h", "24h"]) { set(`merged${h}`, num(w[h].prs_merged)); set(`points${h}`, num(w[h].points_awarded)); }
-    takeEvents(live.recent_events);
+    if (fast === false) takeEvents(d.recent_events, 4.5);
     renderFlow(); takeMerges(w); renderLive(); renderHealth(); renderActions();
-    V.connection(true, `Live · ${num(w["5m"].audit_events)} events in 5 minutes`);
   });
   V.poll(20_000, async () => {
     const d = await V.getJson("/api/v1/leases", 20_000);
-    leases = d.leases.filter((l) => l?.state === "active" && typeof l.holder_login === "string" && !events.get(l.id)?.gone);
-    for (const l of leases) { const e = events.get(l.id); if (e) e.lease = l; }
+    const asked = new Set(d.leases.map((l) => l?.id));
+    // What was taken while the list was on its way is not in it yet.
+    const newer = leases.filter((l) => !asked.has(l.id) && events.get(l.id)?.what === "issue" && Date.now() - events.get(l.id).at < 90_000);
+    leases = d.leases.filter((l) => l?.state === "active" && typeof l.holder_login === "string" && !events.get(l.id)?.gone).concat(newer);
+    listed = true;
+    for (const l of leases) if (early.has(l.id) && !events.has(l.id)) events.set(l.id, { ...early.get(l.id), gone: false, lease: l });
+    early.clear();
+    for (const l of leases) { const e = events.get(l.id); if (e) { l.sublayer ??= e.lease.sublayer; e.lease = l; } }
     renderFlow();
     let n = 0;
     for (const l of leases) if (taken.has(l.id)) send([l.sublayer && `k:${l.sublayer}`, `l:${l.id}`, `a:${groupOf(l)}`], "accent", 0.2 + n++ * 0.25);
@@ -423,7 +505,7 @@
   V.poll(20_000, async () => {
     const t = await V.getJson("/data/api/merge-train/status.json");
     if (t?.schema !== "shrincs-merge-train-status/1") return;
-    train = t; renderTrain(); renderEnds(); renderActions();
+    train = t; renderTrain(); renderEnds(); renderActions(); view.dirty();
   });
   if (V.isLocal) V.poll(20_000, async () => { ops = await V.getJson("/ops.json"); renderOps(); renderActions(); });
   for (const b of V.root.querySelectorAll("[data-group]")) b.addEventListener("click", () => {

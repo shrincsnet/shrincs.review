@@ -24,7 +24,7 @@
 use crate::{
     api_config::Settings, api_workers::{Fault, Hooks, Job, Jobs, Listener, Syncing, Work, start_api_workers}, app::{self, Call, Lane, Stopped, refusal}, autoreview, aws::{Lambda, system_now}, checker::loader,
     contentsync::{ContentSync, ContentSyncOptions, GitHubContentFetcher, LoadRepo, Log}, context::{App, AssignRound, CallError, Content, Ctx, DiskLoader, Flags, Host, Outbound}, db::{Db, DbOptions, Shared, open_db_with, open_reader},
-    github::{GITHUB_TIMEOUT, HttpGitHubClient}, http_boundary::{self as http, INTERNAL_BODY_LIMIT, PUBLIC_BODY_LIMIT, RawRequest, Reply}, http_client::{Http, Stop},
+    github::{GITHUB_TIMEOUT, HttpGitHubClient}, http_boundary::{self as http, INTERNAL_BODY_LIMIT, PUBLIC_BODY_LIMIT, RawRequest, Reply}, http_client::{Http, Stop, read_small, send, within},
     issuefiler::{Broker, BrokerIssueFiler, ISSUE_FILER_TIMEOUT, ReadCredential}, js, mutation_boundary::{self, Door, at_the_door}, leases::{self, apply_worker_outage_grace}, links, people::record_throughput_changes, pr_reconcile::{self, CheckedAt, GitHubPullReader, reconcile_prs},
     snapshot::export_data, snapshot_service::SnapshotService, tasks::import_repo, prepared, turns::{self, Class, Turns, class_of}, util::{ApiError, Category, Error, Res},
 };
@@ -74,12 +74,14 @@ pub struct Clients {
     issue_filer: Option<BrokerIssueFiler>,
     pull_reader: Option<GitHubPullReader>,
     reviewer: Option<Arc<Lambda>>,
+    avatars: Option<(Http, crate::http_client::Base)>,
     /// Set once the app exists. Weak: it holds the app, which holds this.
     content_sync: OnceLock<Weak<ContentSync>>,
 }
 
 /// How long the API waits for the invoke of one automatic review.
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(10);
+const AVATAR_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Clients {
     /// Waits for an answer, but not beyond the begin of a shutdown: an answer that comes then is not used either.
@@ -116,6 +118,14 @@ impl Clients {
                     },
                     || CallError::Pending,
                 );
+            }
+            ("avatars", "get") => {
+                let (Some((http, base)), Some(id)) = (&self.avatars, args.first().and_then(Value::as_i64)) else { return Err(NONE) };
+                let get = within(AVATAR_TIMEOUT, async {
+                    let answer = send(http.request(reqwest::Method::GET, &base.at(&format!("/u/{id}?s=80&v=4")))).await?;
+                    if answer.status() != 200 { Ok(Value::Null) } else { read_small(answer, crate::avatars::MAX_BYTES).await.map(|b| crate::avatars::encoded(&b)) }
+                });
+                return self.until_stop(async { get.await.map_err(|_| CallError::Pending) }, || CallError::Pending);
             }
             ("contentSync", "trigger") => {
                 let sha = args.first().and_then(Value::as_str).map(str::to_owned);
@@ -168,7 +178,7 @@ const DOORS: usize = 4;
 const DOOR_TIME: Duration = Duration::from_secs(5);
 
 /// Counts the handlers, also those whose client is gone.
-struct Active(Arc<watch::Sender<usize>>);
+pub(crate) struct Active(Arc<watch::Sender<usize>>);
 impl Active {
     fn enter(count: &Arc<watch::Sender<usize>>) -> Active {
         count.send_modify(|n| *n += 1);
@@ -529,6 +539,22 @@ impl Server {
         }).await;
     }
 
+    /// Runs `f` with a reader beside the requests, unless the server stops. The shutdown waits for it.
+    pub(crate) async fn on_reader(self: &Arc<Self>, f: impl FnOnce(&Ctx) + Send + 'static) {
+        let Some(active) = self.working() else { return };
+        let Ok(permit) = self.reads.acquire().await.map(|p| p.forget()).map(|()| Permit(self.clone(), |s| &s.reads)) else { return };
+        let this = self.clone();
+        let _ = spawn_blocking(move || {
+            let (_active, _held) = (active, permit);
+            f(&this.app.ctx(this.reader()));
+        }).await;
+    }
+    /// While it lives the shutdown waits. None when the server stops.
+    pub(crate) fn working(&self) -> Option<Active> {
+        let active = Active::enter(&self.active);
+        (!self.stop.stopped()).then_some(active)
+    }
+
     /// Answers a request and counts it, with its time, for the public telemetry (`telemetry.rs`).
     pub async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Answer {
         let route = self.app.route(req.method().as_str(), req.uri().path()).map(|m| m.route);
@@ -838,6 +864,7 @@ fn clients(s: &mut Settings, stop: &Stop, hooks: &Hooks, log: &Log) -> Result<(C
         issue_filer: broker.filter(|_| s.issue_filer_absence.is_none()).zip(api.clone()).map(|(broker, api)| BrokerIssueFiler { http: http.clone(), api, repo: repo.clone(), broker, timeout: ISSUE_FILER_TIMEOUT, mode: o.broker_reporter_mode }),
         // Needs a read credential: anonymous reads are too few to spend here.
         pull_reader: read.clone().zip(api.clone()).map(|(credential, api)| GitHubPullReader { http: http.clone(), api, repo: repo.clone(), credential, timeout: GITHUB_TIMEOUT }),
+        avatars: o.github_avatars.take().map(|base| (http.clone(), base)),
         reviewer: lambda.filter(|_| s.auto_review.is_some()),
     };
     let fetcher = api.map(|api| Arc::new(GitHubContentFetcher::new(http, api, &repo, read, Duration::from_secs(30))) as Arc<dyn crate::contentsync::ContentFetcher>);
@@ -1032,18 +1059,26 @@ pub async fn serve(mut s: Settings, parts: Parts, signal: impl Future<Output = &
     if let Some(source) = ssr_assets {
         crate::node_ssr::spawn_ssr_assets_poller(server.app.clone(), source, ssr_assets_proxy, log.clone(), stop.clone());
     }
-    let snapshot_stop = stop.clone();
+    let (snapshot_stop, live_stop) = (stop.clone(), stop.clone());
     let workers = start_api_workers(jobs, listener.clone(), (hooks, kicks), stop);
     log(&format!("task api listening on {}:{}", s.hostname, listener.addr.port()));
     (parts.listening)(listener.addr, &server);
     // The first build takes longest: nobody should wait for it. Keep it warm in the background thereafter.
     SnapshotService::begin(&server.app);
     let snapshot_refresher = server.app.snapshots.get().map(|_| SnapshotService::spawn_refresher(server.app.clone(), snapshot_stop));
+    let ahead = match s.live_ahead.then(|| crate::db::open_reader(&s.db_path)) {
+        Some(Ok(reader)) => crate::live_ahead::spawn(&server, reader, &live_stop),
+        _ => vec![],
+    };
     let name = signal_seen.wait_for(Option::is_some).await.ok().and_then(|s| *s).unwrap_or("closed");
     watching.abort();
     if let Some(refresher) = snapshot_refresher {
         refresher.abort();
         let _ = refresher.await;
+    }
+    for task in ahead {
+        task.abort();
+        let _ = task.await;
     }
     bye(name);
     let clean = workers.shutdown().await;

@@ -201,6 +201,18 @@ pub async fn read(response: Response) -> Result<Vec<u8>, Fault> {
     Ok(out)
 }
 
+/// A body of at most `most` bytes. A longer one is a `Fault::Body`, and is not read to its end.
+pub async fn read_small(response: Response, most: usize) -> Result<Vec<u8>, Fault> {
+    let (mut out, mut body) = (vec![], response.bytes_stream());
+    while let Some(chunk) = body.next().await {
+        out.extend_from_slice(&chunk.map_err(|_| Fault::Body)?);
+        if out.len() > most {
+            return Err(Fault::Body);
+        }
+    }
+    Ok(out)
+}
+
 /// A body that is no JSON is a `Fault::Body`.
 pub async fn read_json(response: Response) -> Result<Value, Fault> {
     js::parse(&js::from_utf8(&read(response).await?)).ok_or(Fault::Body)

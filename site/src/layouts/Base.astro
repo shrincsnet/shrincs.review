@@ -23,13 +23,15 @@ interface Props {
   /** Extra external scripts from /public (CSP script-src 'self'; no inline scripts). */
   scripts?: string[];
   feed?: { href: string; title: string };
+  /** A link-preview image of its own, 1200x630, from scripts/brand/generate.ts. Without it the page has the site's. */
+  share?: { image: `/og-live-${string}.png`; alt: string };
   /**
    * Canonical address when it is not the page's own: a site path such as "/about/#independence", or an absolute
    * URL. The old About sub-pages use it to point at their section of /about/. og:url follows it.
    */
   canonical?: string;
 }
-const { title, description, noindex = false, scripts = [], feed, canonical: canonicalProp } = Astro.props;
+const { title, description, noindex = false, scripts = [], feed, share, canonical: canonicalProp } = Astro.props;
 const path = Astro.url.pathname;
 const activeEntry = entryFor(path);
 const activeId = activeEntry?.id ?? null;
@@ -39,8 +41,8 @@ const fullTitle = title === "shrincs.review" ? title : `${title} · shrincs.revi
 // scripts/brand/generate.ts (1200x630, see site/brand/).
 const canonical = canonicalProp ? (/^https?:\/\//.test(canonicalProp) ? canonicalProp : `${config.siteOrigin}${canonicalProp}`) : `${config.siteOrigin}${path}`;
 const shareDescription = description ?? "Open security review of SHRINCS";
-const ogImage = `${config.siteOrigin}/og.png`;
-const ogImageAlt = "shrincs.review: Open security review of SHRINCS";
+const ogImage = `${config.siteOrigin}${share?.image ?? "/og.png"}`;
+const ogImageAlt = share?.alt ?? "shrincs.review: Open security review of SHRINCS";
 ---
 <!doctype html>
 <html lang="en" data-theme="dark">

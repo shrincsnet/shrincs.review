@@ -36,8 +36,15 @@
     if (n.textContent !== text) n.textContent = text;
     n.classList.toggle("is-bad", Boolean(bad));
   };
-  const fill = (id, ...nodes) => $(`[data-vz-body="${id}"]`)?.replaceChildren(...nodes);
-  const tag = (id, word, tone) => $(`[data-vz-tag="${id}"]`)?.replaceChildren(el("span", `tag ${tone === "good" ? "tag-good" : tone === "bad" ? "tag-bad" : "tag-state"}`, word));
+  /** Puts `nodes` into `box`, unless it looks like that already: then nothing is laid out or painted, and focus and selection stay. */
+  function put(box, ...nodes) {
+    if (!box) return;
+    const old = box.childNodes;
+    if (old.length === nodes.length && nodes.every((n, i) => n instanceof Node && n.isEqualNode(old[i]))) return;
+    box.replaceChildren(...nodes);
+  }
+  const fill = (id, ...nodes) => put($(`[data-vz-body="${id}"]`), ...nodes);
+  const tag = (id, word, tone) => put($(`[data-vz-tag="${id}"]`), el("span", `tag ${tone === "good" ? "tag-good" : tone === "bad" ? "tag-bad" : "tag-state"}`, word));
 
   function ago(ms) {
     if (!Number.isFinite(ms)) return "--";
@@ -91,58 +98,117 @@
   }
 
   let colours = {};
+  const redraw = [];
   function readColours() {
     const s = getComputedStyle(document.documentElement);
     colours = Object.fromEntries(["paper", "panel", "line", "line-strong", "ink", "muted", "accent", "good", "bad", "graphic"].map((k) => [k, s.getPropertyValue(`--color-${k}`).trim() || "gray"]));
+    for (const again of redraw) again();
   }
   readColours();
   new MutationObserver(readColours).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-  /** A canvas that covers its parent. `draw(ctx, dt, now)` runs for each frame while it can be seen. */
-  function stage(canvas, draw) {
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    let raf = 0, last = 0, seen = true;
-    const size = () => {
-      const box = canvas.parentElement, dpr = Math.min(2, devicePixelRatio || 1);
-      const w = Math.round(box.scrollWidth * dpr), h = Math.round(box.scrollHeight * dpr);
+  /**
+   * A canvas that covers its parent. `draw(ctx, dt, now)` runs once for each `wake()` and goes on for as long as it returns true.
+   * The page is measured (`layout()`, before the next frame) only after `dirty()` or a change of size, never for each frame.
+   */
+  function stage(canvas, layout, draw) {
+    const ctx = canvas.getContext("2d"), box = canvas.parentElement;
+    let raf = 0, last = 0, seen = true, stale = true, w = 0, h = 0, dpr = 1;
+    const measure = () => {
+      stale = false;
+      dpr = Math.min(2, devicePixelRatio || 1);
+      w = Math.round(box.scrollWidth * dpr); h = Math.round(box.scrollHeight * dpr);
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
+      layout();
     };
     const frame = (now) => {
       raf = 0;
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      size();
-      draw(ctx, dt, now / 1000);
-      if (!reduced.matches) start();
+      const dt = last ? Math.min(0.05, (now - last) / 1000) : 1 / 60;
+      if (stale) measure();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const more = draw(ctx, dt, now / 1000) && !reduced.matches;
+      last = more ? now : 0;
+      if (more) wake();
     };
-    const start = () => { if (!raf && seen && !document.hidden) raf = requestAnimationFrame(frame); };
-    new IntersectionObserver(([e]) => { seen = e.isIntersecting; start(); }).observe(canvas.parentElement);
-    new ResizeObserver(start).observe(canvas.parentElement);
-    document.addEventListener("visibilitychange", start);
-    reduced.addEventListener("change", start);
-    start();
-    return start;
+    const wake = () => { if (ctx && !raf && seen && !document.hidden) raf = requestAnimationFrame(frame); };
+    const dirty = () => { stale = true; wake(); };
+    new IntersectionObserver(([e]) => { seen = e.isIntersecting; wake(); }).observe(box);
+    new ResizeObserver(dirty).observe(box);
+    document.fonts?.ready.then(dirty);
+    document.addEventListener("visibilitychange", wake);
+    reduced.addEventListener("change", wake);
+    redraw.push(wake);
+    wake();
+    return { wake, dirty };
   }
 
+  /** How old an answer was when it was sent, by the server's own clock: its `generated_at` against the Date header. */
+  const ages = new WeakMap();
+  const age = (body) => { const a = ages.get(body); return a ? a.age + performance.now() - a.at : NaN; };
   async function getJson(url, ms = 15_000) {
     const res = await fetch(url, { credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(ms) });
-    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
-    return res.json();
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status, after: Number(res.headers.get("retry-after")) * 1000 || 0 });
+    const body = await res.json(), sent = Date.parse(res.headers.get("date") || "") - Date.parse(body?.generated_at);
+    if (body && typeof body === "object") ages.set(body, { age: Math.max(0, sent || 0), at: performance.now() });
+    return body;
   }
-  /** Runs `task` now and again `ms` after each end. Waits while the page is hidden, and longer after each failure. */
+  /**
+   * Runs `task` now and again `ms` after each end, or after the time that it returns. Waits while the page is hidden and goes on
+   * at once when it is shown again. After each failure it waits longer, and as long as the server asks for.
+   */
   function poll(ms, task) {
-    let failed = 0;
+    let failed = 0, due = 0, timer = 0, busy = false;
     const run = async () => {
-      if (!document.hidden) {
-        try { await task(); failed = 0; } catch { failed = Math.min(5, failed + 1); }
-      }
-      setTimeout(run, ms * (1 + failed));
+      if (busy || document.hidden) return;
+      busy = true;
+      clearTimeout(timer);
+      let next = ms;
+      try { next = (await task()) || ms; failed = 0; } catch (e) { failed = Math.min(5, failed + 1); next = Math.max(ms * (1 + failed), Math.min(120_000, e?.after || 0)); }
+      busy = false;
+      due = performance.now() + next;
+      timer = setTimeout(run, next);
     };
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && performance.now() >= due) void run(); });
     void run();
   }
+
+  /** The text of a title from the API. What a contributor wrote comes in an envelope. */
+  function plain(v) {
+    const t = typeof v === "string" ? v : v?._untrusted === true && typeof v.content === "string" ? v.content : "";
+    return t.replace(/<<<(END_)?UNTRUSTED_[^>]*>>>/g, "").trim();
+  }
+
+  /**
+   * Profile pictures, from this site only (its CSP allows no other): the cockpit's or the API's. An API or a host without them is
+   * asked for three at most, and the initials stay.
+   */
+  const faces = { base: isLocal ? "/avatar/" : "/api/v1/avatars/", on: isLocal, tried: 0, waiting: [] };
+  function loadFace(f, id, done) {
+    const img = new Image();
+    img.alt = "";
+    img.decoding = "async";
+    img.onload = () => { f.replaceChildren(img); done?.(true); };
+    img.onerror = () => done?.(false);
+    img.src = faces.base + id;
+  }
+  function picture(f, id) {
+    if (!Number.isInteger(id)) return;
+    if (faces.on) loadFace(f, id); else if (faces.waiting && faces.waiting.length < 500) faces.waiting.push([f, id]);
+  }
+  /** Called when the API is known to be new enough. */
+  function facesReady() {
+    const next = !faces.on && !faces.busy && faces.waiting?.shift();
+    if (!next) return;
+    faces.busy = true;
+    loadFace(...next, (ok) => {
+      faces.busy = false;
+      if (ok) { faces.on = true; for (const [f, id] of faces.waiting) loadFace(f, id); faces.waiting = null; }
+      else if (++faces.tried >= 3) faces.waiting = null;
+      else facesReady();
+    });
+  }
+
   function connection(ok, text) {
     set("conn", text);
     const dot = $('[data-vz="dot"]');
@@ -157,5 +223,5 @@
     full.addEventListener("click", () => (document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen()));
   }
 
-  window.shrincsViz = { root, $, num, since, el, svg, link, set, fill, tag, ago, time, bars, gauge, chart, stage, getJson, poll, connection, isLocal, reduced, colour: (k) => colours[k] };
+  window.shrincsViz = { root, $, num, since, el, svg, link, set, put, fill, tag, ago, time, bars, gauge, chart, stage, getJson, age, poll, plain, picture, facesReady, connection, isLocal, reduced, colour: (k) => colours[k] };
 })();

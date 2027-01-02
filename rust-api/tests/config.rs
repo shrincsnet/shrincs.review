@@ -59,7 +59,7 @@ fn sqlite_readers_env_validation() {
 #[test]
 fn real_addresses_are_refused() {
     let real = [("GITHUB_API_BASE", "https://api.github.com"), ("GITHUB_WEB_BASE", "https://github.com"), ("LAMBDA_BASE", "https://lambda.us-east-1.amazonaws.com"),
-        ("AWS_METADATA_BASE", "http://169.254.169.254"), ("GITHUB_DOWNLOAD_BASE", "https://codeload.github.com")];
+        ("AWS_METADATA_BASE", "http://169.254.169.254"), ("GITHUB_DOWNLOAD_BASE", "https://codeload.github.com"), ("GITHUB_AVATAR_BASE", "https://avatars.githubusercontent.com")];
     for (name, value) in real {
         assert_eq!(error(load(checkout(), &[(name, value)])), format!("{name} is not on 127.0.0.1: set ALLOW_REAL_CLIENTS=1 to allow that"));
         assert!(error(load(checkout(), &[(name, value), ("ALLOW_REAL_CLIENTS", "yes")])).contains("ALLOW_REAL_CLIENTS=1"));

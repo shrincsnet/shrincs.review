@@ -40,7 +40,9 @@ test("every built page has link-preview tags, an absolute https og:image and can
     };
     for (const k of REQUIRED) one(k);
     const image = one("og:image");
-    if (!/^https:\/\/[^/]+\/og\.png$/.test(image)) problems.push(`${rel}: og:image ${image}`);
+    // The three live views have a card of their own.
+    const card = /^\/viz\/(swarm|api|mcp)\/live\//.exec(rel)?.[1];
+    if (!/^https:\/\/[^/]+\//.test(image) || new URL(image).pathname !== (card ? `/og-live-${card}.png` : "/og.png")) problems.push(`${rel}: og:image ${image}`);
     if (one("twitter:image") !== image) problems.push(`${rel}: twitter:image differs from og:image`);
     if (one("twitter:card") !== "summary_large_image") problems.push(`${rel}: twitter:card`);
     if (one("og:image:width") !== "1200" || one("og:image:height") !== "630") problems.push(`${rel}: og:image size`);
@@ -56,7 +58,7 @@ test("every built page has link-preview tags, an absolute https og:image and can
 });
 
 test("the share image and icons are served", async ({ request }) => {
-  for (const [path, type] of [["/og.png", "image/png"], ["/favicon-32.png", "image/png"], ["/apple-touch-icon.png", "image/png"], ["/favicon.svg", "image/svg+xml"]]) {
+  for (const [path, type] of [["/og.png", "image/png"], ...["swarm", "api", "mcp"].map((v) => [`/og-live-${v}.png`, "image/png"]), ["/favicon-32.png", "image/png"], ["/apple-touch-icon.png", "image/png"], ["/favicon.svg", "image/svg+xml"]]) {
     const res = await request.get(path!);
     expect(res.status(), path).toBe(200);
     expect(res.headers()["content-type"], path).toContain(type!);

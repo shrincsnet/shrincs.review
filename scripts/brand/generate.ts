@@ -1,4 +1,5 @@
-// Brand assets for the static site: the share image (og.png, 1200x630) and the icon set (favicon.svg,
+// Brand assets for the static site: the share image (og.png, 1200x630), a card of its own for each live view
+// (og-live-{swarm,api,mcp}.png, the same size) and the icon set (favicon.svg,
 // favicon-32.png, apple-touch-icon.png), plus site/brand/og.svg as the design reference.
 //
 // The share image is the site's own look: its dark background, its title and tagline, and the drawing of the home
@@ -84,28 +85,45 @@ const arch: Pt[] = [...arc(1.5, -2.5, 1.5, 1.5, 2, 4), [3, 0]];
 const GLYPH_PATHS: Record<string, Pt[][]> = {
   " ": [],
   ".": [dot(0, 0)],
+  ",": [[[0.35, -0.1], [0, 1.1]]],
+  a: [arc(1.5, -2, 1.5, 2, 0, 4), [[3, -4], [3, 0]]],
   c: [arc(1.5, -2, 1.5, 2, 0.55, 3.45)],
+  d: [arc(1.5, -2, 1.5, 2, 0, 4), [[3, -6], [3, 0]]],
   e: [[[0.05, -2], [3, -2], ...arc(1.5, -2, 1.5, 2, 4, 0.6).slice(1)]],
   f: [[[0.9, 0], [0.9, -4.6], ...arc(2, -4.6, 1.1, 1.1, 2, 3.6).slice(1)], [[0, -4], [2.3, -4]]],
+  g: [arc(1.5, -2, 1.5, 2, 0, 4), [[3, -4], [3, 0.5], ...arc(1.5, 0.5, 1.5, 1.5, 0, 1.65).slice(1)]],
   h: [[[0, -6], [0, 0]], arch],
   i: [[[0, -4], [0, 0]], dot(0, -5.7)],
+  k: [[[0, -6], [0, 0]], [[2.7, -4], [0, -1.5]], [[1, -2.4], [2.9, 0]]],
+  l: [[[0, -6], [0, 0]]],
+  m: [[[0, -4], [0, 0]], [...arc(1.25, -2.65, 1.25, 1.35, 2, 4), [2.5, 0]], [...arc(3.75, -2.65, 1.25, 1.35, 2, 4), [5, 0]]],
   n: [[[0, -4], [0, 0]], arch],
   o: [arc(1.5, -2, 1.5, 2, 0, 4)],
   p: [[[0, -4], [0, 2]], arc(1.5, -2, 1.5, 2, 0, 4)],
+  q: [arc(1.5, -2, 1.5, 2, 0, 4), [[3, -4], [3, 2]]],
   r: [[[0, -4], [0, 0]], arc(1.7, -2.4, 1.7, 1.6, 2, 3.55)],
   s: [sShape(1.4, 1.4, 4)],
   t: [[[0.9, -5.6], ...arc(1.9, -1, 1, 1, 2, 0.8)], [[0, -4], [2.2, -4]]],
   u: [[[0, -4], ...arc(1.5, -1.5, 1.5, 1.5, 2, 0)], [[3, -4], [3, 0]]],
   v: [[[0, -4], [1.5, 0], [3, -4]]],
   w: [[[0, -4], [1.1, 0], [2.2, -3.4], [3.3, 0], [4.4, -4]]],
+  x: [[[0, -4], [2.8, 0]], [[2.8, -4], [0, 0]]],
   y: [[[0, -4], [1.533, 0]], [[3, -4], [0.8, 2]]],
+  A: [[[0, 0], [2, -6], [4, 0]], [[0.7, -2.1], [3.3, -2.1]]],
   C: [arc(2.1, -3, 2.1, 3, 0.55, 3.45)],
+  E: [[[3, -6], [0, -6], [0, 0], [3, 0]], [[0, -3], [2.6, -3]]],
+  G: [[...arc(2.1, -3, 2.1, 3, 3.45, 0.45), [4.2, -2.6], [2.4, -2.6]]],
   H: [[[0, -6], [0, 0]], [[3.4, -6], [3.4, 0]], [[0, -3], [3.4, -3]]],
   I: [[[0, -6], [0, 0]]],
+  L: [[[0, -6], [0, 0], [2.9, 0]]],
+  M: [[[0, 0], [0, -6], [2.3, -2], [4.6, -6], [4.6, 0]]],
   N: [[[0, 0], [0, -6], [3.4, 0], [3.4, -6]]],
   O: [arc(2.1, -3, 2.1, 3, 0, 4)],
+  P: [[[0, 0], [0, -6], [1.8, -6], ...arc(1.8, -4.5, 1.6, 1.5, 3, 5).slice(1), [0, -3]]],
   R: [[[0, 0], [0, -6], [1.8, -6], ...arc(1.8, -4.5, 1.6, 1.5, 3, 5).slice(1), [0, -3]], [[1.8, -3], [3.4, 0]]],
   S: [sShape(1.7, 1.7, 6)],
+  T: [[[0, -6], [3.8, -6]], [[1.9, -6], [1.9, 0]]],
+  W: [[[0, -6], [1.5, 0], [3, -5], [4.5, 0], [6, -6]]],
 };
 
 function glyph(ch: string): Glyph {
@@ -208,6 +226,111 @@ export function ogScene(): Scene {
       text(TITLE, left + (titleStroke * titleScale) / 2, 250, titleScale, titleStroke, COLORS.ink),
       rect(left, 290, 96, 8, COLORS.accent),
       text(TAGLINE, left + (tagStroke * tagScale) / 2, 352, tagScale, tagStroke, COLORS.soft),
+    ],
+  };
+}
+
+// ---- cards of the live views --------------------------------------------------------------------------------
+// One for each of /viz/swarm/live/, /viz/api/live/ and /viz/mcp/live/: what that page draws, standing still. They show no
+// number, because a preview is kept for weeks and nothing on it may look like live data.
+
+/** Title and tagline of each card. Base.astro uses them for the image's alternative text. */
+export const LIVE_CARDS = {
+  swarm: { title: "Live swarm", tagline: "Who is at work, on what, now" },
+  api: { title: "Live API", tagline: "Each request, as it is answered" },
+  mcp: { title: "Live MCP", tagline: "Each tool call, as it is answered" },
+} as const;
+export type LiveView = keyof typeof LIVE_CARDS;
+
+const disc = (c: Pt, r: number, color: Rgb): Shape => ({ kind: "rect", x: c[0] - r, y: c[1] - r, w: 2 * r, h: 2 * r, r, color });
+const line = (paths: Pt[][], width: number, color: Rgb): Shape => ({ kind: "stroke", paths, width, color });
+/** `c` at a third over the background, as COLORS.path is for the accent. */
+const dim = (c: Rgb): Rgb => c.map((v, i) => Math.round(COLORS.bg[i]! + (v - COLORS.bg[i]!) * 0.34)) as Rgb;
+/** The curve of the page's lines: it leaves and arrives level. `part`: the stretch of it, 0 to 1. */
+function flow(a: Pt, b: Pt, part: Pt = [0, 1]): Pt[] {
+  const m = (b[0] - a[0]) / 2, out: Pt[] = [], n = 40;
+  for (let i = 0; i <= n; i++) {
+    const t = part[0] + ((part[1] - part[0]) * i) / n, u = 1 - t;
+    const k0 = u * u * u, k1 = 3 * u * u * t, k2 = 3 * u * t * t, k3 = t * t * t;
+    out.push([k0 * a[0] + k1 * (a[0] + m) + k2 * (b[0] - m) + k3 * b[0], k0 * a[1] + k1 * a[1] + k2 * b[1] + k3 * b[1]]);
+  }
+  return out;
+}
+/** A dot on its way from `a` to `b`, with the stretch behind it alight. */
+function mover(a: Pt, b: Pt, t: number, color: Rgb): Shape[] {
+  const tail = flow(a, b, [Math.max(0, t - 0.34), t]);
+  return [line([tail], 5, dim(color)), line([tail.slice(20)], 5, color), disc(tail.at(-1)!, 17, dim(color)), disc(tail.at(-1)!, 9, color)];
+}
+/** A card of the page: an outline with a coloured edge and two bars where the text is. */
+function card(x: number, y: number, w: number, h: number, edge: Rgb, long: number): Shape[] {
+  return [rect(x, y, w, h, COLORS.line), rect(x + 2, y + 2, w - 4, h - 4, COLORS.bg), rect(x, y, 6, h, edge), rect(x + 22, y + h / 2 - 12, (w - 44) * long, 7, COLORS.soft), rect(x + 22, y + h / 2 + 5, (w - 44) * long * 0.6, 7, COLORS.spent)];
+}
+
+/** People, the tasks in their hands, and where the work ends, with dots on the way. */
+function swarmShapes(): Shape[] {
+  const people: Pt[] = [0, 1, 2, 3, 4].map((k) => [690, 95 + k * 110]);
+  const tasks = [0, 1, 2, 3, 4, 5].map((k) => ({ x: 810, y: 50 + k * 92, w: 170, h: 62 }));
+  const ends = [0, 1, 2].map((k) => ({ x: 1070, y: 130 + k * 155, w: 90, h: 62 }));
+  const from = (k: number): Pt => [people[k]![0] + 26, people[k]![1]];
+  const left = (k: number): Pt => [tasks[k]!.x, tasks[k]!.y + 31], right = (k: number): Pt => [tasks[k]!.x + 170, tasks[k]!.y + 31];
+  const end = (k: number): Pt => [ends[k]!.x, ends[k]!.y + 31];
+  const held: Pt[] = [[0, 0], [0, 1], [1, 2], [2, 2], [2, 3], [3, 4], [4, 4], [4, 5]], sent: Pt[] = [[0, 0], [1, 0], [2, 1], [3, 1], [4, 1], [5, 2]];
+  const hue = [COLORS.accent, COLORS.ok, COLORS.ok, COLORS.accent, COLORS.ok, COLORS.spent];
+  return [
+    line([...held.map(([p, t]) => flow(from(p), left(t))), ...sent.map(([t, e]) => flow(right(t), end(e)))], 2.5, COLORS.line),
+    ...mover(left(0), from(0), 0.55, COLORS.accent), ...mover(from(2), left(3), 0.62, COLORS.accent), ...mover(from(4), left(4), 0.5, COLORS.ok),
+    ...mover(right(1), end(0), 0.66, COLORS.ok), ...mover(right(4), end(1), 0.7, COLORS.ok), ...mover(right(2), end(1), 0.45, COLORS.ok),
+    ...people.flatMap((p, k) => [disc(p, 26, k === 2 || k === 0 ? COLORS.accent : COLORS.line), disc(p, 23, COLORS.bg), disc([p[0], p[1] - 6], 7, COLORS.soft), rect(p[0] - 11, p[1] + 5, 22, 8, COLORS.soft)]),
+    ...tasks.flatMap((t, k) => card(t.x, t.y, t.w, t.h, hue[k]!, [0.9, 0.7, 1, 0.8, 0.95, 0.6][k]!)),
+    ...ends.flatMap((e, k) => card(e.x, e.y, e.w, e.h, [COLORS.ok, COLORS.ok, COLORS.spent][k]!, 1)),
+  ];
+}
+
+/** The lanes of the routes: each call crosses its lane, and the lamp at the end lights when it is answered. */
+function apiShapes(): Shape[] {
+  const x0 = 800, x1 = 1120, top = 90, step = 64, scale = 4, stroke = 0.7;
+  const calls: [string, number[], Rgb][] = [["GET", [0.35, 0.82], COLORS.ok], ["POST", [0.6], COLORS.ok], ["GET", [0.2], COLORS.ok], ["POST", [0.48], COLORS.accent], ["GET", [0.72], COLORS.ok], ["GET", [0.22, 0.64], COLORS.ok], ["POST", [0.86], COLORS.ok], ["GET", [0.42], COLORS.ok]];
+  return calls.flatMap(([method, at, color], k) => {
+    const y = top + k * step, lit = k === 2;
+    return [
+      text(method, x0 - 28 - textWidth(method) * scale, y + 3 * scale, scale, stroke, COLORS.soft),
+      line([[[x0, y], [x1, y]]], 2.5, COLORS.line),
+      ...(lit ? [disc([x1, y], 20, dim(COLORS.ok))] : []), disc([x1, y], lit ? 11 : 8, lit ? COLORS.ok : COLORS.spent),
+      ...at.flatMap((t) => mover([x0, y], [x1, y], t, color)),
+    ];
+  });
+}
+
+/** One agent and the tools it calls. */
+function mcpShapes(): Shape[] {
+  const hub: Pt = [770, 315], side = 92, tools = ["search", "get", "status", "context pack", "list findings"], scale = 3.2, stroke = 0.7;
+  const box = (k: number) => ({ x: 960, y: 62 + k * 110, w: 200, h: 66 });
+  const out: Pt = [hub[0] + side / 2, hub[1]], into = (k: number): Pt => [box(k).x, box(k).y + 33];
+  const calls: [number, number, Rgb][] = [[0, 0.62, COLORS.ok], [1, 0.84, COLORS.ok], [3, 0.7, COLORS.accent], [4, 0.66, COLORS.ok]];
+  return [
+    line(tools.map((_, k) => flow(out, into(k))), 2.5, COLORS.line),
+    ...calls.flatMap(([k, t, color]) => mover(out, into(k), t, color)),
+    ...node(hub, side, COLORS.path, { color: COLORS.accent, t: 4 }),
+    line([[[hub[0] - 20, hub[1] - 14], [hub[0] - 4, hub[1]], [hub[0] - 20, hub[1] + 14]], [[hub[0] + 4, hub[1] + 15], [hub[0] + 22, hub[1] + 15]]], 6, COLORS.accent),
+    ...tools.flatMap((name, k) => {
+      const b = box(k);
+      return [rect(b.x, b.y, b.w, b.h, COLORS.line), rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4, COLORS.bg), rect(b.x, b.y, 6, b.h, k === 3 ? COLORS.accent : COLORS.ok), text(name, b.x + 30, b.y + 33 + 2 * scale, scale, stroke, COLORS.ink)];
+    }),
+  ];
+}
+
+export function liveScene(view: LiveView): Scene {
+  const { width: w, height: h } = OG, { title, tagline } = LIVE_CARDS[view], left = 80;
+  const siteScale = 5, siteStroke = 0.7, titleScale = 11.5, titleStroke = 0.66, tagScale = 480 / (textWidth(LIVE_CARDS.mcp.tagline) + 0.72), tagStroke = 0.72;
+  return {
+    w, h, label: `${TITLE} ${title}: ${tagline}`,
+    shapes: [
+      rect(0, 0, w, h, COLORS.bg),
+      ...{ swarm: swarmShapes, api: apiShapes, mcp: mcpShapes }[view](),
+      text(TITLE, left + (siteStroke * siteScale) / 2, 205, siteScale, siteStroke, COLORS.soft),
+      text(title, left + (titleStroke * titleScale) / 2, 315, titleScale, titleStroke, COLORS.ink),
+      rect(left, 352, 96, 8, COLORS.accent),
+      text(tagline, left + (tagStroke * tagScale) / 2, 412, tagScale, tagStroke, COLORS.soft),
     ],
   };
 }
@@ -446,6 +569,7 @@ export function generate(): Map<string, Uint8Array> {
   return new Map<string, Uint8Array>([
     ["site/brand/og.svg", enc(toSvg(og))],
     ["site/public/og.png", png(og, 4)],
+    ...(Object.keys(LIVE_CARDS) as LiveView[]).map((v): [string, Uint8Array] => [`site/public/og-live-${v}.png`, png(liveScene(v), 4)]),
     ["site/public/favicon.svg", enc(toSvg(iconScene(32)))],
     ["site/public/favicon-32.png", png(iconScene(32), 8)],
     ["site/public/apple-touch-icon.png", png(iconScene(180), 8)],

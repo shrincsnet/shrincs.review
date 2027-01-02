@@ -199,6 +199,7 @@ describe("egress proxy allow-lists (03 §2.3 C; ADR 5002)", () => {
         "api.github.com",
         "github.com",
         "codeload.github.com", // content sync tarballs (ADR 0031)
+        "avatars.githubusercontent.com", // profile pictures: small images only, checked by the API (avatars.rs)
         "secretsmanager.us-east-1.amazonaws.com",
         "ssm.us-east-1.amazonaws.com",
         "ssmmessages.us-east-1.amazonaws.com",

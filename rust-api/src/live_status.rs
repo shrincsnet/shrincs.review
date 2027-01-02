@@ -3,7 +3,7 @@
 //! (never reads sessions, operator_audit, implementer_reservations, report notes, or raw errors).
 use crate::checker::packed_json::Json;
 use crate::{
-    autoreview::{DEFAULT_MAX_IN_FLIGHT, active_budget_cap, limits_resolved, runtime}, bugreport::BUGS_PER_DAY, checker::{derive::derive_all, follow_ups::follow_up_leads, model::{RecordFile, RepoContent}}, context::{Ctx, McpHealthStats, WriteErrorStats, WriteOverloadStats},
+    autoreview::{DEFAULT_MAX_IN_FLIGHT, active_budget_cap, limits_resolved, runtime}, bugreport::BUGS_PER_DAY, checker::{derive::derive_all, follow_ups::follow_up_leads, model::{RecordFile, RepoContent}}, context::{App, Ctx, McpHealthStats, WriteErrorStats, WriteOverloadStats},
     controls::{mode, pauses}, db::{Args, FromRow}, internal::queue_snapshot, js, latch::OneMaker, leases::{LeaseRow, effective_last_heartbeat_at, stuck_state}, questions::queue_policy, release::release_version, snapshot::protocol_info,
     task_catalog::Loose, tasks::{all_merged_slots, all_slot_counts, derive_ctx, live_state, memoized_reads}, util::{DAY, HOUR, MIN, Ms, Res, iso}, window::{task_window, window_status},
 };
@@ -682,9 +682,14 @@ fn build_live_status(ctx: &Ctx, overload: WriteOverloadStats, write_errors: Writ
 
 /// The last 20 audit entries, with logins for the people who acted.
 fn recent_events(ctx: &Ctx) -> Res<Vec<Value>> {
+    audit_events(ctx, 0, 20)
+}
+
+/// The newest `limit` audit entries after `after`, newest first, with the same public fields and logins.
+pub(crate) fn audit_events(ctx: &Ctx, after: i64, limit: usize) -> Res<Vec<Value>> {
     static PERSON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^u([0-9]+)$").unwrap());
     let id = |actor: &str| PERSON.captures(actor).and_then(|m| js::integer(Some(&js::num(js::to_number(&m[1])))));
-    let rows = ctx.db.all::<Value>("SELECT seq, at, actor, op, object, new_state FROM audit ORDER BY seq DESC LIMIT 20", [])?;
+    let rows = ctx.db.all::<Value>("SELECT seq, at, actor, op, object, new_state FROM audit WHERE seq > ?1 ORDER BY seq DESC LIMIT ?2", rusqlite::params![after, limit as i64])?;
     let ids: HashSet<i64> = rows.iter().filter_map(|e| id(e["actor"].as_str()?)).collect();
     let mut logins: HashMap<i64, String> = HashMap::new();
     if !ids.is_empty() {
@@ -719,16 +724,13 @@ struct Memoized {
     maker: OneMaker,
 }
 
-/// The JSON of GET /api/v1/status/live, memoized for 2 s with single-flight coalescing so concurrent polls share
-/// one build without holding reader connections, and made again when the clock moves backwards (in tests).
-pub fn live_status_bytes(ctx: &Ctx) -> Res<Arc<[u8]>> {
-    let memo = ctx.app.state.get(Memoized::default);
-    let kept = || {
-        let now = ctx.now();
-        let stats = ctx.app.write_overload_stats();
-        let errs = ctx.app.write_error_stats();
-        let mcp = ctx.app.mcp_health_stats();
-        memo.cached.lock().as_ref().filter(|s| {
+impl Memoized {
+    /// The kept status, unless the service became overloaded, began to fail or recovered since, or `young` refuses its time.
+    fn current(&self, app: &App, young: impl Fn(Ms) -> bool) -> Option<Arc<[u8]>> {
+        let stats = app.write_overload_stats();
+        let errs = app.write_error_stats();
+        let mcp = app.mcp_health_stats();
+        self.cached.lock().as_ref().filter(|s| {
             s.overload_since == stats.since
                 && s.overload_refusals == stats.refusals
                 && s.write_error_since == errs.since
@@ -737,9 +739,21 @@ pub fn live_status_bytes(ctx: &Ctx) -> Res<Arc<[u8]>> {
                 && s.mcp_rebuild_gen == mcp.rebuild_gen
                 && s.mcp_still_building_since == mcp.still_building_since
                 && s.mcp_still_building == mcp.still_building
-                && (0..TTL).contains(&(now - s.at))
+                && young(s.at)
         }).map(|s| s.body.clone())
-    };
+    }
+}
+
+/// The status that `live_ahead` keeps, whatever its age, which that module limits. It says when it was made (`generated_at`).
+pub(crate) fn ready(app: &App) -> Option<Arc<[u8]>> {
+    app.state.get(Memoized::default).current(app, |_| true)
+}
+
+/// The JSON of GET /api/v1/status/live, memoized for 2 s with single-flight coalescing so concurrent polls share
+/// one build without holding reader connections, and made again when the clock moves backwards (in tests).
+pub fn live_status_bytes(ctx: &Ctx) -> Res<Arc<[u8]>> {
+    let memo = ctx.app.state.get(Memoized::default);
+    let kept = || memo.current(&ctx.app, |at| (0..TTL).contains(&(ctx.now() - at)));
     memo.maker.get(ctx, "live status", kept, || {
         let now = ctx.now();
         let stats = ctx.app.write_overload_stats();

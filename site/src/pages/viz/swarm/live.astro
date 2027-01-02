@@ -4,7 +4,7 @@ import Base from "../../../layouts/Base.astro";
 import VizHead from "../../../components/VizHead.astro";
 const KPIS = [["queue", "Tasks in queue"], ["offer", "Available now"], ["runway", "Queue lasts"], ["leases", "In hand"], ["people", "People at work"], ["finish", "Finished, 1h"], ["merged1h", "Merged, 1h"], ["merged24h", "Merged, 24h"], ["points1h", "Points, 1h"], ["points24h", "Points, 24h"]];
 ---
-<Base title="Live swarm" description="Who is at work in the SHRINCS review now, on what, and where the work ends." scripts={["/js/viz-common.js", "/js/viz-swarm.js"]}>
+<Base title="Live swarm" description="Who is at work in the SHRINCS review now, on what, and where the work ends." share={{ image: "/og-live-swarm.png", alt: "Live swarm on shrincs.review: dots move between people, the tasks in their hands and where the work ends" }} scripts={["/js/viz-common.js", "/js/viz-swarm.js"]}>
   <div class="vz" data-viz="swarm">
     <VizHead title="Live swarm" view="swarm" />
     <dl class="vz-hud">{KPIS.map(([id, label]) => <div><dt>{label}</dt><dd data-vz={id}>--</dd></div>)}</dl>

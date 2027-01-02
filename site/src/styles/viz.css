@@ -41,8 +41,12 @@
   .vz-col h3 { margin: 0 0 10px; font-size: 15px; }
   .vz-col h3 span { font-weight: 400; color: var(--color-muted); }
   .vz-col > ul > li { margin: 0 0 8px; }
-  .vz-item { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); transition: border-color 300ms; }
-  .vz-item.is-hot { border-color: var(--color-accent); }
+  .vz-item { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); }
+  /* The border that lights up lies over the card and only its opacity changes: a change of the border's colour would paint the
+     whole flow again in each frame. The coloured edge of a card in hand stays as it is. */
+  .vz-item::after { content: ""; position: absolute; inset: -1px; border: 1px solid var(--color-accent); border-radius: 6px; opacity: 0; pointer-events: none; transition: opacity 300ms; }
+  .vz-item.is-hot::after { opacity: 1; }
+  .vz-hand::after, .vz-end::after { left: 0; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
   .vz-item > div { flex: 1; min-width: 0; }
   .vz-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 1.35; text-decoration: none; }
   .vz-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 1.45; color: var(--color-muted); }

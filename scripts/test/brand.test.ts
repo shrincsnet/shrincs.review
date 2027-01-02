@@ -2,11 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { COLORS, crc32, generate, MANIFEST, manifestText, OG, ROOT, sha256, ICON_TREE } from "../brand/generate.ts";
+import { COLORS, crc32, generate, LIVE_CARDS, MANIFEST, manifestText, OG, ROOT, sha256, ICON_TREE } from "../brand/generate.ts";
 
 // The brand assets are generated from committed geometry (scripts/brand/generate.ts). Running the generator here
 // (Node) must give the same bytes as the committed files written by `bun scripts/brand/generate.ts`.
 const files = generate();
+const LIVE = ["site/public/og-live-api.png", "site/public/og-live-mcp.png", "site/public/og-live-swarm.png"];
 
 function parsePng(b: Uint8Array) {
   const buf = Buffer.from(b);
@@ -33,11 +34,12 @@ describe("brand assets", () => {
 
   it("the committed manifest lists every generated file with its sha256", () => {
     expect(readFileSync(join(ROOT, MANIFEST), "utf8")).toBe(manifestText(files));
-    expect([...files.keys()].sort()).toEqual(["site/brand/og.svg", "site/public/apple-touch-icon.png", "site/public/favicon-32.png", "site/public/favicon.svg", "site/public/og.png"]);
+    expect([...files.keys()].sort()).toEqual(["site/brand/og.svg", "site/public/apple-touch-icon.png", "site/public/favicon-32.png", "site/public/favicon.svg", ...LIVE, "site/public/og.png"]);
   });
 
   it.each([
     ["site/public/og.png", OG.width, OG.height],
+    ...LIVE.map((p): [string, number, number] => [p, OG.width, OG.height]),
     ["site/public/favicon-32.png", 32, 32],
     ["site/public/apple-touch-icon.png", 180, 180],
   ])("%s is a valid %ix%i PNG that node:zlib decodes", (path, w, h) => {
@@ -49,7 +51,7 @@ describe("brand assets", () => {
   });
 
   it("the share image and both icons are opaque: the icons are square tiles", () => {
-    for (const path of ["site/public/og.png", "site/public/apple-touch-icon.png", "site/public/favicon-32.png"]) expect(parsePng(files.get(path)!).colorType, path).toBe(2);
+    for (const path of ["site/public/og.png", ...LIVE, "site/public/apple-touch-icon.png", "site/public/favicon-32.png"]) expect(parsePng(files.get(path)!).colorType, path).toBe(2);
   });
 
   // RGB of one pixel of an opaque PNG.
@@ -68,6 +70,17 @@ describe("brand assets", () => {
     expect(pixel(og, 993, 127)).toEqual(COLORS.accent);
     const svg = new TextDecoder().decode(files.get("site/brand/og.svg")!);
     expect(svg.match(/<rect /g)!.length).toBeGreaterThan(40); // the tree is drawn, not only the two lines of text
+  });
+
+  it("each live view has a card of its own, on the same ground and with the accent bar, and no card has a number on it", () => {
+    expect(new Set(["site/public/og.png", ...LIVE].map((p) => sha256(files.get(p)!))).size).toBe(4);
+    for (const path of LIVE) {
+      const png = parsePng(files.get(path)!);
+      for (const [x, y] of [[4, 4], [OG.width - 5, 4], [4, OG.height - 5], [OG.width - 5, OG.height - 5]]) expect(pixel(png, x!, y!), `${path} ${x},${y}`).toEqual(COLORS.bg);
+      expect(pixel(png, 100, 356), path).toEqual(COLORS.accent);
+    }
+    // The brand font has no digits either, so none can get in.
+    for (const c of Object.values(LIVE_CARDS)) expect(c.title + c.tagline).not.toMatch(/\d/);
   });
 
   it("the icons are a small Merkle tree on the background: root verified, the signing leaf and its parent in the accent", () => {

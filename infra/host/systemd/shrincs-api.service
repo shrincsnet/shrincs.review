@@ -40,6 +40,8 @@ Environment=ALLOW_REAL_CLIENTS=1
 Environment=GITHUB_WEB_BASE=https://github.com
 Environment=GITHUB_API_BASE=https://api.github.com
 Environment=GITHUB_DOWNLOAD_BASE=https://codeload.github.com
+# Profile pictures (rust-api/src/avatars.rs). Until the egress proxy allows this host, pages show initials.
+Environment=GITHUB_AVATAR_BASE=https://avatars.githubusercontent.com
 # Root rotates the API role session in tmpfs.
 Environment=SHRINCS_CREDENTIAL_FILE=/run/shrincs-roles/api.json
 EnvironmentFile=/etc/shrincs/api.env

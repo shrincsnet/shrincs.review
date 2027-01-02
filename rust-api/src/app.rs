@@ -62,6 +62,8 @@ const TABLES: &[&[Route]] = &[
     crate::http_issue_map::ROUTES, crate::http_leaderboards::ROUTES, crate::http_lease_writes::ROUTES, crate::http_leases::ROUTES, crate::http_mcp::ROUTES,
     crate::http_node_ssr::ROUTES, crate::http_patrons::ROUTES, crate::http_public::ROUTES, crate::http_session_writes::ROUTES,
     crate::telemetry::ROUTES,
+    crate::live_events::ROUTES,
+    crate::avatars::ROUTES,
 ];
 
 pub fn routes() -> impl Iterator<Item = &'static Route> {
@@ -265,6 +267,12 @@ pub fn front_headers(app: &App, call: &Call) -> Res {
 
 /// A cached read of somebody unknown, without a connection: its limit, and the answer when the cache has it.
 pub fn from_cache(app: &App, call: &mut Call) -> Res<Option<Reply>> {
+    if let Some(reply) = crate::live_ahead::at_the_door(app, call)? {
+        return Ok(Some(finish(&call.c, Ok(reply))));
+    }
+    if let Some(reply) = crate::avatars::at_the_door(app, call)? {
+        return Ok(Some(finish(&call.c, Ok(reply))));
+    }
     let c = &mut call.c;
     if !matches!(call.route.kind, Kind::Cached(_)) || c.raw.has("authorization")
         || (c.path == "/api/v1/leases" && (c.query("include_grace") == Some("1") || c.query("mine") == Some("1")))
@@ -278,6 +286,13 @@ pub fn from_cache(app: &App, call: &mut Call) -> Res<Option<Reply>> {
         return Ok(None);
     }
     Ok(cached_reply(app, &public_cache_key(app, c), c).map(|r| finish(c, Ok(r))))
+}
+
+/// The public limit of the caller's address, without a connection.
+pub fn charge_address(app: &App, c: &mut TaskRequest) -> Res {
+    take_public(app, &app.content.read().policy, &app.secrets.read(), app.host.now(), c)?;
+    c.charged = true;
+    Ok(())
 }
 
 /// After the body, without a connection: the signature of a command to `/internal`.
