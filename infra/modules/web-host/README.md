@@ -7,7 +7,8 @@ Component A: the edge, the private API host and the site deployer (ADR 5001).
 - **Site distribution** (`site_aliases`):
   - default behavior: S3 origin with origin path `/site`, plus a viewer-request CloudFront Function that 301s the redirect hosts (`www` at launch) to the canonical name and maps directory URIs to `index.html`;
   - `/data/api/*` and `/data/api-manifest.json` (60-second cache): the same bucket with no origin path;
-  - `/api/*`, `/auth/*`, `/internal/*`, `/healthz`: the API host through `aws_cloudfront_vpc_origin` (HTTP to `api_port`, default 8080, inside the VPC), caching disabled, all viewer headers except Host;
+  - `/api/*`, `/auth/*`, `/internal/*`, `/healthz`: the API host through `aws_cloudfront_vpc_origin` (HTTP to `api_port`, default 8080, inside the VPC), caching disabled, all viewer headers except Host (with unauthenticated read-only endpoints such as `/api/v1/snapshot`, `/api/v1/leaderboards`, and `/api/v1/patrons` collapsed at the CloudFront edge);
+  - optional `/api/v1/patron-checkout/*` and `/api/v1/patron-live/*` (when `patron_payment_bridge_domain_name` is non-empty, ADR 5101 Decision D2): custom HTTPS-only origin (`TLSv1.2`, optional `X-Patron-Origin-Verify` header, `Managed-CachingDisabled`, `Managed-AllViewerExceptHostHeader`) keeping `connect-src 'self'` intact with zero AWS credentials on the API host;
   - `/findings/FND-*`: an origin group, the static page first and the API host's intake page on 403/404 (03 §2.3 A), 60-second cache.
   - Unknown site paths (default behaviour only): the `edge-not-found` Lambda@Edge origin-response turns S3's 403 AccessDenied / 404 for a missing key into the site's `/404.html` with status 404 and `X-Robots-Tag: noindex` (ADR 5072). There is deliberately no `custom_error_response`: it is distribution-wide and would replace the Task API's 403/404 JSON bodies.
   - Response headers: the 03 §2.3 A CSP, `nosniff`, `X-Frame-Options: DENY`, short HSTS.
