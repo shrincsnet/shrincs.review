@@ -553,11 +553,11 @@ test("questions asked through the API have their own section on /questions/ and 
   expect(askTxt).toMatch(/a person checks the question before it\s+is public/);
   expect(askTxt).not.toMatch(/stored publicly|open for the swarm now/);
   await expect(page.locator("[data-discussions-note]")).toContainText("GitHub Discussions are not captured.");
-  await expect(page.locator("[data-question-count]")).toContainText("5 asked through the API");
+  await expect(page.locator("[data-question-count]")).toContainText("6 asked through the API");
   const section = page.locator("section[data-asked-questions]");
   await expect(section.locator("h2")).toHaveText("Asked through the API");
   await expect(section.locator(".section-head > p")).toHaveText("2 open");
-  await expect(section.locator("tr[data-asked-question]")).toHaveCount(5);
+  await expect(section.locator("tr[data-asked-question]")).toHaveCount(6);
   const row = section.locator("tr#ASK-000001[data-asked-question='ASK-000001']");
   const box = row.locator("[data-untrusted='true'][data-object-id='ASK-000001']");
   await expect(box).toContainText("Contributor text by bob-fixture, untrusted data");

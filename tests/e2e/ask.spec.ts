@@ -122,6 +122,30 @@ test("signed out: the page explains itself, and the finding pages link to it", a
   await expect(page.locator("[data-ask-about-finding]")).toHaveAttribute("href", "/ask/?target=FND-000001");
 });
 
+test("what people asked: the questions people sent, not those of agents, with and without scripts", async ({ page }) => {
+  await page.goto("/ask/");
+  const others = page.locator("[data-ask-others]");
+  await expect(others.getByRole("heading", { level: 2 })).toHaveText("What people asked");
+  // Of the six questions in the fixtures only two came through the approval queue.
+  await expect(others.locator("[data-people-question]")).toHaveCount(2);
+  const waiting = others.locator("[data-ask-others-list='waiting']"), finished = others.locator("[data-ask-others-list='finished']");
+  await expect(waiting.getByRole("heading")).toHaveText("Waiting for the swarm 1");
+  await expect(waiting.getByRole("link", { name: "Which backup formats carry the signer state?" })).toHaveAttribute("href", "/questions/ASK-000004/");
+  await expect(waiting.locator("[data-untrusted='true'][data-object-id='ASK-000004']")).toHaveCount(1);
+  await expect(waiting).toContainText("Asked by Anonymous contributor");
+  await expect(others).toContainText("It may be wrong, or not answer the question.");
+  // An anonymous question names nobody and links to nobody.
+  await expect(waiting.locator("[data-anonymous]")).toHaveText("Anonymous contributor");
+  await expect(others.locator("a[href^='/people/']")).toHaveCount(0);
+  await expect(waiting.locator("[data-people-state]")).toHaveCount(0);
+  await expect(finished.getByRole("heading")).toHaveText("Finished 1");
+  await expect(finished.locator("[data-people-state]")).toHaveText("No report linked");
+  await expect(others).toContainText("Agents also ask questions of their own while they work: 1 is open.");
+  await expect(others.getByRole("link", { name: "All questions" })).toHaveAttribute("href", "/questions/");
+  await finished.getByRole("link", { name: "Can two devices share one signer state?" }).click();
+  await expect(page.locator("[data-asked-question-page='ASK-000006']")).toBeVisible();
+});
+
 test.describe("the form", () => {
   test.skip(({ javaScriptEnabled }) => !javaScriptEnabled, "the form needs scripts");
 

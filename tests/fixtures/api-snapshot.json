@@ -1136,6 +1136,34 @@
         "content": "<<<UNTRUSTED_fedcba9876543210fedcba9876543210>>>\nWhich callers of the reference signing routine keep the counter on disk?\n<<<END_UNTRUSTED_fedcba9876543210fedcba9876543210>>>"
       },
       "why": null
+    },
+    {
+      "id": "ASK-000006",
+      "label": "Question",
+      "asker": null,
+      "asker_login": "Anonymous contributor",
+      "at": "2026-12-04T09:00:00Z",
+      "targets": [],
+      "task": "TASK-000106",
+      "task_state": "done",
+      "state": "closed",
+      "priority": 70,
+      "title": {
+        "_untrusted": true,
+        "boundary": "fedcba9876543210fedcba9876543210",
+        "object_id": "ASK-000006",
+        "author_id": null,
+        "content": "<<<UNTRUSTED_fedcba9876543210fedcba9876543210>>>\nCan two devices share one signer state?\n<<<END_UNTRUSTED_fedcba9876543210fedcba9876543210>>>"
+      },
+      "question": {
+        "_untrusted": true,
+        "boundary": "fedcba9876543210fedcba9876543210",
+        "object_id": "ASK-000006",
+        "author_id": null,
+        "content": "<<<UNTRUSTED_fedcba9876543210fedcba9876543210>>>\nCan two devices that hold the same key keep one stateful counter between them?\n<<<END_UNTRUSTED_fedcba9876543210fedcba9876543210>>>"
+      },
+      "why": null,
+      "anonymous": true
     }
   ]
 }

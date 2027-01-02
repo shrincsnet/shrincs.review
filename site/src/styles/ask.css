@@ -118,6 +118,15 @@
   .ask-part > .rows > li:last-child { border-bottom: 0; }
   .ask-part > .btn { margin-top: 14px; }
   .ask-example-q { font-weight: 600; }
+  /* What others asked: what waits beside what is finished, one under the other on a narrow screen. */
+  .ask-others { display: grid; gap: 24px 56px; margin-top: 18px; }
+  .ask-others > div { min-width: 0; }
+  .ask-others h3 { margin: 0 0 8px; font-size: 16px; }
+  .ask-others-n { font-weight: 400; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+  .ask-others .row-meta a { color: inherit; }
+  .ask-others .fold { margin-top: 8px; }
+  .ask .ask-others + .note { margin-top: 18px; }
+  @media (min-width: 800px) { .ask-others { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .ask-note-quote { flex-basis: 100%; color: var(--color-ink); overflow-wrap: anywhere; }
 
   .ask-main > .fold { margin-top: 14px; }

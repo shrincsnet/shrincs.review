@@ -7,6 +7,7 @@
 import "../../styles/ask.css";
 import Base from "../../layouts/Base.astro";
 import CopyButton from "../../components/CopyButton.astro";
+import PeopleQuestions from "../../components/PeopleQuestions.astro";
 import { askLine } from "../../lib/agent-context.ts";
 import { repoUrl } from "../../lib/config.ts";
 import { findings, policy } from "../../lib/data.ts";
@@ -189,9 +190,11 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
         <h2 id="ask-example-title">An answer that came back</h2>
         <p class="ask-example-q">Do a test wallet and a real one, made from the same master key, get the same SHRINCS key?</p>
         <p>Yes, in the test network's wallet code, if both use the path it suggests. The problem is in that wallet code, not in SHRINCS itself. <a href={`/findings/${example.id}/`}>Read the answer</a></p>
-        <p class="note"><a href={`/questions/${EXAMPLE_ASK}/`}>The question as it was asked</a> · <a href="/questions/">All questions</a></p>
+        <p class="note"><a href={`/questions/${EXAMPLE_ASK}/`}>The question as it was asked</a></p>
       </section>
     )}
+
+    <PeopleQuestions />
 
     <div class="ask-part">
       <details class="fold" data-privacy-disclosure>
