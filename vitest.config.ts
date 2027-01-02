@@ -28,6 +28,7 @@ const ALL_INCLUDES = [
 
 // Suites that mock modules, stub globals or mutate process.env run in their own isolated worker context, after `fast`.
 const ISOLATED_SUITES = [
+  "infra/lambdas/test/hygiene-archive-spool.test.ts",
   "infra/lambdas/test/hygiene-file-reads.test.ts",
   "infra/lambdas/test/lib-github.test.ts",
   "site/test/agent-attribution.test.ts",
