@@ -42,7 +42,7 @@
   }
   .ops-btn-sm {
     min-width: 44px;
-    min-height: 38px;
+    min-height: 44px;
     padding: 6px 11px;
     font-family: var(--font-mono);
     font-size: 13px;
@@ -268,7 +268,7 @@
   .ops-card-head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 6px 12px;
     margin-bottom: 10px;
@@ -276,6 +276,12 @@
   .ops-card-head h3 {
     margin: 0;
     font-size: 17px;
+  }
+  .ops-card-head a,
+  [data-ops-root] .section-head a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
   }
   .ops-card-note {
     margin: 0 0 12px;
@@ -394,9 +400,12 @@
     gap: 6px;
     color: var(--color-muted);
   }
+  .ops-filters input[type="search"],
+  .ops-filters select {
+    min-height: 44px;
+    padding: 6px 10px;
+  }
   .ops-filters input[type="search"] {
-    min-height: 36px;
-    padding: 4px 10px;
     min-width: 210px;
   }
 
