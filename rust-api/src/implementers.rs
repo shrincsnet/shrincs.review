@@ -3,7 +3,7 @@
 //! a quorum, a ledger entry or anyone else's record. There is no edit or delete operation: a new version supersedes
 //! an older one and both stay public. Everything they write is public at once (same time, same data) and is served
 //! inside the untrusted envelope (protocol Part 8), labelled "Implementer".
-use crate::checker::packed_json::Json;
+use crate::checker::{model::RepoContent, packed_json::Json};
 use crate::{
     audit::{AuditInput, append_audit}, autoreview::finding_content_hash,
     checker::{
@@ -19,7 +19,7 @@ use indexmap::{IndexMap, IndexSet};
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{collections::{BTreeSet, HashMap, HashSet}, sync::Arc};
 
 pub const IMPLEMENTER_LABEL: &str = "Implementer";
 
@@ -573,10 +573,19 @@ pub fn ask_target_pins(ctx: &Ctx, targets: &[String]) -> Vec<String> {
     ask_target_pins_for_baseline(ctx, targets, None)
 }
 
-/// Same as [`ask_target_pins`], normalizing derived pins against `baseline` (or `repo.baseline_current` when `None`).
-pub fn ask_target_pins_for_baseline(ctx: &Ctx, targets: &[String], baseline: Option<&str>) -> Vec<String> {
-    let Some(repo) = ctx.repo.as_ref().filter(|_| !targets.is_empty()) else { return vec![] };
-    let wanted: HashSet<&str> = targets.iter().map(String::as_str).collect();
+/// The pins that the record with each ID cites (None: no such record), kept per content. Finding them reads every record on
+/// `main`, more than 600,000, and settlement asks for the targets of thousands of question tasks.
+#[derive(Default)]
+struct TargetPins(parking_lot::Mutex<HashMap<String, Option<Arc<Vec<String>>>>>);
+
+/// Looks up all of `targets` that are not known yet, in one pass. For a caller with many tasks, before it asks for each.
+pub fn find_target_pins<'a>(repo: &RepoContent, targets: impl Iterator<Item = &'a str>) {
+    let known = repo.memo.get(TargetPins::default);
+    let wanted: HashSet<&str> = { let known = known.0.lock(); targets.filter(|t| !known.contains_key(*t)).collect() };
+    if wanted.is_empty() {
+        return;
+    }
+    crate::checker::finding_scope::FullPasses::add(repo);
     let mut by_id: HashMap<String, Vec<String>> = HashMap::new();
     for p in &repo.pins {
         if wanted.contains(p.id()) {
@@ -592,12 +601,18 @@ pub fn ask_target_pins_for_baseline(ctx: &Ctx, targets: &[String], baseline: Opt
     for r in repo.graveyard.iter().chain(&repo.leads).chain(&repo.tasks).chain(&repo.reviews).chain(&repo.decisions).chain(&repo.coverage) {
         collect_target_pins(&mut by_id, &wanted, r);
     }
-    let mut pins = vec![];
-    for t in targets {
-        if let Some(found) = by_id.get(t) {
-            pins.extend(found.iter().cloned());
-        }
-    }
+    known.0.lock().extend(wanted.into_iter().map(|t| (t.to_owned(), by_id.remove(t).map(Arc::new))));
+}
+
+/// Same as [`ask_target_pins`], normalizing derived pins against `baseline` (or `repo.baseline_current` when `None`).
+pub fn ask_target_pins_for_baseline(ctx: &Ctx, targets: &[String], baseline: Option<&str>) -> Vec<String> {
+    let Some(repo) = ctx.repo.as_ref().filter(|_| !targets.is_empty()) else { return vec![] };
+    find_target_pins(repo, targets.iter().map(String::as_str));
+    let pins: Vec<String> = {
+        let known = repo.memo.get(TargetPins::default);
+        let known = known.0.lock();
+        targets.iter().filter_map(|t| known.get(t)?.as_deref()).flatten().cloned().collect()
+    };
     let target_baseline = baseline.filter(|b| !b.is_empty()).unwrap_or(&repo.baseline_current);
     normalize_pins_for_baseline(repo, target_baseline, &pins)
 }

@@ -175,6 +175,7 @@ pub fn confirm_human(ctx: &Ctx, person: i64, review: &str, request_id: &str) -> 
         }
         let now = ctx.now_iso();
         ctx.db.run("INSERT INTO human_confirmations (review, person, at) VALUES (?, ?, ?)", params![review, person, now])?;
+        crate::links::answers_judged_again(&ctx.app);
         append_audit(ctx, AuditInput {
             at: now.clone(), actor: format!("u{person}"), op: "review.confirm-human", object: review.into(), new_state: Some("confirmed".into()), request_id: request_id.into(),
             ..Default::default()

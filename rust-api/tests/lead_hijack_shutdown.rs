@@ -5,7 +5,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use shrincs_api::{
     autoreview::{JobRow, apply_result, build_job, clear_designation},
-    checker::loader,
+    checker::{finding_scope::FullPasses, loader},
     context::Ctx,
     db::Db,
     implementers::EntryRow,
@@ -17,7 +17,10 @@ use shrincs_api::{
     tasks::{answer_of, import_repo, task_row},
     util::Object,
 };
-use std::{fs, sync::Arc};
+use std::{fs, sync::{Arc, Mutex, PoisonError}};
+
+/// One test at a time: the count of savepoints rolled back (`db::SAVEPOINT_ROLLBACKS`) is one for the process, and a pass may follow it.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const NOW_2027: i64 = 1_798_891_200_000; // 2027-01-02T12:00:00.000Z
 const PROFILE: &str = r#"{"tracks":["cryptography","engineering","general"],"tools":["python"]}"#;
@@ -137,6 +140,7 @@ license: "MIT"
 
 #[test]
 fn punitive_hijack_reversal_task_reopening_source_task_context_and_review_debt_guards() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let tmp = Temp::new();
     let root = tmp.join("repo");
     content_tree(&root, Some("TASK-033982"));
@@ -526,5 +530,115 @@ fn punitive_hijack_reversal_task_reopening_source_task_context_and_review_debt_g
             fnd_res_err_str.contains("review-debt"),
             "reserving extra FND on lead-research under review_debt must be refused: {fnd_res_err_str}"
         );
+    }
+}
+
+/// The release of 2027-01-02 did not start: its first import went through all records once per question task and once per reversal,
+/// and was stopped after five minutes each time.
+#[test]
+fn the_first_import_under_the_rules_reads_the_records_a_fixed_number_of_times() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    const TASKS: i64 = 25;
+    let tmp = Temp::new();
+    let root = tmp.join("repo");
+    content_tree(&root, None);
+    for i in 1..=TASKS {
+        let (id, dir) = (format!("FND-4060{i:02}"), root.join(format!("findings/FND-4060{i:02}/reviews")));
+        fs::create_dir_all(&dir).unwrap();
+        let md = make_finding_md(&id, 666, &format!("TASK-9174{i:02}"), &format!("LSE-4200{i:02}"), "PIN-EXT-ext-mbedtls-p521", "PIN-EXT-ext-mbedtls-p521", &format!("library/ecp{i}.c"), "2026-12-30");
+        fs::write(dir.parent().unwrap().join("finding.md"), md).unwrap();
+        for (n, reviewer) in [(1, 101), (2, 102)] {
+            let review = format!("REV-4060{i:02}{n}");
+            fs::write(dir.join(format!("{review}.md")), make_review_md(&review, &id, reviewer, "valid", "2026-12-30")).unwrap();
+        }
+    }
+    // Its first import pays the findings: their tasks are not in the database yet, so nothing shows that they are off-task.
+    let env = Env::at(&root, Box::new(Nobody), NOW_2027);
+    links::watch(&env.app, &env.db, |_| {});
+    let ctx = &env.app.ctx(Db::hold(&env.db));
+    let count = |sql: &str| ctx.db.count(sql, []).unwrap();
+    assert_eq!(count("SELECT COUNT(*) AS n FROM ledger WHERE event = 'finding-accepted' AND subject LIKE 'FND-4060%'"), TASKS);
+    for (id, login) in [(666, "hijacker"), (101, "reviewer1"), (102, "reviewer2"), (888, "asker")] {
+        seed_person(ctx, id, login, "T2");
+    }
+    for i in 1..=TASKS {
+        let (task, lease, finding) = (format!("TASK-9174{i:02}"), format!("LSE-4200{i:02}"), format!("FND-4060{i:02}"));
+        ctx.db
+            .run(
+                "INSERT INTO tasks (id, kind, title, scope, targets, baseline, pins, skill_track, min_tier, tools, slots, badge_slots, priority, points_basis, deliverable, base_state, synthetic, subject, subject_authors, available_at, imported_at)
+                 VALUES (?1, 'lead-research', 'Question', 'Research', ?2, 'R0', '[\"PIN-R0-bip\"]', 'cryptography', 'T1', '[]', 1, 0, 92, 'outcome', 'finding or graveyard', 'done', 1, ?3, '[888]', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')",
+                // Each asks about something else.
+                params![task, json!(["SPC-shrincs", format!("SPC-other-{i}")]).to_string(), format!("ASK-0180{i:02}#question")],
+            )
+            .unwrap();
+        for (op, prior, new, reason) in [("task.answered", None, "answered", None), ("task.state", Some("open"), "done", Some("answered-retired"))] {
+            shrincs_api::audit::append_audit(
+                ctx,
+                shrincs_api::audit::AuditInput {
+                    at: "2026-12-30T12:00:00.000Z".into(), actor: "system:import".into(), op, object: task.clone(), prior_state: prior.map(Into::into),
+                    new_state: Some(new.into()), reason: reason.map(Into::into), request_id: "seed".into(), data: json!({ "rule": "answered-merged", "answers": [finding] }),
+                },
+            )
+            .unwrap();
+        }
+        ctx.db
+            .run(
+                "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
+                 VALUES (?, ?, 1, 666, 'lead-research', '{}', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z', '2026-12-31T00:00:00Z', '2026-12-31T00:00:00Z', 'fulfilled', '2026-12-30T00:00:00Z')",
+                params![lease, task],
+            )
+            .unwrap();
+    }
+
+    let repo = Arc::new(loader::load_repo(&root).unwrap());
+    import_repo(ctx, "req-upgrade", "system:import", Some(repo.clone()), true).unwrap();
+    assert_eq!(count("SELECT COUNT(*) AS n FROM tasks WHERE id LIKE 'TASK-9174%' AND base_state = 'open'"), TASKS);
+    assert_eq!(count("SELECT COUNT(*) AS n FROM ledger WHERE event = 'reversal' AND subject LIKE 'FND-4060%' AND reversal_reason LIKE 'Disqualified under points-15%'"), TASKS);
+    let passes = FullPasses::count(&repo);
+    assert!(passes <= 8, "{passes} passes over all records for {TASKS} tasks");
+
+    // A request asks for one task: it uses what the server keeps.
+    let ctx = &ctx.current();
+    links::kept(ctx).unwrap();
+    let passes_of = |f: &dyn Fn()| {
+        let before = FullPasses::count(ctx.repo.as_ref().unwrap());
+        f();
+        FullPasses::count(ctx.repo.as_ref().unwrap()) - before
+    };
+    assert_eq!(passes_of(&|| for i in 1..=TASKS {
+        assert!(answer_of(ctx, &format!("TASK-9174{i:02}"), "lead-research").unwrap().is_none());
+    }), 0);
+
+    // A verdict: one pass for a finding, however often it is asked about before and after the commit, and none for anything else.
+    let verdict = |object: &str, kind: &str| {
+        ctx.db
+            .run(
+                "INSERT INTO designations (object, kind, job, content_hash, verdict, confidence, citations, reasoning, model, cost_micros, effect, at)
+                 VALUES (?, ?, 'JOB-1', 'h', 'valid', 0.9, '[]', 'r', 'm', 0, 'final', '2027-01-02T11:00:00.000Z')",
+                params![object, kind],
+            )
+            .unwrap();
+    };
+    assert_eq!(passes_of(&|| {
+        ctx.db.at_once(|| {
+            verdict("FND-406001", "finding");
+            for i in 1..=3 {
+                answer_of(ctx, &format!("TASK-9174{i:02}"), "lead-research").unwrap();
+            }
+        }).unwrap();
+        links::sync_after_write(ctx);
+    }), 1);
+    assert_eq!(passes_of(&|| { verdict("CLM-example", "object"); links::sync_after_write(ctx); }), 0);
+
+    // What was asked about inside a transaction that is rolled back does not stay, nor inside a savepoint.
+    let counts = |id: &str| !links::kept(ctx).unwrap().unwrap().answered.contains(id);
+    for savepoint in [false, true] {
+        let undone = || ctx.db.tx(|| -> shrincs_api::util::Res { verdict("FND-406002", "finding"); links::kept(ctx)?; Err(shrincs_api::util::Error::Internal("undo".into())) });
+        let passes = passes_of(&|| {
+            if savepoint { ctx.db.at_once(|| assert!(undone().is_err())).unwrap() } else { assert!(undone().is_err()) }
+            links::sync_after_write(ctx);
+        });
+        assert_eq!(passes, 2, "savepoint: {savepoint}");
+        assert!(counts("TASK-917402"));
     }
 }

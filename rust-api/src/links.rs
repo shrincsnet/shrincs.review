@@ -4,10 +4,10 @@
 //! SQLite reports every row that the writer's connection changes. Only the tasks behind changed submissions, pull requests and new
 //! leases are looked at again. `answered_or_pending_task_ids` gives the same from the tables alone: debug builds compare the two.
 use crate::{
-    checker::{interned::Id, model::RepoContent},
+    checker::{finding_scope::FullPasses, interned::Id, model::RepoContent},
     context::{App, Ctx},
-    db::{Db, Shared},
-    tasks::{AnsweredOrPending, answer_index, is_overturned_reopened_task, overturned_reopened_tasks, raw_repo_answers, read_answered_or_pending},
+    db::{Db, SAVEPOINT_ROLLBACKS, Shared},
+    tasks::{AnsweredOrPending, answer_index, disqualified_findings, is_overturned_reopened_task, overturned_reopened_tasks, raw_repo_answers, read_answered_or_pending},
     util::Res,
 };
 use indexmap::IndexSet;
@@ -22,7 +22,9 @@ enum Row {
     /// By rowid: a deleted one has nothing else left.
     Submission(i64),
     Lease(i64),
-    /// Designation or misalignment promotion change that can invalidate or restore an answer.
+    /// By rowid: a finding's verdict can invalidate or restore an answer.
+    Designation(i64),
+    /// Something else that can (`answers_judged_again`).
     Invalidate,
 }
 
@@ -46,6 +48,10 @@ struct Kept {
     db_answered: IndexSet<String>,
     /// Tasks answered by `ctx.repo` (`answer_index`), recomputed in memory on content-sync swaps.
     repo_answered: IndexSet<String>,
+    /// Answered tasks that are open again, because no record that answers them counts.
+    reopened: HashSet<String>,
+    /// `Links::judged` when `sets.disqualified` and `reopened` were worked out.
+    judged: u64,
     /// Pull request -> the task of the lease it names.
     pr_task: FxHashMap<i64, Id>,
     /// Rowid of a submission -> its task.
@@ -73,6 +79,9 @@ pub struct Links {
     changed: Arc<Mutex<HashMap<Row, u64>>>,
     /// Counts the transactions that ended.
     ended: Arc<AtomicU64>,
+    /// Counts what may change which records count as answers, and the rollbacks of it. A change is looked at again after the end of its
+    /// transaction; while this stands still, what was worked out inside the transaction is still right.
+    judged: Arc<AtomicU64>,
     kept: Mutex<Option<Kept>>,
     /// Monotonic generation bumped when `published` advances.
     sets_gen: AtomicU64,
@@ -93,10 +102,11 @@ pub fn note_external_write(db: &Db) -> Res {
 /// From here on `writer` reports what it changes, to `also` too: a connection has one hook. Without this nothing is kept.
 pub fn watch(app: &App, writer: &Shared, also: impl Fn(&str) + Send + 'static) {
     let links = app.state.get(Links::default);
-    let (changed, ended) = (links.changed.clone(), links.ended.clone());
+    let (changed, ended, judged) = (links.changed.clone(), links.ended.clone(), links.judged.clone());
     let end = { let ended = ended.clone(); move || { ended.fetch_add(1, Ordering::Relaxed); } };
+    let back = { let (end, judged) = (end.clone(), judged.clone()); move || { end(); judged.fetch_add(1, Ordering::Relaxed); } };
     let mut writer = writer.lock();
-    let hooked = writer.commit_hook(Some({ let end = end.clone(); move || { end(); false } })).and_then(|_| writer.rollback_hook(Some(end)));
+    let hooked = writer.commit_hook(Some(move || { end(); false })).and_then(|_| writer.rollback_hook(Some(back)));
     let hooked = hooked.and_then(|_| writer.update_hook(Some(move |_action: Action, _: &str, table: &str, rowid: i64| {
         also(table);
         let row = match table {
@@ -104,12 +114,36 @@ pub fn watch(app: &App, writer: &Shared, also: impl Fn(&str) + Send + 'static) {
             "submissions" => Row::Submission(rowid),
             // Lease state changes can alter whether an orphan (`prs` absent) submission holds a task in review (#75056).
             "leases" => Row::Lease(rowid),
-            "designations" | "misalignment_findings" => Row::Invalidate,
+            "designations" => {
+                judged.fetch_add(1, Ordering::Relaxed);
+                Row::Designation(rowid)
+            }
             _ => return,
         };
         changed.lock().insert(row, ended.load(Ordering::Relaxed));
     })));
     links.watched.store(hooked.is_ok(), Ordering::Release);
+}
+
+/// After a change, other than of a designation, that says which records count as answers: a promoted misalignment, a confirmed review,
+/// linked reviewers. Call it in the transaction that makes the change: a rollback is noticed too.
+pub fn answers_judged_again(app: &App) {
+    let links = app.state.get(Links::default);
+    links.judged.fetch_add(1, Ordering::Relaxed);
+    links.changed.lock().insert(Row::Invalidate, links.ended.load(Ordering::Relaxed));
+}
+
+/// Whether one of these changes may change which findings count. A verdict on anything but a finding does not.
+fn judges_findings(ctx: &Ctx, changed: &[Row]) -> Res<bool> {
+    for row in changed {
+        match *row {
+            Row::Invalidate => return Ok(true),
+            // One that is gone was taken back.
+            Row::Designation(rowid) if ctx.db.get::<String>("SELECT kind FROM designations WHERE rowid = ?", [rowid])?.is_none_or(|kind| kind == "finding") => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// After a change that the rows do not tell.
@@ -236,10 +270,10 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
     // Taken out while it changes: after an error it is gone.
     // On a `content-sync` repo swap (`k.version == version` but `k.repo != ctx.repo`), keep all 500k+ SQLite
     // row maps intact and recompute only `repo_answered` in memory instead of rescanning the full database.
-    let has_invalidate = changed.contains(&Row::Invalidate);
+    let judged = links.judged.load(Ordering::Relaxed) + SAVEPOINT_ROLLBACKS.load(Ordering::Relaxed);
     let valid = match slot.take() {
-        Some(k) if !has_invalidate => still_valid(ctx, &k, version)?.then_some(k),
-        _ => None,
+        Some(k) => still_valid(ctx, &k, version)?.then_some(k),
+        None => None,
     };
     let next = match valid {
         Some(mut k) => {
@@ -247,7 +281,11 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
             k.update(ctx, &changed)?;
             if !same_repo(&k.repo, &ctx.repo) {
                 k.refresh_repo(ctx)?;
+            } else if k.judged != judged && judges_findings(ctx, &changed)? {
+                // It changes none of the kept rows, and verdicts come all day.
+                k.refresh_reopened(ctx, false)?;
             }
+            k.judged = judged;
             k
         }
         None => {
@@ -279,12 +317,14 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
             let repo_answered = compute_repo_answered(ctx, &lease_by_id);
             let mut all_answered = repo_answered.clone();
             all_answered.extend(db_answered.iter().cloned());
-            for reopened in overturned_reopened_tasks(ctx)? {
-                all_answered.shift_remove(&reopened);
+            let disqualified = disqualified_findings(ctx)?;
+            let reopened = overturned_reopened_tasks(ctx, &disqualified)?;
+            for task in &reopened {
+                all_answered.shift_remove(task);
             }
-            let sets = AnsweredOrPending { answered: all_answered.into(), pending: db_pending.into() };
+            let sets = AnsweredOrPending { answered: all_answered.into(), pending: db_pending.into(), disqualified: disqualified.into() };
             Kept {
-                repo: ctx.repo.as_ref().map(Arc::downgrade), version, external_epoch, sets, db_answered, repo_answered, pr_task, submission_task, lease_state, lease_by_id,
+                repo: ctx.repo.as_ref().map(Arc::downgrade), version, external_epoch, sets, db_answered, repo_answered, reopened, judged, pr_task, submission_task, lease_state, lease_by_id,
             }
         }
     };
@@ -298,8 +338,8 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
     };
     let sets = next.sets.clone();
     if cfg!(debug_assertions) {
-        let read = read_answered_or_pending(ctx)?;
-        assert!(*sets.answered == *read.answered && *sets.pending == *read.pending, "the kept answers differ from the tables");
+        let read = FullPasses::uncounted(ctx.repo.as_deref(), || read_answered_or_pending(ctx))?;
+        assert!(*sets.answered == *read.answered && *sets.pending == *read.pending && *sets.disqualified == *read.disqualified, "the kept answers differ from the tables");
     }
     if clean && !ctx.db.in_transaction() {
         let mut pub_guard = links.published.lock();
@@ -307,6 +347,7 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
             same_repo(&p.repo, &ctx.repo)
                 && Arc::ptr_eq(&p.sets.answered, &sets.answered)
                 && Arc::ptr_eq(&p.sets.pending, &sets.pending)
+                && Arc::ptr_eq(&p.sets.disqualified, &sets.disqualified)
         });
         if !unchanged {
             let seq = links.sets_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -322,18 +363,30 @@ pub fn kept(ctx: &Ctx) -> Res<Option<AnsweredOrPending>> {
 
 impl Kept {
     fn refresh_repo(&mut self, ctx: &Ctx) -> Res {
-        let next_repo = compute_repo_answered(ctx, &self.lease_by_id);
-        let reopened = overturned_reopened_tasks(ctx)?;
-        let mut all = next_repo.clone();
-        all.extend(self.db_answered.iter().cloned());
-        for t in &reopened {
-            all.shift_remove(t);
-        }
-        if all != *self.sets.answered {
-            self.sets.answered = all.into();
-        }
-        self.repo_answered = next_repo;
+        self.repo_answered = compute_repo_answered(ctx, &self.lease_by_id);
+        self.refresh_reopened(ctx, true)?;
         self.repo = ctx.repo.as_ref().map(Arc::downgrade);
+        Ok(())
+    }
+
+    /// Which findings count, and so which answered tasks are open again. `records`: `repo_answered` was read again too.
+    fn refresh_reopened(&mut self, ctx: &Ctx, records: bool) -> Res {
+        let disqualified = disqualified_findings(ctx)?;
+        let reopened = overturned_reopened_tasks(ctx, &disqualified)?;
+        if records || reopened != self.reopened {
+            let mut all = self.repo_answered.clone();
+            all.extend(self.db_answered.iter().cloned());
+            for t in &reopened {
+                all.shift_remove(t);
+            }
+            if all != *self.sets.answered {
+                self.sets.answered = all.into();
+            }
+            self.reopened = reopened;
+        }
+        if disqualified != *self.sets.disqualified {
+            self.sets.disqualified = disqualified.into();
+        }
         Ok(())
     }
 
@@ -342,7 +395,7 @@ impl Kept {
         let (mut prs, mut submissions) = (vec![], vec![]);
         for row in changed {
             match *row {
-                Row::Invalidate => {}
+                Row::Designation(_) | Row::Invalidate => {}
                 Row::Pr(pr) => {
                     prs.push(pr);
                     tasks.extend(ctx.db.all::<String>("SELECT l.task FROM submissions s JOIN leases l ON l.id = s.lease WHERE s.pr = ?", [pr])?);
@@ -409,7 +462,8 @@ impl Kept {
                  UNION SELECT p.state FROM leases l JOIN prs p ON p.lease = l.id WHERE l.task = ?1", [&task],
             )?;
             let has = |state: &str| states.iter().any(|s| s == state);
-            let is_reopened = is_overturned_reopened_task(ctx, &task)?;
+            let is_reopened = is_overturned_reopened_task(ctx, &task, &self.sets.disqualified)?;
+            if is_reopened { self.reopened.insert(task.clone()); } else { self.reopened.remove(&task); }
             let raw_db_ans = has("merged");
             if raw_db_ans { self.db_answered.insert(task.clone()); } else { self.db_answered.shift_remove(&task); }
             let raw_repo_ans = raw_repo_answers(ctx, &task)?;

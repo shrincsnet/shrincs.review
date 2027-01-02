@@ -280,6 +280,8 @@ impl AnswerIndex {
 pub fn prepare_content_for_import(repo: &RepoContent, policy: &Policy) {
     crate::checker::points::prepare_mission_classifications(repo, policy);
     crate::checker::derive::superseding_records(repo);
+    crate::checker::finding_scope::repo_lead_task_coarse_pin_families(repo);
+    crate::checker::finding_scope::RepoTaskIds::of(repo);
     repo.memo.get(|| AnswerIndex::build(repo));
     repo_task_meta(repo);
     prepared_repo_task_files(repo, policy);
@@ -966,6 +968,8 @@ fn disqualified_findings_among(ctx: &Ctx, fnd_ids: Option<&[Id]>) -> Res<FxHashS
     if bundles.is_empty() {
         return Ok(FxHashSet::default());
     }
+    // Also for a single task: what follows reads whole tables.
+    crate::checker::finding_scope::FullPasses::add(repo);
     let mut out: FxHashSet<Id> = FxHashSet::default();
     let mut non_withdrawn = Vec::with_capacity(bundles.len());
     for b in bundles {
@@ -983,7 +987,7 @@ fn disqualified_findings_among(ctx: &Ctx, fnd_ids: Option<&[Id]>) -> Res<FxHashS
     if penalize_hijacks {
         let since = ctx.policy.str(&["points", "penalize_hijacked_findings_since"]).unwrap_or("2026-12-27");
         let repo_fams = crate::checker::finding_scope::repo_lead_task_coarse_pin_families(repo);
-        let repo_task_ids: FxHashSet<&str> = repo.tasks.iter().filter_map(|t| t.str("id")).collect();
+        let repo_task_ids = crate::checker::finding_scope::RepoTaskIds::of(repo);
         let mut sql_task_ids: Vec<&str> = non_withdrawn
             .iter()
             .filter_map(|b| b.finding.str("task"))
@@ -1048,6 +1052,26 @@ fn disqualified_findings_among(ctx: &Ctx, fnd_ids: Option<&[Id]>) -> Res<FxHashS
         }
     }
     Ok(out)
+}
+
+/// Every finding that does not count as an answer. One pass over all findings; asking for single tasks reads the same tables each time,
+/// so a caller with many tasks takes this set once and passes it on.
+pub(crate) fn disqualified_findings(ctx: &Ctx) -> Res<FxHashSet<Id>> {
+    if reopen_disqualified_findings_active(ctx) { disqualified_findings_among(ctx, None) } else { Ok(FxHashSet::default()) }
+}
+
+/// The set that the server keeps, or one per request of a reader. None when neither exists (an import, a rebuild); then one task's check
+/// judges only that task's findings. The kept one is worked out again for each verdict and each content: a tier that changed, or a wait
+/// that ended, counts from the next of them.
+fn shared_disqualified_findings(ctx: &Ctx) -> Res<Option<Arc<FxHashSet<Id>>>> {
+    struct OfRequest(Arc<FxHashSet<Id>>);
+    if let Some(kept) = links::kept(ctx)? {
+        return Ok(Some(kept.disqualified));
+    }
+    if ctx.db.is_reader() {
+        return Ok(Some(ctx.memo.try_get(|| Ok(OfRequest(disqualified_findings(ctx)?.into())))?.0.clone()));
+    }
+    Ok(None)
 }
 
 struct TaskAnswerEval {
@@ -1172,7 +1196,8 @@ fn eval_task_answers(
     TaskAnswerEval { is_reopened, valid_records, valid_pr_leases }
 }
 
-fn eval_single_task_answers(ctx: &Ctx, idx: &AnswerIndex, task: &str) -> Res<TaskAnswerEval> {
+/// `known`: all disqualified findings, when the caller has them.
+fn eval_single_task_answers(ctx: &Ctx, idx: &AnswerIndex, task: &str, known: Option<&FxHashSet<Id>>) -> Res<TaskAnswerEval> {
     let reopen_grv = crate::graveyard_mission::reopen_overturned_questions_active(ctx);
     let reopen_fnd = reopen_disqualified_findings_active(ctx);
     let need_leases = !idx.by_lease.is_empty()
@@ -1193,22 +1218,26 @@ fn eval_single_task_answers(ctx: &Ctx, idx: &AnswerIndex, task: &str) -> Res<Tas
     } else {
         HashMap::new()
     };
-    let disqualified_fnds = if reopen_fnd {
-        let mut fnd_ids: Vec<Id> = active_recs
-            .iter()
-            .chain(&withdrawn_recs)
-            .copied()
-            .filter(|id| id.as_str().starts_with("FND-"))
-            .collect();
-        fnd_ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        fnd_ids.dedup();
-        if fnd_ids.is_empty() {
-            FxHashSet::default()
-        } else {
-            disqualified_findings_among(ctx, Some(&fnd_ids))?
+    let found: Arc<FxHashSet<Id>>;
+    let disqualified_fnds = match known {
+        Some(known) => known,
+        None => {
+            let mut fnd_ids: Vec<Id> = if reopen_fnd {
+                active_recs.iter().chain(&withdrawn_recs).copied().filter(|id| id.as_str().starts_with("FND-")).collect()
+            } else {
+                vec![]
+            };
+            fnd_ids.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+            fnd_ids.dedup();
+            found = if fnd_ids.is_empty() {
+                Arc::default()
+            } else if let Some(shared) = shared_disqualified_findings(ctx)? {
+                shared
+            } else {
+                disqualified_findings_among(ctx, Some(&fnd_ids))?.into()
+            };
+            &*found
         }
-    } else {
-        FxHashSet::default()
     };
     let merged_prs = load_merged_task_prs_one(ctx, task)?;
     Ok(eval_task_answers(
@@ -1218,7 +1247,7 @@ fn eval_single_task_answers(ctx: &Ctx, idx: &AnswerIndex, task: &str) -> Res<Tas
         &task_leases,
         &merged_prs,
         &overturned_grvs,
-        &disqualified_fnds,
+        disqualified_fnds,
         reopen_fnd,
     ))
 }
@@ -1239,7 +1268,7 @@ pub fn raw_repo_answers(ctx: &Ctx, task: &str) -> Res<bool> {
 }
 
 /// O(1) per-task check equivalent to `overturned_reopened_tasks(ctx)?.contains(task)`.
-pub(crate) fn is_overturned_reopened_task(ctx: &Ctx, task: &str) -> Res<bool> {
+pub(crate) fn is_overturned_reopened_task(ctx: &Ctx, task: &str, disqualified: &FxHashSet<Id>) -> Res<bool> {
     let reopen_grv = crate::graveyard_mission::reopen_overturned_questions_active(ctx);
     let reopen_fnd = reopen_disqualified_findings_active(ctx);
     if !reopen_grv && !reopen_fnd {
@@ -1248,20 +1277,15 @@ pub(crate) fn is_overturned_reopened_task(ctx: &Ctx, task: &str) -> Res<bool> {
     let Some(idx) = answer_index(ctx) else {
         return Ok(false);
     };
-    Ok(eval_single_task_answers(ctx, &idx, task)?.is_reopened)
+    Ok(eval_single_task_answers(ctx, &idx, task, Some(disqualified))?.is_reopened)
 }
 
 /// Single-answer tasks whose ONLY merged repo answer(s) are invalidated (promoted-misalignment overturned `GRV-*`
 /// under `dispatch-20`, or withdrawn / punitively disqualified / refuted `FND-*` under `dispatch-21`) and that have
 /// no unaccounted newer merged PR in SQLite.
-pub(crate) fn overturned_reopened_tasks(ctx: &Ctx) -> Res<HashSet<String>> {
+pub(crate) fn overturned_reopened_tasks(ctx: &Ctx, disqualified_fnds: &FxHashSet<Id>) -> Res<HashSet<String>> {
     let overturned_grvs = crate::graveyard_mission::reopened_overturned_graveyard_map(ctx)?;
     let reopen_fnd = reopen_disqualified_findings_active(ctx);
-    let disqualified_fnds = if reopen_fnd {
-        disqualified_findings_among(ctx, None)?
-    } else {
-        FxHashSet::default()
-    };
     if overturned_grvs.is_empty() && disqualified_fnds.is_empty() {
         return Ok(HashSet::new());
     }
@@ -1280,7 +1304,7 @@ pub(crate) fn overturned_reopened_tasks(ctx: &Ctx) -> Res<HashSet<String>> {
             candidate_leases.push(lease.as_str());
         }
     }
-    for fnd_id in &disqualified_fnds {
+    for fnd_id in disqualified_fnds {
         if let Some(tasks) = idx.tasks_of.get(fnd_id) {
             for t in tasks {
                 candidate_tasks.insert(t.to_string());
@@ -1356,7 +1380,7 @@ pub(crate) fn overturned_reopened_tasks(ctx: &Ctx) -> Res<HashSet<String>> {
     for task in candidate_tasks {
         let t_leases = leases_by_task.get(&task).map_or(&[][..], Vec::as_slice);
         let t_prs = merged_by_task.get(&task).map_or(&[][..], Vec::as_slice);
-        if eval_task_answers(repo, &idx, &task, t_leases, t_prs, &overturned_grvs, &disqualified_fnds, reopen_fnd).is_reopened {
+        if eval_task_answers(repo, &idx, &task, t_leases, t_prs, &overturned_grvs, disqualified_fnds, reopen_fnd).is_reopened {
             out.insert(task);
         }
     }
@@ -1368,11 +1392,15 @@ pub(crate) fn overturned_reopened_tasks(ctx: &Ctx) -> Res<HashSet<String>> {
 /// is the task ID or its `lease` is one of the task's leases; a lease of the task whose closing submission, finding
 /// submission, or gate-linked pull request (`prs.lease`) is merged answers too.
 pub fn answer_of(ctx: &Ctx, id: &str, kind: &str) -> Res<Option<Answer>> {
+    answer_of_among(ctx, id, kind, None)
+}
+
+fn answer_of_among(ctx: &Ctx, id: &str, kind: &str, disqualified: Option<&FxHashSet<Id>>) -> Res<Option<Answer>> {
     if !is_answerable_kind(ctx, kind) {
         return Ok(None);
     }
     let idx = answer_index(ctx).unwrap_or_default();
-    let eval = eval_single_task_answers(ctx, &idx, id)?;
+    let eval = eval_single_task_answers(ctx, &idx, id, disqualified)?;
     if eval.is_reopened {
         return Ok(None);
     }
@@ -1422,6 +1450,8 @@ fn has_open_answer(ctx: &Ctx, task: &str) -> Res<bool> {
 pub struct AnsweredOrPending {
     pub answered: Arc<IndexSet<String>>,
     pub pending: Arc<IndexSet<String>>,
+    /// The findings that `answered` does not count.
+    pub(crate) disqualified: Arc<FxHashSet<Id>>,
 }
 
 pub fn answered_or_pending_task_ids(ctx: &Ctx) -> Res<AnsweredOrPending> {
@@ -1435,7 +1465,7 @@ pub fn repo_answers(ctx: &Ctx, task: &str) -> Res<bool> {
     if recs.is_empty() {
         return Ok(false);
     }
-    Ok(!eval_single_task_answers(ctx, &idx, task)?.is_reopened)
+    Ok(!eval_single_task_answers(ctx, &idx, task, None)?.is_reopened)
 }
 
 /// `answered_or_pending_task_ids` from the tables.
@@ -1466,10 +1496,11 @@ pub fn read_answered_or_pending(ctx: &Ctx) -> Res<AnsweredOrPending> {
     for (task, state) in submitted.into_iter().chain(linked) {
         if state == "merged" { answered.insert(task) } else { pending.insert(task) };
     }
-    for reopened in overturned_reopened_tasks(ctx)? {
+    let disqualified = disqualified_findings(ctx)?;
+    for reopened in overturned_reopened_tasks(ctx, &disqualified)? {
         answered.shift_remove(&reopened);
     }
-    Ok(AnsweredOrPending { answered: answered.into(), pending: pending.into() })
+    Ok(AnsweredOrPending { answered: answered.into(), pending: pending.into(), disqualified: disqualified.into() })
 }
 
 /// The tasks that the content answers, for the public task list (`readCatalogWithheldSets`). Unlike `answered_or_pending_task_ids`,
@@ -1485,7 +1516,8 @@ pub fn answered_in_catalog(ctx: &Ctx) -> Res<HashSet<String>> {
             }
         }
     }
-    for reopened in overturned_reopened_tasks(ctx)? {
+    let disqualified = match shared_disqualified_findings(ctx)? { Some(shared) => shared, None => disqualified_findings(ctx)?.into() };
+    for reopened in overturned_reopened_tasks(ctx, &disqualified)? {
         out.remove(&reopened);
     }
     Ok(out)
@@ -3865,15 +3897,19 @@ fn retire_rule(ctx: &Ctx, t: &TaskRow, ans: &Answer) -> Res<Option<(&'static str
 /// `answer-reverted`): leases already active on the task are not touched and may still heartbeat, submit and be credited.
 /// Returns what changed. `duplicate_match`: `opts.duplicateMatch`; None when the key is absent, Some(None) for null.
 pub fn settle_answered(ctx: &Ctx, task: &str, request_id: &str, actor: &str, duplicate_match: Option<Option<&str>>) -> Res<Option<&'static str>> {
+    settle_answered_among(ctx, task, Change { actor, request_id }, duplicate_match, None)
+}
+
+fn settle_answered_among(ctx: &Ctx, task: &str, by: Change, duplicate_match: Option<Option<&str>>, disqualified: Option<&FxHashSet<Id>>) -> Res<Option<&'static str>> {
+    let Change { actor, request_id } = by;
     let Some(t) = task_row(ctx, task)?.filter(|t| is_answerable_kind(ctx, &t.kind) && !is_misalignment_task(t)) else { return Ok(None) };
     if is_focus_lab_task(&t) {
         return Ok(maybe_spawn_focus_synthesis(ctx, &t, request_id, actor)?.map(|_| "retired"));
     }
-    let ans = answer_of(ctx, &t.id, &t.kind)?;
+    let ans = answer_of_among(ctx, &t.id, &t.kind, disqualified)?;
     if ans.is_some() {
         note_answered_duplicate(ctx, &t)?;
     }
-    let by = Change { actor, request_id };
     if t.base_state == "done" {
         let Some(rule) = last_answered_retire_rule(ctx, &t.id)?.filter(|r| !r.is_empty() && ans.is_none()) else { return Ok(None) };
         // Only reopen a duplicate-answered task when the caller (import) verified no matching record/task remains.
@@ -3964,7 +4000,9 @@ fn record_imported_digests(ctx: &Ctx, repo: &RepoContent, by: &Change) -> Res {
 fn settle_answered_tasks(ctx: &Ctx, by: &Change) -> Res {
     let strict = single_answer_kinds(ctx);
     let kinds: IndexSet<String> = ANSWERABLE_KINDS.iter().map(|k| (*k).to_owned()).chain(strict.iter().cloned()).collect();
-    let AnsweredOrPending { answered, pending } = answered_or_pending_task_ids(ctx)?;
+    let AnsweredOrPending { answered, pending, disqualified } = answered_or_pending_task_ids(ctx)?;
+    // The first import after a rule change looks at thousands of tasks here.
+    let settle = |id: &str, duplicate| settle_answered_among(ctx, id, Change { actor: by.actor, request_id: by.request_id }, duplicate, Some(&disqualified));
     let last_op: FxHashMap<String, String> =
         ctx.db.all::<(String, String)>("SELECT object, op FROM audit WHERE op IN ('task.answered', 'task.unanswered') ORDER BY seq", [])?.into_iter().collect();
     let mut a = Args::default();
@@ -3995,12 +4033,12 @@ fn settle_answered_tasks(ctx: &Ctx, by: &Change) -> Res {
         if if has_answer { was_answered && t.base_state == "done" } else { !was_answered && t.base_state == "open" } {
             continue;
         }
-        match if has_answer { answer_of(ctx, &t.id, &t.kind)? } else { None } {
+        match if has_answer { answer_of_among(ctx, &t.id, &t.kind, Some(&disqualified))? } else { None } {
             Some(ans) if !was_answered => { record("task.answered", &t.id, "answered", json!({ "answers": ans.records, "leases": ans.leases }))?; }
             None if was_answered => { record("task.unanswered", &t.id, "unanswered", Value::Null)?; }
             _ => {}
         }
-        match settle_answered(ctx, &t.id, by.request_id, by.actor, None)? {
+        match settle(&t.id, None)? {
             Some("retired") => t.base_state = "done".into(),
             Some(_) => t.base_state = "open".into(),
             None => {}
@@ -4014,7 +4052,7 @@ fn settle_answered_tasks(ctx: &Ctx, by: &Change) -> Res {
             "SELECT task FROM leases WHERE state = 'released' AND release_reason = 'already-reported' GROUP BY task HAVING COUNT(DISTINCT holder) >= ?", [unlinked_after],
         )?.into_iter().collect();
         for t in tasks.iter_mut().filter(|t| t.base_state == "open" && !answered.contains(&t.id) && reported.contains(&t.id)) {
-            if settle_answered(ctx, &t.id, by.request_id, by.actor, None)? == Some("retired") {
+            if settle(&t.id, None)? == Some("retired") {
                 t.base_state = "done".into();
             }
         }
@@ -4051,7 +4089,7 @@ fn settle_answered_tasks(ctx: &Ctx, by: &Change) -> Res {
                     idx.find_texts(&texts, &scope, Some(&t.id)).is_some()
                 };
                 if !hit {
-                    settle_answered(ctx, &t.id, by.request_id, by.actor, Some(None))?;
+                    settle(&t.id, Some(None))?;
                 }
             }
             continue;

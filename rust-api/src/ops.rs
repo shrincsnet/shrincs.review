@@ -586,6 +586,7 @@ fn change_control(ctx: &Ctx, c: &Change) -> Res<Value> {
             sorted.sort_by_cached_key(|m| js::string_of(Some(m)));
             let id = sha256(canonical(&json!(sorted)))[..12].to_owned();
             set(&format!("cluster:{id}"), &json!({ "members": members }))?;
+            crate::links::answers_judged_again(&ctx.app);
             audit(&format!("cluster:{id}"), None, "flagged", json!({ "members": members }))?;
             Ok(json!({ "cluster": id, "members": members }))
         }
@@ -593,6 +594,7 @@ fn change_control(ctx: &Ctx, c: &Change) -> Res<Value> {
             let Some(id) = text("cluster").filter(|c| c.len() == 12 && lower_hex(c)) else { return invalid("cluster") };
             let scope = format!("cluster:{id}");
             delete_control(ctx, &scope)?;
+            crate::links::answers_judged_again(&ctx.app);
             audit(&scope, Some("flagged"), "cleared", Value::Null)?;
             Ok(json!({ "cluster": id }))
         }

@@ -8,9 +8,12 @@ use parking_lot::{ArcMutexGuard, Mutex, RawMutex};
 pub use rusqlite::{params, types::{FromSql, ToSql, ValueRef}};
 use rusqlite::{Connection, OpenFlags, RowIndex, Statement, types::{ToSqlOutput, Value as Sql}};
 use serde_json::{Map, Value};
-use std::{borrow::Cow, cell::{Cell, RefCell}, path::Path, sync::Arc, time::Duration};
+use std::{borrow::Cow, cell::{Cell, RefCell}, path::Path, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
 
 pub type Shared = Arc<Mutex<Connection>>;
+
+/// How many savepoints of this process were rolled back. SQLite's hooks report only the end of a whole transaction.
+pub static SAVEPOINT_ROLLBACKS: AtomicU64 = AtomicU64::new(0);
 
 pub struct Db {
     source: Shared,
@@ -326,6 +329,9 @@ impl Db {
             self.later.borrow_mut().truncate(later);
             if !self.with(Connection::is_autocommit) {
                 self.batch(&rollback)?;
+                if depth > 0 {
+                    SAVEPOINT_ROLLBACKS.fetch_add(1, Ordering::Relaxed);
+                }
             }
         } else if depth == 0 {
             let later = self.later.take();

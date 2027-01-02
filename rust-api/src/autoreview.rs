@@ -2142,9 +2142,6 @@ fn fail_job(ctx: &Ctx, j: &JobRow, error: &str, marker: &str, actual_micros: Opt
 /// Reconcile any single-answer / question task tied to a `FND-*` record after its designation changes
 /// (`dispatch-21` `reopen_disqualified_or_refuted_questions`, #284083).
 fn reconcile_finding_task_after_designation(ctx: &Ctx, object: &str, actor: &str, request_id: &str) -> Res {
-    crate::links::forget(&ctx.app);
-    let app = ctx.app.clone();
-    ctx.db.after_commit(move || crate::links::forget(&app));
     if !object.starts_with("FND-") || !ctx.policy.on(&["dispatch", "reopen_disqualified_or_refuted_questions"]) {
         return Ok(());
     }

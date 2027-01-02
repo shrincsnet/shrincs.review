@@ -16,7 +16,7 @@ use crate::{
             node_decision_outcome, raw_authors, supersessions,
         },
         finding_scope::{
-            coarse_pin_family_from_pin_id, is_points_excluded_meta_graveyard_finding,
+            RepoTaskIds, coarse_pin_family_from_pin_id, is_points_excluded_meta_graveyard_finding,
             is_punitively_disqualified_finding, repo_lead_task_coarse_pin_families,
         },
         follow_ups::FOLLOW_UP_SUBJECT_PREFIX,
@@ -35,7 +35,7 @@ use crate::{
         excluded_misalignment_receipt_graveyard_ids, misalignment_deferred_promoted_drafts,
         misalignment_finding_origin_credit_with_task_pins, misalignment_origin_bonus_drafts,
     },
-    implementers::{QUESTION_SUFFIX, ask_target_pins_for_baseline}, js, linked_accounts::linked_accounts,
+    implementers::{QUESTION_SUFFIX, ask_target_pins_for_baseline, find_target_pins}, js, linked_accounts::linked_accounts,
     ops::{LedgerInput, post_ledger}, tasks::{derive_ctx_without_designations, memoized_reads}, util::{Error, Res, numbers, parse_json, strings},
 };
 use indexmap::IndexMap;
@@ -346,39 +346,43 @@ pub(crate) fn sqlite_lead_task_pin_families_for_ids(
     ctx: &Ctx,
     ids: &[&str],
 ) -> Res<HashMap<String, indexmap::IndexSet<String>>> {
-    let mut out: HashMap<String, indexmap::IndexSet<String>> = HashMap::new();
+    let mut rows: Vec<(String, Vec<String>, String, String)> = vec![];
     for chunk in ids.chunks(500) {
         let mut a = Args::default();
         let sql = format!(
             "SELECT id, targets, baseline, pins FROM tasks WHERE id IN {} AND kind = 'lead-research' ORDER BY id",
             a.list(chunk.iter().map(|s| (*s).to_owned()))
         );
-        for (id, targets_json, baseline, pins_json) in ctx.db.all::<(String, String, String, String)>(&sql, a.params())? {
-            let mut fams = indexmap::IndexSet::new();
-            for pid in strings(Some(&parse_json(Some(&pins_json)))) {
+        for (id, targets, baseline, pins) in ctx.db.all::<(String, String, String, String)>(&sql, a.params())? {
+            let non_con = strings(Some(&parse_json(Some(&targets)))).into_iter().filter(|t| !t.starts_with("CON-")).collect();
+            rows.push((id, non_con, baseline, pins));
+        }
+    }
+    if let Some(repo) = ctx.repo.as_deref() {
+        find_target_pins(repo, rows.iter().flat_map(|r| &r.1).map(String::as_str));
+    }
+    let mut out: HashMap<String, indexmap::IndexSet<String>> = HashMap::new();
+    for (id, non_con, baseline, pins_json) in rows {
+        let mut fams = indexmap::IndexSet::new();
+        for pid in strings(Some(&parse_json(Some(&pins_json)))) {
+            if let Some(fam) = coarse_pin_family_from_pin_id(Some(&pid)) {
+                fams.insert(fam);
+            }
+        }
+        for tg in &non_con {
+            if let Some(direct) = coarse_pin_family_from_pin_id(Some(tg)) {
+                fams.insert(direct);
+            }
+        }
+        if !non_con.is_empty() {
+            for pid in ask_target_pins_for_baseline(ctx, &non_con, (!baseline.is_empty()).then_some(baseline.as_str())) {
                 if let Some(fam) = coarse_pin_family_from_pin_id(Some(&pid)) {
                     fams.insert(fam);
                 }
             }
-            let non_con: Vec<String> = strings(Some(&parse_json(Some(&targets_json))))
-                .into_iter()
-                .filter(|t| !t.starts_with("CON-"))
-                .collect();
-            for tg in &non_con {
-                if let Some(direct) = coarse_pin_family_from_pin_id(Some(tg)) {
-                    fams.insert(direct);
-                }
-            }
-            if !non_con.is_empty() {
-                for pid in ask_target_pins_for_baseline(ctx, &non_con, (!baseline.is_empty()).then_some(baseline.as_str())) {
-                    if let Some(fam) = coarse_pin_family_from_pin_id(Some(&pid)) {
-                        fams.insert(fam);
-                    }
-                }
-            }
-            if !fams.is_empty() {
-                out.insert(id, fams);
-            }
+        }
+        if !fams.is_empty() {
+            out.insert(id, fams);
         }
     }
     Ok(out)
@@ -390,7 +394,7 @@ pub(crate) fn sqlite_lead_task_pin_families(
     ctx: &Ctx,
     repo: &RepoContent,
 ) -> Res<HashMap<String, indexmap::IndexSet<String>>> {
-    let repo_task_ids: HashSet<&str> = repo.tasks.iter().filter_map(|t| t.str("id")).collect();
+    let repo_task_ids = RepoTaskIds::of(repo);
     let mut ids: Vec<&str> = repo
         .findings
         .iter()
@@ -616,11 +620,12 @@ pub struct ReversalCauseHelper<'a> {
     sup: OnceCell<IndexMap<String, Vec<String>>>,
     bundles: OnceCell<HashMap<&'a str, &'a FindingBundle>>,
     outcomes: RefCell<HashMap<String, FindingOutcome>>,
+    lead_pins: OnceCell<HashMap<String, indexmap::IndexSet<String>>>,
 }
 
 impl<'a> ReversalCauseHelper<'a> {
     pub fn new(ctx: &'a Ctx, repo: &'a Arc<RepoContent>) -> ReversalCauseHelper<'a> {
-        ReversalCauseHelper { ctx, repo, dctx: OnceCell::new(), sup: OnceCell::new(), bundles: OnceCell::new(), outcomes: RefCell::new(HashMap::new()) }
+        ReversalCauseHelper { ctx, repo, dctx: OnceCell::new(), sup: OnceCell::new(), bundles: OnceCell::new(), outcomes: RefCell::new(HashMap::new()), lead_pins: OnceCell::new() }
     }
 
     fn dctx(&self) -> Res<&DeriveContext> {
@@ -629,6 +634,14 @@ impl<'a> ReversalCauseHelper<'a> {
             let _ = self.dctx.set(dctx);
         }
         self.dctx.get().ok_or_else(|| Error::Internal("derive context was not set".into()))
+    }
+
+    /// Read once: a settlement asks for every reversal, and the first one after a rule change writes thousands.
+    fn lead_pins(&self) -> Res<&HashMap<String, indexmap::IndexSet<String>>> {
+        if self.lead_pins.get().is_none() {
+            let _ = self.lead_pins.set(sqlite_lead_task_pin_families(self.ctx, self.repo)?);
+        }
+        self.lead_pins.get().ok_or_else(|| Error::Internal("lead task pins were not set".into()))
     }
 
     fn sup(&self) -> Res<&IndexMap<String, Vec<String>>> {
@@ -672,7 +685,7 @@ impl<'a> ReversalCauseHelper<'a> {
                 let pp = points_policy(self.ctx);
                 let hijack_since = pp.get("penalize_hijacked_findings_since").and_then(Value::as_str);
                 let repo_fams = repo_lead_task_coarse_pin_families(self.repo);
-                let extra_fams = sqlite_lead_task_pin_families(self.ctx, self.repo)?;
+                let extra_fams = self.lead_pins()?;
                 let task_id = bundle.finding.str("task").unwrap_or("");
                 let task_fams = if !task_id.is_empty() {
                     repo_fams.get(task_id).or_else(|| extra_fams.get(task_id))

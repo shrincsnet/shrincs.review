@@ -1720,9 +1720,7 @@ fn evaluate_misalignment_survival(ctx: &Ctx, id: &str, request_id: &str, actor: 
         }),
     })?;
     if promoted {
-        crate::links::forget(&ctx.app);
-        let app = ctx.app.clone();
-        ctx.db.after_commit(move || crate::links::forget(&app));
+        crate::links::answers_judged_again(&ctx.app);
         if pol.overhaul_active && pol.synthesize_writeup_task {
             let fresh_mis = read()?;
             let _ = open_misalignment_writeup_task(ctx, &fresh_mis, request_id, actor)?;

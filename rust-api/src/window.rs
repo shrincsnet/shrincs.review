@@ -685,7 +685,7 @@ fn promotable(ctx: &Ctx, active: &[ActiveWindowRow], need: i64, extra_intake_bac
              WHERE base_state = 'open' AND backlog = 1 AND {UNTAKEN_SQL} ORDER BY priority DESC, available_at, id LIMIT ?"
         ), [limit],
     )?;
-    let AnsweredOrPending { answered, pending } = answered_or_pending_task_ids(ctx)?;
+    let AnsweredOrPending { answered, pending, .. } = answered_or_pending_task_ids(ctx)?;
     let mut seen: HashMap<String, TitleIndex> = HashMap::new();
     let mut add = |kind: &str, id: &str, title: &str, find: bool| {
         let idx = seen.entry(kind.to_owned()).or_insert_with(|| TitleIndex::new(&ctx.policy));

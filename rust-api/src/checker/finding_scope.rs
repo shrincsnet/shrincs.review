@@ -17,7 +17,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, atomic::{AtomicU32, Ordering}},
 };
 
 // `.` of JavaScript, which ends a line at `\r`, U+2028 and U+2029 too, is written out.
@@ -355,11 +355,12 @@ pub fn is_punitively_disqualified_finding(
     false
 }
 
-struct MemoLeadTaskPinFamilies(HashMap<String, IndexSet<String>>);
+struct MemoLeadTaskPinFamilies(Arc<HashMap<String, IndexSet<String>>>);
 
 /// Memoized `TASK-id -> IndexSet<coarsePinFamily>` for `kind == "lead-research"` tasks in `repo.tasks`,
 /// combining explicit `task.pins` and pin-backed non-`CON-*` `task.targets` (`repo.nodes`).
-/// Kept 100% identical to TS `buildRepoLeadTaskCoarsePinFamilies`.
+/// The same families as TS `buildRepoLeadTaskCoarsePinFamilies`, but only of the tasks that findings name: nothing asks for another one,
+/// and there are hundreds of thousands.
 pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<String, IndexSet<String>>> {
     let memo = repo.memo.get(|| {
         let mut node_fams: HashMap<&str, IndexSet<String>> = HashMap::new();
@@ -378,10 +379,11 @@ pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<Str
                 node_fams.insert(id, fams);
             }
         }
+        let named = finding_tasks(repo);
         let mut out: HashMap<String, IndexSet<String>> = HashMap::new();
         for t in &repo.tasks {
             let tid = t.str("id").unwrap_or("");
-            if tid.is_empty() || t.str("kind") != Some("lead-research") {
+            if !named.contains(tid) || t.str("kind") != Some("lead-research") {
                 continue;
             }
             let mut fams = IndexSet::new();
@@ -408,9 +410,54 @@ pub fn repo_lead_task_coarse_pin_families(repo: &RepoContent) -> Arc<HashMap<Str
                 out.insert(tid.to_owned(), fams);
             }
         }
-        MemoLeadTaskPinFamilies(out)
+        MemoLeadTaskPinFamilies(Arc::new(out))
     });
-    Arc::new(memo.0.clone())
+    memo.0.clone()
+}
+
+/// How often something went through all records of this content. Tests check that nothing does it once per task or finding.
+#[derive(Default)]
+pub struct FullPasses(AtomicU32);
+
+impl FullPasses {
+    pub fn add(repo: &RepoContent) {
+        repo.memo.get(FullPasses::default).0.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn count(repo: &RepoContent) -> u32 {
+        repo.memo.get(FullPasses::default).0.load(Ordering::Relaxed)
+    }
+    /// For the comparison that only a debug build makes.
+    pub fn uncounted<T>(repo: Option<&RepoContent>, f: impl FnOnce() -> T) -> T {
+        let before = repo.map(Self::count);
+        let out = f();
+        if let (Some(repo), Some(before)) = (repo, before) {
+            repo.memo.get(FullPasses::default).0.store(before, Ordering::Relaxed);
+        }
+        out
+    }
+}
+
+/// The tasks that the findings name.
+fn finding_tasks(repo: &RepoContent) -> HashSet<&str> {
+    repo.findings.iter().filter_map(|b| b.finding.str("task")).filter(|t| !t.is_empty()).collect()
+}
+
+/// Which of the tasks that findings name are in `repo.tasks`, made once per content: there are more than 400,000 tasks, and callers ask
+/// per finding or per task.
+pub struct RepoTaskIds(HashSet<Box<str>>);
+
+impl RepoTaskIds {
+    pub fn of(repo: &RepoContent) -> Arc<RepoTaskIds> {
+        repo.memo.get(|| {
+            FullPasses::add(repo);
+            let named = finding_tasks(repo);
+            RepoTaskIds(repo.tasks.iter().filter_map(|t| t.str("id")).filter(|id| named.contains(id)).map(Into::into).collect())
+        })
+    }
+    /// Only for the `task` of a finding.
+    pub fn contains(&self, id: &str) -> bool {
+        self.0.contains(id)
+    }
 }
 
 fn resolve_excluded_pin_keys(policy: Option<&Policy>) -> IndexSet<String> {
