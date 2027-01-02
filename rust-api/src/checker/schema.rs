@@ -666,20 +666,22 @@ fn semantic_checks(kind: &str, d: &Object, path: &str, non_finite: &HashMap<*con
             {
                 error("finding.self-variant", "variant_of: cannot reference the finding itself".into());
             }
-            let shares: Vec<(String, &Value)> = match d.get("co_finder_shares") {
-                Some(Value::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v)).collect(),
-                Some(Value::Array(a)) => a.iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect(),
-                _ => return,
+            let shares: Option<Vec<(String, &Value)>> = match d.get("co_finder_shares") {
+                Some(Value::Object(o)) => Some(o.iter().map(|(k, v)| (k.clone(), v)).collect()),
+                Some(Value::Array(a)) => Some(a.iter().enumerate().map(|(i, v)| (i.to_string(), v)).collect()),
+                _ => None,
             };
-            let total: f64 = shares.iter().fold(0.0, |sum, (_, v)| sum + number(v).unwrap_or(0.0));
-            if (total - 1.0).abs() > 1e-9 {
-                error("finding.shares-sum", "co_finder_shares: shares must sum to 1 (REQ-907)".into());
-            }
-            let authors = d.get("authors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-            for (k, _) in shares {
-                let id = js::to_number(&k);
-                if !matches(r"^[1-9]\d*$", &k) || js::number_text(id) != k || !authors.iter().any(|a| a.as_f64() == Some(id)) {
-                    error("finding.shares-author", format!("co_finder_shares.{k}: is not one of the authors"));
+            if let Some(shares) = shares {
+                let total: f64 = shares.iter().fold(0.0, |sum, (_, v)| sum + number(v).unwrap_or(0.0));
+                if (total - 1.0).abs() > 1e-9 {
+                    error("finding.shares-sum", "co_finder_shares: shares must sum to 1 (REQ-907)".into());
+                }
+                let authors = d.get("authors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                for (k, _) in shares {
+                    let id = js::to_number(&k);
+                    if !matches(r"^[1-9]\d*$", &k) || js::number_text(id) != k || !authors.iter().any(|a| a.as_f64() == Some(id)) {
+                        error("finding.shares-author", format!("co_finder_shares.{k}: is not one of the authors"));
+                    }
                 }
             }
         }
@@ -780,7 +782,14 @@ fn semantic_checks(kind: &str, d: &Object, path: &str, non_finite: &HashMap<*con
             {
                 error("patron_funding.duplicate-patron", format!("patron_funding.patrons: duplicate patron_id {pid}"));
             }
-            if let Some(bps) = rec.get("share_bps").and_then(Value::as_i64) {
+            let share_bps = rec.get("share_bps").and_then(|v| {
+                v.as_i64().or_else(|| {
+                    v.as_f64()
+                        .filter(|n| n.is_finite() && n.fract() == 0.0 && (*n >= i64::MIN as f64) && (*n < i64::MAX as f64))
+                        .map(|n| n as i64)
+                })
+            });
+            if let Some(bps) = share_bps {
                 sum += bps;
             } else {
                 all_int = false;
@@ -1148,5 +1157,60 @@ mod tests {
             }));
         });
         assert!(issues("review", REVIEW_PATH, &review_with_patron).iter().any(|i| i.rule == "patron_funding.disallowed-kind" && i.level.text() == "error"));
+
+        // ADR 5100 TS/Rust parity: findings that omit `co_finder_shares` must still run `patron_funding` semantic checks,
+        // and integral float `share_bps` values must be checked consistently with `V::Int` and `http_patrons.rs`.
+        const FINDING_PATH: &str = "findings/FND-000001/finding.md";
+        let finding_base = || {
+            json!({
+                "id": "FND-000001",
+                "type": "finding",
+                "title": "Counter rollback after backup restore",
+                "summary": "Summary.",
+                "authors": [371287061],
+                "agent": { "tool": "opencode", "model": "test/model", "autonomy": "autopilot", "operator_reviewed": false, "protocol_version": "0.1.0" },
+                "created": "2026-12-20",
+                "updated": "2026-12-20",
+                "baseline": "R0",
+                "pins": [{ "pin": "PIN-R0-bip", "path": "SHRINCS.md", "lines": "10-20" }],
+                "license": "MIT",
+                "finding_type": "sec",
+                "claim": "Under backup restore, signer reuses leaf index.",
+                "targets": ["SPC-state"],
+                "claimed_severity": "high",
+                "severity_argument": "Allows one-time signature key reuse.",
+                "assumptions": ["Backup restored without counter sync."],
+                "evidence": "See reproduction.",
+                "finder_confidence": 0.9,
+                "prior_art": "Checked existing issues.",
+                "task": "TASK-000001",
+                "lease": "LSE-000001",
+                "links": [{ "type": "about", "target": "SPC-state" }]
+            })
+        };
+
+        let mut valid_finding = finding_base();
+        valid_finding["patron_funding"] = json!({
+            "provider": "mesh-llm",
+            "patrons": [{ "patron_id": "PAT-000001", "share_bps": 10000.0, "handle": "satoshi" }]
+        });
+        assert!(issues("finding", FINDING_PATH, &valid_finding).is_empty());
+
+        let mut bad_finding_sum = finding_base();
+        bad_finding_sum["patron_funding"] = json!({
+            "provider": "numes",
+            "patrons": [{ "patron_id": "PAT-000001", "share_bps": 9500.0 }]
+        });
+        assert_eq!(rules(&issues("finding", FINDING_PATH, &bad_finding_sum)), [("patron_funding.shares-sum", "error")]);
+
+        let mut dup_finding_patron = finding_base();
+        dup_finding_patron["patron_funding"] = json!({
+            "provider": "maple",
+            "patrons": [
+                { "patron_id": "PAT-000001", "share_bps": 5000 },
+                { "patron_id": "PAT-000001", "share_bps": 5000 }
+            ]
+        });
+        assert_eq!(rules(&issues("finding", FINDING_PATH, &dup_finding_patron)), [("patron_funding.duplicate-patron", "error")]);
     }
 }

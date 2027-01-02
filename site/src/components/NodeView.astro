@@ -14,6 +14,7 @@ import Time from "./Time.astro";
 import FollowUpList from "./FollowUpList.astro";
 import PinTable, { type PinRow } from "./PinTable.astro";
 import AutoReviewSection from "./AutoReviewSection.astro";
+import PatronBadge from "./PatronBadge.astro";
 import { authorAgentOf, designationFor, followUpsOf, hrefFor, isPersonField, nodeStatus, proofStatus, taskById, type NodeEntry } from "../lib/data.ts";
 import { blobUrl, discussionSearchUrl, historyUrl } from "../lib/config.ts";
 import { plural } from "../lib/format.ts";
@@ -37,7 +38,7 @@ const headline = HEADLINE.map(([key, label]) => ({ key, label, value: node.data[
 // The automatic review of this record, if the snapshot has one (ADR 0035).
 const designation = designationFor(node.id);
 // Fields shown elsewhere on the page or structural.
-const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups", "created", "updated", "discussion_url", ...headline.map((h) => h.key), ...skip]);
+const SKIP = new Set(["id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups", "created", "updated", "discussion_url", "patron_funding", ...headline.map((h) => h.key), ...skip]);
 // Follow-up text is contributor data: shown only through FollowUpList (untrusted container, ADR 0016), never as a raw fact.
 const ownFollowUps = followUpsOf(node.id);
 const facts = Object.entries(node.data).filter(([k, v]) => !SKIP.has(k) && v !== null && v !== undefined && v !== "");
@@ -100,6 +101,10 @@ const body = node.body;
   </section>
 
   {designation && <AutoReviewSection id={node.id} d={designation} />}
+
+  {node.data.patron_funding !== undefined && (
+    <PatronBadge funding={node.data.patron_funding} recordId={node.id} recordType={node.type} />
+  )}
 
   <slot name="after-body" />
 

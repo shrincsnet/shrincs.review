@@ -775,3 +775,150 @@ fn patron_bot_excludes_reproduce_statement_check_misalignment_sourcing_and_synth
     let rotated = Who::Token(ref_body["access_token"].as_str().unwrap().to_owned());
     assert_eq!(h.ask(&rotated, "DELETE", "/auth/sessions/current", json!({})).0, 200);
 }
+
+#[test]
+fn patron_bot_refresh_extends_sliding_refresh_expires_at_past_30_day_cliff() {
+    let h = Harness::new();
+    let minted = h
+        .ctl(&[
+            "patron-bot",
+            "mint-session",
+            "--id",
+            "290510601",
+            "--login",
+            "shrincs-patron-bot[bot]",
+            "--reason",
+            "Test 6 sliding patron-bot refresh TTL",
+        ])
+        .unwrap();
+    let session_id = minted["session_id"].as_str().unwrap();
+    let initial_rt = minted["refresh_token"].as_str().unwrap().to_owned();
+    let day_ms: i64 = 24 * 60 * 60 * 1_000;
+    let initial_refresh_exp: String = Db::hold(&h.db)
+        .get("SELECT refresh_expires FROM sessions WHERE id = ?", [session_id])
+        .unwrap()
+        .unwrap();
+    // Align the HTTP test clock with the wall-clock timestamp `ctl` used when minting the session.
+    let mint_ms = js::parse_date(&initial_refresh_exp).expect("valid ISO refresh_expires") - 30 * day_ms;
+    h.clock.store(mint_ms, Ordering::SeqCst);
+
+    // Advance 20 days and refresh: refresh_expires_at must slide forward to (mint_ms + 20d) + 30d = mint_ms + 50d.
+    h.advance_ms(20 * day_ms);
+    let (st1, ref1) = h.ask(
+        &Who::Nobody,
+        "POST",
+        "/api/v1/auth/refresh",
+        json!({ "refresh_token": initial_rt }),
+    );
+    assert_eq!(st1, 200, "{ref1}");
+    let expected_exp1 = js::iso(mint_ms + 50 * day_ms);
+    assert_eq!(ref1["refresh_expires_at"].as_str(), Some(expected_exp1.as_str()));
+    assert!(expected_exp1 > initial_refresh_exp);
+    let db_exp1: String = Db::hold(&h.db)
+        .get("SELECT refresh_expires FROM sessions WHERE id = ?", [session_id])
+        .unwrap()
+        .unwrap();
+    assert_eq!(db_exp1, expected_exp1);
+
+    // Advance another 20 days (total 40 days > original 30-day cliff!) and refresh again.
+    h.advance_ms(20 * day_ms);
+    assert!(js::iso(h.clock.load(Ordering::SeqCst)) > initial_refresh_exp);
+    let rt1 = ref1["refresh_token"].as_str().unwrap();
+    let (st2, ref2) = h.ask(
+        &Who::Nobody,
+        "POST",
+        "/api/v1/auth/refresh",
+        json!({ "refresh_token": rt1 }),
+    );
+    assert_eq!(st2, 200, "{ref2}");
+    let expected_exp2 = js::iso(mint_ms + 70 * day_ms);
+    assert_eq!(ref2["refresh_expires_at"].as_str(), Some(expected_exp2.as_str()));
+    let db_exp2: String = Db::hold(&h.db)
+        .get("SELECT refresh_expires FROM sessions WHERE id = ?", [session_id])
+        .unwrap()
+        .unwrap();
+    assert_eq!(db_exp2, expected_exp2);
+}
+
+#[test]
+fn patron_bot_next_task_respects_profile_kinds_filter_and_never_allows_forbidden_kinds() {
+    let h = Harness::new();
+    let minted = h
+        .ctl(&[
+            "patron-bot",
+            "mint-session",
+            "--id",
+            "290510701",
+            "--login",
+            "shrincs-patron-bot[bot]",
+            "--reason",
+            "Test 7 profile.kinds filtering on /leases/next",
+        ])
+        .unwrap();
+    let patron = Who::Token(minted["access_token"].as_str().unwrap().to_owned());
+
+    // Retire default open tasks so we control the exact candidate pool.
+    Db::hold(&h.db).run("UPDATE tasks SET base_state = 'done'", []).unwrap();
+
+    // Seed a higher-priority `proof-new` task, a high-priority forbidden `finding-review` task,
+    // and lower-priority `area-review` and `lead-research` tasks (1 slot each).
+    h.insert_open_task("TASK-970001", "finding-review", "general", 99, 1, Some("FND-000971"), Some("critical"));
+    h.insert_open_task("TASK-970002", "proof-new", "formal-methods", 95, 0, None, None);
+    h.insert_open_task("TASK-970003", "area-review", "cryptography", 50, 0, None, None);
+    h.insert_open_task("TASK-970004", "lead-research", "general", 45, 0, None, None);
+    Db::hold(&h.db)
+        .run("UPDATE tasks SET slots = 1 WHERE id IN ('TASK-970002', 'TASK-970003', 'TASK-970004')", [])
+        .unwrap();
+
+    // 1. Even if `profile.kinds` explicitly asks for `finding-review`, `patron-bot` is strictly refused (404 no-work).
+    let (bad_st, bad_body) = h.ask(
+        &patron,
+        "POST",
+        "/api/v1/leases/next",
+        json!({
+            "agent": agent(),
+            "profile": {
+                "tracks": ["general", "cryptography", "engineering", "formal-methods"],
+                "tools": ["python", "rust", "lean"],
+                "kinds": ["finding-review", "object-review", "reproduce"]
+            }
+        }),
+    );
+    assert_eq!(bad_st, 404, "{bad_body}");
+    assert_eq!(bad_body["error"], "no-work");
+    h.advance_ms(15_000);
+
+    // 2. Passing `profile.kinds: ["area-review", "lead-research"]` skips `TASK-970002` (`proof-new`) and claims only matching eligible kinds!
+    let filtered_profile = json!({
+        "tracks": ["general", "cryptography", "engineering", "formal-methods"],
+        "tools": ["python", "rust", "lean"],
+        "kinds": ["area-review", "lead-research"]
+    });
+    let mut claimed_ids = Vec::new();
+    for _ in 0..2 {
+        let (st, pkt) = h.ask(
+            &patron,
+            "POST",
+            "/api/v1/leases/next",
+            json!({ "agent": agent(), "profile": filtered_profile }),
+        );
+        assert_eq!(st, 200, "{pkt}");
+        let tid = pkt["task"]["id"].as_str().unwrap().to_owned();
+        let kind = pkt["task"]["kind"].as_str().unwrap();
+        assert!(matches!(kind, "area-review" | "lead-research"), "unexpected kind {kind}: {pkt}");
+        claimed_ids.push(tid);
+        h.advance_ms(15_000);
+    }
+    claimed_ids.sort();
+    assert_eq!(claimed_ids, vec!["TASK-970003", "TASK-970004"]);
+
+    // 3. A third call with `kinds: ["area-review", "lead-research"]` returns 404 `no-work` even though `TASK-970002` (`proof-new`) is still open.
+    let (no_more_st, no_more_body) = h.ask(
+        &patron,
+        "POST",
+        "/api/v1/leases/next",
+        json!({ "agent": agent(), "profile": filtered_profile }),
+    );
+    assert_eq!(no_more_st, 404, "{no_more_body}");
+    assert_eq!(no_more_body["error"], "no-work");
+}

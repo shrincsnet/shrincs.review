@@ -94,7 +94,7 @@ fn issue_97709_blocks_concurrent_and_sibling_review_leases_for_same_finding() {
         .unwrap();
 
     let p_a = person_row(&ctx, op_a).unwrap().unwrap();
-    let cap = Capability { tracks: vec!["general".into()], tools: vec![] };
+    let cap = Capability { tracks: vec!["general".into()], tools: vec![], kinds: vec![] };
     let pre_a = preload_eligibility(&ctx, op_a).unwrap();
 
     let esc = task_row(&ctx, "TASK-925964").unwrap().unwrap();

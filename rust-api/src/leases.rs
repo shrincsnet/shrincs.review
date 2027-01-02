@@ -679,6 +679,8 @@ pub fn tool_key(name: &str) -> String {
 pub struct Capability {
     pub tracks: Vec<String>,
     pub tools: Vec<String>,
+    /// Optional per-call `POST /api/v1/leases/next` task-kind filter (still intersected with `is_eligible_patron_task` on `patron-bot`).
+    pub kinds: Vec<String>,
 }
 
 /// The code of a capability refusal reason: `track` or `tools`, with or without `: detail`.
@@ -691,7 +693,8 @@ pub fn capability_reason_code(reason: &str) -> Option<&str> {
 pub fn capability_of(p: &PersonRow, request: Option<&Value>) -> Capability {
     let stored = parse_object(&p.capability);
     let list = |k: &str| string_array(request.and_then(|r| r.get(k))).or_else(|| string_array(stored.get(k))).unwrap_or_default();
-    Capability { tracks: list("tracks"), tools: list("tools") }
+    let kinds = string_array(request.and_then(|r| r.get("kinds"))).unwrap_or_default();
+    Capability { tracks: list("tracks"), tools: list("tools"), kinds }
 }
 
 /// Base subject of a review task, stripping `#second-look` and `#escalation` suffixes.
@@ -1742,6 +1745,10 @@ fn rank_candidates_in(
             exclude(PATRON_BOT_TASK_KIND_FORBIDDEN);
             continue;
         }
+        if !cap.kinds.is_empty() && !cap.kinds.iter().any(|k| k == &t.kind) {
+            exclude("kind");
+            continue;
+        }
         if declined.contains(&t.id) {
             exclude("released-before");
             continue;
@@ -1815,9 +1822,14 @@ fn rank_candidates_in(
     // Patron-bot sessions are barred from quorum review tasks (ADR 5101) and exempt from review-debt coercion.
     // Count only slots the caller is eligible to take (excluding badge-reserved slots `slot <= badge_slots` for non-badge callers, #61380).
     if !patron_bot && apply_review_debt {
-        let open_slots = || out.eligible.iter().filter(|c| c.review && !c.deprioritized_review).try_fold(0, |n, c| {
-            Ok(n + free_slots(ctx, &c.t)?.into_iter().filter(|s| preload.badge_held || *s as f64 > c.t.badge_slots).count())
-        });
+        let open_slots = || {
+            if !cap.kinds.is_empty() {
+                return open_review_slots_for(ctx, p, cap, on_probation);
+            }
+            out.eligible.iter().filter(|c| c.review && !c.deprioritized_review).try_fold(0, |n, c| {
+                Ok(n + free_slots(ctx, &c.t)?.into_iter().filter(|s| preload.badge_held || *s as f64 > c.t.badge_slots).count())
+            })
+        };
         if review_debt_withholds(ctx, p, open_slots)? {
             let before = out.eligible.len();
             let mut keep = out.eligible.iter().map(|c| Ok(!is_finding_kind(ctx, &c.t.kind)? || c.directed)).collect::<Res<Vec<bool>>>()?.into_iter();

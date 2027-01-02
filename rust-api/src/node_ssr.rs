@@ -1604,10 +1604,41 @@ pub fn render_node_page(ctx: &Ctx, id: &str) -> Res<Option<String>> {
         body_out.push_str(&render_auto_review(&node.id, d, &index, &resolve));
     }
 
+    // Patron-funded compute attribution banner (ADR 5101; mirrors PatronBadge.astro & NodeView.astro).
+    if crate::http_patrons::CONSTRUCTIVE_KINDS.contains(&node.typ.as_str())
+        && !matches!(node.record.str("type"), Some("review" | "decision"))
+        && let Some(pf) = crate::http_patrons::parse_patron_funding(&node.record)
+    {
+        let heading_id = format!("patron-badge-{}", node.id);
+        let provider_label = crate::http_patrons::provider_trust_label(&pf.provider);
+        let _ = write!(
+            body_out,
+            r#"<section class="callout patron-badge" aria-labelledby="{}" data-patron-badge data-patron-provider="{}"><div class="patron-badge-head"><h2 id="{}">Patron-funded swarm compute</h2><span class="tag tag-state" data-patron-provider-label>{}</span></div><ul class="patron-badge-list">"#,
+            esc_attr(&heading_id),
+            esc_attr(&pf.provider),
+            esc_attr(&heading_id),
+            esc_html(provider_label),
+        );
+        for p in &pf.patrons {
+            let pct = crate::http_patrons::format_share_pct(p.share_bps);
+            let href = format!("/patrons/?id={}", js::encode_uri_component(&p.patron_id));
+            let _ = write!(body_out, r#"<li data-patron-share="{}" data-patron-bps="{}"><a href="{}">"#, esc_attr(&p.patron_id), p.share_bps, esc_attr(&href));
+            if let Some(handle) = &p.handle {
+                let _ = write!(body_out, r#"<strong class="verbatim">{}</strong> <span class="mono muted">({})</span>"#, esc_html(handle), esc_html(&p.patron_id));
+            } else {
+                let _ = write!(body_out, r#"<span class="mono">{}</span>"#, esc_html(&p.patron_id));
+            }
+            let _ = write!(body_out, r#"</a> · <span class="mono" data-patron-pct>{}</span> share</li>"#, esc_html(&pct));
+        }
+        body_out.push_str(
+            r#"</ul><p class="note patron-badge-note">Sponsored autonomous hunt · excluded from quorum &amp; contributor prize draws (<a href="/patrons/">Patron scoreboard</a>).</p></section>"#,
+        );
+    }
+
     // Facts (<dl class="kv" data-facts>)
     const SKIP_KEYS: &[&str] = &[
         "id", "type", "title", "summary", "authors", "agent", "links", "license", "pins", "follow_ups", "created",
-        "updated", "discussion_url",
+        "updated", "discussion_url", "patron_funding",
     ];
     const PERSON_FIELDS: &[&str] = &["asker", "answerer", "asker_credit", "holder"];
     body_out.push_str(r#"<section aria-labelledby="facts-h"><h2 id="facts-h">Facts</h2><dl class="kv" data-facts>"#);

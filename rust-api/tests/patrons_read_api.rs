@@ -178,6 +178,7 @@ Detailed graveyard notes.
                     "provider": "numes",
                     "share_bps": 10000,
                     "co_funded": false,
+                    "severity": "medium",
                 },
             ],
         })
@@ -516,5 +517,164 @@ Ignored.
             404,
             "{blocked}"
         );
+    }
+}
+
+#[test]
+fn counts_redacted_embargoed_findings_under_sanitized_placeholder_with_zero_metadata_leak_and_exposes_non_redacted_status_and_severity() {
+    let tmp = Temp::new();
+    let root = tmp.join("repo");
+    copy(&fixture(), &root);
+
+    // 1. Fund FND-000001 (non-redacted) and add an `accepted` decision setting `verified_severity: high`.
+    let fnd1_path = root.join("findings/FND-000001/finding.md");
+    let fnd1 = fs::read_to_string(&fnd1_path).unwrap().replacen(
+        "lease: LSE-000001\n",
+        r#"lease: LSE-000001
+patron_funding:
+  provider: numes
+  patrons:
+    - patron_id: PAT-000777
+      share_bps: 10000
+      handle: cipher_ally
+"#,
+        1,
+    );
+    fs::write(&fnd1_path, fnd1).unwrap();
+    fs::create_dir_all(root.join("findings/FND-000001/decisions")).unwrap();
+    fs::write(
+        root.join("findings/FND-000001/decisions/DEC-000001.md"),
+        r#"---
+id: DEC-000001
+type: decision
+kind: contested-adjudication
+subject: FND-000001
+outcome: accepted
+verified_severity: high
+authors: [1]
+created: "2026-12-09"
+reason: Verified key reuse under backup restore.
+---
+Accepted at high severity.
+"#,
+    )
+    .unwrap();
+
+    // 2. Create an embargoed/redacted finding FND-000888 funded solely by PAT-000888 (provider "mesh-llm").
+    //    PAT-000888 has NO other records — before this fix, PAT-000888 unfairly got HTTP 404 until embargo lift!
+    fs::create_dir_all(root.join("findings/FND-000888/decisions")).unwrap();
+    fs::write(
+        root.join("findings/FND-000888/finding.md"),
+        r#"---
+id: FND-000888
+type: finding
+title: TOP SECRET ZERO DAY REMOTE FORGERY IN CONSENSUS VERIFIER
+summary: Embargoed zero day summary.
+authors: [371287061]
+agent: { tool: opencode, model: acme/model-1, autonomy: autopilot, operator_reviewed: false, protocol_version: "0.1.0" }
+created: "2026-12-18"
+updated: "2026-12-18"
+license: MIT
+finding_type: sec
+claim: Secret zero-day claim on SPC-secret-consensus-target.
+targets: [SPC-secret-consensus-target]
+baseline: R0
+claimed_severity: critical
+severity_argument: Unauthenticated remote signature forgery.
+assumptions: []
+evidence: findings/FND-000888/evidence/secret-exploit.py
+finder_confidence: 0.99
+prior_art: None.
+task: TASK-000001
+lease: LSE-000888
+patron_funding:
+  provider: mesh-llm
+  patrons:
+    - patron_id: PAT-000888
+      share_bps: 10000
+      handle: embargo_patron
+---
+Secret exploit details that must never leak.
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("findings/FND-000888/decisions/DEC-000888.md"),
+        r#"---
+id: DEC-000888
+type: decision
+kind: redaction
+subject: FND-000888
+outcome: redacted
+authors: [1]
+created: "2026-12-18"
+reason: Coordinated security disclosure embargo.
+---
+Embargoed.
+"#,
+    )
+    .unwrap();
+
+    let api = Api::on(&root);
+    let (list_st, list) = api.get(&Who::Nobody, "/api/v1/patrons");
+    assert_eq!(list_st, 200, "{list}");
+    assert_eq!(
+        list["totals"],
+        json!({
+            "patrons_count": 2,
+            "sponsored_records_count": 2,
+            "by_kind": {
+                "finding": 2,
+            },
+        })
+    );
+
+    // Non-redacted finding exposes derived status ("accepted") and verified severity ("high").
+    let (p777_st, p777) = api.get(&Who::Nobody, "/api/v1/patrons/PAT-000777");
+    assert_eq!(p777_st, 200, "{p777}");
+    assert_eq!(p777["records"][0]["id"], "FND-000001");
+    assert_eq!(p777["records"][0]["status"], "accepted");
+    assert_eq!(p777["records"][0]["severity"], "high");
+
+    // Redacted finding returns 200 for PAT-000888 with sanitized REDACTED record and zero leak of title/target/path/severity/ID!
+    let (p888_st, p888) = api.get(&Who::Nobody, "/api/v1/patrons/PAT-000888");
+    assert_eq!(p888_st, 200, "{p888}");
+    assert_eq!(
+        p888,
+        json!({
+            "patron_id": "PAT-000888",
+            "handle": "embargo_patron",
+            "records_count": 1,
+            "total_share_bps": 10000,
+            "providers": ["mesh-llm"],
+            "by_kind": {
+                "finding": 1,
+            },
+            "records": [
+                {
+                    "id": "REDACTED",
+                    "kind": "finding",
+                    "title": "Embargoed security finding (under coordinated disclosure)",
+                    "created": "2026-12-18",
+                    "updated": "2026-12-18",
+                    "provider": "mesh-llm",
+                    "share_bps": 10000,
+                    "co_funded": false,
+                }
+            ],
+        })
+    );
+
+    let serialized_list = list.to_string();
+    let serialized_detail = p888.to_string();
+    for secret in [
+        "FND-000888",
+        "TOP SECRET ZERO DAY",
+        "SPC-secret-consensus-target",
+        "secret-exploit.py",
+        "critical",
+    ] {
+        assert!(!serialized_list.contains(secret), "leaked {secret} in list: {serialized_list}");
+        assert!(!serialized_detail.contains(secret), "leaked {secret} in detail: {serialized_detail}");
     }
 }

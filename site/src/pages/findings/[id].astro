@@ -21,6 +21,7 @@ import AutoReviewSection from "../../components/AutoReviewSection.astro";
 import FindingTerms from "../../components/FindingTerms.astro";
 import ReadingNote from "../../components/ReadingNote.astro";
 import UntrustedText from "../../components/UntrustedText.astro";
+import PatronBadge from "../../components/PatronBadge.astro";
 import { readingNotes } from "../../lib/reading-notes.ts";
 import { NOINDEX_STATES, askedByTask, designationFor, envelopeText, executionAttestationsFor, findings, graveyardOf, implementerEntriesFor, isMisalignmentPendingReview, mirrorForFinding, nodeIndex, personInfo, policy, reviewMatch, reviewMatchLabel, subjectsOfFinding, type FindingRow } from "../../lib/data.ts";
 import { findingOriginCopy } from "../../lib/misalignment.ts";
@@ -184,6 +185,10 @@ const pendingHumanReview = isMisalignmentPendingReview(f);
           This page is updated when the pull request is merged.</p>
         <SnapshotNote />
       </section>
+    )}
+
+    {f.state !== "redacted" && fm?.patron_funding !== undefined && (
+      <PatronBadge funding={fm.patron_funding} recordId={f.id} recordType="finding" />
     )}
 
     <section aria-labelledby="claim-h">

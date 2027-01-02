@@ -205,10 +205,13 @@ exceptions:
     granted_by: "Rob1Ham"
     granted_at: "2026-12-13"
     expires: "2027-03-13"
+  # ADR 5101 (Owner Decision D1): T2 allows offline `bun run validate` OQ-15 and initial autonomous hunts
+  # (`operator_reviewed: false`) to submit high/critical constructive findings, while 4 independent anti-quorum
+  # layers and `governance/unranked.yaml` keep quorum review lanes and weekly BTC contributor prizes excluded.
   - id: 371287061
     login: "shrincs-patron-bot[bot]"
-    tier: T1
-    reason: "Dedicated Patron Swarm GitHub App account (ADR 5101); authorised by the owner for primary hunting and constructive tasks with named Patron attribution."
+    tier: T2
+    reason: "Dedicated Patron Swarm GitHub App account (ADR 5101); T2 allows offline validate OQ-15 and autonomous hunts to submit high/critical constructive findings while 4 anti-quorum layers and unranked.yaml exclude review lanes and weekly BTC prizes."
     issue: 102482
     granted_by: "Rob1Ham"
     granted_at: "2026-12-20"
