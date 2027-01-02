@@ -117,3 +117,22 @@ reviews could still end `needs-info` and stay unpaid:
    withdrawal still end this route.
 
 `GOVERNANCE.md` and `docs/adr/1002-outcome-rule-interpretations.md` describe the same rule.
+
+## Amendment 2027-01-02 (split votes after escalation)
+
+Status: proposed; takes effect when the owner approves and merges it.
+
+When escalation ends without a supermajority, the outcome rule gives the state `maintainer-decision`. The queue
+treated that state as closed, so a finding whose escalation ended before its automatic review ran (mostly during the
+pause of 2026-12-21 to 2026-12-27) got a `skipped` job, and `backfill` could not queue it.
+
+1. **Queue.** Under two-stage review, a finding in `maintainer-decision` is queued like any other open finding while
+   it has no designation or a `needs-info` one. Item 4 and item 6 apply unchanged, and a `DEC-` record still
+   overrides. A finding that already has another verdict keeps the earlier behavior and is not queued again. A job
+   that was already `skipped` stays so until `backfill` runs or the content changes.
+2. **Backfill.** `shrincs-admin auto-review backfill` also requeues the job for a finding's current content when that
+   job is `skipped` or `auto-review-failed` and the finding still awaits a designation. It leaves out findings that
+   are decided (by a designation, the needs-info fallback, later reviews or a `DEC-` record), findings whose
+   designation already judged the same content, and findings whose designation an operator cleared. Spend recorded
+   on the row stays. Run it with `--kind finding --dry-run` first. Unlike `auto-review retry`, it never requeues a
+   job of a decided finding or of superseded content.

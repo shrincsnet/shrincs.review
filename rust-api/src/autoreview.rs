@@ -553,6 +553,16 @@ struct Candidate {
     open: bool,
 }
 
+/// The designation in force for a finding: None when there is none or the finding's record changed since.
+fn finding_designation(ctx: &Ctx, object: &str) -> Res<Option<Designation>> {
+    Ok(designation_row(ctx, object)?.and_then(|r| r.to_designation(ctx.repo.as_deref(), false)))
+}
+
+/// The automatic review has given this finding no verdict yet: no designation, or one that says `needs-info`.
+fn awaits_designation(d: Option<&Designation>) -> bool {
+    d.is_none_or(|d| d.verdict == "needs-info")
+}
+
 fn candidates(ctx: &Ctx, repo: &RepoContent) -> Res<Vec<Candidate>> {
     let min_swarm = ctx.policy.number(&["quorum", "auto_review_min_swarm_reviews"], 0.0);
     // One context for the whole pass: it only reads, so the people and lease lookups behind it cannot change midway.
@@ -563,7 +573,11 @@ fn candidates(ctx: &Ctx, repo: &RepoContent) -> Res<Vec<Candidate>> {
     for (i, b) in repo.findings.iter().enumerate() {
         let outcome = derive_finding(b, &dctx)?;
         let state = outcome.state.as_str();
-        let open = ["in-review", "reopened", "contested", "escalated-review"].contains(&state);
+        // A split vote after escalation (`maintainer-decision`) is still undecided. Under two-stage review the automatic
+        // review judges it like any other finding, unless it already gave a verdict: `dctx` derives without designations,
+        // so findings that a designation decided also read `maintainer-decision` here and must stay closed.
+        let open = ["in-review", "reopened", "contested", "escalated-review"].contains(&state)
+            || (state == "maintainer-decision" && min_swarm > 0.0 && awaits_designation(finding_designation(ctx, b.finding.id())?.as_ref()));
         // The same counted reviews as `counted_swarm_reviews(b, &base)`, without classifying every review twice.
         let swarm = if b.reviews.is_empty() {
             Vec::new()
@@ -674,7 +688,27 @@ pub fn enqueue_from_import(ctx: &Ctx, repo: &RepoContent, request_id: &str) -> R
     Ok(out)
 }
 
-/// `shrincs-admin auto-review backfill [--kind finding|object] [--dry-run]`: queue backlog and never-seen open items.
+/// Whether `backfill` requeues a `skipped` or `auto-review-failed` job of a finding's current content: only under
+/// two-stage review, while the finding awaits a designation and nothing else decided it (the needs-info fallback, or
+/// reviews after the designation). A finding whose designation an operator cleared is left alone.
+fn stranded(ctx: &Ctx, repo: &RepoContent, dctx: &DeriveContext, object: &str) -> Res<bool> {
+    if !dctx.require_final_auto_review {
+        return Ok(false);
+    }
+    let Some(b) = bundle_of(repo, object) else { return Ok(false) };
+    let d = finding_designation(ctx, object)?;
+    if !awaits_designation(d.as_ref()) {
+        return Ok(false);
+    }
+    if d.is_none() && ctx.db.exists("SELECT 1 AS x FROM audit WHERE object = ? AND op = 'auto-review.clear'", [object])? {
+        return Ok(false);
+    }
+    let state = derive_finding(b, dctx)?.state;
+    Ok(!["accepted", "refuted", "duplicate", "rescoped"].contains(&state.as_str()))
+}
+
+/// `shrincs-admin auto-review backfill [--kind finding|object] [--dry-run]`: queue backlog and never-seen open items,
+/// and requeue the skipped or failed job of each finding that still awaits a designation (`stranded`).
 pub fn backfill(ctx: &Ctx, kind: Option<&str>, dry_run: bool, actor: &str, request_id: &str) -> Res<Value> {
     let object = kind.unwrap_or("all");
     let kind = kind.filter(|k| !k.is_empty());
@@ -683,12 +717,26 @@ pub fn backfill(ctx: &Ctx, kind: Option<&str>, dry_run: bool, actor: &str, reque
     }
     let Some(repo) = &ctx.repo else { return invalid("no content imported yet") };
     let mut list = vec![];
+    let mut effective: Option<DeriveContext> = None;
     for c in candidates(ctx, repo)? {
         if !c.open || kind.is_some_and(|k| k != c.kind) {
             continue;
         }
         let state = ctx.db.get::<String>("SELECT state FROM auto_review_jobs WHERE object = ? AND content_hash = ?", [&c.object, &c.hash])?;
-        if state.is_some_and(|s| s != "backlog") || designation_row(ctx, &c.object)?.is_some_and(|d| d.content_hash == c.hash) {
+        match state.as_deref() {
+            None | Some("backlog") => {}
+            Some("skipped" | "auto-review-failed") if c.kind == "finding" => {
+                if effective.is_none() {
+                    let require_final_auto_review = ctx.policy.number(&["quorum", "auto_review_min_swarm_reviews"], 0.0) > 0.0;
+                    effective = Some(DeriveContext { require_final_auto_review, ..memoized_reads(derive_ctx(ctx, Some(repo))?) });
+                }
+                if let Some(dctx) = &effective && !stranded(ctx, repo, dctx, &c.object)? {
+                    continue;
+                }
+            }
+            Some(_) => continue,
+        }
+        if designation_row(ctx, &c.object)?.is_some_and(|d| d.content_hash == c.hash) {
             continue;
         }
         list.push(c);
@@ -702,7 +750,12 @@ pub fn backfill(ctx: &Ctx, kind: Option<&str>, dry_run: bool, actor: &str, reque
         for c in &list {
             // Drawn also when the row exists.
             let id = format!("ARJ-{}", ctx.random_uuid());
-            let queued = ctx.db.run("UPDATE auto_review_jobs SET state = 'queued', updated_at = ? WHERE object = ? AND content_hash = ? AND state = 'backlog'", [&now, &c.object, &c.hash])?;
+            // Spend recorded on a skipped or failed row stays on it, as with `retry_failed`.
+            let queued = ctx.db.run(
+                "UPDATE auto_review_jobs SET state = 'queued', reserved_micros = 0, error = NULL, updated_at = ?
+                 WHERE object = ? AND content_hash = ? AND state IN ('backlog', 'skipped', 'auto-review-failed')",
+                [&now, &c.object, &c.hash],
+            )?;
             if queued == 0 {
                 ctx.db.run(INSERT_JOB, params![id, c.kind, c.object, c.hash, "queued", now, now])?;
             }
@@ -2674,6 +2727,146 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], (first_hash, "skipped".into()));
         assert_eq!(rows[1].1, "queued");
+    }
+
+    /// A finding with a 3-2 split over five reviews. `split_ctx` closes its escalation, which makes it `maintainer-decision`.
+    fn split_bundle(n: u32) -> FindingBundle {
+        let id = format!("FND-0000{n}");
+        let reviews = ["valid", "invalid", "valid", "invalid", "valid"].iter().enumerate().map(|(i, verdict)| Arc::new(RecordFile {
+            path: format!("findings/{id}/reviews/REV-00{n}0{i}.md"),
+            data: json!({
+                "id": format!("REV-00{n}0{i}"), "authors": [100 + i], "subject": id, "verdict": verdict, "review_round": 1,
+                "lease": format!("LSE-00{n}0{i}"), "created": format!("2026-12-15T0{i}:00:00Z"), "severity_assessment": { "level": "low" },
+            }).into(),
+            body: "review".into(),
+        })).collect();
+        FindingBundle {
+            dir: format!("findings/{id}"),
+            finding: make_record(&id, json!({
+                "id": id, "authors": [10], "title": "Split finding", "claim": "Claim.", "claimed_severity": "low",
+                "created": "2026-12-14T00:00:00Z", "targets": ["COD-example"],
+            }), "body"),
+            reviews,
+            decisions: vec![],
+            withdrawal: None,
+            evidence: vec![],
+        }
+    }
+
+    fn split_ctx(ns: &[u32]) -> (Arc<App>, crate::db::Shared, Ctx) {
+        let flags = Flags { auto_review: Some(json!({ "functionName": "reviewer", "model": "m" })), ..Default::default() };
+        let repo = RepoContent { findings: ns.iter().map(|n| split_bundle(*n)).collect(), ..Default::default() };
+        let (app, db, ctx) = test_ctx_with_flags(repo, flags, Box::new(NoOutbound));
+        ctx.db.run(INSERT_JOB, ["ARJ-seed", "object", "SPEC-999999", "seed", "done", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"]).unwrap();
+        for n in ns {
+            let at = "2026-12-15T00:00:00.000Z";
+            ctx.db.run(
+                "INSERT INTO tasks (id, kind, title, scope, skill_track, min_tier, tools, slots, points_basis, base_state, synthetic, subject, subject_round, subject_authors, available_at, imported_at)
+                 VALUES (?, 'finding-review', 'Escalation', 'Review', 'general', 'T3', '[]', 2, 'by-outcome', 'done', 1, ?, 1, '[10]', ?, ?)",
+                params![format!("TASK-0000{n}"), format!("FND-0000{n}#escalation"), at, at],
+            ).unwrap();
+            for i in [3, 4] {
+                ctx.db.run("INSERT OR IGNORE INTO people (id, login, created_at, tier, updated_at) VALUES (?, ?, ?, 'T3', ?)", params![100 + i, format!("user{i}"), at, at]).unwrap();
+                ctx.db.run(
+                    "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, ended_at, last_checkpoint_at)
+                     VALUES (?, ?, ?, ?, 'finding-review', '{}', ?, ?, ?, ?, 'fulfilled', ?, ?)",
+                    params![format!("LSE-00{n}0{i}"), format!("TASK-0000{n}"), i - 2, 100 + i, at, at, at, at, at, at],
+                ).unwrap();
+            }
+        }
+        let dctx = DeriveContext { require_final_auto_review: true, ..derive_ctx_without_designations(&ctx, ctx.repo.as_ref()) };
+        for b in &ctx.repo.as_ref().unwrap().findings {
+            assert_eq!(derive_finding(b, &dctx).unwrap().state, "maintainer-decision");
+        }
+        (app, db, ctx)
+    }
+
+    fn designate(ctx: &Ctx, object: &str, verdict: &str, hash: &str) {
+        ctx.db.run(
+            "INSERT INTO designations (object, kind, job, content_hash, verdict, severity, confidence, citations, reasoning, model, cost_micros, effect, at, proof_related)
+             VALUES (?, 'finding', 'ARJ-old', ?, ?, NULL, 0.9, '[]', 'r', 'm', 0, 'decides', '2026-12-14T12:00:00Z', 0)",
+            [object, hash, verdict],
+        ).unwrap();
+    }
+
+    fn job_state(ctx: &Ctx, object: &str) -> String {
+        ctx.db.get::<String>("SELECT state FROM auto_review_jobs WHERE object = ?", [object]).unwrap().unwrap()
+    }
+
+    fn current_hash(ctx: &Ctx, object: &str) -> String {
+        candidates(ctx, ctx.repo.as_ref().unwrap()).unwrap().into_iter().find(|c| c.object == object).unwrap().hash
+    }
+
+    #[test]
+    fn import_queues_a_split_vote_that_awaits_a_designation() {
+        let (_app, _db, ctx) = split_ctx(&[11, 12, 13]);
+        designate(&ctx, "FND-000012", "needs-info", "older");
+        designate(&ctx, "FND-000013", "invalid", "older");
+        let e = enqueue_from_import(&ctx, ctx.repo.as_ref().unwrap(), "req-1").unwrap();
+        assert_eq!(e.queued, 2);
+        assert_eq!(job_state(&ctx, "FND-000011"), "queued");
+        assert_eq!(job_state(&ctx, "FND-000012"), "queued");
+        assert_eq!(job_state(&ctx, "FND-000013"), "skipped");
+
+        // The verdict that job brings decides the split vote.
+        designate(&ctx, "FND-000011", "invalid", &current_hash(&ctx, "FND-000011"));
+        ctx.db.run("UPDATE designations SET at = '2026-12-16T00:00:00Z' WHERE object = 'FND-000011'", []).unwrap();
+        let dctx = DeriveContext { require_final_auto_review: true, ..derive_ctx(&ctx, ctx.repo.as_ref()).unwrap() };
+        let b = bundle_of(ctx.repo.as_ref().unwrap(), "FND-000011").unwrap();
+        assert_eq!(derive_finding(b, &dctx).unwrap().state, "refuted");
+    }
+
+    #[test]
+    fn backfill_requeues_only_stranded_findings() {
+        let (_app, _db, ctx) = split_ctx(&[11, 12, 13, 14, 15, 16]);
+        for (n, state) in [(11, "skipped"), (12, "auto-review-failed"), (13, "skipped"), (14, "skipped"), (15, "done"), (16, "skipped")] {
+            let object = format!("FND-0000{n}");
+            let hash = current_hash(&ctx, &object);
+            ctx.db.run(INSERT_JOB, [&format!("ARJ-{n}"), "finding", &object, &hash, state, "2026-12-15T00:00:00Z", "2026-12-15T00:00:00Z"]).unwrap();
+        }
+        ctx.db.run("UPDATE auto_review_jobs SET attempts = 2, actual_micros = 50000, error = 'boom' WHERE id = 'ARJ-12'", []).unwrap();
+        designate(&ctx, "FND-000012", "needs-info", "older");
+        designate(&ctx, "FND-000013", "invalid", "older");
+        designate(&ctx, "FND-000014", "needs-info", &current_hash(&ctx, "FND-000014"));
+        append_audit(&ctx, AuditInput {
+            at: ctx.now_iso(), actor: "operator".into(), op: "auto-review.clear", object: "FND-000016".into(), request_id: "req-0".into(), ..Default::default()
+        }).unwrap();
+
+        let dry = backfill(&ctx, Some("finding"), true, "operator", "req-1").unwrap();
+        assert_eq!(dry["would_queue"], json!(["FND-000011", "FND-000012"]));
+        assert_eq!(job_state(&ctx, "FND-000011"), "skipped");
+
+        let done = backfill(&ctx, Some("finding"), false, "operator", "req-2").unwrap();
+        assert_eq!(done["queued"], 2);
+        assert_eq!(job_state(&ctx, "FND-000011"), "queued");
+        let row = ctx.db.get::<JobRow>("SELECT * FROM auto_review_jobs WHERE id = 'ARJ-12'", []).unwrap().unwrap();
+        assert_eq!((row.state.as_str(), row.actual_micros, row.error), ("queued", 50000.0, None));
+        assert_eq!(job_state(&ctx, "FND-000013"), "skipped");
+        assert_eq!(job_state(&ctx, "FND-000014"), "skipped");
+        assert_eq!(job_state(&ctx, "FND-000015"), "done");
+        assert_eq!(job_state(&ctx, "FND-000016"), "skipped");
+        assert_eq!(backfill(&ctx, Some("finding"), false, "operator", "req-3").unwrap()["queued"], 0);
+    }
+
+    #[test]
+    fn backfill_leaves_findings_that_are_decided_without_a_split() {
+        let flags = Flags { auto_review: Some(json!({ "functionName": "reviewer", "model": "m" })), ..Default::default() };
+        let unanimous = |n: u32| {
+            let mut b = split_bundle(n);
+            b.reviews = vec![b.reviews[0].clone(), b.reviews[2].clone()];
+            b
+        };
+        let repo = RepoContent { findings: vec![unanimous(11), unanimous(12), unanimous(13)], ..Default::default() };
+        let (_app, _db, ctx) = test_ctx_with_flags(repo, flags, Box::new(NoOutbound));
+        for n in [11, 12, 13] {
+            let object = format!("FND-0000{n}");
+            let hash = current_hash(&ctx, &object);
+            ctx.db.run(INSERT_JOB, [&format!("ARJ-{n}"), "finding", &object, &hash, "auto-review-failed", "2026-12-15T00:00:00Z", "2026-12-15T00:00:00Z"]).unwrap();
+        }
+        designate(&ctx, "FND-000012", "invalid", "older");
+        // Designated more than 24 hours before the test clock, so the unanimous reviews decide it.
+        designate(&ctx, "FND-000013", "needs-info", "older");
+        assert_eq!(backfill(&ctx, None, false, "operator", "req-1").unwrap()["would_queue"], json!(["FND-000011"]));
     }
 
     #[test]

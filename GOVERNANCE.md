@@ -68,7 +68,8 @@ re-runs against the corrected pins. For a graph node the designation counts as t
    duplicate at 3+ votes for the same finding and ≥ 67% (the checker rounds observed vote shares to two decimal places /
    nearest whole percent before comparing against the threshold per
    [ADR 0008](docs/adr/0008-supermajority-rounding.md), so 2/3 rounds to 67% and meets ≥ 67%). Otherwise a maintainer
-   decides with a public `DEC-*` record.
+   decides with a public `DEC-*` record. While automatic review is on and has given the finding no verdict yet (no
+   designation, or `needs-info`), it judges the split vote first, with the effect described above.
 
 Anyone can recompute every status from the public records using the published checker.
 
