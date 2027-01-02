@@ -29,6 +29,7 @@ import {
   GEOMETRIC_REPACK_MAX_PACKS,
   FETCH_GROUP_SIZE,
   INITIAL_FETCH_TIMEOUT_MS,
+  MAX_SKIPPED_FETCHES,
   PUSH_TIMEOUT_MS,
   selectWaitingRefresh,
   STALE_TEMP_PACK_AGE_MS,
@@ -1977,7 +1978,7 @@ describe("Train.cycle (ADR 5098)", () => {
           const refs = args.filter((a) => a.startsWith("+")).map((a) => a.slice(1).split(":")[0]!);
           fetched.push(refs);
           return failOn !== undefined && refs.includes(failOn)
-            ? Effect.fail(new TrainGit.GitCommandError({ command: "fetch", code: 1, stderr: "killed by SIGKILL after the 180 s timeout" }))
+            ? Effect.fail(new TrainGit.GitCommandError({ command: "fetch", code: 1, stderr: "fatal: the remote end hung up unexpectedly" }))
             : real.run(args, opts);
         },
       };
@@ -2013,6 +2014,108 @@ describe("Train.cycle (ADR 5098)", () => {
     expect(result.kept).toEqual([1, 2, 3, 4].map((n) => `refs/pull/${n}/head`));
     expect([...(result.second.pushed?.prs ?? [])].sort()).toEqual([1, 2, 3, 4, 5]);
     expect(FETCH_GROUP_SIZE).toBe(40);
+  });
+
+  it("merges the other PRs when a small fetch times out, and retries the skipped one after its two minutes (2027-01-02)", async () => {
+    setup([1, 2, 3, 4, 5]);
+    const config = cfg("live", { fetchGroupSize: 2 });
+    const fetched: string[][] = [];
+    let failOn: string | undefined = "refs/pull/5/head";
+    const flakyGit = Layer.sync(TrainGit.Service, () => {
+      const real = TrainGit.make(config.mirrorDir);
+      return {
+        ...real,
+        run: (args: readonly string[], opts?: Parameters<typeof real.run>[1]) => {
+          if (args[0] !== "fetch") return real.run(args, opts);
+          const refs = args.filter((a) => a.startsWith("+")).map((a) => a.slice(1).split(":")[0]!);
+          fetched.push(refs);
+          return failOn !== undefined && refs.includes(failOn)
+            ? Effect.fail(new TrainGit.GitCommandError({ command: "fetch", code: 1, stderr: "killed by SIGKILL after the 180 s timeout" }))
+            : real.run(args, opts);
+        },
+      };
+    });
+    const layer = Train.layer.pipe(
+      Layer.provide(Layer.mergeAll(
+        Layer.succeed(TrainConfigService, config),
+        flakyGit,
+        fakeGitHubLayer(() => [1, 2, 3, 4, 5].map((n) => pull(n))),
+        passLayer,
+        sinkLayer,
+        allGreenLayer,
+      )),
+    );
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+        const first = yield* t.cycle();
+        const kept = g(config.mirrorDir, "for-each-ref", "--format=%(refname)", "refs/pull").trim().split("\n");
+        const before = fetched.length;
+        failOn = undefined;
+        yield* TestClock.adjust(Duration.minutes(3));
+        const second = yield* t.cycle();
+        return { first, kept, firstFetches: fetched.slice(0, before), second };
+      }).pipe(Effect.provide(layer), Effect.provide(TestClock.layer())),
+    );
+    expect([...(result.first.pushed?.prs ?? [])].sort()).toEqual([1, 2, 3, 4]);
+    expect(result.firstFetches).toEqual([
+      ["refs/heads/main", "refs/pull/1/head", "refs/pull/2/head"],
+      ["refs/pull/3/head", "refs/pull/4/head"],
+      ["refs/pull/5/head"],
+    ]);
+    expect(result.kept).not.toContain("refs/pull/5/head");
+    expect(result.second.pushed?.prs).toEqual([5]);
+  });
+
+  it("fails the cycle once more than MAX_SKIPPED_FETCHES fetches time out (2027-01-02)", async () => {
+    setup([1, 2, 3, 4, 5]);
+    const config = cfg("live", { fetchGroupSize: 1 });
+    const fetched: string[][] = [];
+    let down = true;
+    const flakyGit = Layer.sync(TrainGit.Service, () => {
+      const real = TrainGit.make(config.mirrorDir);
+      return {
+        ...real,
+        run: (args: readonly string[], opts?: Parameters<typeof real.run>[1]) => {
+          if (args[0] !== "fetch") return real.run(args, opts);
+          const refs = args.filter((a) => a.startsWith("+")).map((a) => a.slice(1).split(":")[0]!);
+          fetched.push(refs);
+          return down && refs.some((r) => r.startsWith("refs/pull/"))
+            ? Effect.fail(new TrainGit.GitCommandError({ command: "fetch", code: 1, stderr: "killed by SIGKILL after the 180 s timeout" }))
+            : real.run(args, opts);
+        },
+      };
+    });
+    const layer = Train.layer.pipe(
+      Layer.provide(Layer.mergeAll(
+        Layer.succeed(TrainConfigService, config),
+        flakyGit,
+        fakeGitHubLayer(() => [1, 2, 3, 4, 5].map((n) => pull(n))),
+        passLayer,
+        sinkLayer,
+        allGreenLayer,
+      )),
+    );
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const t = yield* Train.Service;
+        yield* t.ensureMirror();
+        const first = yield* Effect.exit(t.cycle());
+        const kept = g(config.mirrorDir, "for-each-ref", "--format=%(refname)", "refs/pull").trim().split("\n");
+        const before = fetched.length;
+        down = false;
+        const second = yield* t.cycle();
+        return { first, kept, firstFetches: fetched.slice(0, before), second };
+      }).pipe(Effect.provide(layer)),
+    );
+    expect(result.first._tag).toBe("Failure");
+    // The base is fetched alone after the first group fails with it, and the fourth group's timeout ends the cycle.
+    expect(result.firstFetches).toEqual([
+      ["refs/heads/main", "refs/pull/1/head"], ["refs/heads/main"], ["refs/pull/2/head"], ["refs/pull/3/head"], ["refs/pull/4/head"],
+    ]);
+    expect(MAX_SKIPPED_FETCHES).toBe(3);
+    expect([...(result.second.pushed?.prs ?? [])].sort()).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("repairs a damaged mirror when a fetch fails on it, and leaves other fetch failures alone (2026-12-25)", async () => {

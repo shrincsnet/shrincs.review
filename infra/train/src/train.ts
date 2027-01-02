@@ -334,6 +334,12 @@ export const INITIAL_FETCH_TIMEOUT_MS = 90 * 60_000;
 /** Smaller fallback group size when a 40-PR `git fetch` group hits git's 180 s timeout (#264966). */
 export const FALLBACK_FETCH_GROUP_SIZE = 10;
 /**
+ * How many small fetches may hit git's timeout in one cycle before the cycle fails. Such a fetch is skipped and its PRs
+ * wait for a later cycle: from 2027-01-01 23:28Z to 2027-01-02 00:48Z one slow fetch too small to split failed 13
+ * cycles of up to 1,000 PRs in a row. The limit keeps a GitHub outage from costing 180 s for each of 100 groups.
+ */
+export const MAX_SKIPPED_FETCHES = 3;
+/**
  * PR heads asked for in one `git fetch`. GitHub's time to prepare the pack grows much faster than the number of heads:
  * on 2026-12-30 the same 100 heads took it 68 s in one request, 11 s as two of 50 and 12 s as four of 25. Larger
  * requests ran into git's 180 s timeout, each retry started again from nothing while more PRs became ready, and the
@@ -1358,6 +1364,16 @@ export const layer = Layer.effect(
       // 2026-12-15 one such PR (34115) stopped the train for over an hour. Fetch the others; the batch build drops a
       // PR whose head the mirror does not have. git names one missing ref per run, hence the loop.
       const missingHeads: number[] = [];
+      const fetchTimedOut = (e: TrainGit.GitCommandError) => /\btimeout\b/i.test(e.stderr) || /\btimeout\b/i.test(e.message);
+      let skippedFetches = 0;
+      // Without its ref a PR is dropped as `head-missing`, which is transient. A ref left from an earlier fetch would
+      // read as `head-moved`, and the train closes a PR that stays so.
+      const skipFetch = (e: TrainGit.GitCommandError, prs: readonly number[], ref: "head" | "merge") =>
+        Effect.gen(function* () {
+          if (!fetchTimedOut(e) || ++skippedFetches > MAX_SKIPPED_FETCHES) return yield* Effect.fail(e);
+          yield* Effect.logWarning("train.fetch-skipped").pipe(Effect.annotateLogs({ prs, ref, skipped: skippedFetches }));
+          for (const n of prs) yield* git.run(["update-ref", "-d", `refs/pull/${n}/${ref}`]);
+        });
       const configuredGroupSize = Math.max(1, cfg.fetchGroupSize ?? FETCH_GROUP_SIZE);
       const fetchChunk = (chunk: readonly number[], includeBase: boolean, writeGraph: boolean) =>
         Effect.gen(function* () {
@@ -1402,16 +1418,20 @@ export const layer = Layer.effect(
         const isFinalGroup = from + configuredGroupSize >= prs.length;
         yield* fetchChunk(chunk, includeBase, isFinalGroup).pipe(
           Effect.catchTag("TrainGit.CommandError", (e) => {
-            const timedOut = /\btimeout\b/i.test(e.stderr) || /\btimeout\b/i.test(e.message);
-            if (!timedOut || chunk.length <= FALLBACK_FETCH_GROUP_SIZE) return Effect.fail(e);
+            // Nothing can be built without the base, so that is never skipped.
+            if (!fetchTimedOut(e) || chunk.length === 0) return Effect.fail(e);
             return Effect.gen(function* () {
+              if (includeBase) yield* fetchChunk([], true, false);
+              if (chunk.length <= FALLBACK_FETCH_GROUP_SIZE) return yield* skipFetch(e, chunk, "head");
               yield* Effect.logWarning("train.fetch-group-split-retry").pipe(
                 Effect.annotateLogs({ from, size: chunk.length, sub_size: FALLBACK_FETCH_GROUP_SIZE }),
               );
               for (let sub = 0; sub < chunk.length; sub += FALLBACK_FETCH_GROUP_SIZE) {
                 const subChunk = chunk.slice(sub, sub + FALLBACK_FETCH_GROUP_SIZE);
                 const subFinal = isFinalGroup && sub + FALLBACK_FETCH_GROUP_SIZE >= chunk.length;
-                yield* fetchChunk(subChunk, includeBase && sub === 0, subFinal);
+                yield* fetchChunk(subChunk, false, subFinal).pipe(
+                  Effect.catchTag("TrainGit.CommandError", (e) => skipFetch(e, subChunk, "head")),
+                );
               }
             });
           }),
@@ -1426,7 +1446,9 @@ export const layer = Layer.effect(
           Effect.as(undefined),
           Effect.catchTag("TrainGit.CommandError", (e) => {
             const n = Number(/couldn't find remote ref refs\/pull\/(\d+)\/merge/.exec(e.stderr)?.[1]);
-            return mergeWanted.includes(n) ? Effect.succeed(n) : Effect.fail(e);
+            return mergeWanted.includes(n)
+              ? Effect.succeed(n)
+              : skipFetch(e, mergeWanted, "merge").pipe(Effect.as(undefined));
           }),
         );
         if (missing === undefined) break;
