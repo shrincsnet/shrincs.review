@@ -21,6 +21,8 @@ import {
   HeadTrees,
   LEASE_RETRY_WAITS_MS,
   downloadArchiveWithRetryEffect,
+  HEAD_PENDING_DELAYS_MS,
+  HeadPendingError,
   MergeResultPendingError,
   POST_NETWORK_RETRIES,
   PeopleCache,
@@ -369,6 +371,33 @@ describe("HeadTrees & validateHeadTreeEffect", () => {
     await fallbackTrees.prepareHead(HEAD, new Set(["findings/FND-000001/finding.md"]));
     expect(downloadArchive).toHaveBeenCalledTimes(1);
     fallbackTrees.cleanup();
+  });
+
+  it("reads a PR head again when GitHub does not serve it yet, and reports it as pending (2027-01-02)", async () => {
+    const file = "findings/FND-000001/finding.md";
+    const missing = () => new GitHubError(404, "GET", `/repos/shrincsnet/shrincs.review/tarball/${HEAD}`, "download failed");
+    const sleeps: number[] = [];
+    const make = (getHeadFile: () => Promise<Buffer | undefined>, downloadArchive: () => Promise<unknown>) =>
+      new HeadTrees({ getHeadFile, getHeadFileMode: async () => "100644" as const, downloadArchive } as unknown as GitHubClient,
+        makeScratch(), undefined, undefined, undefined, undefined, { sleep: async (ms) => void sleeps.push(ms) });
+
+    // The retry starts over with the single-file read, so no tarball is downloaded once the head is there.
+    const getHeadFile = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(Buffer.from("ok\n"));
+    const once = vi.fn().mockRejectedValue(missing());
+    const trees = make(getHeadFile, once);
+    await trees.prepareHead(HEAD, new Set([file]));
+    expect(once).toHaveBeenCalledTimes(1);
+    expect(sleeps).toEqual([HEAD_PENDING_DELAYS_MS[0]]);
+    trees.cleanup();
+
+    sleeps.length = 0;
+    const always = vi.fn().mockRejectedValue(missing());
+    await expect(make(async () => undefined, always).prepareHead(HEAD, new Set([file]))).rejects.toBeInstanceOf(HeadPendingError);
+    expect(sleeps).toEqual([...HEAD_PENDING_DELAYS_MS]);
+    expect(always).toHaveBeenCalledTimes(HEAD_PENDING_DELAYS_MS.length + 1);
+
+    // A full tree, such as the base, keeps the plain 404.
+    await expect(make(async () => undefined, always).root(HEAD)).rejects.toBeInstanceOf(GitHubError);
   });
 
   it("retries transient tarball download 429s with jittered backoff and wires it through HeadTrees", async () => {

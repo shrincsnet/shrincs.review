@@ -569,6 +569,7 @@ export interface HygieneResult {
     | "inactive-group"
     | "check-event"
     | "merge-pending"
+    | "head-pending"
     | "head-changed"
     | "pr-closed"
     | "rate-limited"

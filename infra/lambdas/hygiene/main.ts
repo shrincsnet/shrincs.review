@@ -28,6 +28,7 @@ import {
   TrustedConfigLoader,
   cleanupLeakedHygieneScratchDirs,
   isGitHubRateLimitError,
+  HeadPendingError,
   MergeResultPendingError,
   makeGithubPort,
   makeTaskApiPort,
@@ -157,6 +158,7 @@ const defaultPeopleCacheGet = PeopleCache.prototype.get;
 /** Non-fatal errors acknowledged without Lambda retries; the 15-minute reconciler sweep is the recovery backstop. */
 export type TransientHygieneSkip =
   | "merge-pending"
+  | "head-pending"
   | "head-changed"
   | "rate-limited"
   | "budget-exhausted"
@@ -167,6 +169,7 @@ export type TransientHygieneSkip =
 export function transientHygieneSkipReason(error: unknown): TransientHygieneSkip | undefined {
   const e = error instanceof HttpPortFailure ? error.cause : error;
   if (e instanceof MergeResultPendingError || (e instanceof Error && e.name === "MergeResultPendingError")) return "merge-pending";
+  if (e instanceof HeadPendingError || (e instanceof Error && e.name === "HeadPendingError")) return "head-pending";
   if (isGitHubRateLimitError(e)) return "rate-limited";
   if (e instanceof BudgetExhaustedError) return "budget-exhausted";
   if (e instanceof Error && e.message === "hygiene: PR head changed during evaluation") return "head-changed";

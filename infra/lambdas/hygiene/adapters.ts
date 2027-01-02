@@ -303,6 +303,21 @@ export function downloadArchiveWithRetryEffect(
 }
 
 /**
+ * Waits before reading a PR head again whose tarball GitHub answers 404. Seconds after a fork PR is opened or pushed
+ * to, GitHub may list its files and still not serve its head commit. On 2027-01-01/02 that failed 199 evaluations,
+ * all on `opened` or `synchronize`; sampled heads passed the gate 15-31 minutes later.
+ */
+export const HEAD_PENDING_DELAYS_MS: readonly number[] = [2_000, 5_000];
+
+/** Thrown when GitHub still does not serve a PR's head commit. Nothing is posted. */
+export class HeadPendingError extends Error {
+  constructor(readonly sha: string) {
+    super(`hygiene: PR head ${sha} not yet available`);
+    this.name = "HeadPendingError";
+  }
+}
+
+/**
  * In-memory delta byte cap for `ArchiveCheckout` during merged-tree validation.
  * Full tarball file texts stream into `ArchiveCheckout`'s block-compressed unlinked `/tmp` spool (`ArchiveByteSpool`),
  * keeping V8 heap free of raw file buffers and eliminating ~400k-file loose `/tmp` spills.
@@ -832,7 +847,18 @@ export class HeadTrees {
   /** PR metadata and contents only need the changed paths, not a second complete checkout. */
   async prepareHead(sha: string, paths: ReadonlySet<string>): Promise<void> {
     if (!paths.size || this.roots.has(sha) || this.heads.has(sha)) return;
-    const root = Effect.runPromise(this.extractEffect(sha, paths));
+    const root = Effect.runPromise(Effect.gen({ self: this }, function* () {
+      for (let attempt = 0; ; attempt++) {
+        const result = yield* Effect.result(this.extractEffect(sha, paths));
+        if (Result.isSuccess(result)) return result.success;
+        const e = result.failure;
+        if (!(e instanceof GitHubError && e.status === 404 && e.path.includes("/tarball/"))) return yield* Effect.fail(e);
+        const wait = HEAD_PENDING_DELAYS_MS[attempt];
+        if (wait === undefined) return yield* Effect.fail(new HeadPendingError(sha));
+        this.times?.count("head_pending_retry");
+        yield* retryDelay(wait, this.downloadRetry?.sleep);
+      }
+    }));
     this.heads.set(sha, { paths, root });
     try {
       await root;

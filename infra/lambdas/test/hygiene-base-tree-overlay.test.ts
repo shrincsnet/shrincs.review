@@ -14,6 +14,7 @@ import {
   GRAPHQL_HEAD_FILES_BATCH,
   GRAPHQL_HEAD_FILES_MAX,
   HeadTrees,
+  HeadPendingError,
   MergeResultPendingError,
   StepTimes,
   TreeValidation,
@@ -778,6 +779,8 @@ describe("main transient error clean acks and early skips", () => {
 
   it("classifies transient errors and preserves auth/unknown failures", () => {
     expect(transientHygieneSkipReason(new MergeResultPendingError(5))).toBe("merge-pending");
+    expect(transientHygieneSkipReason(new HeadPendingError(HEAD))).toBe("head-pending");
+    expect(transientHygieneSkipReason(new GitHubError(404, "GET", `/repos/o/r/tarball/${HEAD}`, "download failed"))).toBeUndefined();
     expect(transientHygieneSkipReason(new Error("hygiene: PR head changed during evaluation"))).toBe("head-changed");
     expect(transientHygieneSkipReason(new RateLimitedError(60_000))).toBe("rate-limited");
     expect(transientHygieneSkipReason(new GitHubError(200, "POST", "/graphql", "RATE_LIMITED", "RATE_LIMITED"))).toBe("rate-limited");
