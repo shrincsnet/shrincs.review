@@ -174,8 +174,7 @@
       "defined": [
         { "file": "infra/modules/web-host/variables.tf", "after": "variable \"root_volume_gib\" {", "text": "default = 128", "value": "128" }
       ],
-      "measure": null,
-      "not_measured": "No disk-space figure is published for the host.",
+      "measure": "ops.api_host_disk_gib",
       "stops": "The database and content sync's checkouts of main (it keeps three) are on this disk. When it is full neither can write.",
       "raise": "Yes: a larger volume, with an OpenTofu apply by the owner."
     },

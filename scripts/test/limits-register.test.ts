@@ -99,9 +99,15 @@ describe("limits register", () => {
     expect(l.estimate).toMatch(/one observation/);
   });
 
+  it("measures the Task API host's disk, which /api/v1/ops/live publishes under the same id", () => {
+    const l = raw.limits.find((x) => x.id === "api-host-disk")!;
+    expect([l.measure, l.unit]).toEqual(["ops.api_host_disk_gib", "GiB"]);
+    expect(registerProblems(register([{ ...l, unit: "bytes" }])).join()).toMatch(/measured in GiB/);
+  });
+
   it("says why a limit is not measured, for every limit this job cannot measure", () => {
     const silent = raw.limits.filter((l) => l.measure === null);
-    expect(silent.map((l) => l.id).sort()).toEqual(["api-host-disk", "gate-lambda-memory", "site-deployer-lambda-memory", "train-host-disk"]);
+    expect(silent.map((l) => l.id).sort()).toEqual(["gate-lambda-memory", "site-deployer-lambda-memory", "train-host-disk"]);
     for (const l of silent) expect(l.not_measured, l.id).toMatch(/\S/);
   });
 
@@ -449,6 +455,8 @@ interface World {
   runs: SiteRunFixture[];
   /** Body of /api/v1/status/live, or an HTTP status to answer with. */
   live: unknown;
+  /** Body of /api/v1/ops/live, or an HTTP status to answer with. */
+  ops?: unknown;
 }
 
 function siteLog(at: string, compressedMiB: number, unpackedMiB: number, files: number): string {
@@ -478,6 +486,7 @@ function standIn(world: World): { fetch: Fetch; seen: { url: string; auth?: stri
     seen.push({ url, auth: init?.headers?.Authorization, redirect: init?.redirect });
     const u = new URL(url);
     if (u.origin === SITE && u.pathname === "/api/v1/status/live") return typeof world.live === "number" ? json({ error: "unavailable" }, world.live) : json(world.live);
+    if (u.origin === SITE && u.pathname === "/api/v1/ops/live") return typeof world.ops === "number" ? json({ error: "unavailable" }, world.ops) : json(world.ops);
     if (u.origin === "https://codeload.example") return new Response(world.tarballs[u.pathname.slice(1)]);
     if (u.origin === "https://logs.example") return new Response(world.runs.find((r) => `/${r.id}` === u.pathname)?.log ?? "no limits line here\n");
     if (u.origin !== "https://api.github.com") return json({ message: "unexpected host" }, 500);
@@ -657,6 +666,36 @@ describe("limits report", () => {
       expect(r.code).toBe(1);
       expect(r.out).toContain("## Could not be measured today");
       expect(r.out).not.toContain("## Flagged and acknowledged");
+    });
+  });
+
+  it("measures the host's disk from /api/v1/ops/live as the share of its file system in use", async () => {
+    const GIB = 1024 * MIB;
+    const root = files({ headers: 100, siteMiB: 8192, memoryG: 48 });
+    const reg = JSON.parse(root[REGISTER_FILE]!) as Register;
+    const disk = reg.limits.find((l) => l.id === "host-disk")!;
+    disk.measure = "ops.api_host_disk_gib";
+    delete disk.not_measured;
+    const ops = (used: number | null) => ({
+      generated_at: "2026-12-28T21:00:05.000Z",
+      capacity_runway: { sqlite: { db_mb: 8000, wal_mb: 700 }, limits: [{ id: "api-memory", cap: 1, used: 1 }, { id: "api-host-disk", cap: 120 * GIB, used }] },
+    });
+    await inRoot({ ...root, [REGISTER_FILE]: JSON.stringify(reg) }, async (dir) => {
+      const ok = await run(dir, { ...world(), ops: ops(60 * GIB) });
+      expect(ok.code).toBe(0);
+      expect(ok.out).toContain("| Host disk | 128 GiB | 64 GiB | 50.0% | n/a | n/a | `host/disk.tf:3` |  |");
+      expect(ok.out).toContain("Task API host disk at 2026-12-28T21:00:05Z: 61,440.0 MiB used of a 122,880.0 MiB file system, 8,000.0 MiB of it the database.");
+      expect(ok.seen.find((s) => s.url === `${SITE}/api/v1/ops/live`)?.auth).toBeUndefined();
+
+      const full = await run(dir, { ...world(), ops: ops(96 * GIB) });
+      expect(full.code).toBe(1);
+      expect(full.out).toContain("| Host disk | 128 GiB | 102 GiB | 80.0% | n/a | n/a | `host/disk.tf:3` | 80.0% used |");
+
+      const none = await run(dir, { ...world(), ops: ops(null) });
+      expect(none.code).toBe(1);
+      expect(none.out).toContain("- ops: the live ops status has no use for api-host-disk");
+      expect(none.out).toContain("| Task API memory | 49,152.0 MiB | 12,847.0 MiB | 26.1% |");
+      expect((await run(dir, { ...world(), ops: 503 })).out).toContain(`- ops: GET ${SITE}/api/v1/ops/live: HTTP 503`);
     });
   });
 

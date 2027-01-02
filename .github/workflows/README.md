@@ -214,7 +214,7 @@ away the next one was.
 
 - measures use from public data only: GitHub's tarball of `main` (counted as it streams, never stored), the
   `site.tgz limits check:` line in the newest `site.yml` build log that has one, and one GET of
-  `/api/v1/status/live`;
+  `/api/v1/status/live` and one of `/api/v1/ops/live`;
 - takes growth a day from a second measurement about three days older, so it keeps nothing between runs. For the
   tarball that is the tip `main` had then: the head of the newest `ci.yml` push run from before that time. (It is
   not the newest commit by date. That is usually a pull request commit, and its tree is an older `main`.) For the
@@ -263,12 +263,13 @@ when older builds exist and none has the line, so a missing growth figure is nev
 It is not a pull request check, on purpose: use follows the size of the corpus, so as a merge check it would fail
 after a productive day and block the change that fixes it.
 
-What it does not measure: Lambda memory and the host disks are registered with their caps, but their use is not
-public and the job holds no cloud credentials, so the report lists them under "Registered, not measured by this job".
-The Task API's memory is one sample a day, so it has a percent used and no growth figure. The row uses the process's
-peak since it started, which a restart resets; `MemoryMax` applies to the cgroup, whose peak also counts page cache,
-and the note under the table prints both. The content-sync download time is an estimate: the tarball's size divided
-by one observed download speed (the entry's `estimate` says which).
+What it does not measure: Lambda memory and the merge train host's disk are registered with their caps, but their use
+is not public and the job holds no cloud credentials, so the report lists them under "Registered, not measured by this
+job". The Task API's memory and its host's disk are one sample a day each, so they have a percent used and no growth
+figure. The disk row applies the share of the file system in use to the registered volume size, which is a few GiB
+larger. The row uses the process's peak since it started, which a restart resets; `MemoryMax` applies to the cgroup,
+whose peak also counts page cache, and the note under the table prints both. The content-sync download time is an
+estimate: the tarball's size divided by one observed download speed (the entry's `estimate` says which).
 The row for the bytes the gate keeps counts every file in the tarball. The gate skips files over 20 MiB, so it keeps
 at most that much.
 

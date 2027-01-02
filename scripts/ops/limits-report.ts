@@ -15,6 +15,7 @@
 //   - The "site.tgz limits check:" line that scripts/ops/check-site-archive-limits.ts prints in the log of every site
 //     build that reaches its limit check, from the newest such build and from the newest one three days older.
 //   - /api/v1/status/live, for the Task API's memory.
+//   - /api/v1/ops/live, for the use of the Task API host's disk.
 //
 // It runs once a day in .github/workflows/limits.yml and never on a pull request. Use follows the size of the corpus,
 // so as a merge check it would turn main red after a productive day and block the very change that fixes it.
@@ -75,6 +76,7 @@ export const MEASURES = [
   "site.unpacked_bytes",
   "site.files",
   "api.peak_rss_bytes",
+  "ops.api_host_disk_gib",
 ] as const;
 export type Measure = (typeof MEASURES)[number];
 export const UNITS = ["bytes", "count", "seconds", "MiB", "GiB"] as const;
@@ -195,6 +197,8 @@ export function registerProblems(raw: unknown): string[] {
       if (!isText(limit.not_measured)) bad("measure is null, so not_measured must say why");
     } else if (!MEASURES.includes(limit.measure)) {
       bad(`measure must be null or one of ${MEASURES.join(", ")}`);
+    } else if (limit.measure === "ops.api_host_disk_gib") {
+      if (limit.unit !== "GiB") bad("ops.api_host_disk_gib is measured in GiB");
     } else if (limit.unit === "MiB" || limit.unit === "GiB") {
       bad("a measured limit is in bytes, count or seconds");
     }
@@ -430,7 +434,7 @@ export interface Series {
   earlier?: Point;
 }
 export interface SourceResult {
-  name: "tarball" | "site" | "api";
+  name: "tarball" | "site" | "api" | "ops";
   series: Partial<Record<Measure, Series>>;
   /** The cap the running system reports, where it reports one. */
   deployedCap: Partial<Record<Measure, number>>;
@@ -822,6 +826,47 @@ export async function measureApi(net: Net): Promise<SourceResult> {
   return out;
 }
 
+interface LiveOps {
+  generated_at?: unknown;
+  capacity_runway?: {
+    sqlite?: { db_mb?: unknown; wal_mb?: unknown } | null;
+    limits?: { id?: unknown; cap?: unknown; used?: unknown }[] | null;
+  } | null;
+}
+
+/**
+ * Use of the Task API host's disk, from the `api-host-disk` entry of /api/v1/ops/live. The file system there is a few
+ * GiB smaller than the volume the register caps, so the share in use is applied to the register's cap: the percent
+ * in the table is the percent the host reports.
+ */
+export async function measureOps(net: Net, capGib: number): Promise<SourceResult> {
+  const out: SourceResult = { name: "ops", series: {}, deployedCap: {}, notes: [] };
+  try {
+    const url = `${net.site}/api/v1/ops/live`;
+    const ops = await attempt(net, `GET ${url}`, async () => {
+      const res = check(await net.fetch(url, { headers: { Accept: "application/json", "User-Agent": "shrincs-limits-report" }, signal: limit(net, 30_000) }));
+      return (await res.json()) as LiveOps | null;
+    });
+    const at = stamp(ops?.generated_at);
+    const limits = ops?.capacity_runway?.limits;
+    const disk = Array.isArray(limits) ? limits.find((l) => l?.id === "api-host-disk") : undefined;
+    const used = finite(disk?.used);
+    const total = finite(disk?.cap);
+    if (at === undefined || used === undefined || total === undefined || used < 0 || total <= 0) {
+      throw new Error("the live ops status has no use for api-host-disk in capacity_runway.limits");
+    }
+    put(out, "ops.api_host_disk_gib", "now", at, (used / total) * capGib);
+    const db = finite(ops?.capacity_runway?.sqlite?.db_mb);
+    out.notes.push(
+      `Task API host disk at ${at}: ${show(used, "bytes")} used of a ${show(total, "bytes")} file system`
+      + `${db === undefined ? "" : `, ${show(db * MIB, "bytes")} of it the database`}. The table applies that share to the registered cap. One sample: no growth figure.`,
+    );
+  } catch (e) {
+    out.error = message(e);
+  }
+  return out;
+}
+
 // ---- the table ------------------------------------------------------------------------------------------------------
 
 function grouped(n: number, digits: number): string {
@@ -1061,7 +1106,13 @@ export async function main(argv: readonly string[], env: Record<string, string |
     pause: deps.pause ?? ((ms) => new Promise((done) => setTimeout(done, ms))),
     progress: (line) => err(`${line}\n`),
   };
-  const sources = await Promise.all([measureSite(net, register.flag.slope_days), measureTarball(net, register.flag.slope_days), measureApi(net)]);
+  const disk = register.limits.find((l) => l.measure === "ops.api_host_disk_gib");
+  const sources = await Promise.all([
+    measureSite(net, register.flag.slope_days),
+    measureTarball(net, register.flag.slope_days),
+    measureApi(net),
+    ...(disk ? [measureOps(net, disk.cap)] : []),
+  ]);
   const at = now();
   const report = render(register, buildRows(register, where, sources, at), sources, isoSeconds(at));
   out(report.markdown);
