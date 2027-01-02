@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { entryFor } from "../src/lib/nav.ts";
+import { vizScripts } from "../src/lib/viz-scripts.ts";
 
 const read = (f: string) => readFileSync(join(__dirname, "..", f), "utf8");
 const common = read("public/js/viz-common.js");
@@ -72,5 +73,22 @@ describe("live views", () => {
   it("says that the dots are real events and honours reduced motion", () => {
     expect(pages.swarm).toContain("Each moving dot is one event of the public audit feed, or one merge.");
     expect(common).toContain("prefers-reduced-motion: reduce");
+  });
+
+  it("loads the shared script and the script of the view with one mark, so that a browser never mixes two releases", () => {
+    for (const view of ["swarm", "telemetry"] as const) {
+      const [shared, own] = vizScripts(view).map((s) => s.split("?v="));
+      expect([shared![0], own![0]]).toEqual(["/js/viz-common.js", `/js/viz-${view}.js`]);
+      expect(shared![1]).toMatch(/^[0-9a-f]{10}$/);
+      expect(own![1]).toBe(shared![1]);
+    }
+    for (const page of Object.values(pages)) expect(page).toContain("scripts={vizScripts(");
+  });
+
+  it("moves cards and rows, and never builds a whole list again", () => {
+    for (const src of [swarm, telemetry]) {
+      expect(src).toContain("V.arrange(");
+      expect(src).not.toMatch(/replaceChildren\(\.\.\./);
+    }
   });
 });

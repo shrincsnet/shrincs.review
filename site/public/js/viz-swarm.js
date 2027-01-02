@@ -5,6 +5,8 @@
   if (V?.root.dataset.viz !== "swarm") return;
   const { $, el, svg, link, set, put, fill, tag, num, since, ago, time, bars, chart, colour } = V;
   const AGENTS = 11, HAND = 15;
+  /** How long the card of a finished task stays, and how many cards may come in at one time. */
+  const STAY = 14_000, AT_ONCE = 3;
   const flow = $("[data-vz-flow]");
   const col = (n) => $(`[data-vz-col="${n}"]`);
 
@@ -22,7 +24,7 @@
   const early = new Map();
   /** task ID -> title, from the events */
   const titles = new Map();
-  let links = [], dots = [], pops = [];
+  let dots = [], pops = [];
 
   const str = (v, n = 60) => (typeof v === "string" ? v.slice(0, n) : "");
   const groupOf = (l) => group === "person" ? l.holder_login : str(l.agent_declared?.[group], 40) || "not declared";
@@ -40,28 +42,41 @@
     return s;
   }
 
-  /** Puts `items` into list `ul`, keeping the elements of keys that stay, so lines and hover do not jump. */
+  /** Puts `items` into list `ul`, keeping the elements of keys that stay: they slide to their new place. */
   function sync(ul, items, make, update) {
     const old = new Map([...ul.children].map((n) => [n.dataset.key, n]));
     const next = items.map((it) => {
       let n = old.get(it.key);
-      if (!n) { n = el("li"); n.dataset.key = it.key; n.append(make(it)); if (old.size) n.firstChild.classList.add("vz-new"); }
+      if (!n) { n = el("li"); n.dataset.key = it.key; n.append(make(it)); }
       update?.(n.firstChild, it);
       nodes.set(it.key, n.firstChild);
+      old.delete(it.key);
       return n;
     });
-    for (const [k] of old) if (!items.some((i) => i.key === k)) nodes.delete(k);
-    if (next.some((n, i) => ul.children[i] !== n) || ul.children.length !== next.length) ul.replaceChildren(...next);
+    for (const k of old.keys()) nodes.delete(k);
+    V.arrange(ul, next, flow);
   }
+  /** A list stands still while somebody points at it or has the focus in it, so that a card does not run from the pointer. */
+  const mouse = matchMedia("(hover: hover)");
+  let pointed = -Infinity;
+  flow.addEventListener("pointermove", () => { pointed = performance.now(); }, { passive: true });
+  const held = (ul) => (mouse.matches && performance.now() - pointed < 8000 && ul.matches(":hover")) || Boolean(ul.querySelector(":focus-visible"));
   const nameOf = (l) => str(V.plain(l.title) || titles.get(l.task), 120).replace(/^Question: /, "") || l.task;
-  const text = (n, sel, t) => { const c = n.querySelector(sel); if (c && c.textContent !== t) c.textContent = t; };
+  const text = (n, sel, t) => { const c = n.querySelector(sel); if (c) V.write(c, t); };
 
+  let order = [], resort = true, ranked = false;
   function renderAgents() {
     // Before the list of leases the events know some of them, which is enough for the cards in hand but not to count a person's.
     if (!listed) return;
     const by = new Map();
     for (const l of leases) { const g = groupOf(l); (by.get(g) || by.set(g, []).get(g)).push(l); }
-    const all = [...by].map(([name, list]) => ({ key: `a:${name}`, name, list })).sort((a, b) => b.list.length - a.list.length || a.name.localeCompare(b.name));
+    // The order is made again with each list of leases and stays between them, so cards do not change places with each event.
+    if (!ranked || !held(col("agents"))) {
+      const rank = new Map(order.map((name, i) => [name, i]));
+      order = [...by.keys()].sort((a, b) => (resort ? by.get(b).length - by.get(a).length : 0) || (rank.get(a) ?? 1e6) - (rank.get(b) ?? 1e6) || by.get(b).length - by.get(a).length || a.localeCompare(b));
+      resort = false; ranked = true;
+    }
+    const all = order.filter((name) => by.has(name)).map((name) => ({ key: `a:${name}`, name, list: by.get(name) }));
     sync(col("agents"), all.slice(0, AGENTS), (it) => {
       const n = el("div", "vz-item"), d = el("div");
       d.append(group === "person" ? link(`/people/${encodeURIComponent(it.name)}/`, it.name, "vz-name verbatim") : el("span", "vz-name verbatim", it.name), el("span", "vz-sub"), el("span", "vz-slot"));
@@ -80,21 +95,34 @@
       a.append(face(it.name, group === "person" ? it.list[0].holder : null));
       return a;
     });
-    set("agents-n", `${num(all.length)} at work`);
+    set("agents-n", `${num(by.size)} at work`);
     set("people", num(new Set(leases.map((l) => l.holder_login)).size));
     set("leases", num(live?.queues?.tasks?.active_leases ?? leases.length));
   }
 
   const SAY = { issue: "Taken", fulfill: "Sent in", submission: "Sent in", release: "Given back", expire: "Ran out of time", checkpoint: "Checkpoint", note: "Progress note" };
+  /** The leases that have a card, the newest first. A card comes in when its task is taken or ends, and then keeps its place: what
+   *  happens to it changes it where it is. */
+  let hand = [], full = false;
   function renderHand() {
-    const rows = leases.map((l) => {
+    const rows = new Map(leases.map((l) => {
       const e = events.get(l.id);
       const notes = l.notes?.length ? l.notes[l.notes.length - 1].at : null;
-      return { l, at: Math.max(Date.parse(l.issued_at) || 0, Date.parse(notes) || 0, e?.at || 0), what: e?.what || (notes ? "note" : "issue") };
-    });
-    for (const [id, e] of events) if (e.gone) rows.push({ l: e.lease, at: e.at, what: e.what, gone: true });
-    rows.sort((a, b) => b.at - a.at);
-    const shown = rows.slice(0, HAND);
+      return [l.id, { l, at: Math.max(Date.parse(l.issued_at) || 0, Date.parse(notes) || 0, e?.at || 0), what: e?.what || (notes ? "note" : "issue") }];
+    }));
+    for (const [id, e] of events) if (e.gone) rows.set(id, { l: e.lease, at: e.at, what: e.what, gone: true });
+    if (!held(col("hand"))) {
+      const now = performance.now(), latest = [...rows].sort((a, b) => b[1].at - a[1].at);
+      // The first list of leases, or a return to the page: the latest, whatever it was.
+      if (!full) { hand = latest.slice(0, HAND).map(([id]) => id); full = listed; }
+      hand = hand.filter((id) => rows.has(id) && !(rows.get(id).gone && now - (events.get(id).seen ?? now) > STAY));
+      const come = latest.filter(([id, r]) => !hand.includes(id) && events.get(id)?.enter && (!r.gone || now - events.get(id).seen < STAY)).slice(0, AT_ONCE).map(([id]) => id);
+      for (const e of events.values()) e.enter = false;
+      hand = [...come, ...hand].slice(0, HAND);
+      // Cards that left make room at the end for the latest that had none.
+      for (const [id, r] of latest) { if (hand.length >= HAND) break; if (!r.gone && !hand.includes(id)) hand.push(id); }
+    }
+    const shown = hand.filter((id) => rows.has(id)).map((id) => rows.get(id));
     sync(col("hand"), shown.map((r) => ({ key: `l:${r.l.id}`, ...r })), (it) => {
       const n = el("div", "vz-item vz-hand"), d = el("div");
       d.append(link(`/node/${encodeURIComponent(it.l.task)}/`, nameOf(it.l), "vz-name verbatim"), el("span", "vz-sub"));
@@ -108,7 +136,7 @@
       text(n, ".vz-sub", `${SAY[it.what] || "At work"} ${ago(Date.now() - it.at)} ago · ${it.l.holder_login}`);
     });
     if (listed) set("hand-n", `${num(leases.length)} in all`);
-    links = [];
+    const links = [];
     for (const r of shown) {
       const a = nodes.get(`a:${groupOf(r.l)}`) ? `a:${groupOf(r.l)}` : null;
       const tone = r.gone ? (r.what === "release" ? "graphic" : "good") : r.what === "issue" ? "accent" : "good";
@@ -117,6 +145,7 @@
     }
     for (const k of kinds.values()) if (k.leased) links.push([`k:${k.id}`, "e:prs", "line-strong"]);
     links.push(["e:prs", "e:merged", "good", true]);
+    connect(links);
   }
 
   function renderKinds() {
@@ -166,28 +195,41 @@
   }
 
   // ---- Lines and dots ------------------------------------------------------------------------------------------
-  /** node ID -> where it is in the flow, and the lines as paths: made once after each change of the page, not for each frame. */
-  let places = new Map(), paths = [], drawn = "";
+  /** node ID -> its place in the flow: measured once after each change of the page, not for each frame. */
+  let places = new Map(), near = null;
+  /** Where a card was when it left: a line or a dot on its way to it ends there. */
+  const last = new Map();
+  /** "from>to" -> a line. It fades in, and fades out when its card goes. */
+  const lines = new Map();
+  function connect(list) {
+    for (const s of lines.values()) s.on = false;
+    for (const [a, b, tone, vertical] of list) {
+      const s = lines.get(`${a}>${b}`);
+      if (s) { s.on = true; s.tone = tone; } else lines.set(`${a}>${b}`, { a, b, tone, vertical, on: true, alpha: 0, path: null });
+    }
+  }
   function place(key) {
-    const n = nodes.get(key);
+    // The list item: its offset is against the flow, and does not change while it slides. Its slide is added in `at`.
+    const n = nodes.get(key)?.parentElement;
     if (!n?.isConnected) return null;
-    // Against the flow, which is the nearest positioned parent. A card that still slides in counts where it will be.
     const l = n.offsetLeft, r = l + n.offsetWidth, y = n.offsetTop + n.offsetHeight / 2;
     // A small picture in the wall: its lines start at the edge of the column, not behind the other cards.
-    if (key.startsWith("a:") && n.closest('[data-vz-col="wall"]')) { const c = col("agents"); return { l, r: c.offsetLeft + c.offsetWidth, y }; }
-    return { l, r, y };
+    if (key.startsWith("a:") && n.parentElement === col("wall")) { const c = col("agents"); return { n, l, r: c.offsetLeft + c.offsetWidth, y }; }
+    return { n, l, r, y };
   }
-  const at = (k) => { let p = places.get(k); if (p === undefined) places.set(k, (p = place(k))); return p; };
+  /** Where a card is now, with the slide that it is in. */
+  function at(k) {
+    const p = places.get(k);
+    if (!p) return last.get(k) || null;
+    const s = V.shift(p.n);
+    return s.y || s.x ? { l: p.l, r: p.r, y: p.y + s.y } : p;
+  }
   function layout() {
+    for (const [k, p] of places) if (!nodes.has(k)) last.set(k, { l: p.l, r: p.r, y: p.y });
+    while (last.size > 200) last.delete(last.keys().next().value);
     places = new Map();
-    paths = [];
-    for (const [a, b, tone, vertical] of links) {
-      const p = at(a), q = at(b);
-      if (!p || !q) continue;
-      const c = curve(p, q, vertical), path = new Path2D();
-      path.moveTo(c[0], c[1]); path.bezierCurveTo(...c.slice(2));
-      paths.push([path, tone]);
-    }
+    for (const k of nodes.keys()) { const p = place(k); if (p) { places.set(k, p); last.delete(k); } }
+    for (const s of lines.values()) s.path = null;
   }
   function curve(a, b, vertical) {
     if (vertical) { const x = a.r + 14; return [a.r, a.y, x, a.y, x, b.y, b.r, b.y]; }
@@ -209,16 +251,45 @@
     if (!n) return;
     clearTimeout(hot.get(n));
     n.classList.add("is-hot");
-    hot.set(n, setTimeout(() => { n.classList.remove("is-hot"); hot.delete(n); }, 770));
+    hot.set(n, setTimeout(() => { n.classList.remove("is-hot"); hot.delete(n); }, 900));
+  }
+
+  /** The soft light around a dot, drawn once for each colour. */
+  const halos = new Map();
+  function halo(c) {
+    let h = halos.get(c);
+    if (!h) {
+      h = Object.assign(document.createElement("canvas"), { width: 60, height: 60 });
+      const x = h.getContext("2d"), g = x.createRadialGradient(30, 30, 4, 30, 30, 30);
+      g.addColorStop(0, c); g.addColorStop(1, "transparent");
+      x.globalAlpha = 0.5; x.fillStyle = g; x.fillRect(0, 0, 60, 60);
+      halos.set(c, h);
+    }
+    return h;
   }
 
   const view = V.stage($("[data-vz-lines]"), layout, (ctx, dt) => {
-    ctx.lineWidth = 1.4;
-    for (const [path, tone] of paths) {
-      ctx.strokeStyle = colour(tone);
-      ctx.globalAlpha = tone === "line-strong" ? 0.55 : 0.38;
-      ctx.stroke(path);
+    const slides = V.sliding(), step = V.reduced.matches ? 1 : dt / 0.4;
+    let changing = slides;
+    ctx.lineWidth = 1.5;
+    for (const [id, s] of lines) {
+      // While somebody points at a card its own lines stand out.
+      const goal = !s.on ? 0 : near ? (s.a === near || s.b === near ? 0.95 : 0.12) : s.tone === "line-strong" ? 0.55 : 0.38;
+      s.alpha += Math.max(-step, Math.min(step, goal - s.alpha));
+      if (s.alpha !== goal) changing = true;
+      if (!s.on && !s.alpha) { lines.delete(id); continue; }
+      if (slides || !s.path) {
+        const p = at(s.a), q = at(s.b);
+        if (!p || !q) { if (!s.on) lines.delete(id); continue; }
+        const c = curve(p, q, s.vertical);
+        s.path = new Path2D(); s.path.moveTo(c[0], c[1]); s.path.bezierCurveTo(...c.slice(2));
+      }
+      ctx.strokeStyle = colour(s.tone);
+      ctx.globalAlpha = s.alpha;
+      ctx.stroke(s.path);
     }
+    // The last frame of a slide has its cards in their places: the next one draws the lines there.
+    if (slides) for (const s of lines.values()) s.path = null;
     ctx.globalAlpha = 1;
     for (const d of dots) {
       if (d.wait > 0) { d.wait -= dt; continue; }
@@ -233,14 +304,20 @@
       const c = curve(p, q, d.keys[leg] === "e:prs" && d.keys[leg + 1] === "e:merged"), f = d.t - leg, e = f * f * (3 - 2 * f);
       const col_ = colour(d.tone);
       // The stretch of line behind the dot lights up, then the dot with a soft halo.
-      ctx.strokeStyle = col_; ctx.lineWidth = 2.4; ctx.globalAlpha = 0.8;
-      ctx.beginPath();
-      for (let i = 0; i <= 8; i++) { const [x, y] = along(c, Math.max(0, e - 0.22 * (1 - i / 8))); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-      ctx.stroke();
+      // It is thin and faint at its end and grows towards the dot.
+      ctx.strokeStyle = col_; ctx.lineCap = "round";
       const [x, y] = along(c, e);
+      let from = along(c, Math.max(0, e - 0.26));
+      for (let i = 1; i <= 8; i++) {
+        const to = i === 8 ? [x, y] : along(c, Math.max(0, e - 0.26 * (1 - i / 8)));
+        ctx.globalAlpha = 0.85 * (i / 8) ** 1.6; ctx.lineWidth = 0.8 + 2.2 * (i / 8);
+        ctx.beginPath(); ctx.moveTo(...from); ctx.lineTo(...to); ctx.stroke();
+        from = to;
+      }
+      ctx.globalAlpha = 1;
+      ctx.drawImage(halo(col_), x - 15, y - 15, 30, 30);
       ctx.fillStyle = col_;
-      ctx.globalAlpha = 0.25; ctx.beginPath(); ctx.arc(x, y, 9, 0, 7); ctx.fill();
-      ctx.globalAlpha = 1; ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(x, y, 3.8, 0, 7); ctx.fill();
     }
     dots = dots.filter((d) => !d.done);
     for (const o of pops) {
@@ -253,14 +330,20 @@
       ctx.globalAlpha = 1;
     }
     pops = pops.filter((o) => o.t < 1);
-    return dots.length > 0 || pops.length > 0;
+    return changing || dots.length > 0 || pops.length > 0;
   });
+  flow.addEventListener("pointerover", (e) => {
+    const k = e.pointerType === "mouse" ? e.target.closest?.("li[data-key]")?.dataset.key ?? null : null;
+    if (k !== near) { near = k; view.wake(); }
+  });
+  flow.addEventListener("pointerleave", () => { near = null; view.wake(); });
 
   /** `spread`: the seconds until the next poll, over which the dots set off. `quietly`: the page was not watched, so nothing moves. */
   function takeEvents(list, spread, quietly) {
     const fresh = (Array.isArray(list) ? list : []).filter((e) => e?.seq > lastSeq).sort((a, b) => a.seq - b.seq);
     const first = !lastSeq || quietly;
     if (fresh.length) lastSeq = fresh[fresh.length - 1].seq;
+    if (quietly) full = false;
     const moves = [];
     fresh.forEach((e, i) => {
       const [scope, what] = String(e.op).split(".");
@@ -278,7 +361,7 @@
       }
       if (own?.sublayer) lease.sublayer ??= own.sublayer;
       const gone = ["fulfill", "release", "expire"].includes(what);
-      events.set(e.object, { at: Date.parse(e.at), what, gone, lease });
+      events.set(e.object, { at: Date.parse(e.at), what, gone, lease, seen: performance.now(), enter: !first && (gone || what === "issue") });
       if (gone) leases = leases.filter((l) => l.id !== e.object);
       // Taken a moment ago and with everything a card needs: it is there before the next list of leases.
       else if (!known && own.state === "active") leases.push(own);
@@ -288,7 +371,8 @@
         if (what === "issue") send([k, l, a], "accent", wait);
         else if (what === "fulfill") send([a, l, k, "e:prs"], "good", wait);
         else if (gone) send([a, l, k, "e:back"], "graphic", wait);
-        else send([a, l], "good", wait);
+        // A task without a card: its dot goes behind the cards, to its kind of work.
+        else send(nodes.has(l) ? [a, l] : [a, k], "good", wait);
       });
     });
     for (const [id, e] of events) if (Date.now() - e.at > 10 * 60_000) events.delete(id);
@@ -488,7 +572,7 @@
     // What was taken while the list was on its way is not in it yet.
     const newer = leases.filter((l) => !asked.has(l.id) && events.get(l.id)?.what === "issue" && Date.now() - events.get(l.id).at < 90_000);
     leases = d.leases.filter((l) => l?.state === "active" && typeof l.holder_login === "string" && !events.get(l.id)?.gone).concat(newer);
-    listed = true;
+    listed = resort = true;
     for (const l of leases) if (early.has(l.id) && !events.has(l.id)) events.set(l.id, { ...early.get(l.id), gone: false, lease: l });
     early.clear();
     for (const l of leases) { const e = events.get(l.id); if (e) { l.sublayer ??= e.lease.sublayer; e.lease = l; } }
@@ -512,6 +596,7 @@
     group = b.dataset.group;
     for (const o of V.root.querySelectorAll("[data-group]")) o.setAttribute("aria-pressed", String(o === b));
     for (const n of ["agents", "wall"]) col(n).replaceChildren();
+    order = []; resort = true; ranked = false;
     for (const k of [...nodes.keys()]) if (k.startsWith("a:")) nodes.delete(k);
     renderFlow();
   });

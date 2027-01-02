@@ -2,9 +2,10 @@
 import "../../../styles/viz.css";
 import Base from "../../../layouts/Base.astro";
 import VizHead from "../../../components/VizHead.astro";
+import { vizScripts } from "../../../lib/viz-scripts.ts";
 const KPIS = [["rate", "Calls a minute"], ["count1h", "Calls, 1h"], ["avg", "Average time"], ["p95", "95% are under"], ["max", "Longest, 5m"], ["refused", "Refused, 5m"], ["errors", "Failed, 5m"]];
 ---
-<Base title="Live API" description="Requests to the SHRINCS review API as they are answered, with the time of each route." share={{ image: "/og-live-api.png", alt: "Live API on shrincs.review: dots cross a lane for each route as requests are answered" }} scripts={["/js/viz-common.js", "/js/viz-telemetry.js"]}>
+<Base title="Live API" description="Requests to the SHRINCS review API as they are answered, with the time of each route." share={{ image: "/og-live-api.png", alt: "Live API on shrincs.review: dots cross a lane for each route as requests are answered" }} scripts={vizScripts("telemetry")}>
   <div class="vz" data-viz="api">
     <VizHead title="Live API" view="api" />
     <dl class="vz-hud">{KPIS.map(([id, label]) => <div><dt>{label}</dt><dd data-vz={id}>--</dd></div>)}</dl>

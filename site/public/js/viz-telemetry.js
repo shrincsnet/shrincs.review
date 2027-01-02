@@ -8,14 +8,14 @@
   const LANES = view === "api" ? 16 : 14;
   const body = $('[data-vz-body="lanes"]');
   const lanes = new Map();
-  let dots = [], lastAt = 0, live = null, ops = null, known = false;
+  let sorted = -Infinity, began = 0, dots = [], lastAt = 0, live = null, ops = null, known = false;
   const key = (c) => `${c.method} ${c.name}`;
   const label = (c) => (c.name === "internal" ? "operators and own services" : c.name === "no-route" ? "address that does not exist" : view === "api" ? `${c.method} ${c.name.replace("/api/v1/", "")}` : c.name);
 
   function takeLanes(rows) {
     const want = rows.slice(0, LANES);
     const keys = new Set(want.map(key));
-    for (const [k, l] of lanes) if (!keys.has(k)) { l.row.remove(); lanes.delete(k); }
+    for (const k of lanes.keys()) if (!keys.has(k)) lanes.delete(k);
     for (const r of want) {
       let l = lanes.get(key(r));
       if (!l) {
@@ -28,9 +28,12 @@
       [num(r.count), time(r.avg_ms), time(r.p95_ms), num(r.errors)].forEach((t, i) => { if (l.cells[i].textContent !== t) { l.cells[i].textContent = t; stage.dirty(); } });
       l.cells[3].classList.toggle("is-bad", r.errors > 0);
     }
-    // Rows are moved only when their order changed, so a reader's selection survives a poll.
+    // The busiest first, but made again only every 10 seconds, so that two routes of the same size do not change places all the time.
+    const now = performance.now(), place = new Map([...body.children].map((row, i) => [row, i])), again = now - sorted > 10_000;
+    if (again) sorted = now;
     const order = want.map((r) => lanes.get(key(r)).row);
-    if (order.some((row, i) => body.children[i] !== row) || body.children.length !== order.length) { body.replaceChildren(...order); stage.dirty(); }
+    if (!again) order.sort((a, b) => (place.get(a) ?? 1e3) - (place.get(b) ?? 1e3));
+    if (V.arrange(body, order)) stage.dirty();
   }
 
   function takeCalls(recent) {
@@ -48,16 +51,22 @@
 
   /** lane -> where its track is, measured after a change of the page and not for each frame */
   const at = new Map();
-  let tracks = new Path2D();
+  let tracks = new Path2D(), slid = false;
   function layout() {
     const box = $("[data-vz-lanes]"), base = box.getBoundingClientRect();
+    // A row's offset is against the table and does not change while the row slides or comes in.
+    const top = body.parentElement.getBoundingClientRect().top - base.top;
     at.clear();
-    tracks = new Path2D();
     for (const [k, l] of lanes) {
-      const b = l.track.getBoundingClientRect(), p = { x: b.left - base.left + box.scrollLeft + 14, w: b.width - 28, y: b.top - base.top + b.height / 2 };
-      at.set(k, p);
-      tracks.moveTo(p.x, p.y); tracks.lineTo(p.x + p.w, p.y);
+      const b = l.track.getBoundingClientRect(), p = { x: b.left - base.left + box.scrollLeft + 14, w: b.width - 28, y: top + l.row.offsetTop + l.row.offsetHeight / 2 };
+      at.set(k, { ...p, y0: p.y, row: l.row });
     }
+    trace();
+  }
+  /** The tracks, with the slide that each row is in. */
+  function trace() {
+    tracks = new Path2D();
+    for (const p of at.values()) { p.y = p.y0 + V.shift(p.row).y; tracks.moveTo(p.x, p.y); tracks.lineTo(p.x + p.w, p.y); }
   }
   /** The fading tail of a dot, drawn once for each colour. */
   const TAIL = 46, tails = new Map();
@@ -74,6 +83,9 @@
   }
 
   const stage = V.stage($("[data-vz-lines]"), layout, (ctx, dt, now) => {
+    const slides = V.sliding();
+    if (slides || slid) trace();
+    slid = slides;
     ctx.strokeStyle = colour("line-strong");
     ctx.lineWidth = 1;
     ctx.stroke(tracks);
@@ -108,7 +120,7 @@
       if (d.x >= 1) { const l = lanes.get(d.key); if (l) { l.glow = 1; l.bad = !d.ok; } }
     }
     dots = dots.filter((d) => d.x < 1);
-    return glows || dots.length > 0 || [...lanes.values()].some((l) => l.glow);
+    return slides || glows || dots.length > 0 || [...lanes.values()].some((l) => l.glow);
   });
 
   function takeTelemetry(t) {
@@ -131,6 +143,9 @@
     const box = el("div", "vz-pulse");
     box.append(chart(d.series.map((p) => ({ n: p.count, bad: p.errors })), d.series.map((p) => p.avg_ms), "Calls in each 10 seconds of the last 10 minutes, with their average time", true), axis);
     fill("pulse", box);
+    const start = Date.parse(d.series[0]?.at);
+    if (began) V.slideChart($('[data-vz-body="pulse"] .vz-chart'), Math.round((start - began) / 10_000), d.series.length);
+    began = start;
     const slow = [...five.by_name].filter((r) => r.count > 1).sort((a, b) => b.avg_ms - a.avg_ms).slice(0, 8);
     fill("slow", slow.length ? bars(slow.map((r) => ({ label: label(r), value: r.avg_ms, text: `${time(r.avg_ms)} × ${num(r.count)}`, bad: r.avg_ms > 2000 }))) : el("p", "vz-line", "No calls in the last 5 minutes."));
   }

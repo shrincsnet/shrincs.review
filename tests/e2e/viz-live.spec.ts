@@ -79,3 +79,40 @@ test("old numbers are not shown as live ones, and a limit is waited out", async 
   await page.waitForTimeout(6000);
   expect(asked.filter((a) => a.startsWith("/api/v1/telemetry/events")).length).toBeLessThanOrEqual(3);
 });
+
+/** Counts the list items of the swarm that are put in and taken out from now on. */
+const watchCards = (page: Page) => page.evaluate(() => {
+  const w = window as unknown as { cards: { added: string[]; removed: string[] } };
+  w.cards = { added: [], removed: [] };
+  const keys = (list: NodeList) => [...list].filter((n): n is HTMLElement => n instanceof HTMLLIElement).map((n) => n.dataset.key ?? "");
+  new MutationObserver((all) => { for (const m of all) { w.cards.added.push(...keys(m.addedNodes)); w.cards.removed.push(...keys(m.removedNodes)); } })
+    .observe(document.querySelector("[data-vz-flow]")!, { childList: true, subtree: true });
+});
+const cards = (page: Page) => page.evaluate(() => (window as unknown as { cards: { added: string[]; removed: string[] } }).cards);
+
+for (const motion of ["no-preference", "reduce"] as const) {
+  test(`a new task moves the other cards and builds none of them again (motion: ${motion})`, async ({ page, baseURL }) => {
+    await page.emulateMedia({ reducedMotion: motion });
+    const log = [{ seq: 5, at: at(), actor: "ada", op: "lease.note", object: "LSE-1", lease: lease(1) }];
+    const { errors } = await open(page, baseURL!, "/viz/swarm/live/", (p, q) =>
+      p === "/api/v1/leases" ? { leases: [1, 2, 3, 4].map((n) => lease(n)) } : p === "/api/v1/tasks/map" ? MAP : p === "/api/v1/telemetry/events" ? events(Number(q.get("after")), log) : p === "/api/v1/status/live" ? status() : 404);
+    const old = page.locator('[data-vz-col="hand"] li[data-key="l:LSE-2"]');
+    await expect(old).toBeVisible();
+    await expect(page.locator('[data-vz="queue"]')).toHaveText("1,234");
+    await page.waitForTimeout(700);
+    await watchCards(page);
+    await old.evaluate((n) => { (n as HTMLElement & { mine?: boolean }).mine = true; });
+    log.push({ seq: 6, at: at(), actor: "ada", op: "lease.issue", object: "LSE-9", lease: lease(9) });
+    await expect(page.locator('[data-vz-col="hand"] li').first()).toHaveAttribute("data-key", "l:LSE-9", { timeout: 6000 });
+    const slides = await old.evaluate((n) => n.getAnimations().length);
+    expect(slides).toBe(motion === "reduce" ? 0 : 1);
+    // A later event of a card that is there changes it in its place.
+    log.push({ seq: 7, at: at(), actor: "ada", op: "lease.fulfill", object: "LSE-2", lease: lease(2) });
+    await expect(old.locator(".vz-sub")).toContainText("Sent in", { timeout: 6000 });
+    expect(await old.evaluate((n) => (n as HTMLElement & { mine?: boolean }).mine)).toBe(true);
+    expect(await cards(page)).toEqual({ added: ["l:LSE-9"], removed: [] });
+    await expect(page.locator('[data-vz-col="hand"] li').first()).toHaveAttribute("data-key", "l:LSE-9");
+    await expect(page.locator(".vz-ghost")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}

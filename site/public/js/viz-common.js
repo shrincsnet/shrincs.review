@@ -30,18 +30,116 @@
     if (href.startsWith("https:")) a.rel = "noopener";
     return a;
   }
+
+  // ---- Motion --------------------------------------------------------------------------------------------------
+  // What stays on the page is the same element, changed in place, so that it can move from where it is. Nothing is built again
+  // only to change a number: an element that is put in again starts its animations again, which looks like a flash.
+  const SLIDE = 650, EASE = "cubic-bezier(.3333, 1, .6667, 1)", STILL = { x: 0, y: 0 };
+  const moving = () => !reduced.matches && !document.hidden;
+
+  /** A whole number rolls to its next value. Everything else is replaced. */
+  const whole = (t) => (/^\d{1,3}(,\d{3})*$/.test(t) ? Number(t.replaceAll(",", "")) : null);
+  const rolls = new Map();
+  let rolling = 0;
+  function roll(now) {
+    for (const [n, r] of rolls) {
+      r.at ||= now;
+      const t = Math.min(1, (now - r.at) / 700);
+      n.textContent = t < 1 ? num(Math.round(r.from + (r.to - r.from) * (1 - (1 - t) ** 3))) : r.text;
+      if (t === 1) rolls.delete(n);
+    }
+    rolling = rolls.size ? requestAnimationFrame(roll) : 0;
+  }
+  function write(n, text) {
+    if ((rolls.get(n)?.text ?? n.textContent) === text) return;
+    const from = whole(n.textContent), to = whole(text);
+    if (from === null || to === null || !moving()) {
+      rolls.delete(n);
+      n.textContent = text;
+      if (to !== null && moving()) n.animate([{ opacity: 0 }, { opacity: 1 }], 400);
+      return;
+    }
+    rolls.set(n, { text, from, to, at: 0 });
+    rolling ||= requestAnimationFrame(roll);
+  }
   const set = (id, text, bad) => {
     const n = $(`[data-vz="${id}"]`);
     if (!n) return;
-    if (n.textContent !== text) n.textContent = text;
+    write(n, text);
     n.classList.toggle("is-bad", Boolean(bad));
   };
-  /** Puts `nodes` into `box`, unless it looks like that already: then nothing is laid out or painted, and focus and selection stay. */
+
+  /** Makes `a` look like `b` and keeps the element, so bars grow, lines bend and focus stays. */
+  function patch(a, b) {
+    if (a.nodeType !== 1) { if (a.data !== b.data) a.data = b.data; return; }
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    patchAll(a, [...b.childNodes]);
+  }
+  function patchAll(box, next) {
+    next.forEach((n, i) => {
+      const o = box.childNodes[i];
+      if (!o) box.append(n); else if (o.nodeName !== n.nodeName) o.replaceWith(n); else patch(o, n);
+    });
+    while (box.childNodes.length > next.length) box.lastChild.remove();
+  }
+  const filled = new WeakSet();
+  /** Puts `nodes` into `box`. What is there already is changed, not replaced. */
   function put(box, ...nodes) {
     if (!box) return;
-    const old = box.childNodes;
-    if (old.length === nodes.length && nodes.every((n, i) => n instanceof Node && n.isEqualNode(old[i]))) return;
-    box.replaceChildren(...nodes);
+    patchAll(box, nodes);
+    if (!filled.has(box)) { filled.add(box); if (moving()) box.animate([{ opacity: 0 }, { opacity: 1 }], 400); }
+  }
+
+  /** element -> the slide it is in: how far from its place it began, and when */
+  const slides = new Map();
+  const rest = (s) => { const t = (performance.now() - s.at) / SLIDE; return t < 1 ? (1 - t) ** 3 : 0; };
+  /** How far `n` is from its place now, so that the lines on the canvas stay with the cards. */
+  function shift(n) {
+    const s = slides.get(n), f = s ? rest(s) : 0;
+    return f ? { x: s.x * f, y: s.y * f } : STILL;
+  }
+  function sliding() {
+    for (const [n, s] of slides) if (!rest(s) || !n.isConnected) slides.delete(n);
+    return slides.size > 0;
+  }
+  /** What left its list goes out of the way from where it was. Nobody can reach it any more. */
+  function leave(n, was, stageBox) {
+    const g = el("div", "vz-ghost");
+    g.setAttribute("aria-hidden", "true");
+    g.inert = true;
+    g.append(...n.childNodes);
+    for (const [k, v] of [["left", was.x], ["top", was.y], ["width", was.w], ["height", was.h]]) g.style[k] = `${v}px`;
+    stageBox.append(g);
+    g.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(22px)" }], { duration: 380, easing: "ease-in", fill: "forwards" });
+    setTimeout(() => g.remove(), 400);
+  }
+  /**
+   * Gives `box` the children `next`. Those that stay slide to their new place, new ones fade in, and with `stageBox` those that go
+   * fade out over it. Only what changed its place is moved in the document.
+   */
+  function arrange(box, next, stageBox) {
+    const old = [...box.children];
+    if (old.length === next.length && next.every((n, i) => n === old[i])) return false;
+    const keep = new Set(next), go = moving(), was = new Map();
+    if (go) for (const n of old) { const s = shift(n); was.set(n, { x: n.offsetLeft + s.x, y: n.offsetTop + s.y, w: n.offsetWidth, h: n.offsetHeight }); }
+    for (const n of old) if (!keep.has(n)) { n.remove(); if (go && stageBox) leave(n, was.get(n), stageBox); }
+    next.forEach((n, i) => { if (box.children[i] !== n) box.insertBefore(n, box.children[i] || null); });
+    if (!go) return true;
+    const places = next.map((n) => [n.offsetLeft, n.offsetTop]);
+    let fresh = 0;
+    next.forEach((n, i) => {
+      const from = was.get(n);
+      if (!from) {
+        n.animate([{ opacity: 0, transform: `translateY(${old.length ? -12 : 12}px)` }, { opacity: 1, transform: "none" }], { duration: 480, delay: old.length ? 140 + fresh++ * 70 : fresh++ * 30, easing: EASE, fill: "backwards" });
+        return;
+      }
+      const x = from.x - places[i][0], y = from.y - places[i][1];
+      if (Math.abs(x) + Math.abs(y) < 0.5) return;
+      slides.get(n)?.run.cancel();
+      slides.set(n, { x, y, at: performance.now(), run: n.animate([{ transform: `translate(${x}px, ${y}px)` }, { transform: "none" }], { duration: SLIDE, easing: EASE }) });
+    });
+    return true;
   }
   const fill = (id, ...nodes) => put($(`[data-vz-body="${id}"]`), ...nodes);
   const tag = (id, word, tone) => put($(`[data-vz-tag="${id}"]`), el("span", `tag ${tone === "good" ? "tag-good" : tone === "bad" ? "tag-bad" : "tag-state"}`, word));
@@ -87,14 +185,19 @@
     const top = Math.max(1, ...points.map((p) => p.n));
     points.forEach((p, i) => {
       const h = (p.n / top) * 94, b = (Math.min(p.bad || 0, p.n) / top) * 94;
-      if (h) s.append(svg("rect", { x: i * 10 + 1, y: 100 - h, width: 8, height: h }));
-      if (b) s.append(svg("rect", { x: i * 10 + 1, y: 100 - b, width: 8, height: b, class: "is-bad" }));
+      // A bar of no height is there too: each bar stays the same element and grows from where it was.
+      s.append(svg("rect", { x: i * 10 + 1, y: 100 - h, width: 8, height: h }), svg("rect", { x: i * 10 + 1, y: 100 - b, width: 8, height: b, class: "is-bad" }));
     });
     if (line?.length) {
       const lt = Math.max(1, ...line);
       s.append(svg("polyline", { points: line.map((v, i) => `${i * 10 + 5},${(98 - (v / lt) * 90).toFixed(1)}`).join(" ") }));
     }
     return s;
+  }
+
+  /** A chart whose points all moved one place to the left slides there, rather than every bar changing its height. */
+  function slideChart(s, places, of) {
+    if (s && places > 0 && places < of && moving()) s.animate([{ transform: `translateX(${(places / of) * 100}%)` }, { transform: "none" }], { duration: 900, easing: EASE });
   }
 
   let colours = {};
@@ -184,11 +287,19 @@
    * asked for three at most, and the initials stay.
    */
   const faces = { base: isLocal ? "/avatar/" : "/api/v1/avatars/", on: isLocal, tried: 0, waiting: [] };
+  const seenFaces = new Set();
   function loadFace(f, id, done) {
     const img = new Image();
     img.alt = "";
-    img.decoding = "async";
-    img.onload = () => { f.replaceChildren(img); done?.(true); };
+    // Seen before on this page: it is there at once, without the initials first.
+    if (seenFaces.has(id)) { img.decoding = "sync"; f.replaceChildren(img); }
+    else img.decoding = "async";
+    img.onload = () => {
+      if (!img.isConnected) f.replaceChildren(img);
+      if (!seenFaces.has(id) && moving()) img.animate([{ opacity: 0 }, { opacity: 1 }], 350);
+      seenFaces.add(id);
+      done?.(true);
+    };
     img.onerror = () => done?.(false);
     img.src = faces.base + id;
   }
@@ -223,5 +334,5 @@
     full.addEventListener("click", () => (document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen()));
   }
 
-  window.shrincsViz = { root, $, num, since, el, svg, link, set, put, fill, tag, ago, time, bars, gauge, chart, stage, getJson, age, poll, plain, picture, facesReady, connection, isLocal, reduced, colour: (k) => colours[k] };
+  window.shrincsViz = { root, $, num, since, el, svg, link, set, write, put, arrange, shift, sliding, slideChart, fill, tag, ago, time, bars, gauge, chart, stage, getJson, age, poll, plain, picture, facesReady, connection, isLocal, reduced, colour: (k) => colours[k] };
 })();

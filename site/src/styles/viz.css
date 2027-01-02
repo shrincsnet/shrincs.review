@@ -44,8 +44,12 @@
   .vz-item { position: relative; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); }
   /* The border that lights up lies over the card and only its opacity changes: a change of the border's colour would paint the
      whole flow again in each frame. The coloured edge of a card in hand stays as it is. */
-  .vz-item::after { content: ""; position: absolute; inset: -1px; border: 1px solid var(--color-accent); border-radius: 6px; opacity: 0; pointer-events: none; transition: opacity 300ms; }
-  .vz-item.is-hot::after { opacity: 1; }
+  .vz-item::after { content: ""; position: absolute; inset: -1px; border: 1px solid var(--color-accent); border-radius: 6px; box-shadow: 0 0 16px -4px var(--color-accent); opacity: 0; pointer-events: none; transition: opacity 450ms ease-out; }
+  .vz-item.is-hot::after { opacity: 1; transition-duration: 120ms; }
+  .vz-item:hover { border-color: var(--color-line-strong); }
+  /* A card that left its list. */
+  .vz-ghost { position: absolute; z-index: -1; pointer-events: none; }
+  .vz-ghost .vz-item { height: 100%; }
   .vz-hand::after, .vz-end::after { left: 0; border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
   .vz-item > div { flex: 1; min-width: 0; }
   .vz-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 1.35; text-decoration: none; }
@@ -73,11 +77,19 @@
   .vz-end strong { display: block; font: 600 24px/1.25 var(--font-mono); font-variant-numeric: tabular-nums; }
   .vz-end.is-good strong { color: var(--color-good); }
   .vz-end .vz-sub { white-space: normal; }
+  /* Until the first answer: the shape of the cards that will come. */
+  @media (min-width: 1001px) {
+    .vz-flow { min-height: 1010px; }
+    .vz-col > ul:not(.vz-wall):empty::before { content: ""; display: block; height: 56px; background: var(--color-panel); box-shadow: 0 66px 0 var(--color-panel), 0 132px 0 var(--color-panel), 0 198px 0 var(--color-panel), 0 264px 0 var(--color-panel), 0 330px 0 var(--color-panel), 0 396px 0 var(--color-panel), 0 462px 0 var(--color-panel); }
+  }
+  [data-vz-body="lanes"]:empty::before { content: ""; display: block; height: 640px; }
   @media (prefers-reduced-motion: no-preference) {
-    .vz-new { animation: vz-in 500ms ease-out; }
+    .vz-col > ul:not(.vz-wall):empty::before { animation: vz-wait 900ms ease-in-out 30 alternate; }
+    .vz-hand, .vz-end { transition: border-color 500ms, opacity 500ms; }
+    .vz-pips rect, .vz-bars rect { transition: x 600ms ease-out, y 600ms ease-out, width 600ms ease-out, height 600ms ease-out, fill 400ms; }
     .lamp.is-bad { animation: vz-lamp 1.4s ease-in-out infinite alternate; }
   }
-  @keyframes vz-in { from { transform: translateY(-14px); opacity: 0; } to { transform: none; opacity: 1; } }
+  @keyframes vz-wait { from { opacity: .45; } to { opacity: 1; } }
   @keyframes vz-lamp { from { opacity: 1; } to { opacity: .35; } }
   @media (max-width: 1000px) {
     .vz-flow { grid-template-columns: minmax(0, 1fr); gap: 26px; }
@@ -123,7 +135,8 @@
   .vz-chart rect.is-bad { fill: var(--color-bad); }
   .vz-chart polyline { fill: none; stroke: var(--color-accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
   .vz-chart .is-main { stroke: var(--color-good); }
-  .vz-pulse { padding: 14px 20px 8px; }
+  .vz-pulse { padding: 14px 20px 8px; overflow: hidden; }
+  [data-vz-body="pulse"] { display: flow-root; min-height: 217px; }
   .vz-axis { display: flex; justify-content: space-between; margin: 4px 0 0; max-width: none; font-size: 13px; color: var(--color-muted); }
 
   .vz-lanes { position: relative; isolation: isolate; overflow-x: auto; }
