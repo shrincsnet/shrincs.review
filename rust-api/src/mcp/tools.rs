@@ -263,6 +263,38 @@ fn ranked(mut hits: Vec<(u32, Live)>) -> Vec<(u32, Live)> {
     hits
 }
 
+/// The first `n` of `items` in the order that a stable sort by `cmp` gives, without sorting the rest.
+fn first_sorted<T>(items: Vec<T>, n: usize, cmp: impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+    #[cfg(test)]
+    if tests::FULL_SORT.get() {
+        let mut items = items;
+        items.sort_by(&cmp);
+        items.truncate(n);
+        return items;
+    }
+    if n == 0 {
+        return vec![];
+    }
+    let mut placed: Vec<(usize, T)> = items.into_iter().enumerate().collect();
+    let order = |a: &(usize, T), b: &(usize, T)| cmp(&a.1, &b.1).then(a.0.cmp(&b.0));
+    if placed.len() > n {
+        placed.select_nth_unstable_by(n, order);
+        placed.truncate(n);
+    }
+    placed.sort_unstable_by(order);
+    placed.into_iter().map(|(_, t)| t).collect()
+}
+
+/// `first_sorted` by the higher `key` first, then by `then`. The key of each item is worked out once.
+fn first_by_key<T, K: Ord>(items: Vec<T>, n: usize, key: impl Fn(&T) -> K, then: impl Fn(&T, &T) -> Ordering) -> Vec<T> {
+    #[cfg(test)]
+    if tests::FULL_SORT.get() {
+        return first_sorted(items, n, |x, y| key(y).cmp(&key(x)).then_with(|| then(x, y)));
+    }
+    let keyed: Vec<(K, T)> = items.into_iter().map(|t| (key(&t), t)).collect();
+    first_sorted(keyed, n, |x, y| y.0.cmp(&x.0).then_with(|| then(&x.1, &y.1))).into_iter().map(|(_, t)| t).collect()
+}
+
 fn normalize_record_kind(kind: &str) -> &str {
     match kind {
         "findings" => "finding",
@@ -1209,9 +1241,9 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
     let question_words: Vec<String> = question.map(tokens).unwrap_or_default();
     if question.is_some() {
         query_truncated = question_words.len() > MAX_QUERY_TOKENS;
-        let found = ranked(c.scores(&question_words, ""));
+        let found = c.scores(&question_words, "");
         matched_total = found.len();
-        hits = found.into_iter().take(8).map(|(_, e)| e).collect();
+        hits = first_sorted(found, 8, |a, b| b.0.cmp(&a.0).then_with(|| locale_cmp(&a.1.id, &b.1.id))).into_iter().map(|(_, e)| e).collect();
         for h in &hits {
             anchors.insert(&h.entry.id);
             anchors.extend(h.entry.targets.iter().filter_map(|t| known(t)));
@@ -1272,12 +1304,13 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
             0
         }
     };
-    let section_with_cmp = |fits: &dyn Fn(&Live) -> bool,
+    // `key`: what comes before the age of an entry, the higher first.
+    let section_with_key = |fits: &dyn Fn(&Live) -> bool,
                             more: &dyn Fn(&Live) -> Value,
-                            cmp: &dyn Fn(&Live, &Live) -> Ordering| {
-        let mut l: Vec<&Live> = pool.values().filter(|e| fits(e)).collect();
-        l.sort_by(|x, y| cmp(x, y));
-        let items: Vec<Value> = l.iter().take(n).map(|e| {
+                            key: &dyn Fn(&Live) -> (u8, u8, i64, usize)| {
+        let l: Vec<&Live> = pool.values().filter(|e| fits(e)).collect();
+        let total = l.len();
+        let items: Vec<Value> = first_by_key(l, n, |e| key(e), |x, y| by_newest_latest_id(x, y)).iter().map(|e| {
             let mut out = research_brief(ctx, &c, **e, boundary);
             // For a node-ID lookup, say how each source record links to that exact node (e.g. about, cites).
             if let Some(node) = node {
@@ -1293,10 +1326,9 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
         if items.iter().any(|i| i["pins_total"].as_u64() > Some(6)) {
             *pins_capped.borrow_mut() = true;
         }
-        json!({ "total": l.len(), "omitted": l.len().saturating_sub(n), "items": items })
+        json!({ "total": total, "omitted": total.saturating_sub(n), "items": items })
     };
-    let default_cmp = |x: &Live, y: &Live| rank_tier(y).cmp(&rank_tier(x)).then_with(|| by_newest_latest_id(x, y));
-    let section = |fits: &dyn Fn(&Live) -> bool, more: &dyn Fn(&Live) -> Value| section_with_cmp(fits, more, &default_cmp);
+    let section = |fits: &dyn Fn(&Live) -> bool, more: &dyn Fn(&Live) -> Value| section_with_key(fits, more, &|e| (rank_tier(e), 0, 0, 0));
     let plain = |fits: &dyn Fn(&Live) -> bool| section(fits, &|_| Value::Null);
     let pinned = |e: &Live| json!({ "pinned": pinned_refs(&c, e), "pins_total": e.pins().count() });
     let mut cited: IndexSet<&str> = pool.values().flat_map(|e| e.entry.pins()).map(pin_of).collect();
@@ -1320,7 +1352,7 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
     // Knowledge Web stratum and topic rollup ranked by target anchor + question token relevance ahead of global score (#175478).
     let topic_ids: IndexSet<&str> = anchors.iter().flat_map(|id| c.atlas.topics_by_target.get(*id).into_iter().flatten()).map(|t| t.as_str()).collect();
     let topics_total = topic_ids.len();
-    let mut topics: Vec<&TopicCluster> = topic_ids.into_iter().filter_map(|id| c.atlas.topics.get(id)).filter(|t| is_current_topic(t, &c.atlas.records)).collect();
+    let topics: Vec<&TopicCluster> = topic_ids.into_iter().filter_map(|id| c.atlas.topics.get(id)).filter(|t| is_current_topic(t, &c.atlas.records)).collect();
     let topic_target_rank = |t: &TopicCluster| -> u8 {
         if target.is_some_and(|tgt| t.anchors.first().map(String::as_str) == Some(tgt) || (t.authored && t.anchors.iter().any(|a| a == tgt))) {
             2
@@ -1339,15 +1371,8 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
         let hay = tokens(&format!("{} {} {} {} {}", t.id, t.title, t.summary, t.themes.join(" "), t.anchors.join(" ")));
         question_words.iter().filter(|w| hay.contains(w)).count()
     };
-    topics.sort_by(|x, y| {
-        topic_target_rank(y)
-            .cmp(&topic_target_rank(x))
-            .then_with(|| topic_question_hits(y).cmp(&topic_question_hits(x)))
-            .then_with(|| by_score(x, y))
-            .then_with(|| locale_cmp(&x.id, &y.id))
-    });
     let topic_cap = if compact { n.min(3) } else { n };
-    topics.truncate(topic_cap);
+    let topics = first_by_key(topics, topic_cap, |t| (topic_target_rank(t), topic_question_hits(t)), |x, y| by_score(x, y).then_with(|| locale_cmp(&x.id, &y.id)));
     let fact = target.and_then(|t| c.atlas.records.get(t)).or_else(|| anchors.iter().find_map(|id| c.atlas.records.get(id)));
     let origin = &ctx.config.site_origin;
     let topic_views: Vec<Value> = topics.iter().map(|t| json!({
@@ -1367,29 +1392,16 @@ pub fn context_pack(ctx: &Ctx, a: &Object, boundary: &str) -> ToolResult<Value> 
     const SECTION_NAMES: [&str; 8] = [
         "spec_and_code", "prior_findings", "prior_reviews", "null_results", "coverage_notes", "open_leads", "open_follow_ups", "open_tasks",
     ];
-    let mut prior_findings_sec = section_with_cmp(
+    let mut prior_findings_sec = section_with_key(
         &|e| e.kind == "finding" && (include_closed || !is_closed_finding(e)),
         &finding_facts,
-        &|x, y| {
-            rank_tier(y)
-                .cmp(&rank_tier(x))
-                .then_with(|| finding_state_rank(y).cmp(&finding_state_rank(x)))
-                .then_with(|| sev_rank(y.severity.unwrap_or("")).cmp(&sev_rank(x.severity.unwrap_or(""))))
-                .then_with(|| entry_question_hits(y).cmp(&entry_question_hits(x)))
-                .then_with(|| by_newest_latest_id(x, y))
-        },
+        &|e| (rank_tier(e), finding_state_rank(e), sev_rank(e.severity.unwrap_or("")), entry_question_hits(e)),
     );
     prior_findings_sec["closed_omitted"] = closed_omitted.into();
-    let null_results_sec = section_with_cmp(
+    let null_results_sec = section_with_key(
         &|e| (e.kind == "coverage" && is_null_result(e)) || e.kind == "graveyard",
         &|_| Value::Null,
-        &|x, y| {
-            rank_tier(y)
-                .cmp(&rank_tier(x))
-                .then_with(|| hold_evidence_rank(y).cmp(&hold_evidence_rank(x)))
-                .then_with(|| entry_question_hits(y).cmp(&entry_question_hits(x)))
-                .then_with(|| by_newest_latest_id(x, y))
-        },
+        &|e| (rank_tier(e), hold_evidence_rank(e), 0, entry_question_hits(e)),
     );
     let sections = json!({
         "spec_and_code": section(&spec_or_code, &pinned),
@@ -2891,4 +2903,134 @@ pub fn call_tool_for_channel(ctx: &Ctx, name: &str, args: Option<&Value>, caller
         _ => return refuse(format!("unknown tool {name}")),
     };
     to_text(&out, &format!("; narrow the request ({})", narrow_hint(&tool["inputSchema"])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        checker::{loader, model::{FindingBundle, RecordFile}},
+        context::{ApiConfig, ApiSecrets, App, CallError, Content, DiskLoader, Flags, Host, Outbound},
+        db::{Db, open_db},
+    };
+    use std::{cell::Cell, sync::Arc};
+
+    thread_local! {
+        /// Makes `first_sorted` and `first_by_key` sort everything, working out the keys at each comparison, as `context_pack` did.
+        pub(super) static FULL_SORT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    struct Clock;
+    impl Host for Clock {
+        fn now(&self) -> i64 { 1_797_300_000_000 }
+        fn random(&self) -> f64 { 0.0 }
+        fn random_bytes(&self, n: usize) -> Vec<u8> { vec![0; n] }
+    }
+    struct NoOutbound;
+    impl Outbound for NoOutbound {
+        fn call(&self, _: &str, _: &str, _: &[Value]) -> Result<Value, CallError> { unreachable!() }
+    }
+
+    fn random(mut seed: u64) -> impl FnMut(u64) -> u64 {
+        move |n| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        }
+    }
+
+    #[test]
+    fn first_sorted_keeps_the_head_and_the_ties_of_a_stable_sort() {
+        let mut next = random(4);
+        for _ in 0..500 {
+            let items: Vec<(u64, u64, usize)> = (0..next(200) as usize).map(|i| (next(4), next(5), i)).collect();
+            let n = [0, 1, 3, 5, 8, 15, 500, usize::MAX][next(8) as usize];
+            let mut expected = items.clone();
+            expected.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+            expected.truncate(n);
+            assert_eq!(first_sorted(items.clone(), n, |x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1))), expected);
+            let calls = Cell::new(0);
+            let got = first_by_key(items.clone(), n, |t| { calls.set(calls.get() + 1); t.0 }, |x, y| x.1.cmp(&y.1));
+            assert_eq!((got, calls.get()), (expected, items.len()));
+        }
+    }
+
+    /// Whole answers of `context_pack` over a pool with many ties, against sorting every candidate.
+    #[test]
+    fn context_pack_answers_as_with_full_sorts() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let policy = loader::load_policy(root).unwrap();
+        let mut repo = loader::load_repo(&root.join("rust-api/tests/fixtures/repo")).unwrap();
+        let mut next = random(8);
+        const WORDS: [&str; 10] = ["counter", "signer", "backup", "restore", "merkle", "witness", "wallet", "nonce", "leaf", "chain"];
+        let text = |next: &mut dyn FnMut(u64) -> u64| (0..4).map(|_| WORDS[next(10) as usize]).collect::<Vec<_>>().join(" ");
+        let node = |i: u64| format!("COD-part-{i}");
+        let file = |path: String, data: Value| Arc::new(RecordFile { path, data: data.into(), body: "Body.".into() });
+        let pin = |i: u64| json!([{ "pin": "PIN-R0-bip", "path": format!("src/file{}.rs", i % 3) }]);
+        for i in 0..6 {
+            repo.nodes.push(file(format!("graph/{}.md", node(i)), json!({
+                "id": node(i), "type": "code-location", "title": text(&mut next), "summary": text(&mut next), "baseline": "R0", "created": "2026-12-01",
+                "authors": [1], "pins": pin(i), "links": [{ "type": "part-of", "target": node(0) }],
+            })));
+        }
+        let (finding, task) = (repo.findings[0].finding.data.to_value(), repo.tasks[0].data.to_value());
+        for i in 0..120u64 {
+            let created = format!("2026-12-0{}", 1 + next(3));
+            let targets = json!([node(0), node(1 + next(5))]);
+            let common = |id: &str, kind: &str, title: String, summary: String| json!({
+                "id": id, "type": kind, "title": title, "summary": summary, "authors": [9001], "created": created, "updated": created,
+                "baseline": "R0", "targets": targets, "pins": pin(i),
+            });
+            let id = format!("FND-{:06}", 100 + (i * 37) % 1000);
+            let mut f = finding.clone();
+            f.as_object_mut().unwrap().extend(common(&id, "finding", text(&mut next), text(&mut next)).as_object().unwrap().clone());
+            f["claim"] = text(&mut next).into();
+            f["claimed_severity"] = ["low", "medium", "high"][next(3) as usize].into();
+            let withdrawal = (i % 9 == 0).then(|| file(format!("findings/{id}/withdrawal.md"), json!({ "id": format!("WDR-{i}"), "type": "withdrawal", "subject": id, "authors": [9001], "created": created })));
+            repo.findings.push(FindingBundle { dir: format!("findings/{id}"), finding: file(format!("findings/{id}/finding.md"), f), reviews: vec![], decisions: vec![], withdrawal, evidence: vec![] });
+
+            let id = format!("TASK-{:06}", 100 + i);
+            let mut t = task.clone();
+            t.as_object_mut().unwrap().extend(common(&id, "task", text(&mut next), text(&mut next)).as_object().unwrap().clone());
+            repo.tasks.push(file(format!("tasks/{id}.md"), t));
+
+            let id = format!("GRV-{:06}", 100 + i);
+            let mut g = common(&id, "graveyard", text(&mut next), text(&mut next));
+            g["kind"] = "null-result".into();
+            g["subject"] = node(i % 6).into();
+            g["follow_ups"] = json!([{ "title": text(&mut next), "question": text(&mut next) }]);
+            repo.graveyard.push(file(format!("graveyard/{id}.md"), g));
+
+            let id = format!("LEAD-{:06}", 100 + i);
+            let mut l = common(&id, "lead", text(&mut next), text(&mut next));
+            l["state"] = "open".into();
+            repo.leads.push(file(format!("leads/{id}.md"), l));
+
+            let id = format!("COV-{:06}", 100 + i);
+            repo.coverage.push(file(format!("findings/coverage/{id}.md"), common(&id, "coverage", text(&mut next), text(&mut next))));
+        }
+        let content = Content { policy: Arc::new(policy), governance: Default::default(), repo: Some(Arc::new(repo)), repo_root: "test".into() };
+        let app = Arc::new(App::new(Box::new(Clock), Box::new(NoOutbound), Box::new(DiskLoader), ApiConfig::default(), ApiSecrets::default(), Flags::default(), content));
+        let db = open_db(None).unwrap();
+        let ctx = app.ctx(Db::hold(&db));
+        let mut cut = 0;
+        for target in [None, Some("COD-part-0"), Some("COD-part-2"), Some("FND-000137"), Some("src/file1.rs"), Some("PIN-R0-bip:src/file2.rs")] {
+            for question in [None, Some("counter"), Some("signer backup restore"), Some("merkle witness wallet nonce leaf")] {
+                if target.is_none() && question.is_none() {
+                    continue;
+                }
+                for (n, compact) in [(1, false), (5, false), (15, true)] {
+                    let mut a = json!({ "per_section": n, "compact": compact, "include_closed": n == 5 });
+                    if let Some(t) = target { a["target"] = t.into(); }
+                    if let Some(q) = question { a["question"] = q.into(); }
+                    let a = a.as_object().unwrap();
+                    FULL_SORT.set(true);
+                    let expected = context_pack(&ctx, a, "BND").unwrap();
+                    FULL_SORT.set(false);
+                    assert_eq!(context_pack(&ctx, a, "BND").unwrap(), expected, "{a:?}");
+                    cut += expected["partial_reasons"].as_array().map_or(0, |r| r.iter().filter(|r| r.as_str().unwrap().starts_with("section:")).count());
+                }
+            }
+        }
+        assert!(cut > 100, "{cut}");
+    }
 }
