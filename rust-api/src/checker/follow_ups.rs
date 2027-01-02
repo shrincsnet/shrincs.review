@@ -447,6 +447,36 @@ impl Print {
     }
 }
 
+/// Prints of texts compared lately, in two halves. When the newer half is full it becomes the older one and the older one goes; a
+/// print used again moves to the newer half. Emptying everything at the limit made each pass over more texts than the limit start
+/// from nothing.
+struct Prints {
+    new: FxHashMap<[u8; 32], Arc<Print>>,
+    old: FxHashMap<[u8; 32], Arc<Print>>,
+    /// Prints in one half.
+    half: usize,
+}
+
+impl Prints {
+    fn new(half: usize) -> Prints {
+        Prints { new: FxHashMap::default(), old: FxHashMap::default(), half }
+    }
+    fn get(&mut self, key: &[u8; 32]) -> Option<Arc<Print>> {
+        if let Some(print) = self.new.get(key) {
+            return Some(print.clone());
+        }
+        let print = self.old.remove(key)?;
+        self.put(*key, print.clone());
+        Some(print)
+    }
+    fn put(&mut self, key: [u8; 32], print: Arc<Print>) {
+        if self.new.len() >= self.half && !self.new.contains_key(&key) {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(key, print);
+    }
+}
+
 /// A new title and question, to compare with every stored one. The stored texts are the same in each request and their words were
 /// worked out each time: 2 s for a question (2026-12-28).
 pub struct Asked([(PreparedSimilarity, Print); 2]);
@@ -458,17 +488,13 @@ impl Asked {
     /// Whether one of the two `matches` a stored text.
     pub fn repeats(&self, stored: &str, p: &FollowUpPolicy) -> bool {
         /// By SHA-256 of the text.
-        static KNOWN: LazyLock<parking_lot::RwLock<FxHashMap<[u8; 32], Arc<Print>>>> = LazyLock::new(Default::default);
-        const MAX: usize = 200_000;
+        static KNOWN: LazyLock<parking_lot::RwLock<Prints>> = LazyLock::new(|| parking_lot::RwLock::new(Prints::new(100_000)));
         let key: [u8; 32] = Sha256::digest(stored).into();
-        let known = KNOWN.read().get(&key).cloned();
+        let known = KNOWN.read().new.get(&key).cloned();
+        let known = known.or_else(|| KNOWN.write().get(&key));
         let print = known.unwrap_or_else(|| {
             let new = Arc::new(Print::of(&PreparedSimilarity::new(stored)));
-            let mut all = KNOWN.write();
-            if all.len() >= MAX {
-                all.clear();
-            }
-            all.insert(key, new.clone());
+            KNOWN.write().put(key, new.clone());
             new
         });
         self.0.iter().any(|(t, own)| own.may_match(&print, p) && t.matches(stored, p))
@@ -669,6 +695,24 @@ mod tests {
             }
         }
         assert!(found.iter().all(|n| *n > 200), "{found:?}");
+    }
+
+    #[test]
+    fn a_full_cache_of_prints_keeps_the_recent_ones() {
+        let key = |i: u32| { let mut k = [0; 32]; k[..4].copy_from_slice(&i.to_le_bytes()); k };
+        let print = Arc::new(Print::of(&PreparedSimilarity::new("counter reuse")));
+        let mut prints = Prints::new(100);
+        (0..100).for_each(|i| prints.put(key(i), print.clone()));
+        prints.put(key(100), print.clone());
+        // Passing the limit drops nothing that was just stored, and a print in use outlives those that are not.
+        assert!((0..=100).all(|i| prints.new.contains_key(&key(i)) || prints.old.contains_key(&key(i))));
+        for i in 101..1_000 {
+            assert!(prints.get(&key(7)).is_some());
+            prints.put(key(i), print.clone());
+            assert!(prints.new.len() + prints.old.len() <= 200);
+        }
+        assert!((900..1_000).all(|i| prints.get(&key(i)).is_some()));
+        assert!(prints.get(&key(8)).is_none());
     }
 
     /// The lookup by rare words finds what a comparison with every earlier item finds.

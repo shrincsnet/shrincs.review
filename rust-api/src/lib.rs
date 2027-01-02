@@ -91,6 +91,7 @@ pub mod settle;
 pub mod snapshot;
 pub mod snapshot_build;
 pub mod snapshot_service;
+mod stored_questions;
 pub mod task_catalog;
 pub mod tasks;
 pub mod telemetry;

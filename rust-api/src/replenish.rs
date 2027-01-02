@@ -1417,23 +1417,20 @@ pub fn sourced_duplicate_among_new_entries(ctx: &Ctx, title: &str, question: &st
 
 fn sourced_duplicate(ctx: &Ctx, title: &str, question: &str, after_rowid: Option<i64>) -> Res<Option<String>> {
     let p = follow_up_policy(&ctx.policy);
-    let entries = match after_rowid {
-        Some(rowid) => ctx.db.all::<(String, String)>(
-            "SELECT e.id, e.body FROM implementer_entries e
-             WHERE e.kind IN ('question', 'focus') AND e.rowid > ?
-               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
-             ORDER BY e.at, e.id",
-            [rowid],
-        )?,
-        None => ctx.db.all::<(String, String)>(
-            "SELECT e.id, e.body FROM implementer_entries e
-             WHERE e.kind IN ('question', 'focus')
-               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
-             ORDER BY e.at, e.id",
-            [],
-        )?,
+    let Some(rowid) = after_rowid else {
+        if let Some((id, _)) = crate::stored_questions::repeated_entries(ctx, title, question, &p)?.into_iter().next() {
+            return Ok(Some(id));
+        }
+        // Comparing needs no connection, and the first question of a content may have to make the index: the writer is free meanwhile.
+        return ctx.db.compute_released(|| crate::existing_work::repeated_work(ctx.repo.as_ref()?, title, question, &p));
     };
-    // Comparing needs no connection, and the first question of a content may have to make the index: the writer is free meanwhile.
+    let entries = ctx.db.all::<(String, String)>(
+        "SELECT e.id, e.body FROM implementer_entries e
+         WHERE e.kind IN ('question', 'focus') AND e.rowid > ?
+           AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
+         ORDER BY e.at, e.id",
+        [rowid],
+    )?;
     ctx.db.compute_released(|| {
         let asked = Asked::new(title, question);
         let hit = |t: Option<&str>| t.is_some_and(|t| !t.is_empty() && asked.repeats(t, &p));
@@ -1443,10 +1440,7 @@ fn sourced_duplicate(ctx: &Ctx, title: &str, question: &str, after_rowid: Option
                 return Some(id);
             }
         }
-        if after_rowid.is_some() {
-            return None;
-        }
-        crate::existing_work::repeated_work(ctx.repo.as_ref()?, title, question, &p)
+        None
     })
 }
 

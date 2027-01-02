@@ -231,35 +231,32 @@ pub fn check_net_node_question_paths(ctx: &Ctx, title: &str, question: &str, tar
 
 fn duplicate_in_entries(ctx: &Ctx, title: &str, question: &str, except: Option<&str>, after_rowid: Option<i64>) -> Res<Option<String>> {
     let p = follow_up_policy(&ctx.policy);
-    // (id, body, round task), in the order they are compared.
-    type Candidate = (String, String, Option<String>);
-    let entries = match after_rowid {
-        Some(rowid) => ctx.db.all::<Candidate>(
-            "SELECT e.id, e.body, e.round_task FROM implementer_entries e
-             WHERE e.kind IN ('question', 'focus') AND e.rowid > ?
-               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
-             ORDER BY e.at, e.id",
-            [rowid],
-        )?,
-        None => ctx.db.all::<Candidate>(
-            "SELECT e.id, e.body, e.round_task FROM implementer_entries e
-             WHERE e.kind IN ('question', 'focus')
-               AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
-             ORDER BY e.at, e.id",
-            [],
-        )?,
+    // (id, round task), in the order they are compared.
+    let similar_entries: Vec<(String, Option<String>)> = match after_rowid {
+        Some(rowid) => {
+            let entries = ctx.db.all::<(String, String, Option<String>)>(
+                "SELECT e.id, e.body, e.round_task FROM implementer_entries e
+                 WHERE e.kind IN ('question', 'focus') AND e.rowid > ?
+                   AND NOT EXISTS (SELECT 1 FROM question_reviews qr WHERE qr.question = e.id AND qr.decision = 'rejected')
+                 ORDER BY e.at, e.id",
+                [rowid],
+            )?;
+            ctx.db.compute_released(|| {
+                let asked = Asked::new(title, question);
+                let hit = |texts: [&str; 2]| texts.iter().any(|t| asked.repeats(t, &p));
+                entries
+                    .into_iter()
+                    .filter(|(id, body, _)| Some(id.as_str()) != except && { let (t, q) = split(body); hit([t, q]) })
+                    .map(|(id, _, round_task)| (id, round_task))
+                    .collect()
+            })?
+        }
+        None => crate::stored_questions::repeated_entries(ctx, title, question, &p)?,
     };
-    // The comparison with every entry is the slow part, and needs no connection: the writer is free meanwhile.
-    let similar_entries: Vec<(String, Option<String>)> = ctx.db.compute_released(|| {
-        let asked = Asked::new(title, question);
-        let hit = |texts: [&str; 2]| texts.iter().any(|t| asked.repeats(t, &p));
-        entries
-            .into_iter()
-            .filter(|(id, body, _)| Some(id.as_str()) != except && { let (t, q) = split(body); hit([t, q]) })
-            .map(|(id, _, round_task)| (id, round_task))
-            .collect()
-    })?;
     for (id, round_task) in similar_entries {
+        if Some(id.as_str()) == except {
+            continue;
+        }
         if closed(task_state_of(ctx, round_task.as_deref())?.as_ref().map(|t| t.0.as_str())) {
             continue;
         }
