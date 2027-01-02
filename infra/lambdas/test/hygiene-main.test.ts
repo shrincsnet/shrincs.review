@@ -1,6 +1,6 @@
 // hygiene main with a fake GitHub (incl. a real tar.gz of the PR head) and a fake Task API verifying HMAC.
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -18,7 +18,7 @@ import { HeadFileCache, HeadTrees, POST_NETWORK_RETRIES, StepTimes, TrustedConfi
 import { BudgetExhaustedError, RateLimitedError, type GitHubClient } from "../lib/github.ts";
 import { normalize, type NormalizedEvent } from "../webhook-ingest/core.ts";
 import type { HygieneResult } from "../hygiene/handler.ts";
-import { BaseSnapshots, DEFAULT_BASE_SNAPSHOT_SETTINGS, localDirBaseSnapshotStore, type BaseSnapshotStore } from "../hygiene/base-snapshots.ts";
+import { BASE_SNAPSHOT_WRITE_KIND, BaseSnapshots, DEFAULT_ADVANCE_LIMITS, DEFAULT_BASE_SNAPSHOT_SETTINGS, localDirBaseSnapshotStore, type BaseSnapshotStore } from "../hygiene/base-snapshots.ts";
 
 const ROOT = new URL("../../..", import.meta.url).pathname;
 const REPO = "shrincsnet/shrincs.review";
@@ -1873,6 +1873,34 @@ describe("hygiene prebuilt base snapshots", () => {
     }
   });
 
+  it("asks itself for a comparison after storing a second snapshot, and runs it", async () => {
+    const gh = github({ mergeExtra: [{ name: "tasks/TASK-000099.md", data: "not a task record\n" }] });
+    const scratchDir = mkdtempSync(join(tmpdir(), "hyg-"));
+    const storeDir = mkdtempSync(join(tmpdir(), "hyg-snap-"));
+    const store = localDirBaseSnapshotStore(storeDir);
+    const handler = (advance?: { mode: "shadow"; maxDelta: number; maxAgeMs: number }) => {
+      const baseSnapshots = new BaseSnapshots({ ...DEFAULT_BASE_SNAPSHOT_SETTINGS, mode: "shadow", write: true, ...(advance ? { advance } : {}) }, store, "test-build-1", quiet, { tmpDir: scratchDir });
+      const invoker = new FakeInvoker({ "shrincs-review-broker-hygiene": () => ({ token: "ghs_hygiene", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: "read" } }) });
+      return { invoker, h: makeHygieneHandler(configFromEnv(env), { secrets: new StaticSecrets({ "arn:hmac": HMAC }), invoker, fetch: fakeFetch(gh.route), sleep: async () => {}, scratchDir, logger: quiet, baseSnapshots, functionName: "self" }) };
+    };
+    try {
+      const { h, invoker } = handler({ mode: "shadow", ...DEFAULT_ADVANCE_LIMITS });
+      const event = (base_sha: string) => ({ kind: BASE_SNAPSHOT_WRITE_KIND, base_sha, requested_by: "d-1" }) as never;
+      expect(await h(event(HEAD))).toEqual({ base_snapshot_write: "stored" });
+      const before = new Date(Date.now() - 600_000);
+      for (const p of walk(storeDir)) utimesSync(p, before, before);
+      expect(await h(event(MAIN))).toEqual({ base_snapshot_write: "stored" });
+      const sent = invoker.calls.filter((c) => c.name === "self");
+      expect(sent).toEqual([{ name: "self", async: true, payload: { kind: BASE_SNAPSHOT_WRITE_KIND, base_sha: MAIN, requested_by: "writer-d-1", compare_advance: true } }]);
+      expect(await h(sent[0]!.payload as never)).toEqual({ base_snapshot_write: "compare-match" });
+      expect(await handler().h(sent[0]!.payload as never)).toEqual({ base_snapshot_write: "advance-off" });
+      expect(gh.checks).toEqual([]);
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true });
+      rmSync(storeDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps base snapshots off unless the environment turns them on, and needs a bucket and a code identity", () => {
     const warns: Record<string, unknown>[] = [];
     const logger = { ...quiet, warn(msg: string, fields: Record<string, unknown>) { warns.push({ msg, ...fields }); } };
@@ -1885,6 +1913,8 @@ describe("hygiene prebuilt base snapshots", () => {
     expect(warns.at(-1)).toMatchObject({ reason: "no-code-hash" });
     const on = baseSnapshotsFromConfig(cfg({ HYGIENE_BASE_SNAPSHOT_MODE: "enforce", HYGIENE_BASE_SNAPSHOT_WRITE: "on", BASE_ARCHIVE_BUCKET: "b", HYGIENE_BASE_SNAPSHOT_BUILD_ID: "rel-1" }), logger, {});
     expect(on?.settings).toMatchObject({ mode: "enforce", write: true });
+    expect(on?.advanceMode).toBe("off");
+    expect(baseSnapshotsFromConfig(cfg({ HYGIENE_BASE_SNAPSHOT_MODE: "shadow", BASE_ARCHIVE_BUCKET: "b", HYGIENE_BASE_SNAPSHOT_BUILD_ID: "rel-1", HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE: "shadow" }), logger, {})?.advanceMode).toBe("shadow");
     // The build id plus the Node/V8 runtime: a patched runtime under the same bundle gets a new key.
     expect(on?.codeHash).toMatch(/^rel-1\.rt-[0-9a-f]{12}$/);
     expect(baseSnapshotsFromConfig(cfg({ HYGIENE_BASE_SNAPSHOT_MODE: "always" }), logger, {})).toBeUndefined();

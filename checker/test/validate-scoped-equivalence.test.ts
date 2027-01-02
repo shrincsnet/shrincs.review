@@ -2,9 +2,9 @@
 // must equal full validateContent filtered to onlyPaths plus FOLLOW_UP_TREE_RULES.
 import { describe, expect, it } from "vitest";
 import {
-  advanceBaseValidationIndex, buildBaseValidationIndex, compareGraphOrder, compareWalkPath,
+  advanceBaseValidationIndex, buildBaseValidationIndex, compareGraphOrder, compareWalkPath, type BaseValidationIndex,
 } from "../src/base-validation-index.ts";
-import { FOLLOW_UP_TREE_RULES, matchEarlier, matchOpenWork } from "../src/follow-ups.ts";
+import { FOLLOW_UP_TREE_RULES, canonicalFollowUpBaseIndex, matchEarlier, matchOpenWork } from "../src/follow-ups.ts";
 import type {
   CommonFrontMatter, FindingBundle, FollowUp, GraveyardFrontMatter,
   LeadFrontMatter, PinFrontMatter, RecordFile, RepoContent, TaskFrontMatter,
@@ -96,6 +96,12 @@ function diffPaths(base: RepoContent, head: RepoContent): { all: Set<string>; ad
   return { all, addedOrModified, deleted, present: nodePaths(head) };
 }
 
+/** An index advanced from `base` to `head` holds what one built for `head` holds (hygiene compares the two this way). */
+function expectSameIndex(advanced: BaseValidationIndex, head: RepoContent, policy: Policy = realPolicy) {
+  const view = ({ followUps, ...rest }: BaseValidationIndex) => ({ ...rest, ...Object.fromEntries(Object.entries(canonicalFollowUpBaseIndex(followUps)).map(([k, v]) => [`followUps.${k}`, v])) });
+  expect(view(advanced), "advanced index").toEqual(view(buildBaseValidationIndex(head, policy)));
+}
+
 function runModes(base: RepoContent, head: RepoContent, opts: Omit<ValidateOptions, "onlyPaths" | "baseIndex" | "deltaPaths"> = {}, paths?: ReadonlySet<string>, policy: Policy = realPolicy) {
   const nb = normalizeRepo(base);
   const nh = normalizeRepo(head);
@@ -108,6 +114,7 @@ function runModes(base: RepoContent, head: RepoContent, opts: Omit<ValidateOptio
   const scopedWithBase = validateContent(nh, policy, { ...opts, onlyPaths, baseIndex, deltaPaths: diff.all });
   expect(scopedNoBase, "scoped no baseIndex").toEqual(reference);
   expect(scopedWithBase, "scoped with baseIndex").toEqual(reference);
+  expectSameIndex(advanceBaseValidationIndex(buildBaseValidationIndex(nb, policy), nb, nh, diff, policy), nh, policy);
   return { reference, diff, onlyPaths, baseIndex, scopedNoBase, scopedWithBase };
 }
 
@@ -390,6 +397,7 @@ describe("scoped validateContent equivalence", () => {
       const diff = diffPaths(repo, next);
       const delta = { addedOrModified: diff.addedOrModified, deleted: diff.deleted };
       index = advanceBaseValidationIndex(index, repo, next, delta, realPolicy);
+      expectSameIndex(index, next);
       const onlyPaths = new Set([...diff.addedOrModified].filter((p) => diff.present.has(p)));
       const reference = validateContent(next, realPolicy, {}).filter((i) => onlyPaths.has(i.path) || FOLLOW_UP_TREE_RULES.has(i.rule));
       expect(validateContent(next, realPolicy, { onlyPaths, baseIndex: index, deltaPaths: diff.all })).toEqual(reference);
@@ -662,6 +670,7 @@ describe("scoped validateContent equivalence", () => {
       next = normalizeRepo(next);
       const diff = diffPaths(repo, next);
       index = advanceBaseValidationIndex(index, repo, next, { addedOrModified: diff.addedOrModified, deleted: diff.deleted }, realPolicy);
+      expectSameIndex(index, next);
       const onlyPaths = new Set([...diff.addedOrModified].filter((p) => diff.present.has(p)));
       const reference = validateContent(next, realPolicy, {}).filter((i) => onlyPaths.has(i.path) || FOLLOW_UP_TREE_RULES.has(i.rule));
       expect(validateContent(next, realPolicy, { onlyPaths, baseIndex: index, deltaPaths: diff.all })).toEqual(reference);

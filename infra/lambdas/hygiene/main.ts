@@ -252,7 +252,9 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
   treeValidation.baseArchives.useSnapshots(
     baseSnapshots,
     baseSnapshots?.settings.write && selfFunctionName && !trainVerdictOnly
-      ? (sha, requestedBy) => ports.invoker.invokeAsync(selfFunctionName, { kind: BASE_SNAPSHOT_WRITE_KIND, base_sha: sha, requested_by: requestedBy })
+      ? (sha, requestedBy, compare) => ports.invoker.invokeAsync(selfFunctionName, {
+          kind: BASE_SNAPSHOT_WRITE_KIND, base_sha: sha, requested_by: requestedBy, ...(compare ? { compare_advance: true } : {}),
+        })
       : undefined,
   );
   const headFiles = new HeadFileCache();
@@ -721,6 +723,12 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
         log.info("hygiene.base-snapshot-writer", { base_sha: parsed.sha, requested_by: parsed.requestedBy, outcome: "write-off" });
         return { base_snapshot_write: "write-off" };
       }
+      // The same event with `compare_advance`: compare an advance to a stored base with that base's own snapshot.
+      const compare = req.compare_advance === true;
+      if (compare && baseSnapshots.advanceMode === "off") {
+        log.info("hygiene.base-snapshot-writer", { base_sha: parsed.sha, requested_by: parsed.requestedBy, outcome: "advance-off" });
+        return { base_snapshot_write: "advance-off" };
+      }
       const keep = treeValidation.baseArchives.activeRoot ? new Set([treeValidation.baseArchives.activeRoot]) : undefined;
       cleanupLeakedHygieneScratchDirs(ports.scratchDir, keep);
       const steps = times = new StepTimes();
@@ -732,7 +740,9 @@ export function makeHygieneHandlerEffect(cfg: HygieneConfig, ports: HygienePorts
       const outcome = yield* Effect.gen(function* () {
         const trusted = yield* loadTrustedEffect(gh);
         return yield* Effect.tryPromise({
-          try: () => treeValidation.baseArchives.buildAndWriteSnapshot(trees, parsed.sha, { policy: trusted.policy, records: treeValidation.records }, { writer: `writer-${parsed.requestedBy}` }),
+          try: () => compare
+            ? treeValidation.baseArchives.compareAdvance(trees, parsed.sha, { policy: trusted.policy, records: treeValidation.records }).then((o) => `compare-${o}`)
+            : treeValidation.baseArchives.buildAndWriteSnapshot(trees, parsed.sha, { policy: trusted.policy, records: treeValidation.records }, { writer: `writer-${parsed.requestedBy}` }),
           catch: (e) => e,
         });
       }).pipe(

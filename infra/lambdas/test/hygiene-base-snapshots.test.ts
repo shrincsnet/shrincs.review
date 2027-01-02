@@ -1,7 +1,7 @@
 // Prebuilt base snapshots (hygiene/base-snapshots.ts): codec round trip on a realistic base, the graph checks, the
 // stores' never-replace rule, BaseArchiveCache's shadow / enforce / write paths with every fallback, and the dedicated
 // writer a PR run requests instead of writing itself.
-import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { createReadStream } from "node:fs";
@@ -14,12 +14,14 @@ import type { Issue } from "../../../checker/src/issues.ts";
 import { FrontMatterError } from "../../../checker/src/frontmatter.ts";
 import { SimilarTexts, followUpPolicyKeyFor } from "../../../checker/src/follow-ups.ts";
 import { LeanRecordCache, TextSpool, reattachSpooledRecord, withBodyReadsSuppressed } from "../../../checker/src/lean-records.ts";
-import { linkTypesKey } from "../../../checker/src/base-validation-index.ts";
+import { buildBaseValidationIndex, linkTypesKey } from "../../../checker/src/base-validation-index.ts";
 import { loadGovernance, loadRepo } from "../../../checker/src/loader.ts";
 import { loadPolicy, type Policy } from "../../../checker/src/policy.ts";
+import { buildRepoSnapshot } from "../../../checker/src/repo-snapshot.ts";
 import { validateContent } from "../../../checker/src/validate.ts";
 import {
   BaseArchiveCache,
+  COMPARE_STAGE_MIN_MS,
   HeadTrees,
   StepTimes,
   TreeValidation,
@@ -30,8 +32,13 @@ import {
 } from "../hygiene/adapters.ts";
 import { advanceBaseCheckoutEffect } from "../hygiene/base-archive-advance.ts";
 import { ArchiveCheckout } from "../hygiene/archive-checkout.ts";
+import { advanceRestoredBase, canonicalDigest, canonicalValueDigest, differingSections, probeDigest, probePaths, PROBE_PATHS, RATE_SECTION } from "../hygiene/base-snapshot-advance.ts";
 import {
+  ADVANCE_COMPARE_WINDOW_MS,
+  ADVANCE_REFRESH_WINDOW_MS,
   BASE_SNAPSHOT_FORMAT,
+  BaseSnapshotError,
+  DEFAULT_ADVANCE_LIMITS,
   BASE_SNAPSHOT_WRITE_KIND,
   BaseSnapshots,
   CopyingDeserializer,
@@ -59,6 +66,7 @@ import {
   restoreGraph,
   restoredDigest,
   s3BaseSnapshotStore,
+  siblingSnapshotSha,
   singlePiece,
   surveyGraph,
   writeAllChunked,
@@ -68,6 +76,7 @@ import {
   WRITER_LIMITS,
   WRITER_REQUEST_WINDOW_MS,
   claimMarkerKey,
+  type BaseSnapshotAdvanceSettings,
   type BaseSnapshotKeyParts,
   type BaseSnapshotSettings,
   type BaseSnapshotStore,
@@ -1503,5 +1512,499 @@ describe("base snapshot payload lifetime", () => {
     } finally {
       memo.close();
     }
+  });
+});
+
+describe("advancing an older base snapshot", () => {
+  type Files = Record<string, string>;
+  const BASE3 = sha("3");
+  const ENFORCE: BaseSnapshotAdvanceSettings = { mode: "enforce", ...DEFAULT_ADVANCE_LIMITS };
+  const SHADOW: BaseSnapshotAdvanceSettings = { mode: "shadow", ...DEFAULT_ADVANCE_LIMITS };
+  const outcomes = (c: ReturnType<typeof capture>) => c.snapshotLines().map((l) => `${l.action}:${l.outcome}${l.reason ? `:${l.reason}` : ""}`);
+
+  const withFollowUps = (id: string, created = "2026-12-03") =>
+    readFileSync(join(FIXTURE, "findings", "FND-000001", "finding.md"), "utf8")
+      .replace("id: FND-000001", `id: ${id}`)
+      .replace("created: 2026-12-01", `created: ${created}`)
+      .replace("lease: LSE-000001", `lease: LSE-${id.slice(4)}`);
+  const retitle = (text: string, title: string) => text.replace(/^title: .*$/m, `title: ${JSON.stringify(title)}`);
+  const copy = (text: string, from: string, to: string) => text.replaceAll(from, to);
+
+  /** A later tree that touches every part of the index. */
+  function laterBase(): Files {
+    const f = realisticBase();
+    const fu = "Does the hot-backup path re-arm the stateless fallback after restore?";
+    f["findings/FND-000050/finding.md"] = withFollowUps("FND-000050");
+    f["findings/FND-000051/finding.md"] = withFollowUps("FND-000051", "2026-11-25");
+    f["findings/FND-000030/finding.md"] = findingRecord("FND-000030", fu);
+    f["findings/FND-000030/evidence/more.txt"] = "more\n";
+    f["findings/FND-000030/evidence/witness.json"] = "{not json";
+    f["findings/FND-000030/reviews/REV-000050.md"] = copy(copy(f["findings/FND-000002/reviews/REV-000004.md"]!, "REV-000004", "REV-000050"), "FND-000002", "FND-000030");
+    f["findings/FND-000050/decisions/DEC-000050.md"] = copy(copy(f["findings/FND-000005/decisions/DEC-000001.md"]!, "DEC-000001", "DEC-000050"), "FND-000005", "FND-000050")
+      .replace("kind: contested-adjudication", "kind: redaction").replace("outcome: accepted", "outcome: redacted");
+    f["findings/FND-000004/withdrawal.md"] = copy(f["findings/FND-000003/withdrawal.md"]!, "FND-000003", "FND-000004");
+    delete f["findings/FND-000003/withdrawal.md"];
+    delete f["findings/FND-000006/reviews/REV-000011.md"];
+    f["findings/FND-000005/finding.md"] = "no front matter\n";
+    f["tasks/TASK-000050.md"] = retitle(copy(f["tasks/TASK-000001.md"]!, "TASK-000001", "TASK-000050"), fu);
+    f["tasks/TASK-000002.md"] = `${f["tasks/TASK-000002.md"]}An edited body.\n`;
+    delete f["tasks/TASK-000003.md"];
+    delete f["tasks/TASK-000099.md"];
+    f["leads/LEAD-000050.md"] = copy(f["leads/LEAD-000001.md"]!, "LEAD-000001", "LEAD-000050")
+      .replace("state: investigating", "state: open\nfrom_follow_ups:\n  - LEAD-auto-FND-000001-1");
+    f["graveyard/GRV-000050.md"] = copy(f["graveyard/GRV-000001.md"]!, "GRV-000001", "GRV-000050");
+    f["reviews/REV-000150.md"] = copy(f["reviews/REV-000100.md"]!, "REV-000100", "REV-000150");
+    f["findings/coverage/COV-LSE-000050.md"] = copy(f["findings/coverage/COV-LSE-000001.md"]!, "LSE-000001", "LSE-000050");
+    f["graph/concepts/CON-aaa-first.md"] = copy(f["graph/concepts/CON-merkle-tree.md"]!, "CON-merkle-tree", "CON-aaa-first").replace("CON-one-time-signature", "CON-merkle-tree");
+    f["graph/concepts/CON-merkle-tree.md"] = f["graph/concepts/CON-merkle-tree.md"]!.replace("links:\n", "links:\n  - type: depends-on\n    target: CON-aaa-first\n");
+    delete f["graph/questions/QST-000002.md"];
+    f["governance/maintainers.yaml"] += "  - id: 9000005\n    login: erin-fixture\n    since: 2026-12-01\n    reason: Fixture.\n    granted_by: bootstrap\n";
+    return f;
+  }
+
+  function checkoutOf(files: Files): ArchiveCheckout {
+    const root = join(makeScratch(), "base");
+    const c = new ArchiveCheckout(root, undefined, undefined, null);
+    for (const [p, text] of Object.entries(files)) c.add(join(root, p), Buffer.from(text));
+    c.seal();
+    return c;
+  }
+
+  function build(files: Files, policy = trusted().policy) {
+    const checkout = checkoutOf(files);
+    const records = new LeanRecordCache(dirname(checkout.root));
+    const snapshot = buildRepoSnapshot(checkout.root, checkout, records);
+    const baseIndex = buildBaseValidationIndex(snapshot.repo, policy);
+    return { checkout, records, snapshot, baseIndex, table: records.exportTable() };
+  }
+  type Built = ReturnType<typeof build>;
+  const digestOf = (b: Pick<Built, "snapshot" | "baseIndex" | "table">, policy = trusted().policy) =>
+    canonicalDigest({ snapshot: b.snapshot, baseIndex: b.baseIndex, table: b.table, spool: b.table.spool }, policy);
+
+  /** Advances a build of `from` to `to` in place, as a restore into the target's root would. */
+  function advance(from: Files, to: Files, policy = trusted().policy, limits: Parameters<typeof advanceRestoredBase>[5] = { maxDelta: 1000 }) {
+    const base = build(from, policy);
+    const target = new ArchiveCheckout(base.checkout.root, undefined, undefined, null);
+    for (const [p, text] of Object.entries(to)) target.add(join(target.root, p), Buffer.from(text));
+    target.seal();
+    const adv = advanceRestoredBase(base, target.root, target, base.records, policy, limits);
+    return { ...adv, records: base.records, table: base.records.exportTable() };
+  }
+
+  /** Stores the snapshot of `s`, stamped `minutesAgo` before now. */
+  async function store(dir: string, s: string, files: Files, minutesAgo: number): Promise<string> {
+    const memo = newMemo();
+    try {
+      memo.baseArchives.useSnapshots(snapshots(localDirBaseSnapshotStore(dir), { write: true }, undefined, { tmpDir: memo.scratch }));
+      await loadBase(memo, { [s]: files }, s);
+      await memo.baseArchives.writePendingSnapshot({ writer: "d", elapsedMs: 0 });
+    } finally {
+      memo.close();
+    }
+    const file = join(dir, baseSnapshotKey(partsFor(s)));
+    const at = new Date(Date.now() - minutesAgo * 60_000);
+    utimesSync(file, at, at);
+    return file;
+  }
+
+  function instance(st: BaseSnapshotStore, o: Partial<BaseSnapshotSettings>, deps: ConstructorParameters<typeof BaseSnapshots>[4] = {}) {
+    const memo = newMemo();
+    const c = capture();
+    const s = new BaseSnapshots(settings({ mode: "enforce", advance: ENFORCE, ...o }), st, CODE, c.log, { random: () => 0, pieceObjects: 500, tmpDir: memo.scratch, ...deps });
+    const requests: unknown[][] = [];
+    memo.baseArchives.useSnapshots(s, async (...r) => void requests.push(r));
+    return { memo, c, s, requests, records: memo.records as LeanRecordCache };
+  }
+
+  async function compare(i: ReturnType<typeof instance>, files: Record<string, Files>, s = BASE2): Promise<string> {
+    const trees = new HeadTrees(fakeGitHub(files).gh, i.memo.scratch);
+    try {
+      return await i.memo.baseArchives.compareAdvance(trees, s, { policy: trusted().policy, records: i.records });
+    } finally {
+      trees.cleanup();
+    }
+  }
+
+  const small = (): Files => ({ ...realisticBase(), "findings/FND-000050/finding.md": withFollowUps("FND-000050") });
+
+  it("is off unless configured, and reads its limits from the environment", () => {
+    expect(baseSnapshotSettingsFromEnv({ HYGIENE_BASE_SNAPSHOT_MODE: "enforce" }).settings.advance).toBeUndefined();
+    expect(baseSnapshotSettingsFromEnv({ HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE: "off" }).settings).toEqual(DEFAULT_BASE_SNAPSHOT_SETTINGS);
+    expect(baseSnapshotSettingsFromEnv({ HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE: "shadow" })).toEqual({ settings: { ...DEFAULT_BASE_SNAPSHOT_SETTINGS, advance: SHADOW }, problems: [] });
+    expect(baseSnapshotSettingsFromEnv({
+      HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE: "enforce", HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_DELTA: "100", HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_AGE_MS: "600000",
+    }).settings.advance).toEqual({ mode: "enforce", maxDelta: 100, maxAgeMs: 600_000 });
+    const bad = baseSnapshotSettingsFromEnv({ HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE: "on", HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_DELTA: "0" });
+    expect(bad.settings.advance).toBeUndefined();
+    expect(bad.problems).toEqual(["HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE", "HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_DELTA"]);
+  });
+
+  it("digests content whatever the order of keys, map and set entries, and whatever the root", () => {
+    const d = canonicalValueDigest;
+    expect(d({ a: 1, b: new Map<string, unknown>([["x", 1], ["y", new Set([1, 2])]]) })).toBe(d({ b: new Map<string, unknown>([["y", new Set([2, 1])], ["x", 1]]), a: 1 }));
+    expect(d(["/r1/a"], "/r1")).toBe(d(["/other/a"], "/other"));
+    const distinct = [[1, 2], [2, 1], "1", 1, true, false, null, undefined, 1n, [], {}, new Map(), new Set(), ["ab", "c"], ["a", "bc"], new Uint8Array([1]), new Int8Array([1]), { a: undefined }];
+    expect(new Set(distinct.map((v) => d(v))).size).toBe(distinct.length);
+    const hidden = Object.defineProperty({}, "h", { value: 1, enumerable: false });
+    expect(d(hidden)).not.toBe(d({}));
+    expect(() => d(new Date(0))).toThrow(BaseSnapshotError);
+    const a = { sections: { x: "1", [RATE_SECTION]: "1" }, rateCurrent: true };
+    const b = { sections: { x: "1", y: "2", [RATE_SECTION]: "2" }, rateCurrent: true };
+    expect(differingSections(a, b)).toEqual([RATE_SECTION, "y"]);
+    expect(differingSections(a, { ...b, rateCurrent: false })).toEqual(["y"]);
+    expect(differingSections({ ...a, rateCurrent: false }, b)).toEqual([RATE_SECTION, "y"]);
+    const many = Array.from({ length: 1000 }, (_, i) => `p${String(i).padStart(4, "0")}`);
+    expect(probePaths(many)).toHaveLength(PROBE_PATHS);
+    expect(probePaths(many).at(-1)).toBe("p0990");
+    expect(probePaths(["b", "a"])).toEqual(["a", "b"]);
+  });
+
+  it("reaches the same state as a full build, forward and back", () => {
+    const p = trusted().policy;
+    const strict = { ...p, rates: { ...p.rates, follow_ups: { ...(p.rates as Record<string, unknown>).follow_ups as object, per_person_window: 2 } } } as Policy;
+    for (const policy of [p, strict]) {
+      for (const [from, to] of [[realisticBase(), laterBase()], [laterBase(), realisticBase()]] as const) {
+        const adv = advance(from, to, policy);
+        const ref = build(to, policy);
+        const a = digestOf(adv, policy);
+        const r = digestOf(ref, policy);
+        expect(a.rateCurrent && r.rateCurrent).toBe(true);
+        expect(differingSections(a, r)).toEqual([]);
+        expect(differingSections(digestOf(build(from, policy), policy), r)).toEqual(expect.arrayContaining(["records", "index.nodesById", "followUps.derived"]));
+        const paths = [...adv.changed, ...adv.deleted].sort();
+        const probe = probeDigest(adv, policy, paths, DATE);
+        expect(probe.issues).toBeGreaterThan(0);
+        expect(probe).toEqual(probeDigest(ref, policy, paths, DATE));
+      }
+    }
+  });
+
+  it("reaches the same state one change at a time", () => {
+    const from = realisticBase();
+    const to = laterBase();
+    for (const path of new Set([...Object.keys(from), ...Object.keys(to)])) {
+      if (from[path] === to[path]) continue;
+      const one = { ...from };
+      if (to[path] === undefined) delete one[path];
+      else one[path] = to[path];
+      expect(differingSections(digestOf(advance(from, one)), digestOf(build(one))), path).toEqual([]);
+    }
+  });
+
+  it("takes the delta from record contents and stops at its limits", () => {
+    const to: Files = { ...small(), "findings/FND-000030/evidence/more.txt": "more\n" };
+    delete to["tasks/TASK-000003.md"];
+    const adv = advance(realisticBase(), to);
+    expect([...adv.changed]).toEqual(["findings/FND-000050/finding.md"]);
+    expect([...adv.deleted]).toEqual(["tasks/TASK-000003.md"]);
+    expect(() => advance(realisticBase(), to, undefined, { maxDelta: 1 })).toThrow(expect.objectContaining({ reason: "delta-too-large" }) as Error);
+    expect(() => advance(realisticBase(), laterBase(), undefined, { maxDelta: 2 })).toThrow(expect.objectContaining({ reason: "delta-too-large" }) as Error);
+    expect(() => advance(realisticBase(), to, undefined, { maxDelta: 9, checkpoint: () => { throw new Error("stop"); } })).toThrow("stop");
+    // A stop inside the loader, which would otherwise turn it into parse issues.
+    const many = realisticBase();
+    for (let i = 0; i < 4200; i++) many[`tasks/TASK-1${String(i).padStart(5, "0")}.md`] = "x";
+    let calls = 0;
+    expect(() => advance(many, many, undefined, { maxDelta: 9, checkpoint: () => { calls++; throw new Error("inside"); } })).toThrow("inside");
+    expect(calls).toBe(1);
+    const base = build(realisticBase());
+    expect(() => advanceRestoredBase(base, "/elsewhere", base.checkout, base.records, trusted().policy, { maxDelta: 9 })).toThrow(expect.objectContaining({ reason: "root-mismatch" }) as Error);
+  });
+
+  it("enforce: a cold load advances the newest snapshot and validates a PR as a full build does", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE3, fixtureFiles(), 60);
+    await store(dir, BASE1, realisticBase(), 20);
+    const base = laterBase();
+    const path = "findings/FND-000060/finding.md";
+    const files = { [BASE2]: base, [MERGE1]: { ...base, [path]: withFollowUps("FND-000060", "2026-12-04") } };
+    const run = async (memo: ReturnType<typeof newMemo>, times: StepTimes) => {
+      const { gh, merges } = fakeGitHub(files);
+      merges.set(1, { mergeSha: MERGE1, headSha: HEAD1, baseSha: BASE2 });
+      const ht = new HeadTrees(gh, memo.scratch, undefined, times);
+      try {
+        return await Effect.runPromise(validateMergeTreeEffect(gh, ht, trusted(), { number: 1, head_sha: HEAD1 }, [path], { memo }));
+      } finally {
+        ht.cleanup();
+      }
+    };
+    const plain = newMemo();
+    const i = instance(localDirBaseSnapshotStore(dir), { write: true });
+    try {
+      const expected = await run(plain, new StepTimes(() => 0));
+      const order: string[] = [];
+      const times = new OrderedTimes(order);
+      expect(await run(i.memo, times)).toEqual(expected);
+      expect(expected.length).toBeGreaterThan(0);
+      expect(order).toEqual([]);
+      expect(times.noted("base_snapshot")).toBe("miss,advanced");
+      expect(i.c.snapshotLines().at(-1)).toMatchObject({ action: "advance", outcome: "advanced", base_sha: BASE2, source_sha: BASE1, changed: expect.any(Number) });
+      const state = (m: TreeValidation) => {
+        const e = m.baseArchives.current()!;
+        return digestOf({ snapshot: e.snapshot!, baseIndex: e.baseIndex!, table: (m.records as LeanRecordCache).exportTable() });
+      };
+      expect(differingSections(state(i.memo), state(plain))).toEqual([]);
+      // The advanced base is never stored by this instance; a dedicated writer is asked for, once per window.
+      await i.memo.baseArchives.writePendingSnapshot({ writer: "d-1", elapsedMs: 0 });
+      expect(i.requests).toEqual([[BASE2, "d-1"]]);
+      expect(walkFiles(dir).filter((f) => f.endsWith(".bin"))).toHaveLength(2);
+    } finally {
+      plain.close();
+      i.memo.close();
+    }
+    const again = instance(localDirBaseSnapshotStore(dir), { write: true });
+    try {
+      await loadBase(again.memo, { [HEAD1]: small() }, HEAD1);
+      await again.memo.baseArchives.writePendingSnapshot({ writer: "d-2", elapsedMs: 0 });
+      expect(again.requests).toEqual([]);
+      expect(outcomes(again.c)).toEqual(["restore:miss:not-found", "advance:advanced", "skip:skipped:refresh-claimed"]);
+    } finally {
+      again.memo.close();
+    }
+  });
+
+  it("enforce: asks for no writer when the target is behind or unchanged, or without a writer", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE1, small(), 5);
+    for (const files of [realisticBase(), small()]) {
+      const i = instance(localDirBaseSnapshotStore(dir), { write: true });
+      try {
+        await loadBase(i.memo, { [BASE2]: files }, BASE2);
+        await i.memo.baseArchives.writePendingSnapshot({ writer: "d", elapsedMs: 0 });
+        expect(outcomes(i.c)).toEqual(["restore:miss:not-found", "advance:advanced"]);
+        expect(i.requests).toEqual([]);
+      } finally {
+        i.memo.close();
+      }
+    }
+    const i = instance(localDirBaseSnapshotStore(dir), { write: true });
+    try {
+      i.memo.baseArchives.useSnapshots(i.s);
+      await loadBase(i.memo, { [BASE2]: laterBase() }, BASE2);
+      await i.memo.baseArchives.writePendingSnapshot({ writer: "d", elapsedMs: 0 });
+      expect(outcomes(i.c)).toEqual(["restore:miss:not-found", "advance:advanced"]);
+    } finally {
+      i.memo.close();
+    }
+  });
+
+  it("leaves PR runs alone in shadow, with the exact snapshot stored, and on a warm cache", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE1, realisticBase(), 5);
+    const local = localDirBaseSnapshotStore(dir);
+    let listed = 0;
+    const st: BaseSnapshotStore = { ...local, list: (p, n) => (listed++, local.list!(p, n)) };
+    const shadow = instance(st, { advance: SHADOW });
+    const exact = instance(st, {});
+    try {
+      await loadBase(shadow.memo, { [BASE2]: small() }, BASE2);
+      expect(outcomes(shadow.c)).toEqual(["restore:miss:not-found"]);
+      await loadBase(exact.memo, { [BASE1]: realisticBase() }, BASE1);
+      await loadBase(exact.memo, { [BASE2]: small() }, BASE2);
+      expect(outcomes(exact.c)).toEqual(["restore:restored", "restore:miss:not-found", "advance:skipped:warm-cache"]);
+      expect(listed).toBe(0);
+    } finally {
+      shadow.memo.close();
+      exact.memo.close();
+    }
+  });
+
+  it("falls back to the full build whenever an advance is not possible", async () => {
+    const dir = makeScratch();
+    const file = await store(dir, BASE1, realisticBase(), 5);
+    const local = localDirBaseSnapshotStore(dir);
+    const old = makeScratch();
+    await store(old, BASE1, realisticBase(), 200);
+    const halted = makeScratch();
+    await store(halted, BASE1, realisticBase(), 5);
+    await snapshots(localDirBaseSnapshotStore(halted)).haltAdvances(partsFor(BASE1));
+    const damaged = makeScratch();
+    const bytes = readFileSync(file);
+    bytes[bytes.length - 50]! ^= 0xff;
+    const damagedFile = join(damaged, baseSnapshotKey(partsFor(BASE1)));
+    mkdirSync(dirname(damagedFile), { recursive: true });
+    writeFileSync(damagedFile, bytes);
+    const foreign = makeScratch();
+    const foreignFile = join(foreign, baseSnapshotKey({ ...partsFor(BASE1), codeHash: "other-build" }));
+    mkdirSync(dirname(foreignFile), { recursive: true });
+    writeFileSync(foreignFile, bytes);
+    const noList: BaseSnapshotStore = { ...local, list: undefined };
+    const ref = build(laterBase());
+    const expected = digestOf(ref);
+    const cases: [BaseSnapshotStore, Partial<BaseSnapshotSettings>, string, ((i: ReturnType<typeof instance>) => void)?][] = [
+      [localDirBaseSnapshotStore(makeScratch()), {}, "advance:miss:no-source"],
+      [localDirBaseSnapshotStore(foreign), {}, "advance:miss:no-source"],
+      [localDirBaseSnapshotStore(old), {}, "advance:miss:too-old"],
+      [localDirBaseSnapshotStore(halted), {}, "advance:miss:halted"],
+      [noList, {}, "advance:fallback:find:no-listing"],
+      [{ ...local, list: async () => { throw Object.assign(new Error("x"), { code: "ECONNRESET" }); } }, {}, "advance:fallback:find:error:ECONNRESET"],
+      [{ ...local, exists: async () => { throw Object.assign(new Error("x"), { code: "ECONNRESET" }); } }, {}, "advance:fallback:find:error:ECONNRESET"],
+      [{ ...local, get: async () => undefined }, {}, "advance:fallback:not-found"],
+      [localDirBaseSnapshotStore(damaged), {}, "advance:fallback:sha256-mismatch"],
+      [local, { advance: { ...ENFORCE, maxDelta: 3 } }, "advance:fallback:delta-too-large"],
+      [local, {}, "advance:fallback:advance-timeout", (i) => {
+        const adopt = i.records.adopt.bind(i.records);
+        i.records.adopt = (t, s) => (adopt(t, s), i.s.startInvocation(1_000));
+      }],
+      [local, {}, "advance:fallback:error:Error", (i) => { i.records.endLoad = () => { delete (i.records as Partial<LeanRecordCache>).endLoad; throw new Error("boom"); }; }],
+    ];
+    for (const [st, o, line, prepare] of cases) {
+      const i = instance(st, o);
+      try {
+        prepare?.(i);
+        const order: string[] = [];
+        const times = new OrderedTimes(order);
+        let reused = -1;
+        const begin = i.records.beginLoad.bind(i.records);
+        i.records.beginLoad = () => ((reused = i.records.size), begin());
+        const { view } = await loadBase(i.memo, { [BASE2]: laterBase() }, BASE2, times);
+        expect(outcomes(i.c)).toEqual(["restore:miss:not-found", line]);
+        expect(order).toEqual(["build:base_snapshot", "build:base_index"]);
+        expect(differingSections(digestOf({ snapshot: view.snapshot!, baseIndex: view.baseIndex!, table: i.records.exportTable() }), expected), line).toEqual([]);
+        // Past a limit the build reuses the restored records; after any other failure it starts empty.
+        if (line.includes("delta-too-large") || line.includes("advance-timeout")) expect(reused).toBeGreaterThan(20);
+        else expect(reused).toBe(0);
+      } finally {
+        i.memo.close();
+      }
+    }
+  });
+
+  it("the writer builds in full even in enforce, then asks for a comparison once per window", async () => {
+    const dir = makeScratch();
+    const files = { [BASE1]: realisticBase(), [BASE2]: small(), [BASE3]: laterBase() };
+    const i = instance(localDirBaseSnapshotStore(dir), { write: true });
+    const trees = new HeadTrees(fakeGitHub(files).gh, i.memo.scratch);
+    const write = (s: string) => i.memo.baseArchives.buildAndWriteSnapshot(trees, s, { policy: trusted().policy, records: i.records }, { writer: "writer-d" });
+    try {
+      expect(await write(BASE1)).toBe("stored");
+      expect(outcomes(i.c)).toEqual(["restore:miss:not-found", "write:stored", "advance-compare:skipped:no-source"]);
+      const at = new Date(Date.now() - 600_000);
+      utimesSync(join(dir, baseSnapshotKey(partsFor(BASE1))), at, at);
+      i.c.lines.length = 0;
+      expect(await write(BASE2)).toBe("stored");
+      expect(outcomes(i.c)).toEqual(["restore:miss:not-found", "write:stored", "advance-compare:requested"]);
+      expect(i.requests).toEqual([[BASE2, "writer-d", true]]);
+      const later = new Date(Date.now() - 300_000);
+      utimesSync(join(dir, baseSnapshotKey(partsFor(BASE2))), later, later);
+      expect(await write(BASE3)).toBe("stored");
+      expect(outcomes(i.c).at(-1)).toBe("advance-compare:skipped:claimed");
+      expect(i.requests).toHaveLength(1);
+      expect(await i.s.compareSource(partsFor(BASE3))).toMatchObject({ parts: { sha: BASE2 } });
+    } finally {
+      trees.cleanup();
+      i.memo.close();
+    }
+  });
+
+  it("throttles refresh and comparison requests and survives a failed send", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE1, realisticBase(), 10);
+    await store(dir, BASE2, small(), 5);
+    let now = Date.now();
+    const c = capture();
+    const s = new BaseSnapshots(settings({ write: true, advance: SHADOW }), localDirBaseSnapshotStore(dir), CODE, c.log, { wallClock: () => now });
+    const fail = async () => { throw Object.assign(new Error("denied"), { name: "AccessDeniedException" }); };
+    expect(await s.requestCompare(partsFor(BASE2), fail)).toBe("error");
+    expect(outcomes(c).at(-1)).toBe("advance-compare:error:request:error:AccessDeniedException");
+    expect(await s.requestCompare(partsFor(BASE2), async () => {})).toBe("skipped");
+    now += ADVANCE_COMPARE_WINDOW_MS.shadow;
+    expect(await s.requestCompare(partsFor(BASE2), async () => {})).toBe("requested");
+    expect(await s.requestRefresh(partsFor(BASE3), async () => {})).toBe("requested");
+    expect(await s.requestRefresh(partsFor(HEAD1), async () => {})).toBe("skipped");
+    now += ADVANCE_REFRESH_WINDOW_MS;
+    expect(await s.requestRefresh(partsFor(HEAD1), async () => {})).toBe("requested");
+    expect(await snapshots(localDirBaseSnapshotStore(dir), { advance: SHADOW }).requestCompare(partsFor(BASE2), fail)).toBe("skipped");
+  });
+
+  it("the comparison matches an advance against the stored snapshot and leaves nothing behind", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE1, realisticBase(), 20);
+    await store(dir, BASE2, laterBase(), 5);
+    const files = { [BASE2]: laterBase(), [BASE3]: small() };
+    const i = instance(localDirBaseSnapshotStore(dir), { mode: "shadow", write: true, advance: SHADOW });
+    try {
+      await loadBase(i.memo, files, BASE3);
+      expect(await compare(i, files)).toBe("match");
+      expect(i.c.snapshotLines().at(-1)).toMatchObject({ action: "advance-compare", outcome: "match", match: true, base_sha: BASE2, source_sha: BASE1, rate_compared: true });
+      expect(i.memo.baseArchives.sha).toBeUndefined();
+      expect(i.records.size).toBe(0);
+    } finally {
+      i.memo.close();
+    }
+  });
+
+  it("a mismatch is reported by section and halts enforce advances", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE1, realisticBase(), 20);
+    await store(dir, BASE2, small(), 5);
+    const st = localDirBaseSnapshotStore(dir);
+    const i = instance(st, { write: true });
+    try {
+      // The stored snapshot of BASE2 holds another tree than the one served for it.
+      expect(await compare(i, { [BASE2]: laterBase() })).toBe("mismatch");
+      const line = i.c.snapshotLines().at(-1)!;
+      expect(line).toMatchObject({ outcome: "mismatch", match: false, halted: true });
+      expect(String(line.differ)).toContain("records");
+      expect(await i.s.advanceSource(partsFor(BASE3))).toBeUndefined();
+      expect(outcomes(i.c).at(-1)).toBe("advance:miss:halted");
+    } finally {
+      i.memo.close();
+    }
+  });
+
+  it("the comparison skips or reports an error without halting anything", async () => {
+    const dir = makeScratch();
+    await store(dir, BASE1, realisticBase(), 20);
+    await store(dir, BASE2, laterBase(), 10);
+    await store(dir, BASE3, laterBase(), 5);
+    const local = localDirBaseSnapshotStore(dir);
+    const files = { [BASE2]: laterBase(), [BASE3]: laterBase() };
+    const run = async (st: BaseSnapshotStore, o: Partial<BaseSnapshotSettings>, s: string, prepare?: (i: ReturnType<typeof instance>) => void, deps = {}) => {
+      const i = instance(st, { write: true, ...o }, deps);
+      try {
+        prepare?.(i);
+        const out = await compare(i, files, s);
+        expect(i.records.size).toBe(0);
+        return [out, ...outcomes(i.c)];
+      } finally {
+        i.memo.close();
+      }
+    };
+    expect(await run(local, { advance: undefined }, BASE2)).toEqual(["advance-off"]);
+    expect(await run(local, {}, HEAD1)).toEqual(["skipped", "advance-compare:skipped:not-found"]);
+    expect(await run(local, {}, BASE1)).toEqual(["skipped", "advance-compare:skipped:no-source"]);
+    // BASE3 holds what BASE2 holds: the comparison reaches past BASE2, or stops when nothing else is near enough.
+    expect(await snapshots(local, { advance: ENFORCE }).compareSource(partsFor(BASE3))).toMatchObject({ parts: { sha: BASE1 } });
+    expect(await run(local, { advance: { ...ENFORCE, maxAgeMs: 8 * 60_000 } }, BASE3)).toEqual(["skipped", "advance-compare:skipped:no-delta"]);
+    expect(await run(local, {}, BASE3)).toEqual(["match", "advance-compare:match"]);
+    // Only evidence differs: the headers differ and no record does.
+    const ev = makeScratch();
+    await store(ev, BASE1, realisticBase(), 10);
+    const more = { ...realisticBase(), "findings/FND-000030/evidence/more.txt": "more\n" };
+    await store(ev, BASE2, more, 5);
+    files[BASE2] = more;
+    expect(await run(localDirBaseSnapshotStore(ev), {}, BASE2)).toEqual(["skipped", "advance-compare:skipped:no-delta"]);
+    files[BASE2] = laterBase();
+    expect(await run(local, { advance: { ...ENFORCE, maxAgeMs: 60_000 } }, BASE2)).toEqual(["skipped", "advance-compare:skipped:too-old"]);
+    expect(await run(local, { advance: { ...ENFORCE, maxDelta: 2 } }, BASE2)).toEqual(["skipped", "advance-compare:skipped:delta-too-large"]);
+    expect(await run(local, {}, BASE2, (i) => i.s.startInvocation(COMPARE_STAGE_MIN_MS - 1))).toEqual(["skipped", "advance-compare:skipped:deadline"]);
+    expect(await run(local, {}, BASE2, undefined, { rssBytes: () => (WRITER_LIMITS.abortRssMb + 1) * 2 ** 20 })).toEqual(["skipped", "advance-compare:skipped:rss-during"]);
+    expect(await run({ ...local, get: async () => undefined }, {}, BASE2)).toEqual(["error", "advance-compare:error:not-found"]);
+    expect(await run({ ...local, list: async () => { throw new Error("x"); } }, {}, BASE2)).toEqual(["error", "advance-compare:error:find:error:Error"]);
+    expect(walkFiles(dir).filter((f) => f.includes("mismatch"))).toEqual([]);
+  });
+
+  it("lists stored snapshots from S3 and picks only those of the same code and policy", async () => {
+    const asked: unknown[] = [];
+    const st = s3BaseSnapshotStore({ listEffect: (...a: unknown[]) => (asked.push(a), Effect.succeed([{ key: "k1", size: 1, lastModified: new Date(5000) }, { key: "k2", size: 1 }])) } as never, "bucket");
+    expect(await st.list!("base-snapshots/v1/", 10)).toEqual([{ key: "k1", storedAt: 5000 }]);
+    expect(asked).toEqual([["bucket", "base-snapshots/v1/", 10]]);
+    expect(s3BaseSnapshotStore({} as never, "bucket").list).toBeUndefined();
+    const parts = partsFor(BASE1);
+    expect(siblingSnapshotSha(baseSnapshotKey(partsFor(BASE2)), parts)).toBe(BASE2);
+    expect(siblingSnapshotSha(claimMarkerKey(baseSnapshotKey(parts), 0), parts)).toBeUndefined();
+    expect(siblingSnapshotSha(baseSnapshotKey({ ...parts, codeHash: "other" }), parts)).toBeUndefined();
+    expect(siblingSnapshotSha(baseSnapshotKey({ ...parts, policyKeysHash: "0".repeat(parts.policyKeysHash.length) }), parts)).toBeUndefined();
+    expect(siblingSnapshotSha(baseSnapshotKey(parts).replace(BASE1, "advance"), parts)).toBeUndefined();
   });
 });

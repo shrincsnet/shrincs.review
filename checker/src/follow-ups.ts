@@ -567,6 +567,24 @@ export class SimilarTexts {
     }
   }
 
+  /**
+   * The texts added for each owner, in the order they were added for that owner, independent of the order owners
+   * came in and of the interned word IDs: `[normal form, distinct tokens, whether the exact-match index finds it]`.
+   */
+  textsByOwner(): Map<number, [string, number, boolean][]> {
+    const out = new Map<number, [string, number, boolean][]>();
+    for (let i = 0; i < this.norms.length; i++) {
+      const norm = this.norms[i]!;
+      const same = norm ? this.byNorm.get(norm) : i;
+      const indexed = typeof same === "number" ? same === i : same !== undefined && same.includes(i);
+      const owner = this.owners[i]!;
+      let list = out.get(owner);
+      if (!list) out.set(owner, (list = []));
+      list.push([norm, this.tokenOff[i + 1]! - this.tokenOff[i]!, indexed]);
+    }
+    return out;
+  }
+
   /** Owners of every added text that is `similar` to `text`, each once, in no particular order. */
   ownersOfSimilar(text: string): Set<number> {
     const out = new Set<number>();
@@ -1989,6 +2007,62 @@ export function advanceFollowUpBaseIndex(
     resultingTasks: maps.resultingTasks,
     rateCache: rate.cache,
     rateEnvKey: rate.envKey,
+  };
+}
+
+/** The key under which `buildFollowUpBaseIndex` caches rate-limit issues for `repo` and `policy`. */
+export function followUpRateEnvKeyFor(repo: RepoContent, policy: Policy): string {
+  return rateEnvKey(repo, policy, followUpPolicy(policy), undefined);
+}
+
+/**
+ * What a follow-up index means, without what depends on how it was reached (append order, owner numbers, tombstones,
+ * scratch buffers): a built index and one advanced to the same tree give equal views. Derived leads keep only the
+ * fields an advance compares (`sameDerivedLead`); validation reads the others from the tree itself. `rate` holds the
+ * cached rate-limit issues, which also depend on policy keys outside `followUpPolicyKeyFor`.
+ */
+export function canonicalFollowUpBaseIndex(base: FollowUpBaseIndex): Record<string, unknown> {
+  const work = (owners: WorkOwner[], limit: number, tomb: Set<number>, texts: SimilarTexts) => {
+    const byOwner = texts.textsByOwner();
+    const out: unknown[] = [];
+    for (let o = 0; o < limit; o++) {
+      if (tomb.has(o)) continue;
+      const w = owners[o]!;
+      out.push([w.path, w.item, byOwner.get(o) ?? []]);
+    }
+    return out.sort((a, b) => compareWalkPath129((a as string[])[0]!, (b as string[])[0]!));
+  };
+  const titles = base.derivedTitles.textsByOwner();
+  const questions = base.derivedQuestions.textsByOwner();
+  const derived = base.derivedOwnerIds.map((o, pos) => {
+    const { lead: d, path } = base.derivedOwners[o]!;
+    return {
+      path,
+      live: o < base.derivedOwnerLimit && !base.tombstones.derived.has(o),
+      pos: base.derivedPos.get(o) === pos,
+      lead: [d.id, d.source, d.source_path, d.index, d.title, d.question, d.created, d.state, d.promoted_to, d.credited],
+      titles: titles.get(o) ?? [],
+      questions: questions.get(o) ?? [],
+      hit: base.hitByOwner[o] ?? null,
+    };
+  });
+  const posOf = (o: number) => base.derivedPos.get(o) ?? -1;
+  const byTarget = new Map<string, number[]>();
+  for (const [id, owners] of base.hitByTargetId) byTarget.set(id, owners.map(posOf).sort((a, b) => a - b));
+  const byKey = new Map<string, number>();
+  for (const [k, o] of base.derivedKeyToOwner) byKey.set(k, posOf(o));
+  return {
+    policyKey: base.policyKey,
+    leads: work(base.leadOwners, base.leadOwnerLimit, base.tombstones.leads, base.leadTexts),
+    tasks: work(base.taskOwners, base.taskOwnerLimit, base.tombstones.tasks, base.taskTexts),
+    findings: work(base.findingOwners, base.findingOwnerLimit, base.tombstones.findings, base.findingTexts),
+    derived,
+    positions: base.derivedPos.size,
+    byTarget,
+    byKey,
+    promoting: base.promoting,
+    resultingTasks: base.resultingTasks,
+    rate: { env: base.rateEnvKey, cache: base.rateCache },
   };
 }
 

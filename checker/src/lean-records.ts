@@ -324,6 +324,11 @@ export class LeanRecordCache extends RecordCache {
     return rec;
   }
 
+  /** Whether the cache holds `path` (a record or a parse error). */
+  has(path: string): boolean {
+    return this.entries.has(path);
+  }
+
   /** The live entries and where their bodies lie, for a base snapshot. Arrays only: no record is copied. */
   exportTable(): LeanRecordTable {
     this.spool.flush();

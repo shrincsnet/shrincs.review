@@ -73,6 +73,7 @@ locals {
   # not the default, so with everything off the function's configuration does not change.
   hygiene_snapshot_env = merge(
     var.hygiene_base_snapshot_mode != "off" ? { HYGIENE_BASE_SNAPSHOT_MODE = var.hygiene_base_snapshot_mode } : {},
+    var.hygiene_base_snapshot_advance_mode != "off" ? { HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE = var.hygiene_base_snapshot_advance_mode } : {},
     var.hygiene_base_snapshot_write ? { HYGIENE_BASE_SNAPSHOT_WRITE = "on" } : {},
     var.hygiene_base_snapshot_shadow_sample != null ? { HYGIENE_BASE_SNAPSHOT_SHADOW_SAMPLE = tostring(var.hygiene_base_snapshot_shadow_sample) } : {},
     var.hygiene_base_snapshot_write_max_rss_mb != null ? { HYGIENE_BASE_SNAPSHOT_WRITE_MAX_RSS_MB = tostring(var.hygiene_base_snapshot_write_max_rss_mb) } : {},

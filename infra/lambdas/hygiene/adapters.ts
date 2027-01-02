@@ -42,7 +42,11 @@ import type { NormalizedEvent } from "../webhook-ingest/core.ts";
 import type { GithubPort, PrDetails, TaskApiPort } from "./handler.ts";
 import { ArchiveCheckout, DEFAULT_ARCHIVE_ENTRY_LIMIT, OverlayArchiveCheckout } from "./archive-checkout.ts";
 import { advanceBaseCheckoutEffect, type AdvanceBaseResult } from "./base-archive-advance.ts";
-import { snapshotFailureReason, WRITER_LIMITS, type BaseSnapshotKeyParts, type BaseSnapshots } from "./base-snapshots.ts";
+import { advanceRestoredBase, canonicalDigest, differingSections, probeDigest, probePaths, type CanonicalDigest } from "./base-snapshot-advance.ts";
+import {
+  BaseSnapshotError, DEADLINE_RESERVE_MS, snapshotFailureReason, WRITER_LIMITS,
+  type AdvanceSource, type BaseSnapshotKeyParts, type BaseSnapshots, type LogFields,
+} from "./base-snapshots.ts";
 import { queuedHead } from "./queue-head.ts";
 import { teeToFile, type SharedArchives } from "./shared-archives.ts";
 
@@ -1040,7 +1044,17 @@ export interface BaseArchiveLoadOptions {
   readonly policy?: Policy;
   /** Parsed-record cache used only for base-tree loads/advances (serialized under the write mutex). */
   readonly records?: RecordCache;
+  /** The dedicated writer: never advance an older snapshot, so every stored one comes from a full build. */
+  readonly fullBuild?: boolean;
 }
+
+/** Asks for a dedicated writer of `sha`, or with `compare` for a comparison of an advance to it. */
+export type SnapshotWriterRequest = (sha: string, requestedBy: string, compare?: boolean) => Promise<void>;
+
+/** An advance stops loading after this long, so a fallback build still has most of the invocation. */
+export const ADVANCE_LOAD_BUDGET_MS = 120_000;
+/** A comparison starts its next stage (a restore, a digest or a validation) only with this much time left. */
+export const COMPARE_STAGE_MIN_MS = 150_000;
 
 interface BaseArchiveEntry {
   sha: string;
@@ -1054,6 +1068,12 @@ interface PendingSnapshotWrite {
   entry: BaseArchiveEntry;
   /** The record cache's entries right after the build (the run's head trees change the cache afterwards). */
   table: LeanRecordTable;
+}
+
+/** A base advanced from an older snapshot: only a dedicated writer may store it, from a full build of its own. */
+interface PendingSnapshotRefresh {
+  entry: BaseArchiveEntry;
+  table?: undefined;
 }
 
 let exposedGc: (() => void) | null | undefined;
@@ -1084,8 +1104,8 @@ export class BaseArchiveCache {
   private writeQueue: Promise<void> = Promise.resolve();
   private closed = false;
   private snapshots: BaseSnapshots | undefined;
-  private requestWriter: ((sha: string, requestedBy: string) => Promise<void>) | undefined;
-  private pendingWrite: PendingSnapshotWrite | undefined;
+  private requestWriter: SnapshotWriterRequest | undefined;
+  private pendingWrite: PendingSnapshotWrite | PendingSnapshotRefresh | undefined;
 
   /**
    * `collectGarbage` runs a full collection and returns whether it could. `log` gets the `hygiene.base-reload-*`
@@ -1101,7 +1121,7 @@ export class BaseArchiveCache {
    * every full load builds, as before. With `requestWriter` (production: an async invoke of this function), a base a
    * PR run built is stored by a dedicated writer (`buildAndWriteSnapshot`) instead of by the PR run itself.
    */
-  useSnapshots(snapshots: BaseSnapshots | undefined, requestWriter?: (sha: string, requestedBy: string) => Promise<void>): void {
+  useSnapshots(snapshots: BaseSnapshots | undefined, requestWriter?: SnapshotWriterRequest): void {
     this.snapshots = snapshots;
     this.requestWriter = requestWriter;
   }
@@ -1313,6 +1333,7 @@ export class BaseArchiveCache {
       checkout.seal();
       const entry: BaseArchiveEntry = { sha, checkout };
       let built = false;
+      let refresh = false;
       try {
         if (opts.policy) {
           // A 600 s timeout never reaches `hygiene.done`, so this line is the only record of how the reload got here.
@@ -1326,10 +1347,11 @@ export class BaseArchiveCache {
             ...(times ? baseReloadProgress(times) : {}),
             rss_mb: Math.round(process.memoryUsage.rss() / 2 ** 20),
           }));
-          if (!(await this.prepareFromSnapshot(entry, opts, times))) {
+          const prepared = await this.prepareFromSnapshot(entry, opts, times);
+          if (!prepared) {
             this.ensurePrepared(entry, opts, times);
             built = true;
-          }
+          } else refresh = prepared === "refresh";
           this.progress("hygiene.base-reload-prepared", () => ({
             base_sha: sha,
             advance_outcome: reloadOutcome,
@@ -1359,6 +1381,8 @@ export class BaseArchiveCache {
       this.entry = entry;
       if (built && this.snapshots?.settings.write && opts.records instanceof LeanRecordCache && entry.snapshot && entry.baseIndex) {
         this.pendingWrite = { entry, table: opts.records.exportTable() };
+      } else if (refresh && this.requestWriter && this.snapshots?.settings.write) {
+        this.pendingWrite = { entry };
       }
       return this.view(entry);
     });
@@ -1389,9 +1413,10 @@ export class BaseArchiveCache {
    * - shadow (sampled): restore the stored snapshot, compare its digest, drop it and collect garbage, so the build
    *   that follows never runs beside a restored graph. Returns false.
    * - enforce: restore it into `entry` and the record cache instead of building. Returns true when it did; on any
-   *   failure nothing of the restore is kept, the reason is logged and the caller builds.
+   *   failure nothing of the restore is kept, the reason is logged and the caller builds. With no snapshot of this
+   *   commit and HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE=enforce, a cold load advances the newest older one.
    */
-  private async prepareFromSnapshot(entry: BaseArchiveEntry, opts: BaseArchiveLoadOptions, times?: StepTimes): Promise<boolean> {
+  private async prepareFromSnapshot(entry: BaseArchiveEntry, opts: BaseArchiveLoadOptions, times?: StepTimes): Promise<boolean | "refresh"> {
     const s = this.snapshots;
     if (!s || s.mode === "off") return false;
     const parts = this.snapshotParts(entry.sha, opts);
@@ -1422,6 +1447,8 @@ export class BaseArchiveCache {
         if (!(await s.exists(parts))) {
           s.emit("restore", "miss", { reason: "not-found", base_sha: entry.sha, ms: Math.round(performance.now() - t0) });
           times?.note("base_snapshot", "miss");
+          // The build reuses these records in about the time a restore and an advance take, and keeps them on failure.
+          if (s.advanceMode === "enforce" && !opts.fullBuild) s.emit("advance", "skipped", { reason: "warm-cache", base_sha: entry.sha, cached: records.size });
           return false;
         }
         const cached = records.size;
@@ -1433,7 +1460,8 @@ export class BaseArchiveCache {
       if (!r) {
         s.emit("restore", "miss", { reason: "not-found", base_sha: entry.sha, ms: Math.round(performance.now() - t0) });
         times?.note("base_snapshot", "miss");
-        return false;
+        if (s.advanceMode !== "enforce" || opts.fullBuild) return false;
+        return await this.prepareFromOlderSnapshot(s, parts, entry, opts.policy!, records, times);
       }
       if (this.closed) {
         r.restored.spool.close();
@@ -1470,6 +1498,181 @@ export class BaseArchiveCache {
   }
 
   /**
+   * Enforce, on a cold load: restore the newest snapshot of another commit and advance it to `entry`'s tree
+   * (base-snapshot-advance.ts). "refresh" when the result moved forward and a newer snapshot is worth storing. On any
+   * failure the caller builds. Never rejects.
+   */
+  private async prepareFromOlderSnapshot(
+    s: BaseSnapshots, parts: BaseSnapshotKeyParts, entry: BaseArchiveEntry, policy: Policy, records: LeanRecordCache, times?: StepTimes,
+  ): Promise<boolean | "refresh"> {
+    const t0 = performance.now();
+    const source = await s.advanceSource(parts);
+    if (!source) return false;
+    const fields: LogFields = { base_sha: entry.sha, source_sha: source.parts.sha, source_age_ms: s.ageMs(source.storedAt) };
+    // In its own frame, so that nothing of a failed advance is reachable when memory is reclaimed below.
+    const attempt = async (): Promise<boolean | "refresh"> => {
+      const root = entry.checkout.root;
+      const t1 = performance.now();
+      const r = await s.restore(source.parts, root, records);
+      if (!r) throw new BaseSnapshotError("not-found");
+      fields.restore_ms = Math.round(performance.now() - t1);
+      fields.bytes = r.bytes;
+      try {
+        if (this.closed) throw new BaseSnapshotError("closed");
+        records.adopt(r.restored.table, r.restored.spool);
+      } catch (e) {
+        r.restored.spool.close();
+        throw e;
+      }
+      const stopAt = performance.now() + Math.min(ADVANCE_LOAD_BUDGET_MS, s.remainingMs() - DEADLINE_RESERVE_MS);
+      const adv = advanceRestoredBase(r.restored, root, entry.checkout, records, policy, {
+        maxDelta: s.settings.advance!.maxDelta,
+        checkpoint: () => {
+          if (performance.now() > stopAt) throw new BaseSnapshotError("advance-timeout");
+        },
+      });
+      if (!this.matchesPolicy(adv.baseIndex, policy)) throw new BaseSnapshotError("policy-mismatch");
+      entry.snapshot = adv.snapshot;
+      entry.baseIndex = adv.baseIndex;
+      Object.assign(fields, { load_ms: Math.round(adv.loadMs), index_ms: Math.round(adv.indexMs), changed: adv.changed.size, deleted: adv.deleted.size });
+      // Mostly deletions: the target is behind the source, and storing it would move the newest snapshot back.
+      return adv.changed.size > 0 && adv.changed.size >= adv.deleted.size ? "refresh" : true;
+    };
+    try {
+      const done = await attempt();
+      const ms = performance.now() - t0;
+      times?.add("base_snapshot_advance", ms);
+      times?.note("base_snapshot", "advanced");
+      s.emit("advance", "advanced", { ...fields, ms: Math.round(ms) });
+      return done;
+    } catch (e) {
+      const reason = snapshotFailureReason(e);
+      entry.snapshot = undefined;
+      entry.baseIndex = undefined;
+      // Records are keyed by content digest: past the delta limit or the time budget the build may reuse them, which
+      // saves most of its parsing. After anything unexpected it starts from nothing.
+      if (reason !== "delta-too-large" && reason !== "advance-timeout") records.clear();
+      s.emit("advance", "fallback", { ...fields, reason, ms: Math.round(performance.now() - t0) });
+      times?.note("base_snapshot", "advance-fallback");
+      this.reclaimMemory(times);
+      return false;
+    }
+  }
+
+  /**
+   * The dedicated comparison (a writer event with `compare_advance`): advance the snapshot stored before `sha`'s to
+   * `sha`, then compare the result with `sha`'s own snapshot, which a full build wrote. One base is in memory at a
+   * time. A mismatch stops enforce advances for this code and policy. Returns the outcome for the log.
+   */
+  async compareAdvance(
+    trees: HeadTrees,
+    sha: string,
+    opts: { policy: Policy; records: RecordCache },
+  ): Promise<string> {
+    const s = this.snapshots;
+    const limits = s?.settings.advance;
+    if (!s || !limits) return "advance-off";
+    const parts = this.snapshotParts(sha, opts);
+    if (!parts) return "no-lean-cache";
+    const records = opts.records as LeanRecordCache;
+    const t0 = performance.now();
+    const fields: LogFields = { base_sha: sha, advance_mode: limits.mode };
+    const finish = (outcome: string, extra: LogFields = {}) => {
+      s.emit("advance-compare", outcome, { ...fields, ...extra, ms: Math.round(performance.now() - t0) });
+      return outcome;
+    };
+    let source: AdvanceSource | string;
+    try {
+      source = await s.compareSource(parts);
+    } catch (e) {
+      return finish("error", { reason: `find:${snapshotFailureReason(e)}` });
+    }
+    if (typeof source === "string") return finish("skipped", { reason: source });
+    const from = source;
+    fields.source_sha = from.parts.sha;
+    await this.release(trees.times);
+    return this.serialize(async () => {
+      const drop = () => {
+        records.clear();
+        this.reclaimMemory(trees.times);
+      };
+      const stage = () => {
+        if (s.remainingMs() < COMPARE_STAGE_MIN_MS) throw new BaseSnapshotError("deadline");
+      };
+      const checkpoint = () => {
+        if (s.remainingMs() < DEADLINE_RESERVE_MS) throw new BaseSnapshotError("deadline");
+        if (s.rssMb() > WRITER_LIMITS.abortRssMb) throw new BaseSnapshotError("rss-during");
+      };
+      const day = new Date(Effect.runSync(Clock.currentTimeMillis)).toISOString().slice(0, 10);
+      let probe: string[] = [];
+      const measure = async (which: "advanced" | "reference", checkout: ArchiveCheckout): Promise<{ state: CanonicalDigest; probe: string } | undefined> => {
+        stage();
+        const t1 = performance.now();
+        const r = await s.restore(which === "advanced" ? from.parts : parts, checkout.root, records);
+        if (!r) throw new BaseSnapshotError("not-found");
+        fields[`${which}_restore_ms`] = Math.round(performance.now() - t1);
+        try {
+          let { snapshot, baseIndex, table } = r.restored;
+          if (which === "advanced") {
+            records.adopt(table, r.restored.spool);
+            const adv = advanceRestoredBase(r.restored, checkout.root, checkout, records, opts.policy, { maxDelta: limits.maxDelta, checkpoint });
+            ({ snapshot, baseIndex } = adv);
+            table = records.exportTable();
+            Object.assign(fields, { load_ms: Math.round(adv.loadMs), index_ms: Math.round(adv.indexMs), changed: adv.changed.size, deleted: adv.deleted.size });
+            if (adv.changed.size + adv.deleted.size === 0) return undefined;
+            probe = probePaths([...adv.changed, ...adv.deleted]);
+          }
+          fields[`${which}_rss_mb`] = s.rssMb();
+          stage();
+          const t2 = performance.now();
+          const state = canonicalDigest({ snapshot, baseIndex, table, spool: r.restored.spool }, opts.policy, checkpoint);
+          fields[`${which}_digest_ms`] = Math.round(performance.now() - t2);
+          stage();
+          const t3 = performance.now();
+          const p = probeDigest({ snapshot, baseIndex }, opts.policy, probe, day);
+          fields[`${which}_probe_ms`] = Math.round(performance.now() - t3);
+          fields[`${which}_issues`] = p.issues;
+          return { state, probe: p.digest };
+        } finally {
+          r.restored.spool.close();
+        }
+      };
+      drop();
+      let checkout: ArchiveCheckout | undefined;
+      try {
+        checkout = await Effect.runPromise(trees.loadBaseCheckoutEffect(sha));
+        if (!checkout.source) return finish("skipped", { reason: "spilled" });
+        checkout.seal();
+        const advanced = await measure("advanced", checkout);
+        if (!advanced) return finish("skipped", { reason: "no-delta" });
+        drop();
+        const reference = (await measure("reference", checkout))!;
+        const differ = differingSections(advanced.state, reference.state);
+        if (advanced.probe !== reference.probe) differ.push("validation");
+        const rate = reference.state.rateCurrent;
+        if (differ.length === 0 && fields.reference_issues === -1) return finish("error", { reason: "validation" });
+        if (differ.length === 0) return finish("match", { match: true, sections: Object.keys(reference.state.sections).length, rate_compared: rate });
+        let halted = true;
+        try {
+          await s.haltAdvances(parts);
+        } catch {
+          halted = false;
+        }
+        return finish("mismatch", { match: false, differ: differ.join(",").slice(0, 500), halted, rate_compared: rate });
+      } catch (e) {
+        const reason = snapshotFailureReason(e);
+        return finish(reason === "delta-too-large" || reason === "deadline" || reason === "rss-during" ? "skipped" : "error", { reason });
+      } finally {
+        if (checkout) {
+          checkout.close();
+          rmSync(checkout.root, { recursive: true, force: true });
+        }
+        drop();
+      }
+    });
+  }
+
+  /**
    * Stores the snapshot of the base this instance just built in full, if there is one to store. Called once the run's
    * gate result is posted, so it never delays a check. Waits for any load in progress and holds loads back while it
    * runs (it reads the graph). Never rejects: every outcome is a `hygiene.base-snapshot` line.
@@ -1487,6 +1690,12 @@ export class BaseArchiveCache {
         return;
       }
       const requestWriter = this.requestWriter;
+      if (!pending.table) {
+        if (!requestWriter) return;
+        const parts = s.keyParts(e.sha, e.baseIndex.linkTypesKey, e.baseIndex.followUpPolicyKey);
+        await s.requestRefresh(parts, () => requestWriter(e.sha, ctx.writer));
+        return;
+      }
       if (requestWriter) {
         const parts = s.keyParts(e.sha, e.baseIndex.linkTypesKey, e.baseIndex.followUpPolicyKey);
         await s.requestWrite(parts, () => requestWriter(e.sha, ctx.writer));
@@ -1530,12 +1739,12 @@ export class BaseArchiveCache {
         this.reclaimMemory(trees.times);
       });
     }
-    await Effect.runPromise(this.loadEffect(trees, sha, undefined, opts));
+    await Effect.runPromise(this.loadEffect(trees, sha, undefined, { ...opts, fullBuild: true }));
     const outcome = await this.serialize(async () => {
       let pending = this.pendingWrite;
       this.pendingWrite = undefined;
       let e = pending?.entry;
-      if (!pending || !e || this.closed || this.entry !== e || e.sha !== sha || !e.snapshot || !e.baseIndex) {
+      if (!pending?.table || !e || this.closed || this.entry !== e || e.sha !== sha || !e.snapshot || !e.baseIndex) {
         s.emit("skip", "skipped", { reason: "not-built", base_sha: sha });
         return "not-built";
       }
@@ -1558,6 +1767,8 @@ export class BaseArchiveCache {
     // The snapshot, index and checkout are unreachable now (the record cache keeps its records, as after `release`):
     // collect them before this instance's next event loads a base beside them.
     this.reclaimMemory(trees.times);
+    const requestWriter = this.requestWriter;
+    if (outcome === "stored" && requestWriter && s.advanceMode !== "off") await s.requestCompare(parts, () => requestWriter(sha, ctx.writer, true));
     return outcome;
   }
 

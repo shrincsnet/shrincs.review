@@ -272,6 +272,16 @@ variable "hygiene_base_snapshot_mode" {
   }
 }
 
+variable "hygiene_base_snapshot_advance_mode" {
+  description = "Advancing an older base snapshot in hygiene (infra/lambdas/hygiene/base-snapshot-advance.ts): off (default), shadow (after a writer stores a snapshot, a dedicated invocation advances the one before it and compares the two; the gate still builds) or enforce (a cold load with no snapshot of its own advances the newest one, and builds in full on any failure). Needs hygiene_base_snapshot_write; enforce also needs hygiene_base_snapshot_mode = enforce."
+  type        = string
+  default     = "off"
+  validation {
+    condition     = contains(["off", "shadow", "enforce"], var.hygiene_base_snapshot_advance_mode)
+    error_message = "hygiene_base_snapshot_advance_mode must be off, shadow or enforce."
+  }
+}
+
 variable "hygiene_base_snapshot_write" {
   description = "Whether hygiene stores snapshots of the bases it builds in full (HYGIENE_BASE_SNAPSHOT_WRITE): a PR run that built one sends hygiene an async request after its gate result is posted, and that dedicated writer invocation builds the base again and stores it. Also grants hygiene lambda:InvokeFunction on itself. Off by default."
   type        = bool

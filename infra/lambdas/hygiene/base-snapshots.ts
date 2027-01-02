@@ -30,9 +30,12 @@
 // whole serialized graph while it deserializes (under 4 GiB: MAX_PAYLOAD_BYTES), copies every typed array out of it
 // (CopyingDeserializer) and lets it go before the fix-ups. Writes and shadow restores stop short of the invocation's
 // timeout, and a restore never runs beside a warm record cache (adapters.ts `prepareFromSnapshot`).
+//
+// With HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE (off by default) a load may also start from another commit's snapshot:
+// base-snapshot-advance.ts. Its claims and its mismatch marker live under `base-snapshots/v<FORMAT>/advance/`.
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, createReadStream, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as v8 from "node:v8";
@@ -104,6 +107,19 @@ export const WRITER_LIMITS: WriteLimits = { maxRssMb: 9_000, abortRssMb: 9_900, 
 export const WRITER_REQUEST_WINDOW_MS = 30 * 60_000;
 /** The async event a PR run sends to its own function to have a base it built stored by a dedicated writer. */
 export const BASE_SNAPSHOT_WRITE_KIND = "hygiene.base-snapshot-write";
+/** Longest wait for a listing of stored snapshots before treating it as empty. */
+export const LIST_TIMEOUT_MS = 10_000;
+/** Most keys one listing reads (about 100 snapshots and a few hundred claim markers live in the bucket's 2 days). */
+export const LIST_LIMIT = 10_000;
+/**
+ * After an advance, at most one writer per window is asked to store a newer base, across all bases: four an hour,
+ * about what PR runs requested on 2027-01-01/02 (122 in 30 h). Without it, advances would stop every writer request.
+ */
+export const ADVANCE_REFRESH_WINDOW_MS = 15 * 60_000;
+/** At most one comparison of an advanced base with its stored snapshot per window. */
+export const ADVANCE_COMPARE_WINDOW_MS = { shadow: 30 * 60_000, enforce: 2 * 60 * 60_000 } as const;
+/** Most older snapshots whose header a comparison reads to find one with other content. */
+export const COMPARE_CANDIDATES = 6;
 const HEADER_MAGIC = "HBSNAPH1";
 const BODY_MAGIC = Buffer.from("HBSNAPB1", "latin1");
 const END_MAGIC = Buffer.from("HBSNAPE1", "latin1");
@@ -135,7 +151,28 @@ export interface BaseSnapshotSettings {
   readonly walkMaxCommits: number;
   /** Compression for new snapshots: zstd when this Node has it (auto), or forced. */
   readonly codec: "auto" | BaseSnapshotCodec;
+  /** Advancing an older snapshot (base-snapshot-advance.ts). Absent: off. */
+  readonly advance?: BaseSnapshotAdvanceSettings;
 }
+
+export interface BaseSnapshotAdvanceSettings {
+  /**
+   * shadow: a dedicated invocation advances an older snapshot to a base just stored and compares the result with that
+   * base's own snapshot; PR runs are unchanged. enforce: a cold load without a snapshot of its own advances the newest
+   * one, and comparisons go on less often. Enforce acts only while `mode` is enforce too.
+   */
+  readonly mode: "shadow" | "enforce";
+  /** Most records that may differ between the older snapshot and the target. */
+  readonly maxDelta: number;
+  /** Oldest snapshot, by the time it was stored, that may be advanced (ms). */
+  readonly maxAgeMs: number;
+}
+
+/**
+ * On 2027-01-01/02 consecutive snapshots differed in 0-3,611 files, a third of them in none, snapshots three hours
+ * apart in at most 3,611, and gaps between stored snapshots reached 4.5 h.
+ */
+export const DEFAULT_ADVANCE_LIMITS = { maxDelta: 5_000, maxAgeMs: 3 * 60 * 60_000 } as const;
 
 /** When a write may start and when one under way stops. PR runs use the settings; the dedicated writer WRITER_LIMITS. */
 export interface WriteLimits {
@@ -152,6 +189,11 @@ export interface BaseSnapshotWriteRequest {
   readonly kind: typeof BASE_SNAPSHOT_WRITE_KIND;
   readonly base_sha?: unknown;
   readonly requested_by?: unknown;
+  /**
+   * `true`: compare an advance to `base_sha` with its stored snapshot instead of writing. It rides on the writer's
+   * event so that an instance running older code finds the snapshot present and stops.
+   */
+  readonly compare_advance?: unknown;
 }
 
 export function isBaseSnapshotWriteRequest(e: unknown): e is BaseSnapshotWriteRequest {
@@ -176,6 +218,9 @@ export const BASE_SNAPSHOT_ENV = [
   "HYGIENE_BASE_SNAPSHOT_WALK_MAX_COMMITS",
   "HYGIENE_BASE_SNAPSHOT_CODEC",
   "HYGIENE_BASE_SNAPSHOT_BUILD_ID",
+  "HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE",
+  "HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_DELTA",
+  "HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_AGE_MS",
 ] as const;
 
 /**
@@ -238,6 +283,10 @@ export function baseSnapshotSettingsFromEnv(env: Record<string, string | undefin
   const write = rawWrite === "on" ? true : rawWrite === "off" ? false : (problems.push("HYGIENE_BASE_SNAPSHOT_WRITE"), false);
   const rawCodec = env.HYGIENE_BASE_SNAPSHOT_CODEC ?? "auto";
   const codec = rawCodec === "auto" || rawCodec === "zstd" || rawCodec === "gzip" ? rawCodec : (problems.push("HYGIENE_BASE_SNAPSHOT_CODEC"), "auto");
+  const rawAdvance = env.HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE || "off";
+  const advanceMode: BaseSnapshotMode = rawAdvance === "off" || rawAdvance === "shadow" || rawAdvance === "enforce" ? rawAdvance : (problems.push("HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE"), "off");
+  const maxDelta = bounded(env.HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_DELTA, DEFAULT_ADVANCE_LIMITS.maxDelta, 1, 100_000, problems, "HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_DELTA");
+  const maxAgeMs = bounded(env.HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_AGE_MS, DEFAULT_ADVANCE_LIMITS.maxAgeMs, 60_000, 48 * 60 * 60_000, problems, "HYGIENE_BASE_SNAPSHOT_ADVANCE_MAX_AGE_MS");
   return {
     settings: {
       mode,
@@ -249,6 +298,7 @@ export function baseSnapshotSettingsFromEnv(env: Record<string, string | undefin
       restoreTimeoutMs: bounded(env.HYGIENE_BASE_SNAPSHOT_RESTORE_TIMEOUT_MS, d.restoreTimeoutMs, 1_000, 900_000, problems, "HYGIENE_BASE_SNAPSHOT_RESTORE_TIMEOUT_MS"),
       walkMaxCommits: bounded(env.HYGIENE_BASE_SNAPSHOT_WALK_MAX_COMMITS, d.walkMaxCommits, 0, 1_000_000, problems, "HYGIENE_BASE_SNAPSHOT_WALK_MAX_COMMITS"),
       codec,
+      ...(advanceMode === "off" ? {} : { advance: { mode: advanceMode, maxDelta, maxAgeMs } }),
     },
     problems,
   };
@@ -295,6 +345,22 @@ export function baseSnapshotKey(k: BaseSnapshotKeyParts): string {
   if (!CODE_HASH.test(k.codeHash)) throw new Error("base snapshot: bad code hash");
   if (!HEX64.test(k.policyKeysHash)) throw new Error("base snapshot: bad policy hash");
   return `${BASE_SNAPSHOT_PREFIX}v${BASE_SNAPSHOT_FORMAT}/${k.sha}/${k.codeHash}/${k.policyKeysHash}.bin`;
+}
+
+/** The commit of a snapshot stored under `key` for the code and policy of `like`, or undefined for any other key. */
+export function siblingSnapshotSha(key: string, like: Pick<BaseSnapshotKeyParts, "codeHash" | "policyKeysHash">): string | undefined {
+  const prefix = `${BASE_SNAPSHOT_PREFIX}v${BASE_SNAPSHOT_FORMAT}/`;
+  const suffix = `/${like.codeHash}/${like.policyKeysHash}.bin`;
+  if (!key.startsWith(prefix) || !key.endsWith(suffix)) return undefined;
+  const sha = key.slice(prefix.length, key.length - suffix.length);
+  return SHA.test(sha) ? sha : undefined;
+}
+
+/** A stored snapshot of another commit, built by the same code under the same policy keys. */
+export interface AdvanceSource {
+  readonly parts: BaseSnapshotKeyParts;
+  /** Wall-clock ms at which it was stored. */
+  readonly storedAt: number;
 }
 
 // ---------------------------------------------------------------- errors
@@ -1389,9 +1455,11 @@ export interface BaseSnapshotStore {
   putFile(key: string, file: string, o?: { timeoutMs?: number }): Promise<"stored" | "present">;
   /** True for the one caller that claimed `key` in the window (default WRITE_CLAIM_WINDOW_MS) holding `now`. */
   claim(key: string, now: number, windowMs?: number): Promise<boolean>;
+  /** Keys under `prefix` with the wall-clock ms they were stored at. Without it no older snapshot is found. */
+  list?(prefix: string, limit: number): Promise<{ key: string; storedAt: number }[]>;
 }
 
-type SnapshotS3 = Pick<S3ObjectStoreEffect, "getStreamEffect" | "headEffect" | "putIfAbsentEffect">;
+type SnapshotS3 = Pick<S3ObjectStoreEffect, "getStreamEffect" | "headEffect" | "putIfAbsentEffect"> & Partial<Pick<S3ObjectStoreEffect, "listEffect">>;
 
 /**
  * The marker a claim on `key` creates for the window holding `now` (`<key>.claim-<window number>`). The window number is
@@ -1437,6 +1505,14 @@ export function s3BaseSnapshotStore(store: SnapshotS3, bucket: string): BaseSnap
     },
     claim: (key, now, windowMs) =>
       Effect.runPromise(store.putIfAbsentEffect(bucket, claimMarkerKey(key, now, windowMs), "", { contentType: "text/plain", contentLength: 0 })),
+    ...(store.listEffect
+      ? {
+          list: (prefix: string, limit: number) =>
+            Effect.runPromise(store.listEffect!(bucket, prefix, limit).pipe(
+              Effect.map((all) => all.flatMap((o) => (o.lastModified ? [{ key: o.key, storedAt: o.lastModified.getTime() }] : []))),
+            )),
+        }
+      : {}),
   };
 }
 
@@ -1470,6 +1546,20 @@ export function localDirBaseSnapshotStore(dir: string): BaseSnapshotStore {
         if ((e as { code?: string }).code === "EEXIST") return false;
         throw e;
       }
+    },
+    list: async (prefix, limit) => {
+      const top = path(prefix);
+      if (!existsSync(top)) return [];
+      const out: { key: string; storedAt: number }[] = [];
+      const visit = (d: string) => {
+        for (const e of readdirSync(d, { withFileTypes: true })) {
+          const p = join(d, e.name);
+          if (e.isDirectory()) visit(p);
+          else out.push({ key: relative(dir, p).split(sep).join("/"), storedAt: statSync(p).mtimeMs });
+        }
+      };
+      visit(top);
+      return out.sort((a, b) => (a.key < b.key ? -1 : 1)).slice(0, limit);
     },
   };
 }
@@ -1505,7 +1595,7 @@ export interface RestoredBase extends RestoredGraph {
 }
 
 /** Fields of a `hygiene.base-snapshot` line: numbers and short tokens only, never record contents. */
-type LogFields = Record<string, string | number | boolean | undefined>;
+export type LogFields = Record<string, string | number | boolean | undefined>;
 
 /**
  * One hygiene instance's view of the stored snapshots: key, restore, shadow check and write, each logging one
@@ -1572,7 +1662,7 @@ export class BaseSnapshots {
   }
 
   /** One `hygiene.base-snapshot` line. A logging failure never changes the run. */
-  emit(action: "write" | "restore" | "shadow" | "skip", outcome: string, fields: LogFields = {}): void {
+  emit(action: "write" | "restore" | "shadow" | "skip" | "advance" | "advance-compare", outcome: string, fields: LogFields = {}): void {
     try {
       this.log.info("hygiene.base-snapshot", { mode: this.settings.mode, action, outcome, rss_mb: this.rssMb(), ...fields });
     } catch {
@@ -1596,17 +1686,166 @@ export class BaseSnapshots {
   }
 
   /** Whether anything is stored under `key`; rejects when the store cannot say within EXISTS_TIMEOUT_MS. */
-  private async existsKey(key: string): Promise<boolean> {
+  private existsKey(key: string): Promise<boolean> {
+    return this.bounded(() => this.store.exists(key), EXISTS_TIMEOUT_MS, "exists");
+  }
+
+  private async bounded<T>(run: () => Promise<T>, ms: number, what: string): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        this.store.exists(key),
+        run(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new BaseSnapshotError("timeout", "exists")), EXISTS_TIMEOUT_MS);
+          timer = setTimeout(() => reject(new BaseSnapshotError("timeout", what)), ms);
         }),
       ]);
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  // ------------------------------------------------------------ advancing an older snapshot
+
+  get advanceMode(): BaseSnapshotMode {
+    return this.settings.advance?.mode ?? "off";
+  }
+
+  /** Wall-clock ms since `storedAt`. */
+  ageMs(storedAt: number): number {
+    return Math.max(0, Math.round(this.wallClock() - storedAt));
+  }
+
+  private marker(parts: BaseSnapshotKeyParts, name: string): string {
+    return `${BASE_SNAPSHOT_PREFIX}v${BASE_SNAPSHOT_FORMAT}/advance/${parts.codeHash}/${parts.policyKeysHash}.${name}`;
+  }
+
+  /** Stored snapshots for the code and policy of `parts`, newest first. */
+  private async siblings(parts: BaseSnapshotKeyParts): Promise<AdvanceSource[]> {
+    const store = this.store;
+    if (!store.list) throw new BaseSnapshotError("no-listing");
+    const listed = await this.bounded(() => store.list!(`${BASE_SNAPSHOT_PREFIX}v${BASE_SNAPSHOT_FORMAT}/`, LIST_LIMIT), LIST_TIMEOUT_MS, "list");
+    const out: AdvanceSource[] = [];
+    for (const o of listed) {
+      const sha = siblingSnapshotSha(o.key, parts);
+      if (sha !== undefined && Number.isFinite(o.storedAt)) out.push({ parts: { ...parts, sha }, storedAt: o.storedAt });
+    }
+    return out.sort((a, b) => b.storedAt - a.storedAt || (a.parts.sha < b.parts.sha ? -1 : 1));
+  }
+
+  /**
+   * Enforce: the newest snapshot stored within `maxAgeMs` that a load of `parts` may advance. Undefined (logged) when
+   * there is none, when a comparison found a mismatch for this code and policy, or when the store cannot say.
+   */
+  async advanceSource(parts: BaseSnapshotKeyParts): Promise<AdvanceSource | undefined> {
+    const limits = this.settings.advance;
+    if (limits?.mode !== "enforce") return undefined;
+    const t0 = this.now();
+    const miss = (reason: string) => {
+      this.emit("advance", "miss", { reason, base_sha: parts.sha, ms: Math.round(this.now() - t0) });
+      return undefined;
+    };
+    try {
+      const [all, halted] = await Promise.all([this.siblings(parts), this.existsKey(claimMarkerKey(this.marker(parts, "mismatch"), 0))]);
+      if (halted) return miss("halted");
+      const newest = all.find((c) => c.parts.sha !== parts.sha);
+      if (!newest) return miss("no-source");
+      if (this.ageMs(newest.storedAt) > limits.maxAgeMs) return miss("too-old");
+      return newest;
+    } catch (e) {
+      this.emit("advance", "fallback", { reason: `find:${snapshotFailureReason(e)}`, base_sha: parts.sha, ms: Math.round(this.now() - t0) });
+      return undefined;
+    }
+  }
+
+  /** What the header of `parts` says about its content; undefined when it cannot be read. */
+  private async contentMark(parts: BaseSnapshotKeyParts): Promise<string | undefined> {
+    let source: AsyncIterable<Uint8Array> | undefined;
+    let done = false;
+    try {
+      return await this.bounded(async () => {
+        source = await this.store.get(baseSnapshotKey(parts));
+        if (!source) return undefined;
+        if (done) {
+          closeSource(source);
+          return undefined;
+        }
+        const chunks: Uint8Array[] = [];
+        let n = 0;
+        for await (const c of source) {
+          chunks.push(c);
+          n += c.length;
+          if (n >= HEADER_BYTES) break;
+        }
+        const h = parseHeader(Buffer.concat(chunks), parts);
+        return `${h.digest}:${h.records}:${h.spoolBytes}`;
+      }, EXISTS_TIMEOUT_MS, "header");
+    } catch {
+      return undefined;
+    } finally {
+      done = true;
+      closeSource(source);
+    }
+  }
+
+  /**
+   * The snapshot a comparison advances to `parts`: the newest one stored before it, within `maxAgeMs` of it, that
+   * holds other content (commits outside the records leave the content as it was). A string says why there is none.
+   * Rejects when the store cannot list.
+   */
+  async compareSource(parts: BaseSnapshotKeyParts): Promise<AdvanceSource | string> {
+    const limits = this.settings.advance;
+    if (!limits) return "advance-off";
+    const all = await this.siblings(parts);
+    const at = all.findIndex((c) => c.parts.sha === parts.sha);
+    if (at < 0) return "not-found";
+    const before = all.slice(at + 1);
+    if (before.length === 0) return "no-source";
+    const near = before.filter((c) => all[at]!.storedAt - c.storedAt <= limits.maxAgeMs).slice(0, COMPARE_CANDIDATES);
+    if (near.length === 0) return "too-old";
+    const mark = await this.contentMark(parts);
+    for (const c of near) if (mark === undefined || (await this.contentMark(c.parts)) !== mark) return c;
+    return "no-delta";
+  }
+
+  /** A mismatch stops enforce advances for this code and policy while the marker lives (the bucket's 2 days). */
+  async haltAdvances(parts: BaseSnapshotKeyParts): Promise<void> {
+    await this.store.claim(this.marker(parts, "mismatch"), 0);
+  }
+
+  /** After an advance to `parts`: ask for a writer to store it, at most once per ADVANCE_REFRESH_WINDOW_MS overall. */
+  async requestRefresh(parts: BaseSnapshotKeyParts, send: () => Promise<void>): Promise<"requested" | "skipped" | "error"> {
+    if (!this.settings.write) return "skipped";
+    try {
+      if (!(await this.store.claim(this.marker(parts, "refresh"), this.wallClock(), ADVANCE_REFRESH_WINDOW_MS))) {
+        this.emit("skip", "skipped", { reason: "refresh-claimed", base_sha: parts.sha });
+        return "skipped";
+      }
+    } catch (e) {
+      this.emit("write", "error", { reason: `refresh:${snapshotFailureReason(e)}`, base_sha: parts.sha });
+      return "error";
+    }
+    return this.requestWrite(parts, send);
+  }
+
+  /** After `parts` was stored: ask for a comparison when there is an older snapshot to advance. Never throws. */
+  async requestCompare(parts: BaseSnapshotKeyParts, send: () => Promise<void>): Promise<"requested" | "skipped" | "error"> {
+    const limits = this.settings.advance;
+    if (!limits || !this.settings.write) return "skipped";
+    try {
+      const source = await this.compareSource(parts);
+      const skip = typeof source === "string"
+        ? source
+        : (await this.store.claim(this.marker(parts, "compare"), this.wallClock(), ADVANCE_COMPARE_WINDOW_MS[limits.mode])) ? undefined : "claimed";
+      if (skip) {
+        this.emit("advance-compare", "skipped", { reason: skip, base_sha: parts.sha });
+        return "skipped";
+      }
+      await send();
+      this.emit("advance-compare", "requested", { base_sha: parts.sha });
+      return "requested";
+    } catch (e) {
+      this.emit("advance-compare", "error", { reason: `request:${snapshotFailureReason(e)}`, base_sha: parts.sha });
+      return "error";
     }
   }
 

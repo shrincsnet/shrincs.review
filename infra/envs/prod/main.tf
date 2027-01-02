@@ -213,6 +213,7 @@ module "github_app_broker" {
 
   # Prebuilt base snapshots for hygiene (PR #265125). All off/null by default: the function's configuration is unchanged.
   hygiene_base_snapshot_mode             = var.hygiene_base_snapshot_mode
+  hygiene_base_snapshot_advance_mode     = var.hygiene_base_snapshot_advance_mode
   hygiene_base_snapshot_write            = var.hygiene_base_snapshot_write
   hygiene_base_snapshot_shadow_sample    = var.hygiene_base_snapshot_shadow_sample
   hygiene_base_snapshot_write_max_rss_mb = var.hygiene_base_snapshot_write_max_rss_mb

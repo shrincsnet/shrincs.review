@@ -69,6 +69,11 @@ describe("hygiene verification of merge group CI (ADR 0036)", () => {
     expect(broker).toMatch(/var\.hygiene_base_snapshot_write \? \{ HYGIENE_BASE_SNAPSHOT_WRITE = "on" \} : \{\}/);
     expect(broker).toMatch(/var\.hygiene_base_snapshot_write_max_rss_mb != null \? \{ HYGIENE_BASE_SNAPSHOT_WRITE_MAX_RSS_MB = tostring\(var\.hygiene_base_snapshot_write_max_rss_mb\) \} : \{\}/);
     expect(varDefault("modules/github-app-broker/variables.tf", "hygiene_base_snapshot_write_max_rss_mb")).toBe("null");
+    // Advancing older snapshots is off by default in the module and in prod, and needs no new grant.
+    expect(varDefault("modules/github-app-broker/variables.tf", "hygiene_base_snapshot_advance_mode")).toBe('"off"');
+    expect(varDefault("envs/prod/variables.tf", "hygiene_base_snapshot_advance_mode")).toBe('"off"');
+    expect(prod).toMatch(/hygiene_base_snapshot_advance_mode\s*=\s*var\.hygiene_base_snapshot_advance_mode/);
+    expect(broker).toMatch(/var\.hygiene_base_snapshot_advance_mode != "off" \? \{ HYGIENE_BASE_SNAPSHOT_ADVANCE_MODE = var\.hygiene_base_snapshot_advance_mode \} : \{\}/);
     expect(broker).toMatch(/each\.key == "hygiene" \? local\.hygiene_snapshot_env : \{\}/);
     // The dedicated snapshot writer: hygiene may invoke itself, and nothing else new, only while writes are on.
     expect(policy).toMatch(/var\.hygiene_base_snapshot_write \? \[\{ Sid = "BaseSnapshotWriter", Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_function\.fn\["hygiene"\]\.arn \}\] : \[\]/);
