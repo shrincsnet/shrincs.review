@@ -157,3 +157,19 @@ fn sweep_outage_grace_range_and_lease_reservations_cleanup_boundaries() {
         .unwrap();
     assert_eq!(remaining_res, vec!["RES-FRESH-DONE", "RES-PENDING"]);
 }
+
+/// Closing one PR looks up that PR's submissions by index. The condition it replaced, shared with the pass over all PRs,
+/// read every closing submission while holding the writer.
+#[test]
+fn closing_one_pr_finds_its_leases_by_index() {
+    let shared = open_db(None).unwrap();
+    let db = Db::hold(&shared);
+    let plan = |pr: Option<i64>| {
+        let sql = format!("EXPLAIN QUERY PLAN {}", shrincs_api::internal::closed_pr_leases_sql(pr.is_some()));
+        db.all::<(i64, i64, i64, String)>(&sql, [pr]).unwrap().into_iter().map(|r| r.3).collect::<Vec<_>>().join(" | ")
+    };
+    let one = plan(Some(1));
+    assert!(one.starts_with("SEARCH s USING INDEX submissions_pr_at (pr=?)"), "{one}");
+    assert!(!one.contains("SCAN"), "{one}");
+    assert!(plan(None).contains(" s "), "{}", plan(None));
+}

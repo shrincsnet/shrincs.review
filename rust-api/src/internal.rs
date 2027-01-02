@@ -239,6 +239,33 @@ pub struct ReleasedClosedPrLease {
     pub pr: i64,
 }
 
+/// The fulfilled leases that `release_fulfilled_leases_for_closed_prs` frees, for one PR (`?1`) or for all (`?1` is NULL).
+/// Each case has its own condition: with both joined by OR, SQLite read every closing submission for a single PR too.
+pub fn closed_pr_leases_sql(one_pr: bool) -> String {
+    let which = if one_pr { "s.pr = ?1 AND COALESCE(p.state, 'closed') = 'closed'" } else { "?1 IS NULL AND p.state = 'closed'" };
+    format!(
+        "SELECT DISTINCT l.id AS lease, l.task AS task, s.pr AS pr
+        FROM submissions s
+        JOIN leases l ON l.id = s.lease
+        JOIN tasks t ON t.id = l.task
+        LEFT JOIN prs p ON p.pr = s.pr
+        WHERE s.closing = 1 AND l.state = 'fulfilled'
+          AND t.base_state NOT IN ('done', 'retired')
+          AND {which}
+          AND NOT EXISTS (
+            SELECT 1 FROM misalignments m WHERE m.task_id = l.task AND m.state = 'verifying'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM submissions s2 LEFT JOIN prs p2 ON p2.pr = s2.pr
+            WHERE s2.lease = l.id AND s2.pr <> s.pr AND s2.closing = 1 AND COALESCE(p2.state, 'open') IN ('open', 'merged')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM prs p3 WHERE p3.lease = l.id AND p3.pr <> s.pr AND p3.state = 'merged'
+          )
+        ORDER BY l.id, s.pr DESC"
+    )
+}
+
 /// Release fulfilled leases whose closing pull request(s) all closed unmerged (policy/dispatch.yaml dispatch-5,
 /// issue #61850). Uses system release reason `no-progress` (never `submitted`, so same-task pick cooldown still
 /// applies and callers cannot loop claim -> open -> close). Skips verifying misalignment tasks (handled by
@@ -248,26 +275,7 @@ pub fn release_fulfilled_leases_for_closed_prs(ctx: &Ctx, pr: Option<i64>, reque
     let now = iso(now);
     ctx.db.tx(|| {
         let rows = ctx.db.all::<(String, String, i64)>(
-            "SELECT DISTINCT l.id AS lease, l.task AS task, s.pr AS pr
-             FROM submissions s
-             JOIN leases l ON l.id = s.lease
-             JOIN tasks t ON t.id = l.task
-             LEFT JOIN prs p ON p.pr = s.pr
-             WHERE s.closing = 1 AND l.state = 'fulfilled'
-               AND t.base_state NOT IN ('done', 'retired')
-               AND ((?1 IS NOT NULL AND s.pr = ?1 AND COALESCE(p.state, 'closed') = 'closed')
-                    OR (?1 IS NULL AND p.state = 'closed'))
-               AND NOT EXISTS (
-                 SELECT 1 FROM misalignments m WHERE m.task_id = l.task AND m.state = 'verifying'
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM submissions s2 LEFT JOIN prs p2 ON p2.pr = s2.pr
-                 WHERE s2.lease = l.id AND s2.pr <> s.pr AND s2.closing = 1 AND COALESCE(p2.state, 'open') IN ('open', 'merged')
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM prs p3 WHERE p3.lease = l.id AND p3.pr <> s.pr AND p3.state = 'merged'
-               )
-             ORDER BY l.id, s.pr DESC",
+            &closed_pr_leases_sql(pr.is_some()),
             [pr],
         )?;
         let mut released = vec![];
