@@ -1,4 +1,4 @@
-import { availableParallelism } from "node:os";
+import { availableParallelism, devNull } from "node:os";
 import { defineConfig } from "vitest/config";
 
 // With core.fsmonitor=true in ~/.gitconfig, every temp repo a test runs git in starts a detached
@@ -14,6 +14,29 @@ import { defineConfig } from "vitest/config";
     process.env.GIT_CONFIG_COUNT = String(count + 1);
   }
 }
+
+// Tests never use the AWS credentials of the machine running them. Workers and their children inherit this,
+// so a client that is not mocked fails to find credentials. Tests that need credentials pass fake ones.
+for (const name of [
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_SECURITY_TOKEN",
+  "AWS_PROFILE",
+  "AWS_DEFAULT_PROFILE",
+  "AWS_ROLE_ARN",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+  "AWS_BEARER_TOKEN_BEDROCK",
+]) {
+  delete process.env[name];
+}
+process.env.AWS_EC2_METADATA_DISABLED = "true";
+process.env.AWS_CONFIG_FILE = devNull;
+process.env.AWS_SHARED_CREDENTIALS_FILE = devNull;
 
 const ALL_INCLUDES = [
   "checker/test/**/*.test.ts",
