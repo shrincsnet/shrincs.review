@@ -1,0 +1,5 @@
+#!/bin/sh
+# stand-in for build/routine_mutants (arguments: cpu bits i n); FAIL=bits:how
+[ "$2:fails" = "$FAIL" ] && { echo "the code fails as it is"; exit 1; }   # routine_mutants.c:207
+[ "$2:crash" = "$FAIL" ] && kill -SEGV $$
+echo "survives: dropped: L$2: nop: 0x$3 90"; echo "10 tried, 1 left"
