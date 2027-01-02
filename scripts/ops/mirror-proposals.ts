@@ -67,6 +67,7 @@ import {
   synthesizeAndVerifyProposal,
   verifyBaselineTestCommand,
 } from "../../infra/mirror-patcher/src/sandbox.ts";
+import { ensureBaselinePreflight, triageAfterFailedPreflight } from "../../infra/mirror-patcher/src/preflight.ts";
 import { enrichFindingsWithPaths, runMirrorTriage } from "../../infra/mirror-patcher/src/triage.ts";
 import type { ProposalPlan, ScreenedFindingEntry, TriageBucket, VerifiedProposal } from "../../infra/mirror-patcher/src/types.ts";
 import {
@@ -905,14 +906,45 @@ async function processMirror(opts: {
     };
   }
 
+  const cacheDir = join(resolveCacheRoot(), mirror.key);
+  const ensureCacheDir = () => {
+    mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    chmodSync(cacheDir, 0o700);
+  };
+  const testCommand = mirror.patch_writer?.test_command ?? "true";
+  const effectiveTimeoutSec = mirror.patch_writer?.test_timeout_sec ?? args.testTimeoutSec;
+  const preflightOn = !args.skipPreflight && !args.dryRun && testCommand !== "true";
+  const runPreflight = (cloneDir: string) =>
+    ensureBaselinePreflight({
+      mirrorKey: mirror.key,
+      pinnedCommit,
+      testCommand,
+      cacheDir,
+      run: () => verifyBaselineTestCommand({ mirrorCloneDir: cloneDir, testCommand, cacheDir, timeoutMs: effectiveTimeoutSec * 1000 }),
+    });
+  let earlyCloneDir: string | undefined;
+  const earlyPreflight = preflightOn && !args.triageOnly && args.maxPrsPerMirror > 0
+    ? {
+        cacheDir,
+        pinnedCommit,
+        check: () => {
+          earlyCloneDir = prepareMirrorClone(mirror.mirror_repo, baseBranch);
+          ensureCacheDir();
+          runPreflight(earlyCloneDir);
+        },
+      }
+    : undefined;
+
   // Stage 1: 3-bucket consolidation triage via Bedrock
-  console.log(`[${mirror.key}] running Bedrock 3-bucket triage (${args.modelId}) on ${unscreened.length} findings...`);
-  const manifest = await runMirrorTriage({
-    mirror,
-    pinnedCommit,
-    findings: unscreened,
-    llmComplete,
-    existingSlugs,
+  const manifest = await triageAfterFailedPreflight(earlyPreflight, () => {
+    console.log(`[${mirror.key}] running Bedrock 3-bucket triage (${args.modelId}) on ${unscreened.length} findings...`);
+    return runMirrorTriage({
+      mirror,
+      pinnedCommit,
+      findings: unscreened,
+      llmComplete,
+      existingSlugs,
+    });
   });
 
   const prPlans = manifest.proposals.filter((p) => p.bucket === "draft_pr");
@@ -952,13 +984,9 @@ async function processMirror(opts: {
   }
 
   // Stage 2: Sandboxed patch synthesis & real test execution for Draft PR plans
-  const mirrorCloneDir = prepareMirrorClone(mirror.mirror_repo, baseBranch);
-  const cacheDir = join(resolveCacheRoot(), mirror.key);
-  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-  chmodSync(cacheDir, 0o700);
-  const testCommand = mirror.patch_writer?.test_command ?? "true";
+  const mirrorCloneDir = earlyCloneDir ?? prepareMirrorClone(mirror.mirror_repo, baseBranch);
+  ensureCacheDir();
   const docsTestCommand = mirror.patch_writer?.docs_test_command;
-  const effectiveTimeoutSec = mirror.patch_writer?.test_timeout_sec ?? args.testTimeoutSec;
   const maxFiles = mirror.patch_writer?.max_files ?? 12;
   const maxChangedLines = mirror.patch_writer?.max_changed_lines ?? 400;
 
@@ -976,25 +1004,7 @@ async function processMirror(opts: {
   const selectedPrPlans = prPlans.slice(0, args.maxPrsPerMirror);
 
   // Systemic baseline preflight: verify `test_command` compiles & passes on unmodified pinned `main` once per pinned commit.
-  if (selectedPrPlans.length > 0 && !args.skipPreflight && !args.dryRun && testCommand !== "true") {
-    const stampPath = join(cacheDir, `baseline-ok-${pinnedCommit.slice(0, 12)}.stamp`);
-    if (!existsSync(stampPath)) {
-      console.log(`[${mirror.key}] running baseline toolchain preflight on pinned main (${pinnedCommit.slice(0, 12)})...`);
-      const pre = verifyBaselineTestCommand({
-        mirrorCloneDir,
-        testCommand,
-        cacheDir,
-        timeoutMs: effectiveTimeoutSec * 1000,
-      });
-      if (!pre.passed) {
-        throw new Error(
-          `Baseline preflight failed for ${mirror.key} (\`${testCommand}\`, exit ${pre.exitCode}) — fix the repo's test_command or host toolchain before synthesizing PRs:\n${pre.output.slice(-800)}`,
-        );
-      }
-      writeFileSync(stampPath, `${new Date().toISOString()} exit=0 durationMs=${pre.durationMs}\n`, "utf8");
-      console.log(`[${mirror.key}] baseline preflight PASSED in ${(pre.durationMs / 1000).toFixed(1)}s`);
-    }
-  }
+  if (selectedPrPlans.length > 0 && preflightOn) runPreflight(mirrorCloneDir);
 
   for (const plan of selectedPrPlans) {
     const planFindings = plan.findingIds.map((id) => enrichedById.get(id)!).filter(Boolean);
