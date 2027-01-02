@@ -278,6 +278,10 @@ pub fn front_headers(app: &App, call: &Call) -> Res {
     if needs_session(call.route) && !raw.has("authorization") && !raw.has("cookie") {
         return Err(ApiError::bare(Category::Unauthenticated).into());
     }
+    if call.route.path == crate::ops_live::TRIAGE_TELEMETRY_PATH {
+        take_unauth(app, &app.content.read().policy, &app.secrets.read(), app.host.now(), &call.c, "triage_telemetry")?;
+        return crate::ops_live::check_triage_telemetry_headers(&call.c);
+    }
     http_internal::check_headers(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
 }
 
@@ -298,8 +302,11 @@ pub fn from_cache(app: &App, call: &mut Call) -> Res<Option<Reply>> {
     Ok(cached_reply(app, &public_cache_key(app, c), c).map(|r| finish(c, Ok(r))))
 }
 
-/// After the body, without a connection: the signature of a command to `/internal`.
+/// After the body, without a connection: the signature of a command to `/internal` or `/api/v1/ops/triage-telemetry`.
 pub fn check_signed(app: &App, call: &Call) -> Res {
+    if call.route.path == crate::ops_live::TRIAGE_TELEMETRY_PATH {
+        return crate::ops_live::check_triage_telemetry_envelope(app.host.now(), &call.c).map(drop);
+    }
     http_internal::check_signature(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
 }
 

@@ -11,6 +11,7 @@ pub const ROUTES: &[Route] = &[
     cached("/api/v1/snapshot/site", Lane::Write, snapshot_site),
     plain("GET", "/api/v1/status/live", Lane::Read, live_status),
     plain("GET", "/api/v1/ops/live", Lane::Read, ops_live),
+    plain("POST", crate::ops_live::TRIAGE_TELEMETRY_PATH, Lane::Write, ops_triage_telemetry),
     plain("GET", "/findings/:id", Lane::Read, intake),
     plain("GET", "/findings/:id/", Lane::Read, intake),
     plain("GET", "/findings/:id/index.html", Lane::Read, intake),
@@ -56,6 +57,11 @@ fn live_status(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
 fn ops_live(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
     public_read(ctx, c)?;
     Ok(Reply { body: ops_live_bytes(ctx)?, ..Reply::new(200, "application/json", "") }.header("cache-control", "no-store"))
+}
+
+fn ops_triage_telemetry(ctx: &Ctx, c: &TaskRequest) -> Res<Reply> {
+    Ok(Reply::json_reply(&crate::http_boundary::attempt(crate::ops_live::ingest_triage_telemetry(ctx, c))?)
+        .header("cache-control", "no-store"))
 }
 
 /// Intake HTML fallback (REQ-1211). CloudFront's origin-group fallback forwards the URI its viewer function already rewrote

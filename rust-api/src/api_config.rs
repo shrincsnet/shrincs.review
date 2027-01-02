@@ -107,6 +107,12 @@ pub struct LambdaSettings {
     pub keys: KeySource,
 }
 
+pub struct TriageStsSettings {
+    pub base: Base,
+    pub account_id: String,
+    pub role_name: String,
+}
+
 /// What the clients need. All None: the server reaches nothing.
 pub struct Outside {
     /// https://api.github.com
@@ -121,6 +127,8 @@ pub struct Outside {
     pub broker_reporter_mode: BrokerReporterMode,
     /// Where the stylesheet manifest of `/node/` pages is read every 60 s, with a conditional ETag (ADR 0050).
     pub ssr_assets: Option<SsrAssetsSource>,
+    /// Regional AWS STS verifier for `POST /api/v1/ops/triage-telemetry` (`shrincs-triage-box-role`).
+    pub triage_sts: Option<TriageStsSettings>,
     /// HTTPS_PROXY, NO_PROXY and their lower-case forms.
     pub proxy: HashMap<String, String>,
 }
@@ -192,9 +200,56 @@ fn outside(env: &Env) -> Result<Outside, String> {
         Some(_) => return Err("invalid environment variable BROKER_REPORTER_MODE".into()),
     };
     let ssr_assets = if real && env.get("SSR_ASSETS_POLL").is_none_or(|v| v != "0") { ssr_assets_source(env, ssr_metadata)? } else { None };
+    let triage_sts = triage_sts_settings(env, real)?;
     Ok(Outside {
-        github_api, github_downloads: base("GITHUB_DOWNLOAD_BASE", false)?, sign_in, lambda, broker, broker_reporter_mode, read_token: env.get("GITHUB_APP_READ_TOKEN").filter(|t| !t.is_empty()).cloned(), ssr_assets, proxy,
+        github_api, github_downloads: base("GITHUB_DOWNLOAD_BASE", false)?, sign_in, lambda, broker, broker_reporter_mode, read_token: env.get("GITHUB_APP_READ_TOKEN").filter(|t| !t.is_empty()).cloned(), ssr_assets, triage_sts, proxy,
     })
+}
+
+fn extract_iam_account_id(arn: &str) -> Option<String> {
+    let parts: Vec<&str> = arn.split(':').collect();
+    if parts.len() >= 6 && parts[0] == "arn" && parts[1] == "aws" && parts[4].len() == 12 && parts[4].bytes().all(|b| b.is_ascii_digit()) {
+        Some(parts[4].to_owned())
+    } else {
+        None
+    }
+}
+
+fn triage_sts_settings(env: &Env, real: bool) -> Result<Option<TriageStsSettings>, String> {
+    if env.get("TRIAGE_STS_ENABLED").is_some_and(|v| v == "0") {
+        return Ok(None);
+    }
+    let account_id = match env.get("TRIAGE_AWS_ACCOUNT_ID").filter(|v| !v.is_empty()) {
+        Some(raw) if raw.len() == 12 && raw.bytes().all(|b| b.is_ascii_digit()) => Some(raw.clone()),
+        Some(_) => return Err("invalid environment variable TRIAGE_AWS_ACCOUNT_ID".into()),
+        None => env.get("API_ROLE_ARN").and_then(|a| extract_iam_account_id(a)),
+    };
+    let role_name = env
+        .get("TRIAGE_ROLE_NAME")
+        .filter(|v| !v.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "shrincs-triage-box-role".into());
+    if !role_name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+        return Err("invalid environment variable TRIAGE_ROLE_NAME".into());
+    }
+    if let Some(explicit) = env.get("STS_BASE").filter(|v| !v.is_empty()) {
+        let base = Base::parse("STS_BASE", explicit, real, false)?;
+        let Some(account_id) = account_id else {
+            return Err("STS_BASE needs TRIAGE_AWS_ACCOUNT_ID or API_ROLE_ARN".into());
+        };
+        return Ok(Some(TriageStsSettings { base, account_id, role_name }));
+    }
+    let Some(account_id) = account_id.filter(|_| real) else {
+        return Ok(None);
+    };
+    let Some(region) = env.get("AWS_REGION").filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    if !region.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())) {
+        return Err("invalid environment variable AWS_REGION".into());
+    }
+    let base = Base::parse("STS_BASE", &format!("https://sts.{region}.amazonaws.com"), true, false)?;
+    Ok(Some(TriageStsSettings { base, account_id, role_name }))
 }
 
 /// With SITE_BUCKET (the API host): the manifest in the bucket, read with the role of the instance (or fixed keys). The host's egress

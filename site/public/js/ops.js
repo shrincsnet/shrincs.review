@@ -1236,14 +1236,80 @@
       if (reauth) reauth.hidden = false;
     }
 
-    // 1. Remediations ("Go merge the PR")
+    // 1. Remediations ("Go merge the PR") & live shrincs-triage-box worker status
     const rems = Array.isArray(adm.remediations) ? adm.remediations : [];
+    const tbox = adm.triage_box && typeof adm.triage_box === "object" ? adm.triage_box : null;
     const remWrap = $("[data-ops-remediations]");
     if (remWrap) {
+      const items = [];
+      if (tbox) {
+        const strip = el("li", "ops-triage-strip");
+        const top = el("div", "ops-rem-top");
+        const badges = el("div", "ops-rem-badges");
+        const isStale = Boolean(tbox.stale);
+        const stateLabel = isStale
+          ? "triage-box: heartbeat stale"
+          : tbox.state === "triaging"
+            ? "triage-box: actively triaging"
+            : "triage-box: online (idle · polling SQS)";
+        badges.append(
+          tag(stateLabel, isStale ? "state" : tbox.state === "triaging" ? "state" : "good"),
+          tag(`driver: ${tbox.primary_cli || "agy"}`, "neutral"),
+        );
+        if (tbox.worker_sha) {
+          badges.appendChild(tag(`worker ${String(tbox.worker_sha).slice(0, 8)}`, "neutral"));
+        }
+        top.appendChild(badges);
+        const b = tbox.budgets || {};
+        top.appendChild(
+          el(
+            "span",
+            "mono ops-sub-line",
+            `24h runs: alerts ${num(b.alert_runs_24h)}/${num(b.alert_cap ?? 10)} · mail ${num(b.mail_runs_24h)}/${num(b.mail_cap ?? 3)} · PRs ${num(b.prs_24h)}/${num(b.pr_cap ?? 5)}`,
+          ),
+        );
+        strip.appendChild(top);
+
+        if (tbox.active_incident && typeof tbox.active_incident === "object") {
+          const act = tbox.active_incident;
+          strip.appendChild(
+            el(
+              "p",
+              "ops-rem-title verbatim",
+              `Working on ${act.id}: ${act.title} (${act.queue || "alerts"} · ${act.cli || "agy"})`,
+            ),
+          );
+        }
+
+        const recent = Array.isArray(tbox.recent_incidents) ? tbox.recent_incidents : [];
+        if (recent.length > 0) {
+          const det = el("details", "ops-fold");
+          const sum = el("summary", "mono", `Recent triage-box runs (${num(recent.length)})`);
+          det.appendChild(sum);
+          const ul = el("ul", "plain ops-fold-list");
+          for (const inc of recent.slice(0, 8)) {
+            const row = el("li", "ops-limit-item");
+            const h = el("div", "ops-limit-head");
+            h.append(
+              el("span", "mono verbatim", `${inc.id} · ${inc.title}`),
+              tag(`${inc.status} (${inc.queue || "alerts"})`, inc.status === "pr_opened" ? "good" : "neutral"),
+            );
+            if (inc.pr_url && isSafeOpsHref(inc.pr_url)) {
+              h.appendChild(link(inc.pr_url, `PR #${inc.pr_number} →`, "btn ops-btn-sm"));
+            }
+            row.appendChild(h);
+            ul.appendChild(row);
+          }
+          det.appendChild(ul);
+          strip.appendChild(det);
+        }
+        items.push(strip);
+      }
+
       if (rems.length === 0) {
-        remWrap.replaceChildren(el("li", "muted", "No active shrincs-triage-box Draft PRs awaiting maintainer action."));
+        items.push(el("li", "muted", "No active shrincs-triage-box Draft PRs awaiting maintainer action."));
       } else {
-        remWrap.replaceChildren(
+        items.push(
           ...rems.map((r) => {
             if (r.ready_to_merge) {
               fireMaintainerAlert(
@@ -1308,6 +1374,7 @@
           }),
         );
       }
+      remWrap.replaceChildren(...items);
     }
 
     // 2. Alarms
@@ -1318,14 +1385,24 @@
         fireMaintainerAlert(`alarm:${a.id}:${a.updated_at}`, `ALARM: ${a.title || a.id}`, a.summary || a.component || "");
       }
     }
+    const trackedCw = Number(tbox?.tracked_alarms);
+    const totalTracked = Number.isFinite(trackedCw) && trackedCw > alarms.length ? trackedCw : alarms.length;
     setKids(
       "[data-ops-alarms-badge]",
-      tag(`${num(activeAlarms.length)} firing / ${num(alarms.length)} tracked`, activeAlarms.length > 0 ? "bad" : "good"),
+      tag(`${num(activeAlarms.length)} firing / ${num(totalTracked)} tracked`, activeAlarms.length > 0 ? "bad" : "good"),
     );
     const alWrap = $("[data-ops-alarms-list]");
     if (alWrap) {
       if (alarms.length === 0) {
-        alWrap.replaceChildren(el("p", "muted", "No alarm events ingested yet."));
+        alWrap.replaceChildren(
+          el(
+            "p",
+            "muted",
+            Number.isFinite(trackedCw) && trackedCw > 0
+              ? `All ${num(trackedCw)} shrincs-review-* CloudWatch alarms are OK (live sync from triage-box).`
+              : "No alarm events ingested yet.",
+          ),
+        );
       } else {
         const ul = el("ul", "plain");
         for (const a of alarms.slice(0, 12)) {
@@ -1353,7 +1430,7 @@
     const decoys = Array.isArray(tri.active_misalignment_decoys) ? tri.active_misalignment_decoys : [];
     const rl = adm.security_telemetry?.rate_limiters || {};
 
-    const totalMod = (qiCounts.pending_trusted || 0) + (qiCounts.pending_community || 0) + reports.length + unv.length;
+    const totalMod = (qiCounts.pending_trusted || 0) + (qiCounts.pending_community || 0) + reports.length;
     setKids("[data-ops-mod-badge]", tag(`${num(totalMod)} items`, totalMod > 0 ? "state" : "good"));
 
     const triWrap = $("[data-ops-admin-triage]");
@@ -1407,14 +1484,29 @@
       }
 
       if (unv.length > 0) {
-        for (const u of unv.slice(0, 3)) {
+        const fold = el("details", "ops-fold");
+        fold.appendChild(el("summary", "mono", `Suspicious agent declarations (${num(unv.length)})`));
+        const list = el("div", "ops-fold-list");
+        for (const u of unv.slice(0, 5)) {
           const box = el("div", "ops-limit-item");
           const top = el("div", "ops-limit-head");
-          top.append(el("span", "mono", `Unverified agent string on ${u.lease_id} (${u.holder_login})`));
+          top.append(el("span", "mono", `Suspicious agent string on ${u.lease_id} (${u.holder_login})`));
           if (v.fresh_for_mutations) {
-            const btn = el("button", "btn ops-btn-sm", "Revoke lease");
+            const btn = el("button", "btn ops-btn-sm", "Revoke…");
             btn.type = "button";
+            let armed = false;
             btn.addEventListener("click", async () => {
+              if (!armed) {
+                armed = true;
+                btn.textContent = "Confirm revoke";
+                setTimeout(() => {
+                  if (armed && !btn.disabled) {
+                    armed = false;
+                    btn.textContent = "Revoke…";
+                  }
+                }, 8000);
+                return;
+              }
               btn.disabled = true;
               try {
                 await postAdminJson(`/admin/leases/${encodeURIComponent(u.lease_id)}/revoke`, {
@@ -1435,8 +1527,10 @@
               `tool=${unwrapEnvelopeText(u.raw_tool)} · model=${unwrapEnvelopeText(u.raw_model)}`,
             ),
           );
-          nodes.push(box);
+          list.appendChild(box);
         }
+        fold.appendChild(list);
+        nodes.push(fold);
       }
       triWrap.replaceChildren(...nodes);
     }

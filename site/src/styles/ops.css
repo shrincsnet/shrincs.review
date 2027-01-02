@@ -558,4 +558,30 @@
   .ops-mt {
     margin-top: 16px;
   }
+  .ops-triage-strip {
+    padding: 12px 14px;
+    border: 1px solid var(--color-line);
+    border-radius: 2px;
+    background: var(--color-paper);
+  }
+  .ops-fold {
+    margin-top: 10px;
+    border: 1px solid var(--color-line);
+    border-radius: 2px;
+    background: var(--color-paper);
+  }
+  .ops-fold > summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 8px 12px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--color-muted);
+  }
+  .ops-fold-list {
+    display: grid;
+    gap: 8px;
+    padding: 0 12px 12px;
+  }
 }

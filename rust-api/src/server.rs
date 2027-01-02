@@ -74,6 +74,7 @@ pub struct Clients {
     issue_filer: Option<BrokerIssueFiler>,
     pull_reader: Option<GitHubPullReader>,
     reviewer: Option<Arc<Lambda>>,
+    triage_sts: Option<Arc<crate::aws::TriageSts>>,
     /// Set once the app exists. Weak: it holds the app, which holds this.
     content_sync: OnceLock<Weak<ContentSync>>,
 }
@@ -135,6 +136,34 @@ impl Clients {
             ("pullReader", _) => {
                 let Some(client) = &self.pull_reader else { return Err(NONE) };
                 return self.until_stop(client.call(function, args), || CallError::Pending);
+            }
+            ("sts", "verifyTriageCaller") => {
+                let (Some(sts), [amz_date, security_token, authorization, payload_sha256]) = (&self.triage_sts, args) else {
+                    return Err(NONE);
+                };
+                let (Some(d), Some(tok), Some(auth), Some(sha)) = (
+                    amz_date.as_str(),
+                    security_token.as_str(),
+                    authorization.as_str(),
+                    payload_sha256.as_str(),
+                ) else {
+                    return Err(CallError::Api(ApiError::new(Category::InvalidInput, "malformed-sts-arguments")));
+                };
+                let sts = sts.clone();
+                let (d, tok, auth, sha) = (d.to_owned(), tok.to_owned(), auth.to_owned(), sha.to_owned());
+                return self.until_stop(
+                    async move {
+                        sts.verify_caller(&d, &tok, &auth, &sha).await.map_err(|reason| {
+                            let cat = match reason {
+                                "sts-unreachable" => Category::Unavailable,
+                                "triage-role-not-authorized" => Category::NotEligible,
+                                _ => Category::Unauthenticated,
+                            };
+                            CallError::Api(ApiError::new(cat, reason))
+                        })
+                    },
+                    || CallError::Pending,
+                );
             }
             _ => return Err(NONE),
         }
@@ -889,6 +918,7 @@ fn clients(s: &mut Settings, stop: &Stop, hooks: &Hooks, log: &Log) -> Result<(C
         // Needs a read credential: anonymous reads are too few to spend here.
         pull_reader: read.clone().zip(api.clone()).map(|(credential, api)| GitHubPullReader { http: http.clone(), api, repo: repo.clone(), credential, timeout: GITHUB_TIMEOUT }),
         reviewer: lambda.filter(|_| s.auto_review.is_some()),
+        triage_sts: o.triage_sts.take().map(|t| Arc::new(crate::aws::TriageSts { http: http.clone(), base: t.base, account_id: t.account_id, role_name: t.role_name })),
     };
     let fetcher = api.map(|api| Arc::new(GitHubContentFetcher::new(http, api, &repo, read, Duration::from_secs(30))) as Arc<dyn crate::contentsync::ContentFetcher>);
     Ok((clients, fetcher))

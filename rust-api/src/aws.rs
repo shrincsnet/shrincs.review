@@ -248,9 +248,121 @@ fn service_error(status: u16, header: Option<String>, body: &[u8]) -> InvokeErro
     json!({ "name": name.unwrap_or("Unknown".into()), "message": field(&["message", "Message"]).unwrap_or("UnknownError".into()), "$metadata": metadata })
 }
 
+/// Verifies SigV4-signed `sts:GetCallerIdentity` proofs from `shrincs-triage-box` (`POST /api/v1/ops/triage-telemetry`),
+/// binding `x-shrincs-ops-sha256` (SHA-256 of the base64url telemetry body) inside STS's verified `SignedHeaders`.
+pub struct TriageSts {
+    pub http: Http,
+    /// `https://sts.<region>.amazonaws.com` (or loopback mock in tests).
+    pub base: Base,
+    pub account_id: String,
+    pub role_name: String,
+}
+
+pub const STS_GET_CALLER_IDENTITY_BODY: &str = "Action=GetCallerIdentity&Version=2011-06-15";
+
+fn extract_xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = start + xml[start..].find(&close)?;
+    Some(xml[start..end].trim())
+}
+
+pub fn parse_sts_caller_identity(text: &str) -> Option<(String, String)> {
+    if let (Some(acc), Some(arn)) = (extract_xml_tag(text, "Account"), extract_xml_tag(text, "Arn")) {
+        if !acc.is_empty() && !arn.is_empty() {
+            return Some((acc.to_owned(), arn.to_owned()));
+        }
+    }
+    let parsed = js::parse(text)?;
+    let res = parsed
+        .get("GetCallerIdentityResponse")
+        .and_then(|r| r.get("GetCallerIdentityResult"))
+        .unwrap_or(&parsed);
+    let acc = res.get("Account").and_then(Value::as_str)?.trim();
+    let arn = res.get("Arn").and_then(Value::as_str)?.trim();
+    (!acc.is_empty() && !arn.is_empty()).then(|| (acc.to_owned(), arn.to_owned()))
+}
+
+pub fn is_authorized_triage_role_arn(arn: &str, account_id: &str, role_name: &str) -> bool {
+    if account_id.len() != 12 || !account_id.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let prefix = format!("arn:aws:sts::{account_id}:assumed-role/{role_name}/i-");
+    let Some(instance_hex) = arn.strip_prefix(&prefix) else {
+        return false;
+    };
+    (8..=17).contains(&instance_hex.len())
+        && instance_hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+impl TriageSts {
+    pub async fn verify_caller(
+        &self,
+        amz_date: &str,
+        security_token: &str,
+        authorization: &str,
+        payload_sha256: &str,
+    ) -> Result<Value, &'static str> {
+        let req = self
+            .http
+            .request(Method::POST, &self.base.at("/"))
+            .header("content-type", "application/x-www-form-urlencoded; charset=utf-8")
+            .header("authorization", authorization)
+            .header("x-amz-date", amz_date)
+            .header("x-amz-security-token", security_token)
+            .header("x-shrincs-ops-sha256", payload_sha256)
+            .body(STS_GET_CALLER_IDENTITY_BODY);
+        let (status, body) = within(Duration::from_secs(5), async {
+            let resp = send(req).await?;
+            let status = resp.status().as_u16();
+            let bytes = read(resp).await?;
+            Ok::<_, Fault>((status, bytes))
+        })
+        .await
+        .map_err(|_| "sts-unreachable")?;
+        if status != 200 {
+            return Err("sts-signature-rejected");
+        }
+        let text = js::from_utf8(&body);
+        let Some((account, arn)) = parse_sts_caller_identity(&text) else {
+            return Err("sts-malformed-response");
+        };
+        if account != self.account_id || !is_authorized_triage_role_arn(&arn, &self.account_id, &self.role_name) {
+            return Err("triage-role-not-authorized");
+        }
+        Ok(json!({ "account": account, "arn": arn }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sts_caller_identity_parses_xml_and_json_and_enforces_exact_triage_role_arn() {
+        let xml = r#"<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <GetCallerIdentityResult>
+    <Arn>arn:aws:sts::097610387654:assumed-role/shrincs-triage-box-role/i-02bcd9f9d57a6306f</Arn>
+    <UserId>AROAEXAMPLE:i-02bcd9f9d57a6306f</UserId>
+    <Account>097610387654</Account>
+  </GetCallerIdentityResult>
+</GetCallerIdentityResponse>"#;
+        let (acc, arn) = parse_sts_caller_identity(xml).unwrap();
+        assert_eq!(acc, "097610387654");
+        assert!(is_authorized_triage_role_arn(&arn, "097610387654", "shrincs-triage-box-role"));
+        assert!(!is_authorized_triage_role_arn(&arn, "123456789012", "shrincs-triage-box-role"));
+        assert!(!is_authorized_triage_role_arn(
+            "arn:aws:sts::097610387654:assumed-role/shrincs-review-api-host/i-08e78e4645f998183",
+            "097610387654",
+            "shrincs-triage-box-role"
+        ));
+        assert!(!is_authorized_triage_role_arn(
+            "arn:aws:sts::097610387654:assumed-role/shrincs-triage-box-role/not-an-instance",
+            "097610387654",
+            "shrincs-triage-box-role"
+        ));
+    }
 
     /// The worked example of AWS's documentation ("GET iam ListUsers", 2015-08-30), with its published example keys.
     #[test]

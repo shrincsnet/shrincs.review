@@ -64,16 +64,27 @@ const ALARM_END: &str = "ops-alarm;";
 const REMEDIATION_PREFIX: &str = "ops-remediation:";
 const REMEDIATION_END: &str = "ops-remediation;";
 const LIMITS_META_KEY: &str = "ops-limits:latest";
+const TRIAGE_STATUS_META_KEY: &str = "ops-triage:status";
+pub const TRIAGE_TELEMETRY_PATH: &str = "/api/v1/ops/triage-telemetry";
+const TRIAGE_CLOCK_SKEW_MS: Ms = 5 * MIN;
+const TRIAGE_REPLAY_TTL_MS: Ms = 12 * MIN;
+const TRIAGE_REPLAY_CAP: usize = 2_048;
 
 // ---- Strict Zero-Leak Sanitizers ------------------------------------------------------------------------------------
 
-/// Strict identifier allowlist for declared `agent.tool` and `agent.model` on the public Battle Station.
-/// Rejects URLs (`://`), emails/handles (`@`), whitespace, HTML/quotes/backticks, path traversal (`..`), and control/non-ASCII chars.
+/// Identifier & human-readable display-name allowlist for declared `agent.tool` and `agent.model` on the public Battle Station.
+/// Allows normal display names like `"Gemini Carbon (High)"`, `"OpenCode CLI"`, and up to 96-char quantized model IDs
+/// while rejecting URLs (`://`), domains, emails/handles (`@`), HTML/quotes/backticks, path traversal (`..`),
+/// multi-word prose sentences (>4 spaces), and control/non-ASCII chars.
 pub fn sanitize_public_agent_token(raw: &str) -> String {
     static SAFE_TOKEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,63}$").unwrap());
+        LazyLock::new(|| Regex::new(r"^[A-Za-z0-9](?:[A-Za-z0-9._:/+() -]{0,94}[A-Za-z0-9._:/+)-])?$").unwrap());
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
+    if trimmed.is_empty()
+        || trimmed.len() > 96
+        || trimmed.contains("  ")
+        || trimmed.bytes().filter(|&b| b == b' ').count() > 4
+    {
         return "unverified-other".into();
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -86,11 +97,65 @@ pub fn sanitize_public_agent_token(raw: &str) -> String {
         || lower.starts_with("data:")
         || lower.starts_with("mailto:")
         || lower.contains("www.")
+        || lower.contains(".com")
+        || lower.contains(".example")
+        || lower.contains(".net")
+        || lower.contains(".org")
+        || lower.contains(".onion")
+        || lower.contains("ignore previous")
+        || lower.contains("system prompt")
+        || lower.contains("curl ")
+        || lower.contains("wget ")
         || !SAFE_TOKEN.is_match(trimmed)
     {
         return "unverified-other".into();
     }
     trimmed.to_owned()
+}
+
+/// Maintainer anti-abuse filter: flags ONLY genuinely suspicious / injection / phishing declarations
+/// (never empty strings or benign long/display-formatted contributor tool/model names).
+pub fn is_suspicious_agent_declaration(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.len() > 160 {
+        return true;
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '<'
+                    | '>'
+                    | '`'
+                    | ';'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202F}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FEFF}'
+            )
+    }) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.contains("://")
+        || trimmed.contains("..")
+        || trimmed.contains('@')
+        || trimmed.contains("$(")
+        || lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("mailto:")
+        || lower.contains("www.")
+        || lower.contains("ignore previous")
+        || lower.contains("ignore all")
+        || lower.contains("disregard previous")
+        || lower.contains("system prompt")
+        || lower.contains("curl ")
+        || lower.contains("wget ")
 }
 
 /// Strict GitHub login allowlist (including first-party `name[bot]` logins); falls back to numeric `u<id>`.
@@ -515,8 +580,313 @@ pub fn handle_ops_event(ctx: &Ctx, kind: &str, ev: &Object) -> Res<Value> {
             ctx.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [LIMITS_META_KEY, &js::stringify(&stored)])?;
             Ok(json!({ "recorded": true, "keys": clean.len() }))
         }
+        "ops.triage_status" => {
+            let Some(state) = ev.get("state").and_then(Value::as_str).filter(|s| matches!(*s, "idle" | "triaging")) else {
+                return invalid("state: idle | triaging");
+            };
+            let worker_sha = ev
+                .get("worker_sha")
+                .and_then(Value::as_str)
+                .filter(|s| (7..=40).contains(&s.len()) && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            let primary_cli = ev
+                .get("primary_cli")
+                .and_then(Value::as_str)
+                .filter(|s| matches!(*s, "agy" | "claude" | "codex"))
+                .unwrap_or("agy");
+            let b_obj = ev.get("budgets").and_then(Value::as_object);
+            let b_int = |k: &str, d: i64| b_obj.and_then(|o| js::integer(o.get(k))).filter(|&n| (0..=10_000).contains(&n)).unwrap_or(d);
+            let budgets = json!({
+                "alert_runs_24h": b_int("alert_runs_24h", 0),
+                "alert_cap": b_int("alert_cap", 10),
+                "mail_runs_24h": b_int("mail_runs_24h", 0),
+                "mail_cap": b_int("mail_cap", 3),
+                "prs_24h": b_int("prs_24h", 0),
+                "pr_cap": b_int("pr_cap", 5),
+            });
+            let active_incident = ev.get("active_incident").and_then(Value::as_object).and_then(|a| {
+                let id = a.get("id").and_then(Value::as_str).filter(|s| is_slug(s, 64))?;
+                let title = a.get("title").and_then(Value::as_str).map(|s| js::slice(s.trim(), 0, 200).into_owned()).filter(|s| !s.is_empty())?;
+                let queue = a.get("queue").and_then(Value::as_str).filter(|q| matches!(*q, "alerts" | "mail")).unwrap_or("alerts");
+                let trust_tier = a
+                    .get("trust_tier")
+                    .and_then(Value::as_str)
+                    .filter(|t| matches!(*t, "TRUSTED_ALERT" | "TRUSTED_AWS_MAIL" | "SECURITY_ESCALATE" | "UNTRUSTED_EXTERNAL_MAIL"))
+                    .unwrap_or("TRUSTED_ALERT");
+                let cli = a.get("cli").and_then(Value::as_str).filter(|s| is_slug(s, 32)).unwrap_or(primary_cli);
+                let started_at = a.get("started_at").and_then(Value::as_str).filter(|s| js::parse_date(s).is_some()).unwrap_or(&now);
+                Some(json!({
+                    "id": id,
+                    "queue": queue,
+                    "trust_tier": trust_tier,
+                    "title": title,
+                    "cli": cli,
+                    "started_at": started_at,
+                }))
+            });
+            let recent_incidents: Vec<Value> = ev
+                .get("recent_incidents")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .take(10)
+                        .filter_map(|item| {
+                            let o = item.as_object()?;
+                            let id = o.get("id").and_then(Value::as_str).filter(|s| is_slug(s, 64))?;
+                            let title = o
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .map(|s| js::slice(s.trim(), 0, 200).into_owned())
+                                .filter(|s| !s.is_empty())?;
+                            let queue = o.get("queue").and_then(Value::as_str).filter(|q| matches!(*q, "alerts" | "mail")).unwrap_or("alerts");
+                            let trust_tier = o
+                                .get("trust_tier")
+                                .and_then(Value::as_str)
+                                .filter(|t| matches!(*t, "TRUSTED_ALERT" | "TRUSTED_AWS_MAIL" | "SECURITY_ESCALATE" | "UNTRUSTED_EXTERNAL_MAIL"))
+                                .unwrap_or("TRUSTED_ALERT");
+                            let status = o.get("status").and_then(Value::as_str).filter(|s| is_slug(s, 32)).unwrap_or("completed");
+                            let pr_number = o.get("pr_number").and_then(|v| js::integer(Some(v))).filter(|&n| n > 0);
+                            let cli_used = o.get("cli_used").and_then(Value::as_str).filter(|s| is_slug(s, 32));
+                            let created_at = o.get("created_at").and_then(Value::as_str).filter(|s| js::parse_date(s).is_some()).unwrap_or(&now);
+                            Some(json!({
+                                "id": id,
+                                "queue": queue,
+                                "trust_tier": trust_tier,
+                                "status": status,
+                                "title": title,
+                                "pr_number": pr_number,
+                                "cli_used": cli_used,
+                                "created_at": created_at,
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tracked_alarms = ev
+                .get("tracked_alarms")
+                .and_then(|v| js::integer(Some(v)))
+                .filter(|&n| (0..=5_000).contains(&n));
+            let firing_alarms = ev
+                .get("firing_alarms")
+                .and_then(|v| js::integer(Some(v)))
+                .filter(|&n| (0..=5_000).contains(&n));
+
+            let stored = json!({
+                "state": state,
+                "worker_sha": worker_sha,
+                "primary_cli": primary_cli,
+                "budgets": budgets,
+                "active_incident": active_incident,
+                "recent_incidents": recent_incidents,
+                "tracked_alarms": tracked_alarms,
+                "firing_alarms": firing_alarms,
+                "updated_at": now,
+            });
+            ctx.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [TRIAGE_STATUS_META_KEY, &js::stringify(&stored)])?;
+            Ok(json!({ "recorded": true, "state": state }))
+        }
         _ => invalid(format!("unknown ops event {kind}")),
     }
+}
+
+// ---- STS-Authenticated `shrincs-triage-box` Telemetry Ingestion (`POST /api/v1/ops/triage-telemetry`) ---------------
+
+pub struct VerifiedTriageEnvelope {
+    pub amz_date: String,
+    pub security_token: String,
+    pub authorization: String,
+    pub payload_sha256: String,
+    pub events: Vec<Object>,
+}
+
+#[derive(Default)]
+struct TriageReplayCache {
+    seen: Mutex<HashMap<String, Ms>>,
+}
+
+impl TriageReplayCache {
+    fn check_seen(&self, key: &str, now: Ms) -> bool {
+        let mut map = self.seen.lock();
+        map.retain(|_, exp| *exp > now);
+        map.contains_key(key)
+    }
+
+    fn insert(&self, key: String, now: Ms) {
+        let mut map = self.seen.lock();
+        map.retain(|_, exp| *exp > now);
+        if map.len() >= TRIAGE_REPLAY_CAP {
+            if let Some(oldest) = map.iter().min_by_key(|(_, exp)| **exp).map(|(k, _)| k.clone()) {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(key, now + TRIAGE_REPLAY_TTL_MS);
+    }
+}
+
+fn decode_b64url_utf8(raw: &str, max_decoded_len: usize) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('=');
+    if trimmed.is_empty() || trimmed.len() > max_decoded_len * 2 {
+        return None;
+    }
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, trimmed).ok()?;
+    if bytes.is_empty() || bytes.len() > max_decoded_len {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn parse_amz_date_ms(amz_date: &str) -> Option<Ms> {
+    if amz_date.len() != 16 || !amz_date.ends_with('Z') || amz_date.as_bytes()[8] != b'T' {
+        return None;
+    }
+    let iso_str = format!(
+        "{}-{}-{}T{}:{}:{}.000Z",
+        &amz_date[0..4],
+        &amz_date[4..6],
+        &amz_date[6..8],
+        &amz_date[9..11],
+        &amz_date[11..13],
+        &amz_date[13..15],
+    );
+    js::parse_date(&iso_str)
+}
+
+pub fn check_triage_telemetry_headers(c: &crate::http_boundary::TaskRequest) -> Res {
+    if c.header("x-shrincs-triage-sts").as_deref() != Some("v1") {
+        return fail(Category::Unauthenticated, "missing-triage-sts-header");
+    }
+    Ok(())
+}
+
+pub fn check_triage_telemetry_envelope(
+    now_ms: Ms,
+    c: &crate::http_boundary::TaskRequest,
+) -> Res<VerifiedTriageEnvelope> {
+    static SIGV4_STS_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^AWS4-HMAC-SHA256 Credential=[A-Z0-9]{16,128}/[0-9]{8}/[a-z0-9-]+/sts/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-shrincs-ops-sha256, Signature=[0-9a-f]{64}$")
+            .unwrap()
+    });
+    let raw_bytes = crate::http_boundary::read_body(c, crate::http_boundary::PUBLIC_BODY_LIMIT)?;
+    let outer = crate::http_boundary::parse_json_object(&raw_bytes)?;
+
+    let Some(amz_date) = outer.get("amz_date").and_then(Value::as_str) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-envelope");
+    };
+    let Some(at_ms) = parse_amz_date_ms(amz_date) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-date");
+    };
+    if (now_ms - at_ms).abs() > TRIAGE_CLOCK_SKEW_MS {
+        return fail(Category::Unauthenticated, "expired-triage-sts-signature");
+    }
+
+    let Some(sec_b64) = outer.get("security_token_b64").and_then(Value::as_str) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-envelope");
+    };
+    let Some(security_token) = decode_b64url_utf8(sec_b64, 4_096).filter(|s| {
+        (16..=4_096).contains(&s.len()) && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    }) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-token");
+    };
+
+    let Some(auth_b64) = outer.get("authorization_b64").and_then(Value::as_str) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-envelope");
+    };
+    let Some(authorization) = decode_b64url_utf8(auth_b64, 1_024).filter(|a| SIGV4_STS_RE.is_match(a)) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-authorization");
+    };
+
+    let Some(payload_b64) = outer.get("payload_b64").and_then(Value::as_str) else {
+        return fail(Category::Unauthenticated, "malformed-triage-sts-envelope");
+    };
+    let Some(payload_json) = decode_b64url_utf8(payload_b64, 49_152) else {
+        return invalid("payload_b64");
+    };
+    let Some(Value::Object(inner)) = js::parse(&payload_json) else {
+        return invalid("payload_b64 must decode to JSON object");
+    };
+    let Some(raw_events) = inner.get("events").and_then(Value::as_array) else {
+        return invalid("events must be a non-empty array");
+    };
+    if raw_events.is_empty() || raw_events.len() > 32 {
+        return invalid("events length must be 1..=32");
+    }
+    let mut events = Vec::with_capacity(raw_events.len());
+    for item in raw_events {
+        let Some(ev_obj) = item.as_object() else {
+            return invalid("each event must be an object");
+        };
+        let Some(kind) = ev_obj.get("type").and_then(Value::as_str) else {
+            return invalid("event.type required");
+        };
+        match kind {
+            "ops.alarm" => {
+                // Blast-radius invariant: triage-box can NEVER write to public `/api/v1/ops/live`.
+                let tier = ev_obj.get("tier").and_then(Value::as_str).unwrap_or("");
+                if !matches!(tier, "admin_operational" | "admin_security") {
+                    return invalid("triage-telemetry ops.alarm tier must be admin_operational or admin_security");
+                }
+            }
+            "ops.remediation" | "ops.triage_status" => {}
+            _ => return fail(Category::NotEligible, "event-type-not-allowed-for-triage-role"),
+        }
+        events.push(ev_obj.clone());
+    }
+
+    Ok(VerifiedTriageEnvelope {
+        amz_date: amz_date.to_owned(),
+        security_token,
+        authorization,
+        payload_sha256: sha256(payload_b64),
+        events,
+    })
+}
+
+pub fn ingest_triage_telemetry(ctx: &Ctx, c: &crate::http_boundary::TaskRequest) -> Res<Value> {
+    check_triage_telemetry_headers(c)?;
+    let now = ctx.now();
+    let env = check_triage_telemetry_envelope(now, c)?;
+    let replay_key = sha256(format!("{}:{}:{}", env.amz_date, env.payload_sha256, env.authorization));
+    let cache = ctx.app.state.get(TriageReplayCache::default);
+    if cache.check_seen(&replay_key, now) {
+        return fail(Category::IdempotencyConflict, "duplicate-delivery");
+    }
+
+    let caller = match ctx.try_call(
+        "sts",
+        "verifyTriageCaller",
+        &[
+            env.amz_date.clone().into(),
+            env.security_token.into(),
+            env.authorization.into(),
+            env.payload_sha256.into(),
+        ],
+    )? {
+        Ok(v) => v,
+        Err(crate::context::CallError::Api(e)) => return Err(e.into()),
+        Err(crate::context::CallError::NotPorted(_)) => {
+            return fail(Category::Unavailable, "triage-sts-unconfigured");
+        }
+        Err(_) => return fail(Category::Unavailable, "sts-verification-unavailable"),
+    };
+
+    if cache.check_seen(&replay_key, ctx.now()) {
+        return fail(Category::IdempotencyConflict, "duplicate-delivery");
+    }
+
+    let recorded = ctx.db.tx(|| {
+        let mut count = 0usize;
+        for ev in &env.events {
+            let kind = ev.get("type").and_then(Value::as_str).unwrap_or("");
+            handle_ops_event(ctx, kind, ev)?;
+            count += 1;
+        }
+        Ok(count)
+    })?;
+    cache.insert(replay_key, ctx.now());
+    Ok(json!({
+        "ok": true,
+        "recorded": recorded,
+        "caller_arn": caller.get("arn").cloned().unwrap_or(Value::Null),
+    }))
 }
 
 // ---- Capacity Runway ("Doom Clock" from `scripts/ops/limits-register.json`) -----------------------------------------
@@ -1700,8 +2070,7 @@ pub fn build_admin_ops_live(ctx: &Ctx, viewer: MaintainerViewer) -> Res<Value> {
             let a = parse_json_or(&agent_raw, json!({}));
             let tool = a.get("tool").and_then(Value::as_str).unwrap_or("");
             let model = a.get("model").and_then(Value::as_str).unwrap_or("");
-            let flagged = sanitize_public_agent_token(tool) == "unverified-other"
-                || sanitize_public_agent_token(model) == "unverified-other";
+            let flagged = is_suspicious_agent_declaration(tool) || is_suspicious_agent_declaration(model);
             flagged.then(|| {
                 json!({
                     "lease_id": lease_id,
@@ -1715,13 +2084,32 @@ pub fn build_admin_ops_live(ctx: &Ctx, viewer: MaintainerViewer) -> Res<Value> {
         })
         .collect();
 
+    let triage_box: Value = ctx
+        .db
+        .get::<String>("SELECT value FROM meta WHERE key = ?", [TRIAGE_STATUS_META_KEY])?
+        .map(|raw| {
+            let mut v = parse_json(Some(&raw));
+            let age_s = age_seconds(now, v.get("updated_at").and_then(Value::as_str));
+            if let Some(mut recent) = v.get("recent_incidents").and_then(Value::as_array).cloned() {
+                for item in &mut recent {
+                    if let Some(n) = item.get("pr_number").and_then(Value::as_i64).filter(|&n| n > 0) {
+                        item["pr_url"] = format!("https://github.com/{}/pull/{n}", ctx.config.content_repo).into();
+                    }
+                }
+                v["recent_incidents"] = Value::Array(recent);
+            }
+            v["age_seconds"] = age_s.map_or(Value::Null, Value::from);
+            v["stale"] = Value::Bool(age_s.is_none_or(|s| s > 300));
+            v
+        })
+        .unwrap_or(Value::Null);
+
     let signins_1h = ctx.db.count(
         "SELECT COUNT(*) AS n FROM signin_addresses INDEXED BY signin_addresses_at WHERE at >= ?",
         [iso(now - HOUR)],
     )?;
     let mut rl = ops_telemetry::admin_rate_limiter_json(&ctx.app);
     rl["signins_1h"] = signins_1h.into();
-    let _ = age_seconds(now, Some(&now_iso));
     let _ = Args::default();
     let _ = stuck_state;
 
@@ -1736,6 +2124,7 @@ pub fn build_admin_ops_live(ctx: &Ctx, viewer: MaintainerViewer) -> Res<Value> {
         },
         "alarms": alarms,
         "remediations": remediations,
+        "triage_box": triage_box,
         "triage": {
             "question_intake": q_intake,
             "question_intake_held_count": q_held,
@@ -1757,10 +2146,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn public_agent_token_sanitizer_blocks_urls_injections_and_spaces() {
+    fn public_agent_token_sanitizer_allows_display_names_and_blocks_urls_or_injections() {
         assert_eq!(sanitize_public_agent_token("claude-code"), "claude-code");
         assert_eq!(sanitize_public_agent_token("openai/gpt-6.2-sol"), "openai/gpt-6.2-sol");
         assert_eq!(sanitize_public_agent_token("gemini-3.1-pro:high"), "gemini-3.1-pro:high");
+        assert_eq!(sanitize_public_agent_token("Gemini Carbon (High)"), "Gemini Carbon (High)");
+        assert_eq!(sanitize_public_agent_token("OpenCode CLI"), "OpenCode CLI");
+        assert_eq!(
+            sanitize_public_agent_token("Qwen3.8-27B-TurboFCFusion-GGUF-UD-Q5_K_XL-local-quantized-v2"),
+            "Qwen3.8-27B-TurboFCFusion-GGUF-UD-Q5_K_XL-local-quantized-v2"
+        );
+        for benign in [
+            "",
+            "Gemini Carbon (High)",
+            "Muse 2.5 Pro (Thinking)",
+            "Qwen3.8-27B-TurboFCFusion-GGUF-UD-Q5_K_XL-local-quantized-v2",
+            "local-model,v2",
+        ] {
+            assert!(!is_suspicious_agent_declaration(benign), "must NOT wake maintainer on {benign:?}");
+        }
         for malicious in [
             "",
             "https://evil-phish.example/login",
@@ -1778,6 +2182,12 @@ mod tests {
                 "unverified-other",
                 "must block {malicious:?}"
             );
+            if !malicious.is_empty() {
+                assert!(
+                    is_suspicious_agent_declaration(malicious),
+                    "maintainer moderation must catch {malicious:?}"
+                );
+            }
         }
     }
 
@@ -1829,8 +2239,21 @@ mod tests {
             }
         }
         impl Outbound for TestHost {
-            fn call(&self, _: &str, _: &str, _: &[Value]) -> Result<Value, CallError> {
-                unreachable!("no external network calls in ops_live")
+            fn call(&self, dep: &str, function: &str, args: &[Value]) -> Result<Value, CallError> {
+                if (dep, function) == ("sts", "verifyTriageCaller") {
+                    let tok = args.get(1).and_then(Value::as_str).unwrap_or("");
+                    if tok == "WRONG_ROLE_SESSION_TOKEN_0123456789" {
+                        return Err(CallError::Api(crate::util::ApiError::new(
+                            Category::NotEligible,
+                            "triage-role-not-authorized",
+                        )));
+                    }
+                    return Ok(json!({
+                        "account": "097610387654",
+                        "arn": "arn:aws:sts::097610387654:assumed-role/shrincs-triage-box-role/i-02bcd9f9d57a6306f",
+                    }));
+                }
+                unreachable!("unexpected external network call in ops_live: {dep}.{function}")
             }
         }
 
@@ -1951,7 +2374,7 @@ mod tests {
             ctx.db
                 .run(
                     "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at)
-                     VALUES ('LSE-900002', 'TASK-999001', 0, 777777, 'finding-review', '{\"tool\":\"claude-code\",\"model\":\"claude-opus-5-5\",\"autonomy\":\"supervised\"}', ?1, ?1, ?2, ?3, 'active', ?1)",
+                     VALUES ('LSE-900002', 'TASK-999001', 0, 777777, 'finding-review', '{\"tool\":\"antigravity\",\"model\":\"Gemini Carbon (High)\",\"autonomy\":\"supervised\"}', ?1, ?1, ?2, ?3, 'active', ?1)",
                     params![now_iso, exp_iso, hard_iso],
                 )
                 .unwrap();
@@ -2323,6 +2746,142 @@ mod tests {
             "MIS-000077"
         );
         assert_eq!(adm_json["triage"]["unverified_agent_declarations"].as_array().unwrap().len(), 1);
+
+        // ---- Assert STS-Authenticated `POST /api/v1/ops/triage-telemetry` Contract & Blast-Radius Caps ----
+        let b64 = |s: &str| crate::util::base64url(s.as_bytes());
+        let now_str = iso(NOW_MS.load(SeqCst));
+        let amz_date = format!("{}Z", now_str[..19].replace(['-', ':'], ""));
+        let valid_auth = format!(
+            "AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE012345678/{}/us-east-1/sts/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-shrincs-ops-sha256, Signature={}",
+            &amz_date[..8],
+            "a".repeat(64)
+        );
+        let telemetry_payload = json!({
+            "events": [
+                {
+                    "type": "ops.triage_status",
+                    "state": "triaging",
+                    "worker_sha": "f9c4a61cc56fbbb55ccabb925ec1f6980a1fdd25",
+                    "primary_cli": "agy",
+                    "tracked_alarms": 56,
+                    "firing_alarms": 1,
+                    "budgets": { "alert_runs_24h": 2, "alert_cap": 10, "mail_runs_24h": 1, "mail_cap": 3, "prs_24h": 1, "pr_cap": 5 },
+                    "active_incident": {
+                        "id": "alert-hygiene-01",
+                        "queue": "alerts",
+                        "trust_tier": "TRUSTED_ALERT",
+                        "title": "CloudWatch Alarm: shrincs-review-hygiene-timeouts",
+                        "cli": "agy",
+                        "started_at": now_str,
+                    },
+                    "recent_incidents": [
+                        {
+                            "id": "alert-prev-01",
+                            "queue": "alerts",
+                            "trust_tier": "TRUSTED_ALERT",
+                            "status": "pr_opened",
+                            "title": "Fix hygiene cursor",
+                            "pr_number": 276999,
+                            "cli_used": "agy+daybreak",
+                            "created_at": now_str,
+                        }
+                    ]
+                },
+                {
+                    "type": "ops.alarm",
+                    "id": "cw-hygiene-timeouts",
+                    "tier": "admin_operational",
+                    "state": "alarm",
+                    "component": "hygiene",
+                    "title": "shrincs-review-hygiene-timeouts",
+                    "summary": "1 datapoint >= 1.0"
+                }
+            ]
+        });
+
+        // Missing header -> 401 before body read.
+        assert_eq!(send("POST", TRIAGE_TELEMETRY_PATH, vec![], "{}").status, 401);
+
+        // Attempt to write `public_operational` from triage-box -> 400 (cannot pollute public /ops/live!).
+        let bad_public_env = js::stringify(&json!({
+            "amz_date": amz_date,
+            "security_token_b64": b64("VALID_SESSION_TOKEN_0123456789ABCDEF"),
+            "authorization_b64": b64(&valid_auth),
+            "payload_b64": b64(&js::stringify(&json!({
+                "events": [{ "type": "ops.alarm", "id": "pub-inject", "tier": "public_operational", "state": "alarm", "component": "api", "title": "Injected" }]
+            }))),
+        }));
+        assert_eq!(
+            send(
+                "POST",
+                TRIAGE_TELEMETRY_PATH,
+                vec![("content-type", "application/json".into()), ("x-shrincs-triage-sts", "v1".into())],
+                &bad_public_env,
+            )
+            .status,
+            400
+        );
+
+        // Wrong IAM role -> 403.
+        let wrong_role_env = js::stringify(&json!({
+            "amz_date": amz_date,
+            "security_token_b64": b64("WRONG_ROLE_SESSION_TOKEN_0123456789"),
+            "authorization_b64": b64(&valid_auth),
+            "payload_b64": b64(&js::stringify(&telemetry_payload)),
+        }));
+        assert_eq!(
+            send(
+                "POST",
+                TRIAGE_TELEMETRY_PATH,
+                vec![("content-type", "application/json".into()), ("x-shrincs-triage-sts", "v1".into())],
+                &wrong_role_env,
+            )
+            .status,
+            403
+        );
+
+        // Valid `shrincs-triage-box-role` STS envelope -> 200, and immediate replay -> 409!
+        let good_env = js::stringify(&json!({
+            "amz_date": amz_date,
+            "security_token_b64": b64("VALID_SESSION_TOKEN_0123456789ABCDEF"),
+            "authorization_b64": b64(&valid_auth),
+            "payload_b64": b64(&js::stringify(&telemetry_payload)),
+        }));
+        let tri_ok = send(
+            "POST",
+            TRIAGE_TELEMETRY_PATH,
+            vec![("content-type", "application/json".into()), ("x-shrincs-triage-sts", "v1".into())],
+            &good_env,
+        );
+        assert_eq!(tri_ok.status, 200);
+        let tri_replay = send(
+            "POST",
+            TRIAGE_TELEMETRY_PATH,
+            vec![("content-type", "application/json".into()), ("x-shrincs-triage-sts", "v1".into())],
+            &good_env,
+        );
+        assert_eq!(tri_replay.status, 409);
+
+        // Verify `triage_box` live status appears in admin overlay and benign "Gemini Carbon (High)" passed on LSE-900002!
+        assert_eq!(lse2["tool"], "antigravity");
+        assert_eq!(lse2["model"], "Gemini Carbon (High)");
+        let adm_after: Value = serde_json::from_slice(
+            &send(
+                "GET",
+                "/api/v1/admin/ops/live",
+                vec![("cookie", format!("__Host-shrincs_session={maint_browser_tok}"))],
+                "",
+            )
+            .body,
+        )
+        .unwrap();
+        assert_eq!(adm_after["triage_box"]["state"], "triaging");
+        assert_eq!(adm_after["triage_box"]["stale"], false);
+        assert_eq!(adm_after["triage_box"]["active_incident"]["id"], "alert-hygiene-01");
+        assert_eq!(
+            adm_after["triage_box"]["recent_incidents"][0]["pr_url"],
+            "https://github.com/shrincsnet/shrincs.review/pull/276999"
+        );
 
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", db_path.display()));
