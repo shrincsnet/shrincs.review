@@ -1554,7 +1554,7 @@ export class BaseArchiveCache {
       if (reason !== "delta-too-large" && reason !== "advance-timeout") records.clear();
       s.emit("advance", "fallback", { ...fields, reason, ms: Math.round(performance.now() - t0) });
       times?.note("base_snapshot", "advance-fallback");
-      this.reclaimMemory(times);
+      this.reclaimDropped(times);
       return false;
     }
   }
@@ -1594,7 +1594,7 @@ export class BaseArchiveCache {
     return this.serialize(async () => {
       const drop = () => {
         records.clear();
-        this.reclaimMemory(trees.times);
+        this.reclaimDropped(trees.times);
       };
       const stage = () => {
         if (s.remainingMs() < COMPARE_STAGE_MIN_MS) throw new BaseSnapshotError("deadline");
@@ -1807,6 +1807,15 @@ export class BaseArchiveCache {
     const before = process.memoryUsage.rss();
     if (!this.collectGarbage()) return;
     times?.note("base_reclaim_rss_mb", `${Math.round(before / 2 ** 20)}->${Math.round(process.memoryUsage.rss() / 2 ** 20)}`);
+  }
+
+  /**
+   * `reclaimMemory` for a restored base just dropped. On 320,000 records one collection left 3.4 GB of it and a
+   * second left 0.1 GB.
+   */
+  private reclaimDropped(times?: StepTimes): void {
+    this.collectGarbage();
+    this.reclaimMemory(times);
   }
 
   close(): void {
