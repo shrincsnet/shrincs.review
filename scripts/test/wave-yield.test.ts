@@ -277,6 +277,21 @@ describe("buildReport", () => {
     });
   });
 
+  it("lists write-ups of confirmed misalignments apart from the question totals", () => {
+    const base = handBuilt();
+    const input: ReportInput = {
+      ...base,
+      export: { ...base.export, tasks: [...base.export.tasks, live(900007, "done", { title: "Write up confirmed misalignment (MIS-000001) overturning GRV-000003", priority: 65, fulfilled: 1 })] },
+      answers: [...base.answers, filed("FND-000011", tid(900007), "9", "medium")],
+    };
+    const r = buildReport(input, { topFinders: 1 });
+    expect(r.origins.find((o) => o.label === "graveyard write-ups")).toMatchObject({ tasks: 1, answers: 1, findings: 1, medium: 1 });
+    expect(r.origins.find((o) => o.label === "other generated questions")).toMatchObject({ tasks: 1, answers: 0 });
+    expect(r.questions).toEqual(report.questions);
+    // The origin is read from the title the Task API writes.
+    expect(readFileSync(join(ROOT, "rust-api/src/graveyard_mission.rs"), "utf8")).toContain('format!("Write up confirmed misalignment (');
+  });
+
   it("prints no rate under the smallest number of answers that carries one", () => {
     expect(MIN_RATE_ANSWERS).toBe(200);
     for (const r of [...report.waves, ...report.origins]) {

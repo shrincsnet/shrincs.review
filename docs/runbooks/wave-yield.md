@@ -36,7 +36,8 @@ bun scripts/ops/wave-yield.ts --rev origin/main --export ~/wave-yield-export --f
 
 The report has three tables: yield per wave, yield per origin, and stock. A wave is the `created_by_pr` label of its
 task files without the tranche counter, so "wave 2 of 5" and "wave 3 of 5" of one seeding are one row. An origin is
-where a question came from: a task file, a follow-up to an answer, an asked question, and so on.
+where a question came from: a task file, a follow-up to an answer, an asked question, and so on. Graveyard
+cross-checks and the write-ups of confirmed misalignments have rows of their own, outside the question totals.
 
 | Column | Meaning |
 |---|---|

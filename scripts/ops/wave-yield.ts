@@ -480,9 +480,11 @@ const GENERATED_ORIGINS: readonly (readonly [string, string])[] = [
   ["Implementer ", "implementer focus"],
   ["List new security questions about ", "question sourcing"],
   ["MISALIGNMENT cross-check", "graveyard cross-checks"],
+  // The second step of a cross-check since the misalignment overhaul: one task to write up what it confirmed.
+  ["Write up confirmed misalignment", "graveyard write-ups"],
 ];
 /** Origins whose tasks are not questions to answer; they are listed but left out of the question totals. */
-const NOT_QUESTIONS: ReadonlySet<string> = new Set(["question sourcing", "graveyard cross-checks", OTHER_TASKS, NO_TASK]);
+const NOT_QUESTIONS: ReadonlySet<string> = new Set(["question sourcing", "graveyard cross-checks", "graveyard write-ups", OTHER_TASKS, NO_TASK]);
 
 const severity = (s: string | null | undefined): number => (SEVERITIES as readonly string[]).indexOf(s ?? "");
 const LOW = severity("low");
@@ -727,7 +729,7 @@ export function formatReport(r: Report): string {
     `- low+/1k: accepted low-or-above findings per 1,000 answers. Printed from ${MIN_RATE_ANSWERS} answers up.`,
     `- ord: the same without the ${r.options.top_finders} accounts that have the most accepted low-or-above findings. A wave's rate depends on whether they worked it, so compare waves on this column. cand adds pending findings that claim low or above.`,
     `- answers/day: linked answers dated in the last ${r.options.rate_days} full days and the commit's day so far, or since the row's first answer if that is later. days of stock: open tasks divided by that rate. open counts the export's states open and full (every slot leased).`,
-    "- all question tasks: the sum of the origins above it down to the first origin that is not a question (sourcing, cross-checks, other, no task link).",
+    "- all question tasks: the sum of the origins above it down to the first origin that is not a question (sourcing, cross-checks, write-ups, other, no task link).",
     "- Accepted counts are lower bounds while findings are pending: read pend and ord cand/1k before calling a wave empty.",
     ...r.notes.map((n) => `- ${n}`),
   ];
