@@ -56,6 +56,8 @@ test("the swarm draws what it has while the status is still on its way, and show
   log.push({ seq: 6, at: at(), actor: "ada", op: "lease.issue", object: "LSE-3", lease: { ...lease(3), title } as never });
   await expect(page.locator('[data-key="l:LSE-3"] .vz-name')).toHaveText("<b>does it hold?</b>", { timeout: 4000 });
   await expect(page.locator('[data-key="a:ada"] .vz-sub')).toContainText("2 tasks");
+  // The contrast of a card that is there, not of one that still fades in.
+  await expect.poll(() => page.evaluate(() => document.getAnimations().filter((x) => x.playState === "running").length)).toBe(0);
   expect((await new AxeBuilder({ page }).include(".vz").analyze()).violations.map((v) => v.id)).toEqual([]);
   expect(asked.filter((a) => a.startsWith("http"))).toEqual([]);
   expect(errors).toEqual([]);
