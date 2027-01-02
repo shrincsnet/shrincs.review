@@ -1,7 +1,8 @@
 // Operator-run upstream drift check (02 §7.2, §7.3; protocol F4). Read-only.
 //
-// Compares every pin of the current baseline (`baseline/CURRENT`) with its repository's branch head and, where the pin
-// names one, with the head of an upstream pull request. Writes `ops/drift/<date>.md` and `.json` and opens nothing.
+// Compares every pin of the current baseline (`baseline/CURRENT`) and the current external campaign pins
+// (`baseline/external/`) with its repository's branch head and, where the pin names one, with the head of an upstream
+// pull request. Writes `ops/drift/<date>.md` and `.json` and opens nothing.
 // It is run by the operator from the admin side with a read-only GitHub token, never by agents, and it never posts,
 // comments, labels or opens anything anywhere: every GitHub call goes through `assertReadOnly` (GET `gh api` only).
 //
@@ -93,13 +94,11 @@ export interface DriftReport {
   immediate: number;
 }
 
-export function loadPins(root: string): { baseline: string; pins: Pin[] } {
-  const baseline = readFileSync(join(root, "baseline", "CURRENT"), "utf8").trim();
-  if (!/^R\d+$/.test(baseline)) throw new Error(`baseline/CURRENT: "${baseline}" is not a baseline ID`);
-  const dir = join(root, "baseline", baseline);
+function readPins(root: string, sub: string, name: RegExp): Pin[] {
+  const dir = join(root, "baseline", sub);
   const pins: Pin[] = [];
-  for (const f of readdirSync(dir).filter((n) => /^PIN-R\d+-.+\.md$/.test(n)).sort()) {
-    const { data } = parseFrontMatter(readFileSync(join(dir, f), "utf8"), `baseline/${baseline}/${f}`);
+  for (const f of readdirSync(dir).filter((n) => name.test(n)).sort()) {
+    const { data } = parseFrontMatter(readFileSync(join(dir, f), "utf8"), `baseline/${sub}/${f}`);
     const d = data as Record<string, unknown>;
     pins.push({
       id: String(d.id),
@@ -111,6 +110,28 @@ export function loadPins(root: string): { baseline: string; pins: Pin[] } {
       upstream_pr: typeof d.upstream_pr === "string" ? d.upstream_pr : undefined,
     });
   }
+  return pins;
+}
+
+/** `PIN-EXT-<key>-r<n>` refreshes `PIN-EXT-<key>` (revision 1). */
+function revisionOf(id: string): { key: string; rev: number } {
+  const m = /^(.+)-r(\d+)$/.exec(id);
+  return m ? { key: m[1] as string, rev: Number(m[2]) } : { key: id, rev: 1 };
+}
+
+/** External pins stay in `baseline/external/` after a refresh: keep the newest revision of each key on the same branch. */
+export function currentExternalPins(pins: Pin[]): Pin[] {
+  const line = (p: Pin) => `${revisionOf(p.id).key} ${p.repo} ${p.branch ?? ""}`;
+  const newest = new Map<string, number>();
+  for (const p of pins) newest.set(line(p), Math.max(newest.get(line(p)) ?? 0, revisionOf(p.id).rev));
+  return pins.filter((p) => revisionOf(p.id).rev === newest.get(line(p)));
+}
+
+export function loadPins(root: string): { baseline: string; pins: Pin[] } {
+  const baseline = readFileSync(join(root, "baseline", "CURRENT"), "utf8").trim();
+  if (!/^R\d+$/.test(baseline)) throw new Error(`baseline/CURRENT: "${baseline}" is not a baseline ID`);
+  const pins = readPins(root, baseline, /^PIN-R\d+-.+\.md$/);
+  if (existsSync(join(root, "baseline", "external"))) pins.push(...currentExternalPins(readPins(root, "external", /^PIN-EXT-.+\.md$/)));
   return { baseline, pins };
 }
 
@@ -129,6 +150,37 @@ export function matchesPinPath(key: string, file: string): boolean {
   return key === file;
 }
 
+interface UpstreamPr {
+  state: string;
+  merged?: boolean;
+  merged_at?: string | null;
+  head: { sha: string; ref?: string; repo?: { full_name?: string } | null };
+}
+
+function readPr(ref: string, gh: GhRunner): UpstreamPr {
+  const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+) PR (\d+)$/.exec(ref);
+  if (!m) throw new Error("upstream_pr is not in the form owner/name PR <n>");
+  return json<UpstreamPr>(gh, `repos/${m[1]}/pulls/${m[2]}`);
+}
+
+/** The branch head, or the head of the pin's pull request when that branch lives in the fork the pull request came from. */
+function branchHead(pin: Pin, branch: string, gh: GhRunner): { head: string; pr?: UpstreamPr } {
+  try {
+    return { head: json<{ sha: string }>(gh, `repos/${pin.repo}/commits/${enc(branch)}`).sha };
+  } catch (e) {
+    if (e instanceof ReadOnlyViolation || !pin.upstream_pr) throw e;
+    let pr: UpstreamPr;
+    try {
+      pr = readPr(pin.upstream_pr, gh);
+    } catch (inner) {
+      throw inner instanceof ReadOnlyViolation ? inner : e;
+    }
+    const from = pr.head?.repo?.full_name;
+    if (!from || from.toLowerCase() === pin.repo.toLowerCase() || pr.head.ref !== branch) throw e;
+    return { head: pr.head.sha, pr };
+  }
+}
+
 export function checkPin(pin: Pin, gh: GhRunner): PinDrift {
   const base: PinDrift = {
     pin: pin.id, repo: pin.repo, branch: pin.branch ?? "", pinned: pin.commit, head: "", status: "error", ahead_by: 0, behind_by: 0,
@@ -138,7 +190,7 @@ export function checkPin(pin: Pin, gh: GhRunner): PinDrift {
     if (!REPO.test(pin.repo) || !HEX.test(pin.commit)) throw new Error("pin has no valid repo or full commit");
     const branch = pin.branch ?? json<{ default_branch: string }>(gh, `repos/${pin.repo}`).default_branch;
     base.branch = branch;
-    const head = json<{ sha: string }>(gh, `repos/${pin.repo}/commits/${enc(branch)}`).sha;
+    const { head, pr: fetched } = branchHead(pin, branch, gh);
     base.head = head;
     if (head === pin.commit) {
       base.status = "identical";
@@ -155,9 +207,7 @@ export function checkPin(pin: Pin, gh: GhRunner): PinDrift {
       base.fingerprint_changed = files.some((f) => FINGERPRINT.test(f));
     }
     if (pin.upstream_pr) {
-      const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+) PR (\d+)$/.exec(pin.upstream_pr);
-      if (!m) throw new Error("upstream_pr is not in the form owner/name PR <n>");
-      const pr = json<{ state: string; merged?: boolean; merged_at?: string | null; head: { sha: string } }>(gh, `repos/${m[1]}/pulls/${m[2]}`);
+      const pr = fetched ?? readPr(pin.upstream_pr, gh);
       const merged = pr.merged === true || Boolean(pr.merged_at);
       base.pr = { ref: pin.upstream_pr, head: pr.head.sha, state: merged ? "merged" : pr.state, merged, head_moved: pr.head.sha !== pin.commit };
     }
@@ -180,14 +230,16 @@ export function buildReport(root: string, gh: GhRunner, date: string): DriftRepo
 const short = (s: string) => (s ? s.slice(0, 12) : "-");
 
 export function renderMarkdown(r: DriftReport): string {
+  const external = r.pins.filter((p) => p.pin.startsWith("PIN-EXT-")).length;
   const lines = [
     `# Upstream drift report, ${r.date}`,
     "",
-    `Baseline: \`${r.baseline}\`. Pins: ${r.pins.length}. Drifted: ${r.drift}. Immediate re-pin triggers: ${r.immediate}.`,
+    `Baseline: \`${r.baseline}\`${external ? ` and ${external} external pins` : ""}. Pins: ${r.pins.length}. Drifted: ${r.drift}. Immediate re-pin triggers: ${r.immediate}.`,
     "",
     "Operator artefact from `scripts/ops/upstream-drift.ts` (read-only GitHub GETs; nothing was opened or posted).",
     "Re-pin at most weekly on normative change, immediately on a PR head change, a fingerprint change or a merged PR",
     "(02 §7.3). A re-pin is a new `baseline/R<n>/` by maintainer-approved platform PR. Never contact upstream (F4).",
+    ...(external ? ["An external pin is refreshed by a new `baseline/external/PIN-EXT-<key>-r<n>.md` and an updated campaign target."] : []),
     "",
     "| Pin | Branch | Pinned | Head | Status | Ahead/behind | Files | Normative changed | Pinned paths changed | PR | Drift |",
     "|---|---|---|---|---|---|---|---|---|---|---|",

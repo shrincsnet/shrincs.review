@@ -5,15 +5,21 @@ Who: the **operator**, from the admin side. Never an agent, never a CI job with 
 
 ## What it does
 
-`bun run drift` (`scripts/ops/upstream-drift.ts`) reads `baseline/CURRENT` and every `baseline/<CURRENT>/PIN-*.md`,
-then for each pin:
+`bun run drift` (`scripts/ops/upstream-drift.ts`) reads `baseline/CURRENT`, every `baseline/<CURRENT>/PIN-*.md` and
+every `baseline/external/PIN-EXT-*.md`, then for each pin:
 
-1. resolves the branch (`branch:` in the pin's front matter, else the repository's default branch) and its head;
+1. resolves the branch (`branch:` in the pin's front matter, else the repository's default branch) and its head. When
+   the repository has no such branch and the pin's `upstream_pr:` comes from that branch in a fork, the pull
+   request's head stands in;
 2. compares the pinned commit with that head (`status`, commits ahead/behind, files touched);
 3. flags **normative** files that changed (`SHRINCS.md`, `impl/shrincs.py`, `docs/state.md`, `vectors/*.fp`,
    CHECKSIGMUX `*.mediawiki`, `bip-*.md`, `bip-*/impl|docs/`) and every changed path the pin itself lists;
 4. where the pin has `upstream_pr:` (`owner/name PR <n>`, for example `bitcoin/bips PR 2407` for the BIP PR pin or the Lean PR pins), reads the PR's
    head, state and merge status and flags a head that differs from the pin, or a PR that is merged or closed.
+
+External pins that a later revision replaced (`PIN-EXT-<key>-r2` replaces `PIN-EXT-<key>` on the same repository and
+branch) are left out. Many external pins track busy branches of large libraries, so read their "Pinned paths
+changed" column: drift alone is expected there.
 
 It writes `ops/drift/<UTC date>.md` and `.json` and opens nothing. Exit codes: `0` no drift, `2` drift found,
 `1` error (the report is still written; failing pins carry an `error`).
@@ -46,6 +52,8 @@ badge-holder review is open, keep the current baseline unless the upstream chang
   verified blob IDs (`unverified` only where no blob is known), `branch:` and `upstream_pr:` where they apply, and the
   updated `baseline/CURRENT`. Put the drift summary and the affected tasks, findings and nodes in the PR body.
 - The PR is a maintainer-approved platform PR (CODEOWNERS on `baseline/`), with an ADR for the baseline change.
+- For an external pin, add `baseline/external/PIN-EXT-<key>-r<n>.md` (start at `-r2`) and point the campaign's target
+  in `campaigns/<slug>/campaign.yaml` at the new key and commit. Keep the old pin file: findings still cite it.
 - Findings filed against the old baseline keep it; a re-pin never closes a finding silently (02 §7.4).
 
 ## Never

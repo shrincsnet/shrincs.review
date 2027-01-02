@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { assertReadOnly, buildReport, type DriftReport, type GhRunner, main, matchesPinPath, ReadOnlyViolation, realGh, writeReport } from "../ops/upstream-drift.ts";
+import { assertReadOnly, buildReport, currentExternalPins, type DriftReport, type GhRunner, main, matchesPinPath, ReadOnlyViolation, realGh, writeReport } from "../ops/upstream-drift.ts";
 
 const writeReportTo = (root: string, r: DriftReport) => writeReport(r, join(root, "out")).md;
 
@@ -159,6 +159,44 @@ describe("upstream drift check", () => {
     expect(md).toContain("`bitcoin/bips PR 2407`");
     expect(md).not.toMatch(/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+/);
     expect(JSON.stringify(r)).not.toMatch(/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+/);
+  });
+
+  it("checks external pins after the baseline and leaves out replaced revisions", () => {
+    const root = fixture();
+    const d = join(root, "baseline", "external");
+    mkdirSync(d);
+    const ext = (key: string, commit: string) =>
+      writeFileSync(join(d, `PIN-EXT-${key}.md`), pinFile(`PIN-EXT-${key}`, { repo: "SHRINCS/shrincs-bip", commit, branch: "main" }, { "SHRINCS.md": "1".repeat(40) }));
+    ext("ext-a", "9".repeat(40));
+    ext("ext-a-r2", SPEC);
+    ext("ext-b", SPEC_HEAD);
+    const r = buildReport(root, stub({ specHead: SPEC_HEAD, specFiles: ["SHRINCS.md"] }).gh, "2027-01-02");
+    expect(r.pins.map((p) => p.pin)).toEqual(["PIN-R9-bip-pr", "PIN-R9-bip", "PIN-R9-sa-lean-1", "PIN-EXT-ext-a-r2", "PIN-EXT-ext-b"]);
+    expect(r.pins[3]).toMatchObject({ drift: true, pinned_paths_changed: ["SHRINCS.md"] });
+    expect(r.pins[4]).toMatchObject({ status: "identical", drift: false });
+    expect(r.drift).toBe(2);
+    expect(readFileSync(writeReportTo(root, r), "utf8")).toContain("Baseline: `R9` and 2 external pins. Pins: 5.");
+  });
+
+  it("orders external revisions by number and keeps same-named pins of other branches", () => {
+    const pin = (id: string, branch = "main") => ({ id, repo: "a/b", commit: SPEC, paths: {}, branch });
+    const kept = currentExternalPins([pin("PIN-EXT-x-r10"), pin("PIN-EXT-x-r9"), pin("PIN-EXT-x", "dev"), pin("PIN-EXT-y-r2")]);
+    expect(kept.map((p) => `${p.id} ${p.branch}`)).toEqual(["PIN-EXT-x-r10 main", "PIN-EXT-x dev", "PIN-EXT-y-r2 main"]);
+  });
+
+  it("uses the pull request head when the branch lives in a fork", () => {
+    const root = fixture();
+    const { gh: base } = stub();
+    const world = (repo: string): GhRunner => (a) => {
+      const path = String(a[a.length - 1]);
+      if (path === "repos/SHRINCS/bips/commits/shrincs-bip") throw new Error("HTTP 422");
+      if (path === "repos/bitcoin/bips/pulls/2407") return JSON.stringify({ state: "open", merged: false, head: { sha: BIP, ref: "shrincs-bip", repo: { full_name: repo } } });
+      return base(a);
+    };
+    const row = (repo: string) => buildReport(root, world(repo), "2027-01-02").pins.find((p) => p.pin === "PIN-R9-bip-pr")!;
+    expect(row("fork/bips")).toMatchObject({ head: BIP, status: "identical", drift: false, pr: { state: "open", head_moved: false } });
+    expect(row("fork/bips").error).toBeUndefined();
+    expect(row("SHRINCS/bips").error).toContain("HTTP 422");
   });
 
   it("matches pin path keys exactly, by directory and by simple glob", () => {
