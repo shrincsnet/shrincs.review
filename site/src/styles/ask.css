@@ -87,6 +87,11 @@
   .ask-related p { margin: 0; }
   .ask-related ul { margin: 4px 0 0; padding-left: 1.2rem; list-style: disc; }
   .ask-related li { margin: 4px 0; }
+  .ask-answers { margin: 10px 0 14px; padding: 2px 0 0 16px; border-left: 3px solid var(--color-line-strong); font-size: inherit; color: var(--color-ink); }
+  .ask-answers > p { font-weight: 600; }
+  .ask-row-warn { color: var(--color-bad); }
+  .ask-related .ask-list-links { gap: 8px 12px; margin: 8px 0 4px; }
+  .ask-related .btn { max-width: 100%; white-space: normal; text-align: left; }
   .ask-fix { display: grid; gap: 6px; margin: 10px 0 4px; }
   .ask-fix label { font-size: 15px; font-weight: 600; }
   .ask-fix .ask-list-links { align-items: center; }

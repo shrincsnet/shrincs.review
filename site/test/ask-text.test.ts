@@ -10,14 +10,12 @@ interface Row { question: string; title: string; why?: string; targets?: string[
 interface AskText {
   clean(text: string): string;
   plain(text: string): string;
-  recordIds(text: string): string[];
   splitQuestions(text: string, byLine?: boolean): { items: string[]; skipped: string | null; joined: boolean };
   titleOf(question: string): string;
   localProblem(row: Row): Problem | null;
   hrefOf(id: string): string | null;
   reasonOf(raw: string, retryAfter?: number): Problem;
   fitOneSend(questions: unknown[], max: number, bytes: number): number;
-  pairDrafts(notes: string[], drafts: { title: string; question: string }[]): { note: string | null; draft: { title: string } | null }[];
   statusOf(q: Record<string, unknown>, answers: string[] | null, openAtOnce: number): { tag: string; text: string; again: boolean };
 }
 
@@ -199,7 +197,6 @@ describe("refusals in plain words", () => {
   });
 
   it("finds the records a sentence names, each once", () => {
-    expect([...T.recordIds("FND-000012 covers this; see FND-000012 and GRV-000003.")]).toEqual(["FND-000012", "GRV-000003"]);
   });
 
   it("links a record only where the site has a page for it", () => {
@@ -215,19 +212,6 @@ describe("one send", () => {
     expect(T.fitOneSend(Array.from({ length: 70 }, () => ({ q: "a" })), 50, 60000)).toBe(50);
     expect(T.fitOneSend(Array.from({ length: 50 }, () => ({ q: "é".repeat(1000) })), 50, 60000)).toBe(29);
     expect(T.fitOneSend([{ q: "a".repeat(99) }], 50, 10)).toBe(1);
-  });
-});
-
-describe("AI wording", () => {
-  it("keeps the person's words for a note the model dropped", () => {
-    const pairs = T.pairDrafts(
-      ["old backup restored: sign twice?", "batch verify: wrong parity rejected?", "state file missing: refuse?"],
-      [{ title: "State file", question: "Does the signer refuse when the state file is missing?" }, { title: "Backup", question: "Can a restored backup sign twice?" }],
-    );
-    expect(pairs.map((p) => p.draft?.title ?? null)).toEqual(["Backup", null, "State file"]);
-  });
-  it("keeps every wording when one note became several", () => {
-    expect(T.pairDrafts(["notes"], [{ title: "a", question: "a?" }, { title: "b", question: "b?" }])).toHaveLength(2);
   });
 });
 

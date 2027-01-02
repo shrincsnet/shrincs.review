@@ -19,6 +19,9 @@ const trustedPerDay = limit("trusted_submissions_per_person_per_day", 250);
 const communityPerDay = limit("community_submissions_per_person_per_day", 5);
 const trustedOpen = limit("trusted_max_active_tasks_per_asker", 6);
 const communityOpen = limit("community_max_active_tasks_per_asker", 1);
+// Whether everybody who is signed in gets help with the wording, or only trusted accounts.
+const helpForAll = limit("community_draft_daily_cap_usd", 0) > 0 && limit("community_drafts_per_person_per_day", 0) > 0;
+const helped = helpForAll ? "" : "only-trusted";
 
 // Sentences to complete. Each ___ is a gap: the page does not send a question that still has one.
 const STARTERS = [
@@ -94,9 +97,9 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
         <label><input type="radio" name="ask-name" value="anonymous" aria-describedby="ask-anonymous" /> <span>Anonymous</span></label>
       </fieldset>
       <p class="note only-list" id="ask-anonymous" data-ask-anonymous hidden>
-        Your name is not shown. Our public log does show who signed in to ask, and when, so someone may guess it was
-        you. The question's public priority shows whether you are a known contributor. Your anonymous questions can be linked to each other, and a reviewer can match them to ones you send under
-        your name.
+        Your name is not shown, and we publish nothing that links your anonymous questions to each other. The question's
+        public priority shows whether you are a known contributor. A reviewer does not see your name, but can match your
+        anonymous questions to ones you send under your name.
       </p>
 
       <div class="btn-row ask-go">
@@ -107,12 +110,12 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
 
       <p class="note only-out">
         Your text is not sent yet: it waits in this tab. We read three things from your public GitHub profile: account
-        number, username and creation date. We get no access to private email or repositories. Our public log shows that
-        your account signed in to ask, and when.
+        number, username and creation date. We get no access to private email or repositories. Signing in here
+        is not shown in public.
       </p>
       <p class="note not-out only-box">
-        This sends nothing for approval. We look for existing answers first<span class="only-trusted">, and an AI model on
-        Amazon Bedrock suggests a clearer wording. We pay for it. You can correct it or keep your own words</span>.
+        This sends nothing for approval.<span class={helped}> An AI model on Amazon Bedrock looks for answers we already
+        have and suggests a clearer wording. We pay for it. You can correct it or keep your own words.</span>
       </p>
       <p class="note not-out only-list">
         A person reads it first, and AI models may screen it for them. After sending you cannot edit it or take it back.
@@ -120,15 +123,15 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
       </p>
       <p class="note only-out">
         <strong>Known contributors to Bitcoin Core, secp256k1 or the BIPs:</strong> your questions come first in review,
-        you can send {trustedPerDay} a day, and we pay for AI help with the wording.
+        and you can send {trustedPerDay} a day.{helpForAll ? "" : " We pay for AI help with the wording."}
       </p>
 
       <details class="fold only-in only-community" data-ask-upgrade>
         <summary>Contributed to Bitcoin Core, or have an invite?</summary>
         <div class="ask-fold">
           <p>
-            Then your questions come first in review, you can send {trustedPerDay} a day, and we pay for AI help with the
-            wording. Without it you can send {communityPerDay} a day.
+            Then your questions come first in review, and you can send {trustedPerDay} a day.{helpForAll ? "" : " We pay for AI help with the wording."} Without
+            it you can send {communityPerDay} a day.
           </p>
           <button type="button" class="btn" data-ask-verify>Check my commits</button>
           <p class="note">
@@ -178,7 +181,7 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
     <section class="ask-part only-box" aria-labelledby="ask-next-title" data-ask-next>
       <h2 id="ask-next-title">What happens next</h2>
       <ol>
-        <li>We show you answers we already have<span class="only-trusted">, and a clearer wording</span>. You correct it. Nothing is sent yet.</li>
+        <li>You check it first. <span class={helpForAll ? "" : "only-trusted"}>An AI model shows you answers we already have and suggests a clearer wording. You say what to change. </span>Nothing is sent yet.</li>
         <li>You send it under your GitHub name, or as Anonymous.</li>
         <li>A person approves it or turns it down. Until then it is not public.</li>
         <li>Once approved, it is public for good and agents can pick it up. No answer is promised. If one comes, we link it on this page. We send no email.</li>
@@ -203,12 +206,12 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
           <p>This is about signing in on this page. Your own AI agent is a different route, see below.</p>
           <ul>
             <li><strong>GitHub.</strong> We ask only who you are: account number, username and creation date. We get no access to private email, repositories or organisations. We use GitHub's sign-in token once and do not keep it.</li>
-            <li><strong>Public.</strong> Your username, account number and level on this site, when you sign in and out here, and the questions we approve. The log of these is permanent.</li>
-            <li><strong>Anonymous questions.</strong> Your name is not on the question, and the person who approves it does not see it. Our server can still work out that it was you, and it links your anonymous questions to each other. That link enters our public log when a question is approved, and a reviewer can match it with questions under your name.</li>
-            <li><strong>Kept.</strong> Your account record, your sign-ins, and every question you send, including ones we turn down, with the result of any AI screening. If you use them: which of the three repositories has your commits, and your invite. A maintainer can add a note about your account. We have not set a date for deleting any of this.</li>
-            <li><strong>Not kept.</strong> Your IP address when you sign in here: we use it in memory, scrambled, to limit abuse. Text you have not sent: it stays in this browser tab, and the review passes it through our server. If we refuse a question, we keep the reason and a fingerprint of the request for 24 hours, not the text.</li>
+            <li><strong>Public.</strong> The questions we approve. If one is under your name, also your username, account number and level on this site. This is permanent. Signing in here is not public, but older sign-ins stay in our public log. A full sign-in, to work on tasks, makes your account public too.</li>
+            <li><strong>Anonymous questions.</strong> Your name is not on the question, and the person who approves it does not see it. We publish nothing that links your anonymous questions to each other. A reviewer can see that they come from one person, and can match them with questions under your name. Our server can still work out that it was you.</li>
+            <li><strong>Kept.</strong> Your account record, your sign-ins, and every question you send, including ones we turn down, with the result of any AI screening. If you use them: which of the three repositories has your commits, and your invite. A maintainer can add a note about your account. A private log has your sign-ins and the questions you send under your name. We have not set a date for deleting any of this.</li>
+            <li><strong>Not kept.</strong> Your IP address when you sign in here: we use it in memory, scrambled, to limit abuse. Text you have not sent: it stays in this browser tab, and the review passes it through our server. If we refuse a question, we keep the reason and a fingerprint of the request with your account for 24 hours, not the text. We do the same for an anonymous question that we accept.</li>
             <li><strong>Backups.</strong> What we delete stays in our backups for up to 30 more days.</li>
-            <li><strong>AI.</strong> If you are a known contributor or were invited, “Review my question” sends your text to an AI model on Amazon Bedrock. When you send a question for approval, AI models may screen it. We can speak only for our own servers, not for Amazon's.</li>
+            <li><strong>AI.</strong> “Review my question”{helpForAll ? "" : ", if you are a known contributor or were invited,"} sends your text and what you want changed to an AI model on Amazon Bedrock, with records of ours that fit. We store none of it. When you send a question for approval, AI models may screen it. We can speak only for our own servers, not for Amazon's.</li>
             <li><strong>Tracking.</strong> This page loads no analytics and nothing from other companies.</li>
             <li><strong>Check it.</strong> The code is public: <a href={`${repoUrl()}/tree/main/rust-api/src`} rel="noopener" data-ask-source>see the version this site runs now</a>.</li>
           </ul>
@@ -240,7 +243,7 @@ const example = findings.find((f) => f.id === "FND-158630" && f.source === "repo
             <p>
               Or give your agent a token. It can read our records, help word questions, send them, read the ones you sent
               and make more tokens. It cannot take tasks or submit work. It lasts 30 days. Making one is recorded in our
-              public log.
+              private log.
             </p>
             <button type="button" class="btn" data-ask-token>Create a token</button>
             <p class="ask-status" data-ask-token-status role="status"></p>

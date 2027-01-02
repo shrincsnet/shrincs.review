@@ -6,6 +6,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 // rust-api/src/question_intake.rs; what each one says in plain words is tested in site/test/ask-text.test.ts.
 
 interface Question { title: string; question: string; why?: string; targets?: string[] }
+interface Ask { step: "look" | "word"; note: string; means?: string; search?: string[]; correction?: string; previous?: { title: string; question: string }; targets?: string[] }
 interface Sent { attribution: string; questions: Question[]; key: string }
 interface Fake {
   /** Null: signed out. */
@@ -16,9 +17,11 @@ interface Fake {
   /** Answers the next sends in order; "ok" when it runs out. */
   onBatch: ((sent: Sent, route: Route) => Promise<boolean | void> | boolean | void)[];
   refuses: (q: Question) => string | null;
-  draft: (body: { text: string; max_questions: number }) => unknown;
+  /** The helper: what it says to each step. */
+  assist: (body: Ask) => unknown;
 }
 
+class Refusal { constructor(readonly status: number, readonly body: unknown) {} }
 const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 const COMMUNITY = {
   person_id: 7, login: "newcomer", lane: "community", whitelisted: false, source: "community", bedrock_draft_enabled: false,
@@ -28,6 +31,7 @@ const TRUSTED = {
   ...COMMUNITY, person_id: 10217, login: "Sjors", lane: "trusted", whitelisted: true, source: "bitcoin-contributor",
   bedrock_draft_enabled: true, ask_token_allowed: true, drafts_per_day: 250, submissions_per_day: 250,
 };
+const HELP = { assist: { enabled: true, per_day: 20, used_today: 0 } };
 const TRUSTED_TWO = { ...TRUSTED, person_id: 2, login: "second" };
 const LONG_LOGIN = "a".repeat(39);
 
@@ -35,7 +39,7 @@ const signIn = (page: Page, value = "e2e-csrf-token") =>
   page.context().addCookies([{ name: "shrincs_csrf", value, domain: "127.0.0.1", path: "/" }]);
 
 async function fakeApi(page: Page, start: Partial<Fake> = {}): Promise<Fake> {
-  const fake: Fake = { me: null, mine: [], batches: [], calls: [], onBatch: [], refuses: () => null, draft: () => ({}), ...start };
+  const fake: Fake = { me: null, mine: [], batches: [], calls: [], onBatch: [], refuses: () => null, assist: () => ({ engine: "plain" }), ...start };
   await page.route("**/api/v1/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -47,7 +51,10 @@ async function fakeApi(page: Page, start: Partial<Fake> = {}): Promise<Fake> {
     if (!fake.me) return json(route, { error: "unauthenticated" }, 401);
     if (path === "/questions/standing") return json(route, { maintainer: fake.me.source === "maintainer", standing: fake.me });
     if (path === "/me/questions") return json(route, { questions: fake.mine });
-    if (path === "/questions/draft") return json(route, fake.draft(body));
+    if (path === "/questions/assist") {
+      const said = await fake.assist(body as Ask);
+      return said instanceof Refusal ? json(route, said.body, said.status) : json(route, said);
+    }
     if (path === "/questions/precheck") {
       const reason = fake.refuses({ title: body.title, question: body.text, targets: body.targets });
       const dup = reason && /duplicate-of (\S+?):/.exec(reason);
@@ -105,7 +112,7 @@ test("signed out: the page explains itself, and the finding pages link to it", a
   await expect(page.locator("[data-ask-login]")).toHaveAttribute("href", "/auth/github/login?intent=ask&return_to=%2Fask%2F");
   const disclosure = page.locator("[data-privacy-disclosure]");
   await expect(disclosure).toContainText("We get no access to private email, repositories or organisations.");
-  await expect(disclosure).toContainText("The log of these is permanent.");
+  await expect(disclosure).toContainText("Signing in here is not public, but older sign-ins stay in our public log.");
   await expect(disclosure).toContainText("We have not set a date for deleting any of this.");
   // Without scripts the form cannot work: it is not there, and one line names the other way.
   await expect(box(page)).toBeVisible({ visible: js });
@@ -193,7 +200,7 @@ test.describe("the form", () => {
       attribution: "named",
       questions: [{ title: "Does restoring a secret backup reuse leaf 0?", question: "Does restoring a secret backup reuse leaf 0?", targets: ["FND-000001"] }],
     });
-    expect(fake.calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /questions/precheck", "POST /questions/batch"]);
+    expect(fake.calls.filter((c) => c.startsWith("POST"))).toEqual(["POST /questions/batch"]);
     expect(addresses.filter((a) => /secret/i.test(a))).toEqual([]);
     // Sent text is not kept: a reload starts empty.
     await page.reload();
@@ -223,7 +230,7 @@ test.describe("the form", () => {
     await review(page);
     await expect(page.locator("[data-ask-anonymous]")).toBeHidden();
     await page.getByLabel("Anonymous").check();
-    await expect(page.locator("[data-ask-anonymous]")).toContainText("Our public log does show who signed in to ask");
+    await expect(page.locator("[data-ask-anonymous]")).toContainText("A reviewer does not see your name, but can match");
     await expect(send(page)).toHaveText("Send for approval as Anonymous");
     await send(page).click();
     await expect(sentRows(page)).toContainText("as Anonymous");
@@ -655,7 +662,7 @@ test.describe("the form", () => {
 
   test("how a GitHub sign-in ended is said in words, and leaves the address", async ({ page }) => {
     await fakeApi(page);
-    for (const [code, text] of [["cancelled", "You cancelled the sign-in."], ["suspended", "This account is suspended here"], ["busy", "Too many sign-ins right now."], ["expired", "took too long"], ["failed", "did not finish"]] as const) {
+    for (const [code, text] of [["cancelled", "You cancelled the sign-in."], ["suspended", "This account is suspended here"], ["busy", "GitHub is not answering"], ["expired", "took too long"], ["failed", "did not finish"]] as const) {
       await page.goto(`/ask/?signin=${code}`);
       await expect(status(page)).toContainText(text);
       expect(new URL(page.url()).search).toBe("");
@@ -696,7 +703,7 @@ test.describe("the form", () => {
     await page.locator("[data-ask-upgrade] summary").click();
     await page.getByLabel("Invite code").fill("shr_inv_secondcode123456");
     await page.getByRole("button", { name: "Use invite" }).dblclick();
-    await expect(greeting(page)).toHaveText("Invite accepted. You can now send 250 questions a day, with AI help for the wording.");
+    await expect(greeting(page)).toHaveText("Invite accepted. You can now send 250 questions a day, and they come first in review.");
     await expect(page.locator("[data-ask-role]")).toHaveText(", invited");
     await expect(page.locator("[data-ask]")).toHaveAttribute("data-lane", "trusted");
     expect(codes).toHaveLength(3);
@@ -710,130 +717,168 @@ test.describe("the form", () => {
     expect(new URL(page.url()).hash).toBe("");
   });
 
-  test("the review rewords by default, sends nothing, and says which notes it did not reword", async ({ page }) => {
+  const LOOK = { step: "look", engine: "model", means: "Can a wallet restored from an old backup use a one-time key twice?", on_topic: "yes", topic_reason: null, search: ["state rollback", "one-time key reuse"], records: [{ id: "FND-000002", kind: "finding", title: "A weak match", href: "/findings/FND-000002/" }] };
+  const WORD = {
+    step: "word", engine: "model", answers: [], added: [], ask_back: null, problem: null,
+    suggestion: { title: "Restore from an old backup", question: "After a restore from an old backup, does the wallet refuse the old counter?", why: "A one-time key signs once.", targets: ["FND-000001"] },
+  };
+  const asEnvelope = (text: string) => ({ _untrusted: true, boundary: "ab12cd34ef56ab12", content: `<<<UNTRUSTED_ab12cd34ef56ab12>>>\n${text}\n<<<END_UNTRUSTED_ab12cd34ef56ab12>>>` });
+
+  test("everybody signed in gets a wording to check: what it read, what it added, and then the send", async ({ page }) => {
     await signIn(page);
+    const asked: Ask[] = [];
+    let go = () => {};
+    const held = new Promise<void>((done) => { go = done; });
     const fake = await fakeApi(page, {
-      me: TRUSTED,
-      draft: () => ({
-        engine: "bedrock", stored: false,
-        existing_coverage_note: "FND-000001 covers part of this; FND-000002 does not.", existing_answers: [{ id: "FND-000001" }],
-        drafts: [{ title: "Backup restore", question: "Does a wallet restored from an old backup reuse a one-time key?", why: "A one-time key signs once.", targets: ["FND-000001"], valid: true }],
-      }),
+      me: { ...COMMUNITY, ...HELP },
+      assist: async (body) => {
+        asked.push(body);
+        if (body.step === "look") return LOOK;
+        await held;
+        return { ...WORD, added: ["You mean the stateful path."] };
+      },
     });
-    await page.goto("/ask/");
-    await box(page).fill("old backup restored: one-time key twice?\nbatch verify: parity?");
-    await expect(send(page)).toHaveText("Review my 2 questions");
+    await page.goto("/ask/?target=FND-000001");
+    await box(page).fill("old backup: key twice?");
     await review(page);
-    await expect(page.locator("[data-ask-list-lead]")).toContainText("An AI model reworded these. Do they still ask what you mean? Change what is wrong. Nothing has been sent yet. 1 note was not reworded and is here in your own words.");
-    await expect(rows(page).nth(0)).toContainText("Does a wallet restored from an old backup reuse a one-time key?");
-    await expect(rows(page).nth(0)).toContainText("You wrote: old backup restored: one-time key twice?");
-    await expect(rows(page).nth(1)).toContainText("batch verify: parity?");
-    // The model says what may answer it already; only records the server found as well are named.
-    await expect(page.locator("[data-ask-list-lead]")).toContainText("We may already have an answer: FND-000001. Read it before you send.");
-    await expect(page.locator("[data-ask-list-lead] a")).toHaveAttribute("href", "/findings/FND-000001/");
+    // While it works, the page shows how it read the note, and nothing can be sent by mistake.
+    await expect(rows(page)).toContainText("We read it as: Can a wallet restored from an old backup use a one-time key twice?");
+    await expect(send(page)).toHaveText("Reviewing your question");
+    await expect(send(page)).toHaveAttribute("aria-disabled", "true");
+    go();
+    await expect(rows(page)).toContainText("You wrote: old backup: key twice?");
+    await expect(rows(page)).toContainText("Suggested wording, by an AI model");
+    await expect(rows(page)).toContainText("After a restore from an old backup, does the wallet refuse the old counter?");
+    await expect(rows(page)).toContainText("It added this. Is it right?You mean the stateful path.");
+    await expect(page.locator("[data-ask-list-lead]")).toHaveText("Does it still ask what you mean? Change what is wrong. Nothing has been sent yet.");
+    expect(asked).toEqual([
+      { step: "look", note: "old backup: key twice?", targets: ["FND-000001"] },
+      { step: "word", note: "old backup: key twice?", means: LOOK.means, search: LOOK.search, targets: ["FND-000001"] },
+    ]);
     expect(fake.batches).toHaveLength(0);
+    await expect(send(page)).toHaveText("Send for approval as @newcomer");
     await send(page).click();
-    await expect(status(page)).toContainText("Sent 2 questions.");
-    expect(fake.batches[0]!.questions[0]).toMatchObject({ title: "Backup restore", why: "A one-time key signs once.", targets: ["FND-000001"] });
+    await expect(status(page)).toContainText("Sent.");
+    expect(fake.batches[0]!.questions).toEqual([{ title: "Restore from an old backup", question: WORD.suggestion.question, why: "A one-time key signs once.", targets: ["FND-000001"] }]);
   });
 
-  test("removing the only reworded question brings the person's own notes back", async ({ page }) => {
+  test("feedback makes the next wording, an empty one does nothing, and the person's own words stay one press away", async ({ page }) => {
     await signIn(page);
-    await fakeApi(page, { me: TRUSTED, draft: () => ({ engine: "bedrock", drafts: [{ title: "Backup", question: "Does an old backup reuse a key?", valid: true }] }) });
-    await page.goto("/ask/");
-    await box(page).fill("old backup: key twice");
-    await review(page);
-    await page.getByRole("button", { name: "Remove question 1" }).click();
-    await expect(box(page)).toHaveValue("old backup: key twice");
-  });
-
-  test("after a part was sent, the notes of that part do not come back", async ({ page }) => {
-    await signIn(page);
-    await fakeApi(page, {
-      me: TRUSTED,
-      draft: () => ({ engine: "bedrock", drafts: [{ title: "Backup", question: "Does an old backup reuse a key?", valid: true }, { title: "Parity", question: "Is a wrong parity bit refused?", valid: true }] }),
-      refuses: (q) => (q.title === "Parity" ? "duplicate-of FND-000001: existing work already asks or answers this" : null),
-    });
-    await page.goto("/ask/");
-    await box(page).fill("old backup: key twice\nparity: refused");
-    await review(page);
-    await send(page).click();
-    await expect(status(page)).toContainText("Sent 1. Question 2 was not sent.");
-    await page.getByRole("button", { name: "Remove question 2" }).click();
-    await expect(box(page)).toHaveValue("");
-  });
-
-  test("when the AI is down, the page keeps the person's words and does not call them reworded", async ({ page }) => {
-    await signIn(page);
-    await fakeApi(page, {
-      me: TRUSTED,
-      draft: () => ({ engine: "deterministic-fallback", drafts: [{ title: "x", question: "Does the pinned SHRINCS specification satisfy the expected invariant regarding: a?", valid: true }] }),
-    });
-    await page.goto("/ask/");
-    await box(page).fill("old backup: reuse?");
-    await review(page);
-    await expect(page.locator("[data-ask-list-lead]")).toHaveText("AI wording is not working right now. These are your own words. Change what is not clear. Nothing has been sent yet.");
-    await expect(rows(page)).toHaveText(/old backup: reuse\?/);
-    await page.getByRole("button", { name: "Back to my text" }).click();
-    await box(page).fill("old backup: reuse?\nparity: checked?");
-    await review(page);
-    await expect(page.locator("[data-ask-list-lead]")).toContainText("AI wording is not working right now. These are your own words.");
-    await expect(rows(page).nth(0)).toContainText("old backup: reuse?");
-  });
-
-  test("the person compares the wording with their own words, says what is wrong, and decides", async ({ page }) => {
-    await signIn(page);
-    const asked: string[] = [];
+    const asked: Ask[] = [];
     const fake = await fakeApi(page, {
-      me: TRUSTED,
-      draft: (body) => {
-        asked.push(body.text);
-        const again = body.text.includes("Change that wording.");
-        return { engine: "bedrock", drafts: [{ title: again ? "Two devices" : "Backup", question: again ? "Can two devices with one seed use the same leaf?" : "Does an old backup reuse a key?", why: "Forgery.", valid: true }] };
+      me: { ...TRUSTED, ...HELP },
+      assist: (body) => {
+        asked.push(body);
+        if (body.step === "look") return LOOK;
+        if (body.correction?.startsWith("Which backup?")) return { ...WORD, suggestion: { ...WORD.suggestion, question: "After a restore from the seed words, does it sign without the counter?" } };
+        if (body.correction) return { ...WORD, suggestion: { ...WORD.suggestion, question: "Can two phones with one seed use the same leaf?" } };
+        return { ...WORD, ask_back: { question: "Which backup?", options: ["Seed words", "Full state"] } };
       },
     });
     await page.goto("/ask/");
     await box(page).fill("same seed twice, ok?");
     await review(page);
-    await expect(rows(page)).toContainText("You wrote: same seed twice, ok?");
-    await expect(rows(page)).toContainText("Does an old backup reuse a key?");
-
     await page.getByRole("button", { name: "Ask for a change to question 1" }).click();
     await expect(page.getByLabel("What should change?")).toBeFocused();
     await page.getByRole("button", { name: "Word it again" }).click();
     await expect(status(page)).toHaveText("Say what should change first.");
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(2);
     await page.getByLabel("What should change?").fill("I mean two phones at the same time.");
     await page.getByRole("button", { name: "Word it again" }).click();
-    await expect(rows(page)).toContainText("Can two devices with one seed use the same leaf?");
-    await expect(status(page)).toHaveText("Question 1 has a new wording. Check it again.");
-    expect(asked[1]).toBe("My note: same seed twice, ok?\n\nYour last wording: Does an old backup reuse a key?\n\nChange that wording. My feedback: I mean two phones at the same time.");
+    await expect(rows(page)).toContainText("Can two phones with one seed use the same leaf?");
+    expect(asked[3]).toMatchObject({ step: "word", note: "same seed twice, ok?", correction: "I mean two phones at the same time.", previous: { question: WORD.suggestion.question } });
 
-    // Their own words are one press away, and so is the suggestion. A reload keeps the choice.
     await page.getByRole("button", { name: "Use my own words for question 1" }).click();
-    await expect(rows(page)).not.toContainText("two devices with one seed");
+    await expect(rows(page)).not.toContainText("two phones with one seed");
+    // A reload keeps both, and the choice.
     await page.reload();
     await expect(rows(page)).toContainText("Your own words");
     await page.getByRole("button", { name: "Use the suggestion for question 1" }).click();
+    await expect(rows(page)).toContainText("Can two phones with one seed use the same leaf?");
     await page.getByRole("button", { name: "Use my own words for question 1" }).click();
-    expect(fake.batches).toHaveLength(0);
     await send(page).click();
     await expect(status(page)).toContainText("Sent.");
     expect(fake.batches[0]!.questions).toEqual([{ title: "same seed twice, ok?", question: "same seed twice, ok?" }]);
+
+    // When a note can mean two things, one press answers.
+    await box(page).fill("backup ok?");
+    await review(page);
+    await page.getByRole("button", { name: "Seed words" }).click();
+    await expect(rows(page)).toContainText("After a restore from the seed words");
+    expect(asked.at(-1)!.correction).toBe("Which backup? Seed words");
   });
 
-  test("an ordinary account sees records that may answer it before it sends", async ({ page }) => {
+  test("an answer we already have saves the question, and never stops it", async ({ page }) => {
     await signIn(page);
-    await fakeApi(page, { me: COMMUNITY });
-    await page.route("**/api/v1/questions/precheck", (route) => json(route, {
-      valid: true, near_duplicate: null,
-      existing_answers: [{ id: "FND-000001", title: { _untrusted: true, boundary: "ab12cd34ef56ab12", content: "<<<UNTRUSTED_ab12cd34ef56ab12>>>\nThe wallet refuses a stale counter\n<<<END_UNTRUSTED_ab12cd34ef56ab12>>>" } }],
-    }));
+    const fake = await fakeApi(page, {
+      me: { ...COMMUNITY, ...HELP },
+      assist: (body) => (body.step === "look" ? LOOK : { ...WORD, answers: [{ id: "FND-000001", covers: "all", title: asEnvelope("The wallet refuses a stale counter"), says: "The wallet refuses the old counter." }] }),
+    });
     await page.goto("/ask/");
-    await box(page).fill("Does the wallet refuse a stale counter?");
+    await box(page).fill("old backup: key twice?");
     await review(page);
+    await expect(rows(page)).toContainText("We may already have the answer:The wallet refuses the old counter. The wallet refuses a stale counter");
     await expect(rows(page).getByRole("link", { name: "The wallet refuses a stale counter" })).toHaveAttribute("href", "/findings/FND-000001/");
-    await expect(page.getByRole("button", { name: /^Ask for a change/ })).toHaveCount(0);
+    await expect(send(page)).toHaveText("Send for approval as @newcomer");
+    await page.getByRole("button", { name: "This answers my question 1" }).click();
+    await expect(greeting(page)).toHaveText("Good. Nothing was sent. Your answer: The wallet refuses a stale counter");
+    await expect(box(page)).toHaveValue("");
+    expect(fake.batches).toHaveLength(0);
+  });
+
+  test("off topic, a busy helper, a used-up day and a broken model: the person can always go on", async ({ page }) => {
+    await signIn(page);
+    let waits = 2;
+    const fake = await fakeApi(page, {
+      me: { ...COMMUNITY, ...HELP },
+      assist: (body) => {
+        if (/block size/.test(body.note)) return { ...LOOK, on_topic: "no", topic_reason: "It is about the block size." };
+        if (/busy/.test(body.note) && waits-- > 0) {
+          return waits ? new Refusal(429, { error: "rate-limited", reason: "draft-concurrency-busy", retry_after: 1 }) : new Refusal(503, { error: "unavailable", reason: "still-building", retry_after: 1 });
+        }
+        if (/link/.test(body.note)) return new Refusal(403, null);
+        if (/broken/.test(body.note)) return body.step === "look" ? { ...LOOK, engine: "plain", means: null, on_topic: "unclear", search: [] } : { ...WORD, engine: "plain", suggestion: null };
+        return body.step === "look" ? LOOK : WORD;
+      },
+    });
+    await page.goto("/ask/");
+    await box(page).fill("What about the block size?\nbusy: does it wait?\nbroken: what then?\na link: does it pass?");
+    await review(page);
+    await expect(rows(page).nth(0)).toContainText("This does not look like a question about SHRINCS. It is about the block size.");
+    await expect(rows(page).nth(1)).toContainText("does the wallet refuse the old counter?");
+    await expect(rows(page).nth(2)).toContainText("We could not suggest a wording right now.");
+    await expect(rows(page).nth(2)).toContainText("Your own words");
+    await expect(rows(page).nth(2).getByRole("link", { name: "A weak match" })).toBeVisible();
+    await expect(rows(page).nth(3)).toContainText("Our firewall stopped the review of this text. Web links are a common reason. You can still send your own words.");
+    await expect(send(page)).toHaveText("Send 4 for approval as @newcomer");
+
+    await page.getByRole("button", { name: "Back to my text" }).click();
+    await expect(box(page)).toHaveValue("What about the block size?\nbusy: does it wait?\nbroken: what then?\na link: does it pass?");
+    fake.assist = () => new Refusal(403, { error: "limit-reached", reason: "drafts-per-day: at most 20 per UTC day" });
+    await review(page);
+    await expect(rows(page).nth(2)).toContainText("AI wording is used up for today. You can still send your own words.");
+    await send(page).click();
+    await expect(status(page)).toContainText("Sent 4 questions.");
+  });
+
+  test("the review can be skipped, and a late reply does not change what was decided", async ({ page }) => {
+    await signIn(page);
+    let go = () => {};
+    const held = new Promise<void>((done) => { go = done; });
+    const fake = await fakeApi(page, { me: { ...COMMUNITY, ...HELP }, assist: async (body) => { if (body.step === "look") return LOOK; await held; return WORD; } });
+    await page.goto("/ask/");
+    await box(page).fill("old backup: key twice?");
+    await review(page);
+    await page.getByRole("button", { name: "Skip the review" }).click();
+    await expect(send(page)).toHaveText("Send for approval as @newcomer");
+    go();
+    await page.waitForTimeout(300);
+    await expect(rows(page)).not.toContainText("Suggested wording");
+    await page.getByRole("button", { name: "Suggest a wording for question 1" }).click();
+    await expect(rows(page)).toContainText("Suggested wording");
+    await page.getByRole("button", { name: "Remove question 1" }).click();
+    await expect(box(page)).toHaveValue("old backup: key twice?");
+    expect(fake.batches).toHaveLength(0);
   });
 
   test("a sentence to complete: the gap is selected, and a gap left open is not sent", async ({ page }) => {
@@ -903,6 +948,7 @@ test.describe("the form", () => {
     await page.route("**/api/v1/me/stored-data", (route) => json(route, {
       person: { id: 10217, login: "Sjors", tier: "T2" }, active_sessions: [{}], signin_addresses_recorded: 0,
       question_intake_by_state: [{ state: "pending", attribution: "named", count: 2 }, { state: "held", attribution: "anonymous", count: 1 }],
+      private_log_entries_recorded: 4, commit_check: { repositories: ["bitcoin/bitcoin"], checked_at: "2026-12-31T10:00:00Z" }, invites_redeemed_at: [], maintainer_note_recorded_at: "2026-12-30T10:00:00Z",
     }));
     await page.route("**/api/v1/auth/ask-tokens", (route) => json(route, { access_token: "shr_ask_testScopedToken1234567890", access_expires_at: "2027-02-01T00:00:00Z" }));
     await page.goto("/ask/");
@@ -910,6 +956,9 @@ test.describe("the form", () => {
     await expect(page.locator("[data-ask-source]")).toHaveAttribute("href", /\/tree\/f3ca5a4fbd\/rust-api\/src$/);
     await page.getByRole("button", { name: "Show what you store about me" }).click();
     await expect(page.locator("[data-ask-stored-rows]")).toContainText("Questions waiting3");
+    await expect(page.locator("[data-ask-stored-rows]")).toContainText("Commits found inbitcoin/bitcoin");
+    await expect(page.locator("[data-ask-stored-rows]")).toContainText("A maintainer's note about youYes, from 2026-12-30");
+    await expect(page.locator("[data-ask-stored-rows]")).not.toContainText("Invites used");
     await page.locator("#ask-agent summary").click();
     await expect(page.getByRole("button", { name: "Copy the ask line" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Copy the token" })).toBeHidden();
@@ -926,8 +975,13 @@ test.describe("the form", () => {
       await signIn(page);
       await page.addInitScript({ content: axe });
       await page.addInitScript((t) => localStorage.setItem("shrincs-theme", t), theme);
-      let draft: unknown = {};
-      await fakeApi(page, { me: { ...TRUSTED, login: LONG_LOGIN }, mine: SENT_STATES, draft: () => draft });
+      const fake = await fakeApi(page, {
+        me: { ...TRUSTED, login: LONG_LOGIN }, mine: SENT_STATES,
+        assist: (body) => (body.step === "look" ? LOOK : {
+          ...WORD, added: ["You mean the stateful path."], ask_back: { question: "Which backup do you mean?", options: ["Only the seed words", "A full copy with the counter file"] },
+          answers: [{ id: "FND-000001", covers: "part", title: "The wallet refuses a stale counter", says: "The wallet refuses the old counter." }],
+        }),
+      });
       const check = async (what: string) => {
         for (const width of [1280, 390, 320]) {
           await page.setViewportSize({ width, height: 800 });
@@ -956,7 +1010,7 @@ test.describe("the form", () => {
       await page.locator(".ask-edit summary").click();
       await check("the list");
       await page.getByRole("button", { name: "Back to my text" }).click();
-      draft = { engine: "bedrock", drafts: [{ title: "Backup", question: "Does an old backup reuse a key?", why: "Forgery.", targets: ["FND-000001"], valid: true }] };
+      fake.me = { ...TRUSTED, ...HELP, login: LONG_LOGIN };
       await box(page).fill("old backup: key twice");
       await review(page);
       await page.getByRole("button", { name: "Ask for a change to question 1" }).click();

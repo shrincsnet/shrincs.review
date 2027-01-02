@@ -13,8 +13,9 @@
   const ANSWERS = "shrincs_ask_answers";
   const PAGE = 10;
   const SEND_BYTES = 60000;
-  const AI_TEXT_MAX = 16000;
-  const AI_GROUP = 10;
+  const NOTE_MAX = 2000;
+  // What a row keeps over a reload. A review that was on its way is not among it.
+  const ROW_KEEPS = ["n", "question", "title", "auto", "why", "targets", "refusal", "note", "own", "other", "suggested", "means", "offTopic", "answers", "added", "ask", "related", "trouble"];
   const HEX_BOUNDARY_RE = /^[0-9a-f]{8,64}$/i;
 
   const $ = (name) => root.querySelector("[data-ask-" + name + "]");
@@ -31,9 +32,9 @@
     rows: null, // the list, or null while the box shows
     source: "", // the text the list was made from
     ai: false, // the list has wording by a model
+    run: 0, // counts the reviews: what comes back for an earlier one is dropped
     touched: false, // a row was edited or removed
     lead: "",
-    known: [], // records that may already answer the list, named by the model
     settling: false, // the list has just opened: the same button must not send it with the same press
     anonymous: false,
     targets: [],
@@ -197,12 +198,11 @@
     }
     return store.set(DRAFT, {
       text: box.value,
-      rows: state.rows && state.rows.map(({ n, question, title, auto, why, targets, refusal, note, own, other, related }) => ({ n, question, title, auto, why, targets, refusal, note, own, other, related })),
+      rows: state.rows && state.rows.map((row) => Object.fromEntries(ROW_KEEPS.map((key) => [key, row[key]]))),
       source: state.source,
       ai: state.ai,
       touched: state.touched,
       lead: state.lead,
-      known: state.known,
       anonymous: state.anonymous,
       targets: state.targets,
       attempt: state.attempt,
@@ -218,7 +218,6 @@
     state.ai = Boolean(draft.ai);
     state.touched = Boolean(draft.touched);
     state.lead = draft.lead || "";
-    state.known = Array.isArray(draft.known) ? draft.known : [];
     state.anonymous = Boolean(draft.anonymous);
     state.targets = Array.isArray(draft.targets) ? draft.targets.filter((t) => T.TARGET_ID_RE.test(t)) : [];
     state.attempt = draft.attempt || null;
@@ -227,7 +226,7 @@
 
   function clearDraft() {
     box.value = "";
-    Object.assign(state, { rows: null, source: "", ai: false, touched: false, lead: "", known: [], targets: [], attempt: null, owner: state.me ? state.me.person_id : null });
+    Object.assign(state, { rows: null, source: "", ai: false, touched: false, lead: "", targets: [], attempt: null, owner: state.me ? state.me.person_id : null });
     store.drop(DRAFT);
   }
 
@@ -242,6 +241,7 @@
     const text = T.plain(row.question);
     const twin = text && before.get(text);
     if (text && !twin) before.set(text, row);
+    if (row.step) return null;
     const local = T.localProblem(row);
     if (local) return local;
     if (twin) return { text: "This repeats question " + twin.n + ". Remove one." };
@@ -318,7 +318,13 @@
     $("about").hidden = !state.targets.length || Boolean(state.rows);
 
     let label;
-    if (state.rows) {
+    const working = state.rows ? state.rows.filter((row) => row.step).length : 0;
+    if (working) {
+      const n = state.rows.length;
+      label = n === 1 ? "Reviewing your question" : "Reviewing: " + (n - working) + " of " + n + " done";
+      const skip = n === 1 ? "Skip the review" : "Skip the rest";
+      if ($("summary").textContent !== skip) say($("summary"), "", linkButton(skip, skipRest));
+    } else if (state.rows) {
       const ready = readyRows().length;
       const left = state.me ? Math.min(ready, leftToday()) : ready;
       label = "Send " + (state.rows.length > 1 && left ? left + " " : "") + "for approval as " + askerName();
@@ -336,7 +342,7 @@
       else count.removeAttribute("data-tone");
     }
     sendButton.textContent = state.busy || label;
-    const off = Boolean(state.busy) || state.settling || root.getAttribute("data-state") === "checking";
+    const off = Boolean(state.busy || working) || state.settling || root.getAttribute("data-state") === "checking";
     if (off) sendButton.setAttribute("aria-disabled", "true");
     else sendButton.removeAttribute("aria-disabled");
   }
@@ -373,7 +379,7 @@
 
   function focusRow(row) {
     const item = row.node;
-    const target = item && item.querySelector("textarea, .ask-row-acts button");
+    const target = item && item.querySelector(".ask-edit textarea, .ask-row-acts button");
     if (!target) return;
     target.focus({ preventScroll: true });
     item.scrollIntoView({ block: "center" });
@@ -414,7 +420,7 @@
   function drawRow(row) {
     const item = row.node || el("li", "ask-row");
     row.node = item;
-    item.className = "ask-row" + (row.open ? " is-open" : "") + (row.note ? " is-worded" : "");
+    item.className = "ask-row" + (row.open ? " is-open" : "") + (row.note || assisted() ? " is-worded" : "");
     const main = el("div", "ask-row-main");
     row.input = null;
     row.problemNode = el("p", "ask-row-problem");
@@ -423,22 +429,39 @@
     main.append(row.problemNode);
     item.replaceChildren(el("span", "ask-row-n", row.n + "."), main);
 
+    if (row.step) {
+      main.append(
+        el("p", "ask-row-text", row.note),
+        el("p", "ask-row-more", row.step === "look" ? (row.suggested ? "Changing the wording." : "Reading it.") : "We read it as: " + (row.means || row.note)),
+        el("p", "ask-row-more", row.step === "look" ? "" : "Looking for answers we already have, and a clearer wording. This takes 10 to 30 seconds."),
+      );
+      return;
+    }
     if (!row.open) {
-      if (row.note && !row.own) main.append(el("p", "ask-row-more", "You wrote: " + T.cut(row.note, 400)), el("p", "ask-row-label", "Suggested wording"));
-      if (row.own) main.append(el("p", "ask-row-label", "Your own words"));
+      const suggested = row.suggested && !row.own;
+      if (suggested) main.append(el("p", "ask-row-more", "You wrote: " + T.cut(row.note, 400)));
+      if (row.offTopic) main.append(el("p", "ask-row-warn", "This does not look like a question about SHRINCS. " + row.offTopic));
+      if (row.answers && row.answers.length) main.append(drawAnswers(row));
+      if (row.trouble) main.append(el("p", "ask-row-more", row.trouble));
+      if (row.suggested || row.note) main.append(el("p", "ask-row-label", suggested ? "Suggested wording, by an AI model" : "Your own words"));
       if (!row.auto && row.title !== row.question) main.append(el("p", "ask-row-title", row.title));
       main.append(el("p", "ask-row-text", row.question));
       if (row.why) main.append(el("p", "ask-row-more", "Why it matters: " + row.why));
       if (row.targets.length) main.append(el("p", "ask-row-more", "About " + row.targets.join(", ")));
-      if (row.related && row.related.length) main.append(drawRelated(row));
+      if (suggested && row.added && row.added.length) main.append(part("It added this. Is it right?", row.added));
+      if (row.ask) main.append(drawAskBack(row));
+      if (row.related && row.related.length) main.append(part("These records may be related:", row.related.map(({ id, title }) => recordLink(id, title))));
       const acts = el("div", "ask-row-acts");
+      if (assisted()) {
+        if (suggested) acts.append(linkButton("Ask for a change", () => openFix(row), "Ask for a change to question " + row.n));
+        else if (!row.suggested) acts.append(linkButton("Suggest a wording", () => suggest(row), "Suggest a wording for question " + row.n));
+      }
       acts.append(linkButton("Edit", () => openRow(row), "Edit question " + row.n));
-      if (row.note) {
-        if (!row.own) acts.append(linkButton("Ask for a change", () => openFix(row), "Ask for a change to question " + row.n));
+      if (row.suggested) {
         acts.append(linkButton(row.own ? "Use the suggestion" : "Use my own words", () => swapWords(row), (row.own ? "Use the suggestion for question " : "Use my own words for question ") + row.n));
       }
       acts.append(linkButton("Remove", () => removeRow(row), "Remove question " + row.n));
-      if (row.note) main.append(acts);
+      if (row.note || assisted()) main.append(acts);
       else item.append(acts);
       if (row.fixing) main.append(drawFix(row));
       return;
@@ -488,18 +511,66 @@
     main.append(edit);
   }
 
-  /** Records that share words with the question. The person can tell in seconds whether one answers it. */
-  function drawRelated(row) {
-    const part = el("div", "ask-related");
+  const recordLink = (id, title) => {
+    const href = T.hrefOf(id);
+    return href ? link(href, title || id) : title || id;
+  };
+
+  /** A line and a list under a question. */
+  function part(lead, items) {
     const list = el("ul");
-    list.append(...row.related.map(({ id, title }) => {
-      const item = el("li");
-      const href = T.hrefOf(id);
-      item.append(href ? link(href, title || id) : title || id);
-      return item;
+    list.append(...items.map((item) => {
+      const li = el("li");
+      li.append(item);
+      return li;
     }));
-    part.append(el("p", "", "These records share words with your question. Does one answer it? Then remove the question."), list);
-    return part;
+    const node = el("div", "ask-related");
+    node.append(el("p", "", lead), list);
+    return node;
+  }
+
+  /** What our records say already. The person judges whether that is enough; it never stops a send. */
+  function drawAnswers(row) {
+    const all = row.answers.some((a) => a.covers === "all");
+    const node = part(all ? "We may already have the answer:" : "We already know a part of this:", row.answers.map((a) => {
+      const line = el("span");
+      line.append(a.says + " ", recordLink(a.id, a.title));
+      return line;
+    }));
+    node.classList.add("ask-answers");
+    node.append(linkButton("This answers my question", () => answered(row), "This answers my question " + row.n));
+    return node;
+  }
+
+  function drawAskBack(row) {
+    const node = el("div", "ask-related");
+    const options = el("div", "ask-list-links");
+    options.append(...row.ask.options.map((option) => {
+      const button = el("button", "btn", option);
+      button.type = "button";
+      button.addEventListener("click", () => change(row, row.ask.question + " " + option));
+      return button;
+    }));
+    node.append(el("p", "", row.ask.question), options);
+    return node;
+  }
+
+  function answered(row) {
+    const first = row.answers[0];
+    const last = state.rows.length === 1;
+    state.rows.splice(state.rows.indexOf(row), 1);
+    row.node.remove();
+    if (last) {
+      clearDraft();
+      draw();
+      box.focus({ preventScroll: true });
+      root.scrollIntoView({ block: "start" });
+      greet("Good. Nothing was sent. Your answer: ", recordLink(first.id, first.title));
+      return;
+    }
+    state.touched = true;
+    refreshList();
+    focusRow(state.rows[0]);
   }
 
   function openFix(row) {
@@ -526,7 +597,12 @@
     go.type = "submit";
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      wordAgain(row);
+      const said = T.clean(row.fixText || "").trim();
+      if (said) change(row, said);
+      else {
+        status("bad", "Say what should change first.");
+        input.focus();
+      }
     });
     const acts = el("div", "ask-list-links");
     acts.append(go, linkButton("Cancel", () => {
@@ -583,15 +659,11 @@
   function drawListHead() {
     const n = state.rows.length;
     $("list-title").textContent = n === 1 ? "Check your question" : "Check your " + n + " questions";
-    const known = state.known.flatMap((id, i) => {
-      const href = T.hrefOf(id);
-      return [i ? ", " : "", href ? link(href, id) : id];
-    });
-    $("list-lead").replaceChildren(state.lead, ...(known.length ? [" We may already have an answer: ", ...known, ". Read it before you send."] : []));
+    $("list-lead").textContent = state.lead;
     const extras = state.rows.some((r) => r.why || !r.auto || r.targets.join() !== state.targets.join());
     $("back").textContent = state.ai ? "Back to my text" : extras ? "Back to my text (drops titles, reasons and records)" : "Back to my text";
     // The same text read the other way: as one question, or line by line.
-    const lines = state.ai || state.touched ? 0 : T.splitQuestions(state.source, true).items.length;
+    const lines = state.touched ? 0 : T.splitQuestions(state.source, true).items.length;
     $("one").hidden = lines < 2;
     $("one").textContent = n === 1 ? "Split into " + lines + " questions" : "This is one question";
   }
@@ -602,8 +674,8 @@
     refreshList();
   }
 
-  function openList(rows, { ai = false, lead = "", known = [] } = {}) {
-    Object.assign(state, { rows, ai, touched: false, source: box.value, lead, known, settling: true });
+  function openList(rows, { lead = "" } = {}) {
+    Object.assign(state, { rows, ai: false, touched: false, source: box.value, lead, settling: true, run: state.run + 1 });
     setTimeout(() => {
       state.settling = false;
       draw();
@@ -618,12 +690,12 @@
   function readOtherWay() {
     const text = state.source;
     const { items, skipped } = state.rows.length > 1 ? { items: [T.clean(text).trim()], skipped: null } : T.splitQuestions(text, true);
-    openList(items.map((q, i) => makeRow(q, i + 1)), { lead: leftOut(skipped) + OWN_WORDS });
+    openReview(items, skipped);
   }
 
   /** After a send that left some behind: these are all there is now, and the page must not say that nothing was sent. */
   function keepUnsent() {
-    Object.assign(state, { ai: false, touched: true, known: [], lead: "These were not sent. Edit or remove any of them." });
+    Object.assign(state, { ai: false, touched: true, lead: "These were not sent. Edit or remove any of them." });
     drawList();
   }
 
@@ -636,7 +708,7 @@
     if (!state.ai && state.touched) {
       text = state.rows.length === 1 ? state.rows[0].question : state.rows.map((r) => "- " + r.question.replace(/\s*\n\s*/g, " ")).join("\n");
     }
-    Object.assign(state, { rows: null, ai: false, known: [] });
+    Object.assign(state, { rows: null, ai: false, run: state.run + 1 });
     box.value = text;
     status("");
     save();
@@ -673,6 +745,7 @@
   function sessionEnded() {
     const at = document.activeElement;
     state.dead = readCsrf();
+    if (state.rows && state.rows.some((row) => row.step)) skipRest();
     forgetPerson();
     setSession("out");
     save();
@@ -769,7 +842,7 @@
     return "You did not need your invite, so it was not used.";
   }
 
-  const UPGRADED = () => "You can now send " + state.me.submissions_per_day + " questions a day, with AI help for the wording.";
+  const UPGRADED = () => "You can now send " + state.me.submissions_per_day + " questions a day, and they come first in review.";
 
   async function redeem(code) {
     const res = await api("POST", "/questions/redeem-invite", { invite_token: code });
@@ -1034,18 +1107,154 @@
 
   // ---- the review before a send ------------------------------------------------------------------------------------
 
+  const assisted = () => Boolean(state.me && state.me.assist && state.me.assist.enabled);
+
   /** Nothing is sent from the box. First: do we have the answer, is it clear, does it break a rule? */
   async function review() {
     const { items, skipped } = inBox();
-    const reworded = Boolean(state.me.bedrock_draft_enabled);
     const problem = items.length < 2 && rowProblem(makeRow(items[0] || "", 1));
-    // A model can split a text that is too long for one question.
-    if (problem && !(reworded && items.length && items[0].length > T.QUESTION_MAX)) {
+    // A model can find the question in a text that is too long for one.
+    if (problem && !(assisted() && items.length && items[0].length > T.QUESTION_MAX && items[0].length <= NOTE_MAX)) {
       status("bad", ...told(problem));
       backInBox();
       return;
     }
-    await (reworded ? wordIt(items, skipped) : lookUp(items, skipped));
+    busy("One moment");
+    let same = false;
+    try {
+      same = await sameAccount();
+    } finally {
+      busy("");
+    }
+    if (same) await openReview(items, skipped);
+  }
+
+  /** The list opens at once with the person's words. What the helper finds comes in one question after the other. */
+  async function openReview(items, skipped) {
+    const helped = assisted();
+    const rows = items.map((q, i) => makeRow(q, i + 1, helped ? { note: q, own: true, step: q.length <= NOTE_MAX && !/_{3}/.test(q) ? "look" : "" } : {}));
+    openList(rows, { lead: leftOut(skipped) + (helped ? "Nothing has been sent yet." : OWN_WORDS) });
+    if (!helped) return;
+    const queue = rows.filter((row) => row.step);
+    const run = state.run;
+    const work = async () => {
+      for (let row = queue.shift(); row && run === state.run; row = queue.shift()) if (row.step) await help(row, run);
+    };
+    await Promise.all(Array.from({ length: state.me.whitelisted ? 4 : 2 }, work));
+    if (run !== state.run || !state.rows) return;
+    state.lead = leftOut(skipped) + (state.ai ? "Does it still ask what you mean? Change what is wrong. Nothing has been sent yet." : OWN_WORDS);
+    drawListHead();
+    save();
+  }
+
+  /** One call to the helper. Too many at once, or a search that is being rebuilt, is not an answer: it waits for its turn. */
+  async function askHelper(payload) {
+    let res = await api("POST", "/questions/assist", payload, { wait: 60000 });
+    for (let tries = 0; (res.status === 429 || /still-building/.test(res.reason)) && tries < 8; tries += 1) {
+      await pause(Math.min(20, Number(res.body.retry_after) || 3) * 1000);
+      res = await api("POST", "/questions/assist", payload, { wait: 60000 });
+    }
+    return res;
+  }
+
+  /**
+   * Reads a note, looks for answers and words it. `said` is what the person wants changed in the last wording.
+   * Whatever fails, the row ends with words that can be sent: the last wording, or the person's own.
+   */
+  async function help(row, run, said = "") {
+    const gone = () => run !== state.run || !state.rows || !state.rows.includes(row) || !row.step;
+    const again = said ? { correction: said, previous: { title: row.title, question: row.question } } : {};
+    const targets = state.targets.length ? { targets: state.targets } : {};
+    const settle = (more) => {
+      Object.assign(row, { step: "", fixing: false }, more);
+      drawRow(row);
+      refreshList();
+    };
+    const failed = (res) => {
+      // The firewall judges the text, not the person: waiting does not help.
+      const problem = res.blocked ? { about: "question", text: "Our firewall stopped the review of this text. Web links are a common reason." } : problemOf(res);
+      if (problem.about === "session") {
+        sessionEnded();
+        return;
+      }
+      const trouble = (one) => problem.text + (one.suggested ? " The last wording is still here." : " You can still send your own words.");
+      // A limit that is reached holds for the others too: they do not wait for it.
+      if (problem.about === "limit") for (const other of state.rows) if (other.step && other !== row) Object.assign(other, { step: "", trouble: trouble(other) });
+      settle({ trouble: trouble(row) });
+      if (problem.about === "limit") drawList();
+    };
+
+    const look = await askHelper({ step: "look", note: row.note, ...(said ? { correction: said } : {}), ...targets });
+    if (gone()) return;
+    if (!look.ok) return failed(look);
+    const found = look.body;
+    row.means = unwrapText(found.means) || "";
+    row.related = [];
+    row.offTopic = found.on_topic === "no" ? unwrapText(found.topic_reason) || " " : "";
+    if (row.offTopic) return settle({ answers: [], added: [], ask: null, trouble: "", fixText: "" });
+    row.step = "word";
+    drawRow(row);
+    refreshList();
+
+    const word = await askHelper({
+      step: "word", note: row.note, ...(row.means ? { means: row.means.slice(0, 400) } : {}),
+      ...(Array.isArray(found.search) && found.search.length ? { search: found.search } : {}), ...again, ...targets,
+    });
+    if (gone()) return;
+    if (!word.ok) return failed(word);
+    const got = word.body;
+    const wording = got.suggestion;
+    const answers = (Array.isArray(got.answers) ? got.answers : []).map((a) => ({ id: a.id, title: unwrapText(a.title), covers: a.covers, says: unwrapText(a.says) }));
+    if (!wording) {
+      return settle({
+        answers, trouble: "We could not suggest a wording right now." + (row.suggested ? " The last one is still here." : ""),
+        related: answers.length || row.suggested ? [] : (found.records || []).slice(0, 3).map((a) => ({ id: a.id, title: unwrapText(a.title) })),
+      });
+    }
+    state.ai = true;
+    const title = unwrapText(wording.title);
+    const question = unwrapText(wording.question);
+    const problem = got.problem;
+    return settle({
+      question, title: title || T.titleOf(question), auto: !title, why: unwrapText(wording.why), targets: Array.isArray(wording.targets) ? wording.targets : [],
+      refusal: problem ? T.reasonOf(problem.near_duplicate ? "duplicate-of " + problem.near_duplicate : problem.reason) : null,
+      answers, added: (Array.isArray(got.added) ? got.added : []).map(unwrapText),
+      ask: got.ask_back && Array.isArray(got.ask_back.options) ? got.ask_back : null,
+      suggested: true, own: false, other: null, trouble: "", fixText: "",
+    });
+  }
+
+  /** A new wording, made from the note, the last wording and what the person says about it. */
+  async function change(row, said) {
+    if (state.busy || row.step) return;
+    if (!(await sameAccount())) return;
+    status("");
+    state.touched = true;
+    row.step = "look";
+    drawRow(row);
+    refreshList();
+    await help(row, state.run, said);
+    if (state.rows && state.rows.includes(row) && !row.step) focusRow(row);
+  }
+
+  async function suggest(row) {
+    if (state.busy || row.step) return;
+    if (!(await sameAccount())) return;
+    status("");
+    Object.assign(row, { note: T.clean(row.question).trim().slice(0, NOTE_MAX), own: true, step: "look", trouble: "" });
+    drawRow(row);
+    refreshList();
+    await help(row, state.run);
+    if (state.rows && state.rows.includes(row) && !row.step) focusRow(row);
+  }
+
+  function skipRest() {
+    for (const row of state.rows) {
+      if (!row.step) continue;
+      row.step = "";
+      drawRow(row);
+    }
+    refreshList();
   }
 
   /** A sentence to complete. The first gap is selected, so typing fills it. */
@@ -1057,187 +1266,6 @@
     const gap = box.value.indexOf("___", before.length);
     box.focus();
     box.setSelectionRange(gap, gap + 3);
-  }
-
-  async function lookUp(items, skipped) {
-    const rows = items.map((q, i) => makeRow(q, i + 1));
-    const queue = rows.filter((row) => !T.localProblem(row));
-    const total = queue.length;
-    let done = 0;
-    let failed = false;
-    let ended = false;
-    const progress = () => status("", "Looking for existing answers" + (total > 1 ? ": " + done + " of " + total + " done." : "."));
-    const work = async () => {
-      for (let row = queue.shift(); row && !ended; row = queue.shift()) {
-        const wire = wireOf(row);
-        const res = await api("POST", "/questions/precheck", { text: wire.question, title: wire.title, targets: wire.targets });
-        const problem = res.ok ? null : problemOf(res);
-        if (res.ok) {
-          const twin = res.body.near_duplicate;
-          if (res.body.valid === false) row.refusal = T.reasonOf(twin ? "duplicate-of " + twin : res.body.validation_warning);
-          row.related = (Array.isArray(res.body.existing_answers) ? res.body.existing_answers : [])
-            .filter((a) => a && a.id && a.id !== twin).slice(0, 3).map((a) => ({ id: a.id, title: unwrapText(a.title) }));
-        } else if (problem.about === "session") ended = true;
-        else if (problem.about === "question") row.refusal = problem;
-        else failed = true;
-        done += 1;
-        progress();
-      }
-    };
-    busy("Checking");
-    try {
-      if (!(await sameAccount())) return;
-      progress();
-      await Promise.all([work(), work()]);
-    } finally {
-      busy("");
-    }
-    if (ended) {
-      sessionEnded();
-      return;
-    }
-    openList(rows, { lead: (failed ? "We could not look for existing answers right now. " : "") + leftOut(skipped) + OWN_WORDS });
-  }
-
-  /** The wordings in a reply, as fields of a row. A reply that is not from the model is a template around the text: none. */
-  function wordingsOf(body) {
-    if (!String(body.engine || "").startsWith("bedrock")) return [];
-    return (Array.isArray(body.drafts) ? body.drafts : []).map((d) => ({
-      question: unwrapText(d.question), title: unwrapText(d.title), why: unwrapText(d.why), targets: Array.isArray(d.targets) ? d.targets : [],
-      refusal: d.valid === false ? (d.near_duplicate ? T.reasonOf("duplicate-of " + d.near_duplicate) : T.reasonOf(d.validation_warning)) : null,
-    })).filter((d) => d.question);
-  }
-
-  /** The person says what the suggestion got wrong, and gets a new one. */
-  async function wordAgain(row) {
-    const said = T.clean(row.fixText || "").trim();
-    if (state.busy) return;
-    if (!said) {
-      status("bad", "Say what should change first.");
-      row.node.querySelector(".ask-fix textarea").focus();
-      return;
-    }
-    busy("Working");
-    let res = null;
-    try {
-      if (await sameAccount()) {
-        status("", "Wording question " + row.n + " again.");
-        res = await api("POST", "/questions/draft", {
-          text: "My note: " + row.note + "\n\nYour last wording: " + row.question + "\n\nChange that wording. My feedback: " + said,
-          max_questions: 1,
-          ...(state.targets.length ? { context_targets: state.targets } : {}),
-        }, { wait: 90000 });
-      }
-    } finally {
-      busy("");
-    }
-    if (!res) return;
-    const problem = res.ok ? null : problemOf(res);
-    if (problem && problem.about === "session") {
-      sessionEnded();
-      return;
-    }
-    const wording = res.ok ? wordingsOf(res.body)[0] : null;
-    if (!wording) {
-      status("bad", (problem ? problem.text : "AI wording is not working right now.") + " You can edit the question yourself.");
-      return;
-    }
-    Object.assign(row, wording, { title: wording.title || T.titleOf(wording.question), auto: !wording.title, other: null, own: false, fixing: false, fixText: "" });
-    state.touched = true;
-    status("", "Question " + row.n + " has a new wording. Check it again.");
-    drawRow(row);
-    refreshList();
-    focusRow(row);
-  }
-
-  async function wordIt(items, skipped) {
-    const groups = [];
-    for (const item of items) {
-      const group = groups[groups.length - 1];
-      if (group && group.length < AI_GROUP && group.join("\n").length + item.length + 30 < AI_TEXT_MAX) group.push(item);
-      else groups.push([item]);
-    }
-    if (groups.some((g) => g.join("\n").length > AI_TEXT_MAX)) {
-      status("bad", "That is too much text for one question. Put each question on its own line.");
-      backInBox();
-      return;
-    }
-
-    busy("Working");
-    const results = groups.map(() => null);
-    let done = 0;
-    let stop = null;
-    const progress = () => status("", items.length === 1
-      ? "Looking for existing answers and a clearer wording. This can take 20 seconds."
-      : "Looking for existing answers and clearer wording: " + done + " of " + items.length + " done. Keep this tab open.");
-    const work = async (queue) => {
-      for (let i = queue.shift(); i !== undefined && !stop; i = queue.shift()) {
-        const notes = groups[i];
-        const payload = {
-          text: notes.length === 1 ? notes[0] : notes.map((n) => "- " + n.replace(/\s*\n\s*/g, " ")).join("\n"),
-          // One long note may hold several questions; a list asks for one wording per line.
-          max_questions: items.length === 1 ? AI_GROUP : notes.length,
-        };
-        if (state.targets.length) payload.context_targets = state.targets;
-        const res = await api("POST", "/questions/draft", payload, { wait: 90000 });
-        if (!res.ok) {
-          const problem = problemOf(res);
-          if (problem.about !== "site") stop = problem;
-          results[i] = { problem };
-        } else {
-          const drafts = wordingsOf(res.body);
-          if (drafts.length) {
-            // The model's own sentence is not shown, only the records it names that the server found as well.
-            const found = (Array.isArray(res.body.existing_answers) ? res.body.existing_answers : []).map((a) => a && a.id);
-            results[i] = { drafts, known: T.recordIds(unwrapText(res.body.existing_coverage_note)).filter((id) => found.includes(id)) };
-          }
-        }
-        done += notes.length;
-        progress();
-      }
-    };
-    try {
-      if (!(await sameAccount())) return;
-      progress();
-      const queue = groups.map((_, i) => i);
-      await Promise.all([work(queue), work(queue)]);
-    } finally {
-      busy("");
-    }
-    if (stop && stop.about === "session") {
-      sessionEnded();
-      return;
-    }
-
-    let missing = 0;
-    let n = 0;
-    const rows = groups.flatMap((notes, i) => {
-      const pairs = results[i] && results[i].drafts ? T.pairDrafts(notes, results[i].drafts) : notes.map((note) => ({ note, draft: null }));
-      return pairs.map(({ note, draft }) => {
-        n += 1;
-        if (!draft) {
-          missing += 1;
-          return makeRow(note, n);
-        }
-        return makeRow(draft.question, n, { title: draft.title || T.titleOf(draft.question), auto: !draft.title, why: draft.why, targets: draft.targets, refusal: draft.refusal, note: note || "" });
-      });
-    });
-    const failed = stop || (results.find((r) => r && r.problem) || {}).problem;
-    const reason = failed ? failed.text : "AI wording is not working right now.";
-    if (missing === rows.length) {
-      if (stop && stop.about === "question") {
-        status("bad", ...told(stop));
-        backInBox();
-      } else openList(rows, { lead: reason + " " + leftOut(skipped) + OWN_WORDS });
-      return;
-    }
-    openList(rows, {
-      ai: true,
-      known: [...new Set(results.flatMap((r) => (r && r.known) || []))],
-      lead: "An AI model reworded " + (rows.length === 1 ? "this. Does it still ask" : "these. Do they still ask") + " what you mean? Change what is wrong. Nothing has been sent yet."
-        + (missing ? " " + plural(missing, "note was", "notes were") + " not reworded and " + (missing === 1 ? "is" : "are") + " here in your own words." : "")
-        + (skipped ? " " + leftOut(skipped).trim() : ""),
-    });
   }
 
   // ---- what the person sent ---------------------------------------------------------------------------------------
@@ -1448,6 +1476,10 @@
       ["Questions waiting", (counts.pending || 0) + (counts.held || 0)],
       ["Questions approved", counts.approved || 0],
       ["Questions not approved", counts.declined || 0],
+      ["Private log entries by you", d.private_log_entries_recorded],
+      ["Commits found in", d.commit_check && Array.isArray(d.commit_check.repositories) ? d.commit_check.repositories.join(", ") : null],
+      ["Invites used", Array.isArray(d.invites_redeemed_at) && d.invites_redeemed_at.length ? d.invites_redeemed_at.length : null],
+      ["A maintainer's note about you", d.maintainer_note_recorded_at ? "Yes, from " + String(d.maintainer_note_recorded_at).slice(0, 10) : null],
     ].filter(([, v]) => v !== undefined && v !== null && v !== "");
     $("stored-rows").replaceChildren(...rows.map(([name, value]) => {
       const group = el("div");
@@ -1455,7 +1487,7 @@
       return group;
     }));
     $("stored-rows").hidden = false;
-    say(line, "", "This is not everything. It leaves out the text of your questions, your commit check, your invite, notes by maintainers, past sign-ins, log entries and backups. ", link(API + "/me/stored-data", "Open the raw data"));
+    say(line, "", "This is not everything. It leaves out the text of your questions and of any note about you, what maintainers did with your account, past sign-ins and backups. ", link(API + "/me/stored-data", "Open the raw data"));
   }
 
   async function createToken() {
@@ -1488,7 +1520,7 @@
     cancelled: "You cancelled the sign-in.",
     expired: "The sign-in took too long, or was finished in another browser. Try again.",
     suspended: "This account is suspended here and cannot ask questions.",
-    busy: "Too many sign-ins right now. Try again in a few minutes.",
+    busy: "There are too many sign-ins, or GitHub is not answering. Try again in a few minutes.",
     failed: "The GitHub sign-in did not finish. Try again in a minute.",
   };
 

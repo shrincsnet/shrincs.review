@@ -201,36 +201,6 @@
     return n;
   }
 
-  const wordsOf = (text) => new Set(clean(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3));
-  /** The record IDs a text names, each once. */
-  const recordIds = (text) => [...new Set(String(text || "").match(new RegExp(RECORD_ID_RE, "g")) || [])];
-
-  /**
-   * Which AI wording belongs to which note. The model may merge or drop notes, and the reply does not say which, so
-   * when fewer come back than went in, each wording goes to the note it shares most words with. A note that got none
-   * keeps the person's own words (`draft: null`), in its place.
-   */
-  function pairDrafts(notes, drafts) {
-    if (drafts.length >= notes.length) return drafts.map((draft, i) => ({ note: notes[i] || null, draft }));
-    const words = notes.map(wordsOf);
-    const given = new Map();
-    for (const draft of drafts) {
-      const mine = wordsOf(draft.title + " " + draft.question);
-      let best = -1;
-      let most = -1;
-      words.forEach((set, i) => {
-        if (given.has(i)) return;
-        const shared = [...set].filter((w) => mine.has(w)).length / (set.size || 1);
-        if (shared > most) {
-          most = shared;
-          best = i;
-        }
-      });
-      given.set(best, draft);
-    }
-    return notes.map((note, i) => ({ note, draft: given.get(i) || null }));
-  }
-
   const DECLINED = {
     "not-sensible": "Too vague to check.",
     duplicate: "Already asked or answered.",
@@ -277,6 +247,6 @@
 
   window.shrincsAskText = {
     QUESTION_MAX, TITLE_MAX, WHY_MAX, TARGET_ID_RE,
-    clean, cut, splitQuestions, titleOf, plain, recordIds, localProblem, hrefOf, waitText, reasonOf, fitOneSend, pairDrafts, statusOf,
+    clean, cut, splitQuestions, titleOf, plain, localProblem, hrefOf, waitText, reasonOf, fitOneSend, statusOf,
   };
 })();
