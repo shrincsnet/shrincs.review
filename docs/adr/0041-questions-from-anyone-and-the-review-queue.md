@@ -89,6 +89,11 @@ quick way for Bitcoin developers to direct the swarm:
   release. `rates-11` is read from main by content sync (ADR 0031): the implementer cap is lifted at once; the queue
   keys do nothing until the release.
 
+## Amendment 2026-12-31: every question waits in private
+Owner decision (`policy/rates.yaml`, rates-15). Outside a question-sourcing lease, a question from any tier is private until a
+maintainer approves it, and `GET /api/v1/questions/queue` shows only how many wait. This replaces what is said above about tiers
+T1 and up opening a task at once, and about pending and rejected questions being public. Protocol 0.3.14 says the same.
+
 ## Amendment 2026-12-31: what asking leaves behind
 Owner request: signing in to ask must be auditable, with nothing recorded beyond the bare minimum.
 - **Sign-in to ask** (`/auth/github/login?intent=ask`, and the tokens made from it) writes nothing public. Its sessions are in

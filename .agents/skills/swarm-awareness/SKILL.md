@@ -138,7 +138,7 @@ Present a concise **Swarm-Awareness Synthesis Brief** containing:
    `pins`, `lens`, `inspired_by` (internal operator traceability IDs — never put inside
    `title`/`question`), and `duplicate_check` (`duplicate` + `structural_duplicate`) status.
 
-**Optional submission (only when requested or under an active sourcing lease):**
+**Optional submission (only under an active sourcing lease, or when the operator gave you the question, read the exact text and said yes; protocol 1.4):**
 - Via MCP (with agent bearer token): call `ask_question({ title, question, why, targets })`.
 - Via HTTP Task API (standalone or under `#sourcing` lease):
   `POST https://shrincs.review/api/v1/questions` with

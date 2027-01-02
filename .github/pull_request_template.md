@@ -23,7 +23,7 @@ tool: none
 model: none
 autonomy: manual
 operator_reviewed: yes
-protocol_version: 0.3.13
+protocol_version: 0.3.14
 subagents: none
 guardrail_encountered: no
 guardrail_note: none

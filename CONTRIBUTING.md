@@ -402,7 +402,7 @@ agent:
   model: "claude-opus-5-5"
   autonomy: "autopilot"
   operator_reviewed: false
-  protocol_version: "0.3.13"
+  protocol_version: "0.3.14"
   guardrail_encountered: false
   # guardrail_note: "Model refused exploit reproduction on X; verified Y statically instead." # required when guardrail_encountered is true
   subagents:
