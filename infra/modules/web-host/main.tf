@@ -26,9 +26,15 @@ locals {
     "/api/v1/board",
     "/api/v1/leaderboards",
     "/api/v1/leaderboards/*",
+    "/api/v1/patrons",
+    "/api/v1/patrons/*",
     "/api/v1/designations",
     "/api/v1/guardrails",
   ]
+  # Optional same-origin CloudFront HTTPS proxy to the isolated Patron Payment Bridge Function URL (Decision D2, ADR 5101).
+  # Keeps site_csp `connect-src 'self'` intact with zero AWS credentials on the API host, and emits zero resources when unset.
+  enable_patron_payment_bridge = var.patron_payment_bridge_domain_name != ""
+  enable_patron_origin_verify  = nonsensitive(var.patron_origin_verify_header_value != "")
   # Large payloads: /api/v1/snapshot (~20 MB gzipped, ~213 MB raw), /api/v1/snapshot/site (compact site view),
   # /api/v1/board (~8 MB raw) and /api/v1/designations (~10 MB raw). Pinned to a 60s edge TTL so the origin's 30s
   # stale-rebuild floor and the 15s in-process cache for board/designations do not pull them from the API every few seconds.
@@ -445,6 +451,14 @@ data "aws_cloudfront_cache_policy" "optimized" {
 
 data "aws_cloudfront_cache_policy" "disabled" {
   name = "Managed-CachingDisabled"
+}
+
+# AWS Lambda Function URLs require the TLS SNI and HTTP Host header to match `<id>.lambda-url.<region>.on.aws`
+# (forwarding `Host: shrincs.review` fails with 403). Managed-AllViewerExceptHostHeader preserves viewer headers,
+# query strings, and cookies while letting CloudFront set Host to the custom origin domain.
+data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
+  count = local.enable_patron_payment_bridge ? 1 : 0
+  name  = "Managed-AllViewerExceptHostHeader"
 }
 
 # Like Managed-AllViewerExceptHostHeader, plus CloudFront-Viewer-Address. CloudFront sets CloudFront-Viewer-Address
@@ -1300,6 +1314,31 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
+  dynamic "origin" {
+    for_each = local.enable_patron_payment_bridge ? [var.patron_payment_bridge_domain_name] : []
+    content {
+      origin_id   = "patron-payment-bridge"
+      domain_name = origin.value
+
+      dynamic "custom_header" {
+        for_each = local.enable_patron_origin_verify ? [1] : []
+        content {
+          name  = "X-Patron-Origin-Verify"
+          value = var.patron_origin_verify_header_value
+        }
+      }
+
+      custom_origin_config {
+        http_port                = 80
+        https_port               = 443
+        origin_protocol_policy   = "https-only"
+        origin_ssl_protocols     = ["TLSv1.2"]
+        origin_keepalive_timeout = 5
+        origin_read_timeout      = 30
+      }
+    }
+  }
+
   # /findings/FND-*: the static page when the finding is merged, else the API host's intake page.
   origin_group {
     origin_id = "findings"
@@ -1399,6 +1438,37 @@ resource "aws_cloudfront_distribution" "site" {
       cached_methods             = ["GET", "HEAD"]
       cache_policy_id            = contains(local.public_large_api_paths, ordered_cache_behavior.value) ? aws_cloudfront_cache_policy.api_large.id : aws_cloudfront_cache_policy.api_public.id
       origin_request_policy_id   = aws_cloudfront_origin_request_policy.api_public.id
+      response_headers_policy_id = aws_cloudfront_response_headers_policy.api.id
+      compress                   = true
+    }
+  }
+
+  # Same-origin edge proxy for Patron checkout and live status routes (Decision D2, ADR 5101). Must precede `/api/*`.
+  dynamic "ordered_cache_behavior" {
+    for_each = local.enable_patron_payment_bridge ? ["/api/v1/patron-checkout/*"] : []
+    content {
+      path_pattern               = ordered_cache_behavior.value
+      target_origin_id           = "patron-payment-bridge"
+      viewer_protocol_policy     = "https-only"
+      allowed_methods            = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+      cached_methods             = ["GET", "HEAD"]
+      cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
+      origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host[0].id
+      response_headers_policy_id = aws_cloudfront_response_headers_policy.api.id
+      compress                   = true
+    }
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = local.enable_patron_payment_bridge ? ["/api/v1/patron-live/*"] : []
+    content {
+      path_pattern               = ordered_cache_behavior.value
+      target_origin_id           = "patron-payment-bridge"
+      viewer_protocol_policy     = "https-only"
+      allowed_methods            = ["GET", "HEAD", "OPTIONS"]
+      cached_methods             = ["GET", "HEAD"]
+      cache_policy_id            = data.aws_cloudfront_cache_policy.disabled.id
+      origin_request_policy_id   = data.aws_cloudfront_origin_request_policy.all_viewer_except_host[0].id
       response_headers_policy_id = aws_cloudfront_response_headers_policy.api.id
       compress                   = true
     }

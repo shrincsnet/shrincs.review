@@ -511,6 +511,34 @@ variable "enable_artifacts_waf" {
   default     = true
 }
 
+variable "patron_payment_bridge_domain_name" {
+  description = "Optional HTTPS origin hostname (e.g. <id>.lambda-url.<region>.on.aws) for same-origin /api/v1/patron-checkout/* and /api/v1/patron-live/* CloudFront proxy behaviors (Decision D2). Empty emits zero new origins or behaviors."
+  type        = string
+  default     = ""
+  nullable    = false
+  validation {
+    condition = (
+      var.patron_payment_bridge_domain_name == "" || (
+        length(var.patron_payment_bridge_domain_name) <= 253 &&
+        can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\\.[a-z]{2,63}$", var.patron_payment_bridge_domain_name))
+      )
+    )
+    error_message = "patron_payment_bridge_domain_name must be empty or a valid lower-case DNS hostname (such as <id>.lambda-url.<region>.on.aws) with no scheme, port, or path."
+  }
+}
+
+variable "patron_origin_verify_header_value" {
+  description = "Optional shared origin-verification header injected by CloudFront as X-Patron-Origin-Verify on the patron-payment-bridge custom origin when non-empty."
+  type        = string
+  default     = ""
+  sensitive   = true
+  nullable    = false
+  validation {
+    condition     = var.patron_origin_verify_header_value == "" || can(regex("^[!-~]([ -~]*[!-~])?$", var.patron_origin_verify_header_value))
+    error_message = "patron_origin_verify_header_value must be empty or printable ASCII with no control characters or leading/trailing whitespace."
+  }
+}
+
 variable "github_main_bypass_app_ids" {
   description = "GitHub App IDs that bypass Ruleset M. Null: only the live merge-train App. On 2026-12-17 the live ruleset had two, 6189320 (shrincs-review-queue) and 6223702 (shrincs-review-train): an apply with null removes the other one (SEC-23)."
   type        = list(number)

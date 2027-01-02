@@ -84,6 +84,10 @@ resource "terraform_data" "guards" {
       condition     = alltrue([for h in concat(var.site_hostnames, [var.artifacts_hostname]) : h == local.apex || endswith(h, ".${local.apex}")])
       error_message = "Every hostname must be in the ${local.apex} zone."
     }
+    precondition {
+      condition     = var.patron_payment_bridge_domain_name == "" || !contains(concat(local.site_aliases, [var.artifacts_hostname]), var.patron_payment_bridge_domain_name)
+      error_message = "patron_payment_bridge_domain_name must not point back to the site or artifacts CloudFront hostnames."
+    }
   }
 }
 
@@ -126,45 +130,47 @@ module "egress_proxy" {
 }
 
 module "web_host" {
-  source                          = "../../modules/web-host"
-  name_prefix                     = var.name_prefix
-  region                          = var.region
-  bucket_names                    = { site = local.buckets.site, artifacts = local.buckets.artifacts, backups = local.buckets.backups }
-  vpc_id                          = module.network.main_vpc_id
-  subnet_id                       = module.network.api_subnet_id
-  vpc_resolver_cidr               = module.network.main_vpc_resolver_cidr
-  proxy_url                       = module.egress_proxy.proxy_url
-  proxy_cidr                      = "${module.egress_proxy.private_ip}/32"
-  vpc_origin_service_sg_id        = var.vpc_origin_service_sg_id
-  ami_id                          = local.ubuntu_ami
-  api_port                        = var.api_port
-  api_release_version             = var.api_release_version
-  api_release_sha256              = var.api_release_sha256
-  api_apt_packages                = var.api_apt_packages
-  boot_dependencies               = [module.egress_proxy.instance_id, module.network.main_s3_endpoint_id, module.network.api_route_table_association_id]
-  github_login_client_id          = var.github_login_client_id
-  internal_hmac_secret_arn        = module.github_app_broker.internal_hmac_secret_arn
-  internal_hmac_llm_secret_arn    = module.github_app_broker.internal_hmac_llm_secret_arn
-  internal_hmac_mirror_secret_arn = module.github_app_broker.internal_hmac_mirror_secret_arn
-  enable_tiered_internal_hmac     = var.enable_tiered_internal_hmac
-  content_repo                    = var.content_repo
-  platform_repo                   = var.platform_repo
-  zone_id                         = data.aws_route53_zone.this.zone_id
-  site_hostnames                  = var.site_hostnames
-  site_aliases                    = local.site_aliases
-  redirect_hostnames              = local.redirect_hostnames
-  artifacts_hostname              = var.artifacts_hostname
-  enable_prelaunch_brokers        = var.enable_prelaunch_brokers
-  broker_webhost_function_name    = local.brokers["webhost"]
-  broker_reporter_function_name   = local.brokers["reporter"]
-  enable_deployer_broker          = var.enable_deployer_broker
-  broker_deployer_function_name   = var.enable_prelaunch_brokers || var.enable_deployer_broker ? local.brokers["deployer"] : "none" # none: anonymous reads of the public repo
-  lambda_dist_dir                 = var.lambda_dist_dir
-  attestation_signer_workflow     = "${var.platform_repo}/${var.site_attestation_workflow}"
-  site_workflow_path              = var.site_attestation_workflow
-  min_site_sha                    = var.min_site_sha
-  enable_waf                      = var.enable_waf
-  enable_artifacts_waf            = var.enable_artifacts_waf
+  source                            = "../../modules/web-host"
+  name_prefix                       = var.name_prefix
+  region                            = var.region
+  bucket_names                      = { site = local.buckets.site, artifacts = local.buckets.artifacts, backups = local.buckets.backups }
+  vpc_id                            = module.network.main_vpc_id
+  subnet_id                         = module.network.api_subnet_id
+  vpc_resolver_cidr                 = module.network.main_vpc_resolver_cidr
+  proxy_url                         = module.egress_proxy.proxy_url
+  proxy_cidr                        = "${module.egress_proxy.private_ip}/32"
+  vpc_origin_service_sg_id          = var.vpc_origin_service_sg_id
+  ami_id                            = local.ubuntu_ami
+  api_port                          = var.api_port
+  api_release_version               = var.api_release_version
+  api_release_sha256                = var.api_release_sha256
+  api_apt_packages                  = var.api_apt_packages
+  boot_dependencies                 = [module.egress_proxy.instance_id, module.network.main_s3_endpoint_id, module.network.api_route_table_association_id]
+  github_login_client_id            = var.github_login_client_id
+  internal_hmac_secret_arn          = module.github_app_broker.internal_hmac_secret_arn
+  internal_hmac_llm_secret_arn      = module.github_app_broker.internal_hmac_llm_secret_arn
+  internal_hmac_mirror_secret_arn   = module.github_app_broker.internal_hmac_mirror_secret_arn
+  enable_tiered_internal_hmac       = var.enable_tiered_internal_hmac
+  content_repo                      = var.content_repo
+  platform_repo                     = var.platform_repo
+  zone_id                           = data.aws_route53_zone.this.zone_id
+  site_hostnames                    = var.site_hostnames
+  site_aliases                      = local.site_aliases
+  redirect_hostnames                = local.redirect_hostnames
+  artifacts_hostname                = var.artifacts_hostname
+  enable_prelaunch_brokers          = var.enable_prelaunch_brokers
+  broker_webhost_function_name      = local.brokers["webhost"]
+  broker_reporter_function_name     = local.brokers["reporter"]
+  enable_deployer_broker            = var.enable_deployer_broker
+  broker_deployer_function_name     = var.enable_prelaunch_brokers || var.enable_deployer_broker ? local.brokers["deployer"] : "none" # none: anonymous reads of the public repo
+  lambda_dist_dir                   = var.lambda_dist_dir
+  attestation_signer_workflow       = "${var.platform_repo}/${var.site_attestation_workflow}"
+  site_workflow_path                = var.site_attestation_workflow
+  min_site_sha                      = var.min_site_sha
+  enable_waf                        = var.enable_waf
+  enable_artifacts_waf              = var.enable_artifacts_waf
+  patron_payment_bridge_domain_name = var.patron_payment_bridge_domain_name
+  patron_origin_verify_header_value = var.patron_origin_verify_header_value
 }
 
 module "github_app_broker" {
