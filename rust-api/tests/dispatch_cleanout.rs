@@ -202,7 +202,7 @@ fn badge_reserved_slots_projected_and_excluded_from_non_badge_review_debt_and_co
     assert_eq!((fr["open_tasks"].as_i64(), fr["open_slots"].as_f64(), fr["open_general_slots"].as_f64(), fr["open_badge_slots"].as_f64()), (Some(2), Some(3.0), Some(1.0), Some(2.0)));
 
     let p = person_row(&ctx, 9_613_001).unwrap().unwrap();
-    let cap = Capability { tracks: vec!["general".into()], tools: vec![] };
+    let cap = Capability { tracks: vec!["general".into()], tools: vec![], kinds: vec![] };
     assert_eq!(open_review_slots_for(&ctx, &p, &cap, false).unwrap(), 1);
 
     ctx.db

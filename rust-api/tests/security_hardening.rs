@@ -526,7 +526,7 @@ fn sec29_peer_to_peer_cluster_exclusion_across_leases_reviews_and_misalignments(
     let t = shrincs_api::tasks::task_row(&ctx, "TASK-peer-1").unwrap().unwrap();
     let p2 = person_row(&ctx, 5402).unwrap().unwrap();
     let p3 = person_row(&ctx, 5403).unwrap().unwrap();
-    let cap = shrincs_api::leases::Capability { tracks: vec!["general".into()], tools: vec![] };
+    let cap = shrincs_api::leases::Capability { tracks: vec!["general".into()], tools: vec![], kinds: vec![] };
     assert_eq!(ineligible(&ctx, &p2, &t, &cap, false, false, &preload_eligibility(&ctx, 5402).unwrap()).unwrap().as_deref(), Some("independence:flagged-cluster"));
     assert_eq!(ineligible(&ctx, &p3, &t, &cap, false, false, &preload_eligibility(&ctx, 5403).unwrap()).unwrap(), None);
 

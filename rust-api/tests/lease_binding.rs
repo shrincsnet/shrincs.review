@@ -527,7 +527,7 @@ fn review_eligibility_rejects_cluster_peers_holding_or_reviewing_the_subject() {
             params![peer, &at, &at, &at, &at, &at],
         )
         .unwrap();
-    let cap = Capability { tracks: vec![], tools: vec![] };
+    let cap = Capability { tracks: vec![], tools: vec![], kinds: vec![] };
     let p_row = person_row(&ctx, p).unwrap().unwrap();
     let task = task_row(&ctx, "TASK-740501").unwrap().unwrap();
     let pre = preload_eligibility(&ctx, p).unwrap();
