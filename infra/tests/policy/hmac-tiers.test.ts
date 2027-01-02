@@ -1,5 +1,6 @@
 // Wave 5A policy checks: tiered internal-hmac secret containers & zero-downtime wiring, api-host read permissions,
 // site-deployer 4096 MiB ephemeral_storage, CloudTrail S3 backups tampering EventBridge rule, and host envfile support.
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { OPTIONAL_SECRETS, REQUIRED_SECRETS, parseSecretArns } from "../../host/src/envfile.ts";
@@ -80,6 +81,16 @@ describe("Wave 5A: tiered internal-hmac secret containers and zero-downtime cuto
     expect(web).toMatch(/sid\s*=\s*"OwnSecrets"[\s\S]*?resources\s*=\s*concat\(\[for s in aws_secretsmanager_secret\.host : s\.arn\],\s*\[var\.internal_hmac_secret_arn\],\s*local\.extra_hmac_secret_arns\)/);
     expect(web).toMatch(/INTERNAL_HMAC_KEY_LLM\s*=\s*var\.internal_hmac_llm_secret_arn/);
     expect(web).toMatch(/INTERNAL_HMAC_KEY_MIRROR\s*=\s*var\.internal_hmac_mirror_secret_arn/);
+  });
+
+  it("makes the operator mirror scripts sign with the mirror-tier key by default", () => {
+    const dir = join(INFRA, "../scripts/ops");
+    const scripts = readdirSync(dir).filter((f) => /^mirror-.*\.ts$/.test(f));
+    const defaults = scripts.flatMap((f) =>
+      [...read(join(dir, f)).matchAll(/"(shrincs-review\/internal-hmac[a-z-]*)"/g)].map((m) => [f, m[1]]),
+    );
+    expect(defaults.map(([f]) => f)).toEqual(expect.arrayContaining(["mirror-pr-review.ts", "mirror-proposals.ts", "mirror-sync.ts"]));
+    for (const [f, secret] of defaults) expect(secret, f).toBe("shrincs-review/internal-hmac-mirror");
   });
 
   it("allows optional INTERNAL_HMAC_KEY_LLM and INTERNAL_HMAC_KEY_MIRROR in host envfile SECRET_ARNS and refuses plaintext values in install.sh", () => {
