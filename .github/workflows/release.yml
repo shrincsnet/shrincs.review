@@ -131,14 +131,20 @@ jobs:
             '{sha: $sha, run_id: $run, digest: $digest}' > backend-current.json
 
           if assets=$(gh api "repos/$REPO/releases/tags/backend-current" --jq '[.assets[].name] | join(",")' 2>/dev/null); then
+            has_pointer=0
             if [ -n "$assets" ]; then
               case ",$assets," in
-                *,backend-current.json,*) ;;
-                *)
-                  echo "::error::backend-current release has assets (${assets}) but no backend-current.json pointer"
+                *,backend-current.json,*) has_pointer=1 ;;
+                *,backend-release.tgz,*|*,backend-release.tgz.sigstore.json,*)
+                  echo "::error::backend-current release has bundle assets (${assets}) without backend-current.json pointer"
                   exit 1
                   ;;
+                *)
+                  echo "::notice::backend-current holds bootstrap assets only (${assets}); publishing initial pointer"
+                  ;;
               esac
+            fi
+            if [ "$has_pointer" = 1 ]; then
               gh release download backend-current --repo "$REPO" --pattern backend-current.json --output previous.json --clobber
               jq -se 'length == 1 and (.[0] |
                 (.sha | test("^[0-9a-f]{40}$")) and
