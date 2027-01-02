@@ -467,6 +467,26 @@ async fn settle() {
         tokio::task::yield_now().await;
     }
 }
+/// A download takes minutes and no memory: snapshots and exports do not wait for it. What follows it waits for them.
+#[tokio::test]
+async fn the_download_leaves_the_heavy_turn_to_others() {
+    let s = setup();
+    s.f.head(B, DATE);
+    s.f.tar(B, tarball(Some("TASK-000907"), B));
+    let go = Stub::hold(&s.f.hold_tar);
+    let run = tokio::spawn({ let sync = s.sync.clone(); async move { sync.sync(None).await } });
+    wait(|| s.f.calls.lock().unwrap().iter().any(|c| c.starts_with("tarball"))).await;
+    let other = s.env.app.try_heavy_turn("other").expect("free during the download");
+    go.notify_one();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!run.is_finished());
+    s.untouched();
+    drop(other);
+    assert_eq!(run.await.unwrap().status(), "imported");
+    assert!(s.env.app.try_heavy_turn("other").is_some());
+}
+
 async fn advance(ms: u64) {
     tokio::time::advance(Duration::from_millis(ms)).await;
     settle().await;

@@ -969,7 +969,7 @@ fn build_capacity_runway(ctx: &Ctx) -> Res<Value> {
         .unwrap_or(128.0 * 1024.0 * 1024.0 * 1024.0);
 
     let dl_seconds = ext_num("content_sync.download_seconds")
-        .or_else(|| ext_num("tarball.compressed_bytes").map(|b| b / 7_354_396.0));
+        .or_else(|| ext_num("tarball.compressed_bytes").map(|b| b / 6_053_857.0));
     let train_cap = ext_num("train.disk_cap_bytes").unwrap_or(200.0 * 1024.0 * 1024.0 * 1024.0);
 
     let specs: [(&str, &str, f64, &str, Option<f64>); 9] = [
@@ -979,7 +979,7 @@ fn build_capacity_runway(ctx: &Ctx) -> Res<Value> {
         ("site-archive-unpacked", "Site archive, unpacked", 16.0 * 1024.0 * 1024.0 * 1024.0, "bytes", ext_num("site.unpacked_bytes")),
         ("site-archive-files", "Site archive, file count", 1_000_000.0, "count", ext_num("site.files")),
         ("lambda-tarball-kept-bytes", "Gate Lambda unpacked tarball ceiling", 4.0 * 1024.0 * 1024.0 * 1024.0, "bytes", ext_num("tarball.file_bytes")),
-        ("content-sync-download-time", "Content-sync download window", 120.0, "seconds", dl_seconds),
+        ("content-sync-download-time", "Content-sync download window", 600.0, "seconds", dl_seconds),
         ("content-sync-entries", "Repository tarball entry count", 2_000_000.0, "count", ext_num("tarball.entries").or_else(|| ext_num("tarball.headers"))),
         ("train-host-disk", "Merge-train host volume", train_cap, "bytes", ext_num("train.disk_used_bytes")),
     ];

@@ -8,7 +8,7 @@
 //! writes wait for it, and reads go on with the old content and the old rows: the import works on staged content
 //! (`Ctx::staged`), and the new rows and the new content come into force together (`App::publish`).
 use crate::{
-    audit::{AuditInput, append_audit}, checker::{loader, model::{GovernanceRoster, RepoContent}, policy::Policy}, context::App, db::{Db, Shared}, http_client::{Base, Fault, Http, Stop, read_json, send, within},
+    audit::{AuditInput, append_audit}, checker::{loader, model::{GovernanceRoster, RepoContent}, policy::Policy}, context::{App, HeavyTurn}, db::{Db, Shared}, http_client::{Base, Fault, Http, Stop, read_json, send, within},
     issuefiler::ReadCredential, js, settle::{plan_settlement, post_settlement_part}, tasks::{IMPORT_STEPS, ImportResult, ImportStep, forget_answered_duplicates, forget_writer_answered_duplicates, import_rows, import_step, prepare_content_for_import}, util::{Error, Object},
 };
 use flate2::read::GzDecoder;
@@ -146,6 +146,12 @@ struct Etags {
     pending: Option<Option<String>>,
 }
 
+/// Ten minutes at 30 s a request. The archive holds every record and grows with them: 742 MB took 122 s on 2027-01-02, when the limit was
+/// 120 s, so most syncs failed.
+const TARBALL_TOTAL: u32 = 20;
+/// A download that stands still ends long before that.
+const TARBALL_SILENCE: u32 = 4;
+
 /// GitHub REST, unauthenticated or with a read-only token; ETag on the main lookup so the timer costs no rate limit.
 pub struct GitHubContentFetcher {
     pub http: Http,
@@ -155,7 +161,8 @@ pub struct GitHubContentFetcher {
     /// Without one the requests are anonymous, and GitHub allows 60 of those an hour per address: on 2026-12-13 a busy merge
     /// queue used them up and every sync failed with HTTP 403.
     pub token: Option<ReadCredential>,
-    /// Of one request, its credential and body included; four times as long for the tarball.
+    /// Of one request, its credential and body included. The tarball has `TARBALL_TOTAL` times as long, and ends when nothing came for
+    /// `TARBALL_SILENCE` times as long.
     pub timeout: Duration,
     /// Maximum compressed tarball download size in bytes.
     pub max_tarball_bytes: u64,
@@ -229,7 +236,8 @@ impl GitHubContentFetcher {
     }
 
     async fn download(&self, path: &str, chunks: mpsc::Sender<bytes::Bytes>) -> Result<(), Failure> {
-        let response = self.open(path, None).await?;
+        let silence = TARBALL_SILENCE * self.timeout;
+        let response = within(silence, async { Ok(self.open(path, None).await) }).await??;
         if !response.status().is_success() {
             return Err(Failure::Status(response.status().as_u16()));
         }
@@ -238,7 +246,7 @@ impl GitHubContentFetcher {
         }
         let mut downloaded: u64 = 0;
         let mut body = response.bytes_stream();
-        while let Some(chunk) = body.next().await {
+        while let Some(chunk) = within(silence, async { Ok(body.next().await) }).await? {
             let chunk = chunk.map_err(|_| Failure::Fault(Fault::Body))?;
             downloaded = downloaded.saturating_add(chunk.len() as u64);
             if downloaded > self.max_tarball_bytes {
@@ -314,7 +322,7 @@ impl ContentFetcher for GitHubContentFetcher {
                 Ok(())
             });
             let out = tokio::select! {
-                out = self.get(&path, 4 * self.timeout, self.download(&path, chunks)) => out,
+                out = self.get(&path, TARBALL_TOTAL * self.timeout, self.download(&path, chunks)) => out,
                 () = stop.wait() => Err(SyncError::new(format!("{path}: aborted"))),
             };
             let written = writer.await;
@@ -582,10 +590,11 @@ impl ContentSync {
         // In a task of its own: it goes on when nobody waits for it.
         let task = tokio::spawn(async move {
             let failed = |sha: &Option<String>| SyncOutcome::Failed { sha: sha.clone(), error: CANCELLED.into() };
-            let job = this.app.heavy_turn("content-sync").await;
-            let out = if this.stop.stopped() { failed(&sha) } else { this.attempt(&sha).await.unwrap_or_else(|Cancelled| failed(&sha)) };
+            let mut turn = None;
+            let out = if this.stop.stopped() { failed(&sha) } else { this.attempt(&sha, &mut turn).await.unwrap_or_else(|Cancelled| failed(&sha)) };
+            let _ = this.take_turn(&mut turn).await;
             this.refresh_corpus().await;
-            drop(job);
+            drop(turn);
             this.opts.fetcher.settle(out.status() != "failed");
             // What waits is scheduled before anybody else can look: a push that came later would run first, and the older commit would
             // then replace it, unless the newer one contains it. After a force-push it need not.
@@ -627,13 +636,22 @@ impl ContentSync {
         }).await;
     }
 
+    /// The run's turn among the heavy jobs, kept to its end. Taken after the download, which needs no memory: for minutes snapshots and
+    /// exports would wait for it.
+    async fn take_turn(&self, turn: &mut Option<HeavyTurn>) -> Result<(), Cancelled> {
+        if turn.is_none() {
+            *turn = Some(self.app.heavy_turn("content-sync").await);
+        }
+        self.check()
+    }
+
     fn check(&self) -> Result<(), Cancelled> {
         if self.stop.stopped() { Err(Cancelled) } else { Ok(()) }
     }
 
-    async fn attempt(self: &Arc<Self>, sha: &Option<String>) -> Result<SyncOutcome, Cancelled> {
+    async fn attempt(self: &Arc<Self>, sha: &Option<String>, turn: &mut Option<HeavyTurn>) -> Result<SyncOutcome, Cancelled> {
         let mut at = Progress { stage: "commit", candidate: sha.clone() };
-        let out = self.steps(sha, &mut at).await?;
+        let out = self.steps(sha, &mut at, turn).await?;
         let Err(e) = out else { return Ok(out.unwrap()) };
         self.check()?;
         let Progress { stage, candidate } = at;
@@ -673,7 +691,7 @@ impl ContentSync {
         Ok(SyncOutcome::Failed { sha: candidate, error })
     }
 
-    async fn steps(self: &Arc<Self>, sha: &Option<String>, at: &mut Progress) -> Result<Result<SyncOutcome, SyncError>, Cancelled> {
+    async fn steps(self: &Arc<Self>, sha: &Option<String>, at: &mut Progress, turn: &mut Option<HeavyTurn>) -> Result<Result<SyncOutcome, SyncError>, Cancelled> {
         /// `?` for the inner error.
         macro_rules! ok { ($e:expr) => { match $e { Ok(v) => v, Err(e) => return Ok(Err(e)) } } }
         let started = Instant::now();
@@ -697,6 +715,7 @@ impl ContentSync {
         }
         if Some(&target.sha) == current.as_ref() {
             if self.state.lock().steps_pending {
+                self.take_turn(turn).await?;
                 let this = self.clone();
                 let done = ok!(blocking(move || Ok(this.run_steps())).await);
                 self.log(&js::stringify(&json!({ "msg": "content-sync.steps_retried", "sha": target.sha, "failed": done.failed, "held_ms": held_json(&done.held_ms) })));
@@ -724,9 +743,7 @@ impl ContentSync {
         // Each phase is recorded in the memory watch (`service.memory_detail`), to tell which one a peak of the import belongs to.
         at.stage = "verify";
         let before = resident_mib();
-        let phase = self.app.heavy_job("content-sync:verify");
-        let verified = ok!(self.fetch_verified(&target.sha).await?);
-        drop(phase);
+        let verified = ok!(self.fetch_verified(&target.sha, turn).await?);
         let loaded = resident_mib();
         at.stage = "publish";
         let this = self.clone();
@@ -795,7 +812,7 @@ impl ContentSync {
     }
 
     /// Download, unpack, check that the top directory names the commit, and load it.
-    async fn fetch_verified(self: &Arc<Self>, sha: &str) -> Result<Result<Verified, SyncError>, Cancelled> {
+    async fn fetch_verified(self: &Arc<Self>, sha: &str, turn: &mut Option<HeavyTurn>) -> Result<Result<Verified, SyncError>, Cancelled> {
         let final_dir = self.opts.state_dir.join(sha);
         let (state_dir, dir) = (self.opts.state_dir.clone(), final_dir.clone());
         let prefix = format!(".tmp-{sha}-{}-", std::process::id());
@@ -808,7 +825,7 @@ impl ContentSync {
             }
         }).await;
         let workspace = match workspace { Ok(w) => w, Err(e) => return Ok(Err(e)) };
-        let out = self.verify(sha, final_dir, workspace.as_deref()).await;
+        let out = self.verify(sha, final_dir, workspace.as_deref(), turn).await;
         if let Some(w) = workspace {
             let this = self.clone();
             let _ = blocking(move || { this.remove(&w); Ok(()) }).await;
@@ -816,8 +833,17 @@ impl ContentSync {
         out
     }
 
-    async fn verify(self: &Arc<Self>, sha: &str, final_dir: PathBuf, workspace: Option<&Path>) -> Result<Result<Verified, SyncError>, Cancelled> {
+    async fn verify(self: &Arc<Self>, sha: &str, final_dir: PathBuf, workspace: Option<&Path>, turn: &mut Option<HeavyTurn>) -> Result<Result<Verified, SyncError>, Cancelled> {
         self.check()?;
+        if let Some(w) = workspace {
+            let fetched = self.opts.fetcher.tarball_to_file(sha, &w.join(ARCHIVE), &self.stop).await;
+            self.check()?;
+            if let Err(e) = fetched {
+                return Ok(Err(e));
+            }
+        }
+        self.take_turn(turn).await?;
+        let _phase = self.app.heavy_job("content-sync:verify");
         let root = match workspace {
             None => final_dir.clone(),
             Some(w) => match self.extract(sha, w).await? { Ok(root) => root, Err(e) => return Ok(Err(e)) },
@@ -850,12 +876,7 @@ impl ContentSync {
     }
 
     async fn extract(&self, sha: &str, workspace: &Path) -> Result<Result<PathBuf, SyncError>, Cancelled> {
-        let (file, out) = (workspace.join("content.tar.gz"), workspace.join("x"));
-        let fetched = self.opts.fetcher.tarball_to_file(sha, &file, &self.stop).await;
-        self.check()?;
-        if let Err(e) = fetched {
-            return Ok(Err(e));
-        }
+        let (file, out) = (workspace.join(ARCHIVE), workspace.join("x"));
         if let Err(e) = fs::create_dir(&out) {
             return Ok(Err(SyncError::io(&e)));
         }
@@ -1156,6 +1177,9 @@ impl ContentSync {
 
 /// The server stops: no alert and no audit entry.
 struct Cancelled;
+
+/// The download, in the workspace.
+const ARCHIVE: &str = "content.tar.gz";
 
 struct Progress {
     stage: &'static str,

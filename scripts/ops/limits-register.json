@@ -92,18 +92,17 @@
     {
       "id": "content-sync-download-time",
       "name": "Time content sync allows for the tarball download",
-      "cap": 120,
+      "cap": 600,
       "unit": "seconds",
       "defined": [
         { "file": "rust-api/src/server.rs", "text": "GitHubContentFetcher::new(http, api, &repo, read, Duration::from_secs(30))", "value": "30" },
-        { "file": "rust-api/src/contentsync.rs", "text": "self.get(&path, 4 * self.timeout, self.download(&path, chunks))", "value": "4" }
+        { "file": "rust-api/src/contentsync.rs", "text": "const TARBALL_TOTAL: u32 = 20;", "value": "20" }
       ],
       "measure": "tarball.compressed_bytes",
-      "divide_by": 7354396,
-      "estimate": "Seconds are estimated from the tarball size at 7.0 MiB a second: the API host took about 73 s to reach 512 MiB on 2026-12-27 (pull request 220632). That is one observation; a slower download reaches the limit sooner.",
-      "acknowledged": { "up_to_percent": 80, "until": "2027-01-04", "reason": "An estimate from one observed speed. The timeout can be raised with a Task API release." },
+      "divide_by": 6053857,
+      "estimate": "Seconds are estimated from the tarball size at 5.8 MiB a second: a download of 707 MiB took 122.5 s on 2027-01-02. That is one observation, made on another host in the same region; a slower download reaches the limit sooner.",
       "stops": "The download is cut off and content sync fails with \"request timed out\": merged records are not imported and nothing is settled.",
-      "raise": "Yes: the base timeout and the factor are two constants, with a Task API release."
+      "raise": "Yes: the base timeout and the factor (TARBALL_TOTAL) are two constants, with a Task API release."
     },
     {
       "id": "content-sync-entries",
