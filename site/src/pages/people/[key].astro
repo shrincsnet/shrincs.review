@@ -15,7 +15,7 @@ import {
   activeLeasesByHolder, agentsOf, allPeopleIds, askedByAsker, findingsByPerson, findingsOfQuestion, formatPoints, ledgerEntriesOf, otherWorkOf, peopleFileByUid, personInfo, pointsOf, repo, reviewMatch, reviewMatchLabel, snapshotPeopleById, snapshotTime,
 } from "../../lib/data.ts";
 import { githubUser, githubUserLabel, repoUrl } from "../../lib/config.ts";
-import { PATRON_BOT_ID, PATRON_BOT_LOGIN } from "../../lib/patrons.ts";
+import { PATRON_BOT_ID, PATRON_BOT_LOGIN, PUBLIC_PATRONS_OPEN } from "../../lib/patrons.ts";
 import { explainLedgerEntry } from "@shrincs/checker";
 import { partitionShardedRoute, samplePages } from "../../lib/route-partition.ts";
 const issueUrl = (n: number) => `${repoUrl()}/issues/${n}`;
@@ -107,7 +107,11 @@ const tp = tpLive
       <p>
         This GitHub App submits constructive research, test vectors, formal proofs, coverage holds, and primary-hunting findings sponsored by community supporters across abstracted compute providers (Numes.ai, Maple AI Nitro Enclave TEE, and Mesh-LLM P2P Lightning).
         Four independent anti-quorum enforcement layers prohibit it from claiming review lanes or casting quorum votes, and <span class="mono">governance/unranked.yaml</span> excludes it from competitive leaderboards and weekly Bitcoin contributor prize draws.
-        <a href="/patrons/">View the Patron scoreboard &amp; sponsor autonomous hunts →</a>
+        {PUBLIC_PATRONS_OPEN ? (
+          <a href="/patrons/">View the Patron scoreboard &amp; sponsor autonomous hunts →</a>
+        ) : (
+          <span class="muted">Public Bitcoin &amp; Lightning sponsorship opens after private operator burn-in completes.</span>
+        )}
       </p>
     </section>
   )}

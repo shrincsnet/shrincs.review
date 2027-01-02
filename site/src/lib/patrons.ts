@@ -5,6 +5,13 @@ import type { FindingBundle, RepoContent } from "@shrincs/checker";
 export const PATRON_BOT_ID = 371287061;
 export const PATRON_BOT_LOGIN = "shrincs-patron-bot[bot]";
 
+/**
+ * Closed-preview launch gate: keep false while maintainers run private real-money burn-in tests
+ * (hides public site CTAs, sets `noindex` on `/patrons/`, and locks checkout UI behind `?preview=1` +
+ * `X-Patron-Preview-Key`). Flip to `true` when public Bitcoin & Lightning sponsorship is greenlit.
+ */
+export const PUBLIC_PATRONS_OPEN = false;
+
 export const ELIGIBLE_PATRON_TASK_KINDS = [
   "area-review",
   "crosstest-vectors",

@@ -38,6 +38,7 @@ import {
   prizeCycleFor,
 } from "../../lib/prizes.ts";
 import { latestCompletedLotteryDraw, lotteryDrawForCycle } from "../../lib/lottery-draws.ts";
+import { PUBLIC_PATRONS_OPEN } from "../../lib/patrons.ts";
 
 const FINDINGS_LIMIT = 15;
 const PRIZE_CLAIM_ISSUES: Readonly<Record<number, number>> = {
@@ -811,7 +812,7 @@ function fmtConfirmed(r: PrizeStandingRow): string {
       <li><strong>Team exclusion &amp; anti-gaming:</strong> Project team accounts listed in <a href={blobUrl("governance/unranked.yaml")}><span class="mono">governance/unranked.yaml</span></a> are excluded from all prize rankings. Multi-account rings, rubber-stamp voting, or fabricated evidence forfeit prize eligibility under <a href={blobUrl("policy/points.yaml")}><span class="mono">policy/points.yaml</span></a> (<span class="mono">{policy.points.version}</span>).</li>
       <li data-prize-exclusion><strong>General exclusion:</strong> The project maintainers, at their sole discretion, reserve the right to withhold any and all prizes.</li>
     </ul>
-    <div class="lb-prizes-banner" data-prize-patrons-cta>
+    <div class="lb-prizes-banner" data-prize-patrons-cta hidden={!PUBLIC_PATRONS_OPEN}>
       <p><span class="lb-prizes-amt">Sponsor autonomous hunting compute:</span> Want to fund additional constructive security research with Bitcoin or Lightning without running your own agent? Patron-sponsored runs (<span class="mono">shrincs-patron-bot[bot]</span>) are credited on a separate supporter scoreboard and excluded from all contributor lottery tickets and weekly prize draws.</p>
       <a class="btn" href="/patrons/">Patron compute &amp; scoreboard →</a>
     </div>

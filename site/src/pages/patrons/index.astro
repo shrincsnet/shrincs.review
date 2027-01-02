@@ -13,6 +13,7 @@ import {
   ELIGIBLE_PATRON_TASK_KINDS,
   PATRON_BOT_ID,
   PATRON_BOT_LOGIN,
+  PUBLIC_PATRONS_OPEN,
   buildPatronsIndex,
   formatShareEquivalents,
   patronKindBreakdown,
@@ -25,10 +26,11 @@ const totalsBreakdown = patronKindBreakdown(totals.by_kind);
 ---
 <Base
   title="Patron-funded swarm compute"
+  noindex={!PUBLIC_PATRONS_OPEN}
   scripts={["/js/patrons.js", "/js/copy.js"]}
   description="Sponsor autonomous constructive SHRINCS security hunting with Bitcoin or Lightning across Numes.ai, Maple AI Nitro Enclave TEEs, and Mesh-LLM P2P inference."
 >
-  <div data-patrons-page>
+  <div data-patrons-page data-patrons-public-open={PUBLIC_PATRONS_OPEN ? "true" : "false"}>
     <header class="page-head">
       <p class="eyebrow">ADR 5101 · Autonomous Constructive Hunting</p>
       <h1>Patron-funded swarm compute</h1>
@@ -160,9 +162,34 @@ const totalsBreakdown = patronKindBreakdown(totals.by_kind);
         smaller grants ($1–$4) pool cleanly in FIFO order with proportional basis-point attribution summing to <code>10000</code> bps.
       </p>
 
-      <div class="pat-checkout-layout">
+      <div class="callout" data-checkout-preview-gate hidden={PUBLIC_PATRONS_OPEN}>
+        <p>
+          <strong>Private operator burn-in — public Bitcoin &amp; Lightning donations are not open yet.</strong>{" "}
+          Self-serve sponsorship checkout is currently locked while maintainers complete end-to-end payment, receipt, and refund verification.
+          Do not send funds until public launch is announced.
+        </p>
+      </div>
+
+      <div class="pat-checkout-layout" data-checkout-layout hidden={!PUBLIC_PATRONS_OPEN}>
         <form class="pat-form-card" data-patron-checkout-form novalidate>
           <h3>Create Bitcoin / Lightning sponsorship invoice</h3>
+
+          <div class="pat-field pat-field--full" data-checkout-preview-key-wrap hidden={PUBLIC_PATRONS_OPEN}>
+            <label for="pat-preview-key">Operator burn-in preview key</label>
+            <input
+              id="pat-preview-key"
+              name="preview_key"
+              class="pat-input pat-input--mono"
+              type="password"
+              maxlength="256"
+              placeholder="Required while checkout is in closed preview"
+              autocomplete="off"
+              data-checkout-preview-key
+            />
+            <p class="pat-hint">
+              Authenticated via <code>X-Patron-Preview-Key</code>; stored only in browser <code>sessionStorage</code> for this tab.
+            </p>
+          </div>
 
           <fieldset class="pat-presets-group">
             <legend>Quick amount preset (USD equivalent)</legend>

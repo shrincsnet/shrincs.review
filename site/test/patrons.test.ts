@@ -8,6 +8,7 @@ import { emptyRepo } from "../../checker/test/fixtures.ts";
 import {
   PATRON_BOT_ID,
   PATRON_BOT_LOGIN,
+  PUBLIC_PATRONS_OPEN,
   REDACTED_PATRON_RECORD_ID,
   REDACTED_PATRON_RECORD_TITLE,
   buildPatronsIndex,
@@ -311,9 +312,12 @@ describe("site/public/js/patrons.js: zero-dependency ISO/IEC 18004 QR Code SVG g
       badgeText: "Settled · grant active",
     });
 
+    expect(PUBLIC_PATRONS_OPEN).toBe(false);
     const patronsAstro = readFileSync(join(SITE_ROOT, "src/pages/patrons/index.astro"), "utf8");
     expect(patronsAstro).not.toContain("zero contributor centipoints");
     expect(patronsAstro).toContain("governance/unranked.yaml");
     expect(patronsAstro).toContain("even when topping up an existing ID");
+    expect(patronsAstro).toContain("data-checkout-preview-gate");
+    expect(patronsAstro).toContain("noindex={!PUBLIC_PATRONS_OPEN}");
   });
 });

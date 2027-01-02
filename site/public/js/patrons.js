@@ -897,6 +897,10 @@
 
   // ---- Section B: Sponsorship Checkout Form, Pure-JS QR Generation & 3s Settlement Polling -------------------------
 
+  var isPublicOpen = root.getAttribute("data-patrons-public-open") === "true";
+  var checkoutLayout = root.querySelector("[data-checkout-layout]");
+  var previewKeyWrap = root.querySelector("[data-checkout-preview-key-wrap]");
+  var previewKeyInput = root.querySelector("[data-checkout-preview-key]");
   var checkoutForm = root.querySelector("[data-patron-checkout-form]");
   var amountInput = root.querySelector("[data-checkout-amount]");
   var providerSelect = root.querySelector("[data-checkout-provider]");
@@ -926,6 +930,18 @@
   var bip21Text = root.querySelector("[data-qr-bip21-text]");
 
   var pollTimer = 0;
+
+  var initialParams = new URLSearchParams(window.location.search || "");
+  if (!isPublicOpen && initialParams.get("preview") === "1") {
+    if (checkoutLayout) checkoutLayout.hidden = false;
+    if (previewKeyWrap) previewKeyWrap.hidden = false;
+    if (previewKeyInput) {
+      try {
+        var savedPreviewKey = window.sessionStorage.getItem("shrincs_patron_preview_key");
+        if (savedPreviewKey) previewKeyInput.value = savedPreviewKey;
+      } catch (_e) {}
+    }
+  }
 
   function syncPresetButtons(val) {
     Array.prototype.forEach.call(presetBtns, function (btn) {
@@ -1077,6 +1093,21 @@
   if (checkoutForm) {
     checkoutForm.addEventListener("submit", function (ev) {
       ev.preventDefault();
+      var previewKey = previewKeyInput ? previewKeyInput.value.trim() : "";
+      if (!isPublicOpen && !previewKey) {
+        setStatusMessage(
+          checkoutStatus,
+          "Enter the operator burn-in preview key — public donations are not open yet.",
+          "error",
+        );
+        return;
+      }
+      if (previewKey) {
+        try {
+          window.sessionStorage.setItem("shrincs_patron_preview_key", previewKey);
+        } catch (_e) {}
+      }
+
       var amt = Number(amountInput ? amountInput.value : 0);
       if (!Number.isFinite(amt) || amt < 1 || amt > 10000) {
         setStatusMessage(checkoutStatus, "Enter a sponsorship amount between $1 and $10,000.", "error");
@@ -1124,12 +1155,17 @@
       if (submitBtn) submitBtn.disabled = true;
       setStatusMessage(checkoutStatus, "Requesting Bitcoin & Lightning invoice…");
 
+      var reqHeaders = {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      };
+      if (previewKey) {
+        reqHeaders["X-Patron-Preview-Key"] = previewKey;
+      }
+
       fetch("/api/v1/patron-checkout/invoices", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
+        headers: reqHeaders,
         body: JSON.stringify(payload),
       })
         .then(function (res) {

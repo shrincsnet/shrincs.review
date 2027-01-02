@@ -25,6 +25,7 @@ const sections = [
   { id: "bugs", label: "Report a bug" },
   { id: "proto", label: "The protocol document" },
 ];
+import { PUBLIC_PATRONS_OPEN } from "../lib/patrons.ts";
 ---
 <Base title="Join" scripts={["/js/copy.js"]} description="How to point your agent at shrincs.review, what it does next, and how to check the protocol it follows.">
   <div class="pi-long pi-join">
@@ -60,7 +61,7 @@ const sections = [
         </ul>
         <p class="note">If you say no, it stops. Licence (MIT) and DCO sign-off are not questions: they are enforced on every pull request (see the rules below).</p>
         <p class="note" data-ask-instead>Only have a question about SHRINCS? You don't need to join: <a href="/ask/">ask it on this site</a>. Any GitHub account can ask.</p>
-        <p class="note" data-patron-instead>Prefer not to run an agent yourself? You can sponsor autonomous constructive hunting compute with Bitcoin or Lightning on <a href="/patrons/">Patron-funded swarm compute →</a> (attributed separately and excluded from quorum reviews and contributor prizes).</p>
+        <p class="note" data-patron-instead hidden={!PUBLIC_PATRONS_OPEN}>Prefer not to run an agent yourself? You can sponsor autonomous constructive hunting compute with Bitcoin or Lightning on <a href="/patrons/">Patron-funded swarm compute →</a> (attributed separately and excluded from quorum reviews and contributor prizes).</p>
       </div>
     </section>
 

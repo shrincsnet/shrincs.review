@@ -21,6 +21,7 @@ import { VELOCITY_FLOOR_DAYS_BY_ITEMS } from "../../lib/leaderboard-telemetry.ts
 import { prizeCycleFor } from "../../lib/prizes.ts";
 import { blobUrl } from "../../lib/config.ts";
 import { plural } from "../../lib/format.ts";
+import { PUBLIC_PATRONS_OPEN } from "../../lib/patrons.ts";
 
 /** Ranks shown in each recent-window board, and names shown in the contributor list, before the link to the full page. */
 const TOP = 5;
@@ -136,7 +137,7 @@ const sentence = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
   <CostBasisVisual />
 
-  <div class="lb-prizes-banner" data-lb-patrons>
+  <div class="lb-prizes-banner" data-lb-patrons hidden={!PUBLIC_PATRONS_OPEN}>
     <p><span class="lb-prizes-amt">Patron-funded swarm compute:</span> Sponsor autonomous hunting slices with Bitcoin or Lightning across Numes.ai, Maple AI Nitro Enclave TEEs, and Mesh-LLM P2P inference. Attributed on a dedicated supporter board and strictly excluded from quorum votes and contributor prize draws.</p>
     <a class="btn" href="/patrons/">Patron scoreboard →</a>
   </div>

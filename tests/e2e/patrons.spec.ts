@@ -16,15 +16,28 @@ test.describe("/patrons/ public supporter experience & CTAs (ADR 5101)", () => {
     await expect(page.locator("[data-anti-quorum-disclosure]")).toContainText("proof-recheck");
     await expect(page.locator("[data-anti-quorum-disclosure]")).toContainText("reproduce");
     await expect(page.locator("[data-anti-quorum-disclosure]")).toContainText("governance/unranked.yaml");
+
+    // Closed-preview default: public visitors see the burn-in lock banner, checkout form is hidden, and page is noindex
+    await expect(page.locator("meta[name='robots']")).toHaveAttribute("content", "noindex, nofollow");
+    await expect(page.locator("[data-checkout-preview-gate]")).toBeVisible();
+    await expect(page.locator("[data-checkout-preview-gate]")).toContainText("public Bitcoin & Lightning donations are not open yet");
+    await expect(page.locator("[data-checkout-layout]")).toBeHidden();
   });
 
-  test("validates checkout inputs client-side and shows clean Checkpoint 3 cutover status when checkout endpoint returns 404/503", async ({ page, javaScriptEnabled }) => {
+  test("validates checkout inputs client-side under ?preview=1 and shows clean Checkpoint 3 cutover status when checkout endpoint returns 404/503", async ({ page, javaScriptEnabled }) => {
     test.skip(!javaScriptEnabled, "client-side checkout form requires JS");
     await page.route("**/api/v1/patron-checkout/invoices", async (route) => {
       await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "standby" }) });
     });
 
-    await page.goto("/patrons/");
+    await page.goto("/patrons/?preview=1");
+    await expect(page.locator("[data-checkout-layout]")).toBeVisible();
+
+    // Missing operator preview key is rejected before network submit
+    await page.locator("[data-checkout-submit]").click();
+    await expect(page.locator("[data-checkout-status]")).toContainText("operator burn-in preview key");
+
+    await page.locator("[data-checkout-preview-key]").fill("operator-test-key");
 
     // Preset button updates amount input and aria-pressed state
     const preset100 = page.locator("button[data-amount-preset='100']");
@@ -48,7 +61,9 @@ test.describe("/patrons/ public supporter experience & CTAs (ADR 5101)", () => {
   test("renders scannable pure-JS BOLT11 & BIP21 QR codes, one-time claim_token warning, and polls settlement on 200", async ({ page, javaScriptEnabled }) => {
     test.skip(!javaScriptEnabled, "live checkout QR flow requires JS");
     let pollCalls = 0;
+    let receivedPreviewKeyHeader = "";
     await page.route("**/api/v1/patron-checkout/invoices", async (route) => {
+      receivedPreviewKeyHeader = route.request().headers()["x-patron-preview-key"] ?? "";
       await route.fulfill({
         status: 201,
         contentType: "application/json",
@@ -133,8 +148,10 @@ test.describe("/patrons/ public supporter experience & CTAs (ADR 5101)", () => {
       });
     });
 
-    await page.goto("/patrons/");
+    await page.goto("/patrons/?preview=1");
+    await page.locator("[data-checkout-preview-key]").fill("operator-burnin-key");
     await page.locator("[data-checkout-submit]").click();
+    await expect.poll(() => receivedPreviewKeyHeader).toBe("operator-burnin-key");
 
     await expect(page.locator("[data-checkout-invoice]")).toBeVisible();
     await expect(page.locator("[data-invoice-patron-id]")).toHaveText("PAT-000777");
@@ -193,12 +210,12 @@ test.describe("/patrons/ public supporter experience & CTAs (ADR 5101)", () => {
     }
 
     for (const [route, sel] of [
-      ["/leaderboards/", "[data-lb-patrons] a[href='/patrons/']"],
-      ["/prizes/", "[data-prize-patrons-cta] a[href='/patrons/']"],
-      ["/join/", "[data-patron-instead] a[href='/patrons/']"],
+      ["/leaderboards/", "[data-lb-patrons]"],
+      ["/prizes/", "[data-prize-patrons-cta]"],
+      ["/join/", "[data-patron-instead]"],
     ] as const) {
       await page.goto(route);
-      await expect(page.locator(sel)).toHaveCount(1);
+      await expect(page.locator(sel)).toBeHidden();
     }
   });
 });
