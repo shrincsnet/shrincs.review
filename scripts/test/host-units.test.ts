@@ -79,6 +79,13 @@ describe("systemd units", () => {
     expect(api.Environment).toContain("API_PORT=8080");
   });
 
+  it.each(["litestream.service", "shrincs-snapshot.service", "shrincs-export.service"])("%s creates SQLite sidecars in the group of the API", (name) => {
+    const s = units[name]!.unit.Service!;
+    expect(s.User).toEqual(["shrincs-maint"]);
+    expect(s.Group).toEqual(units["shrincs-api.service"]!.unit.Service!.Group);
+    expect(s.SupplementaryGroups).toEqual(["shrincs-maint"]);
+  });
+
   it("names every service that the API calls, and the API has no other way to reach one", () => {
     const api = units["shrincs-api.service"]!.unit.Service!;
     const set = Object.fromEntries(api.Environment!.map((e) => e.split(/=(.*)/s)));

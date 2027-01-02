@@ -352,6 +352,42 @@ describe("install.sh symlink handling", () => {
     expect(readFileSync(published, "utf8")).toBe("recovered database");
   });
 
+  describe("SQLite sidecars in the private maintenance group", () => {
+    const start = installSrc.indexOf("# ---- database access");
+    const end = installSrc.indexOf("# ---- the new program, before anything that runs is touched");
+    const repair = async (owner: string, chgrp: string) => {
+      const dir = mkdtempSync(join(tmp, "sidecar-"));
+      const db = join(dir, "api.sqlite");
+      for (const s of ["", "-wal", "-shm"]) writeFileSync(db + s, "x");
+      const bin = stubDir("sidecar-bin", {
+        stat: `echo ${owner}`,
+        runuser: '[ "$1" = -u ] && [ "$2" = shrincs-maint ] && [ "$3" = -- ] || exit 91; shift 3; exec "$@"',
+        chgrp,
+      });
+      const script = `set -euo pipefail\nlog() { echo "$*"; }\ndie() { echo "$*"; exit 1; }\ndeclare -A CFG=([DB_PATH]="$DB")\n${installSrc.slice(start, end)}`;
+      return { db, r: await run("bash", ["-c", script], { PATH: `${bin}:${process.env.PATH}`, DB: db }) };
+    };
+
+    it("are repaired before the new program is checked", async () => {
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      const { db, r } = await repair("shrincs-maint:shrincs-maint", 'echo "chgrp $*"');
+      expect(r, r.out).toMatchObject({ code: 0 });
+      expect(r.out.split("\n").filter((l) => l.startsWith("chgrp "))).toEqual([`chgrp shrincs-db ${db}-wal`, `chgrp shrincs-db ${db}-shm`]);
+    });
+
+    it("are left alone when the API can open them", async () => {
+      const { r } = await repair("shrincs-maint:shrincs-db", "exit 45");
+      expect(r, r.out).toMatchObject({ code: 0 });
+    });
+
+    it("end the install when they cannot be repaired", async () => {
+      const { r } = await repair("shrincs-maint:shrincs-maint", "exit 45");
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("nothing changed");
+    });
+  });
+
   it("does not publish a restore when assigning shared access fails", async () => {
     const dir = mkdtempSync(join(tmp, "restore-denied-"));
     const restored = join(dir, "recovered.sqlite");

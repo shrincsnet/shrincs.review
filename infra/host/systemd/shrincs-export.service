@@ -12,8 +12,9 @@ After=network-online.target
 [Service]
 Type=oneshot
 User=shrincs-maint
-Group=shrincs-maint
-SupplementaryGroups=shrincs-db
+# The process that opens SQLite first creates -wal and -shm in its own group, and the API must be able to open them.
+Group=shrincs-db
+SupplementaryGroups=shrincs-maint
 WorkingDirectory=/var/lib/shrincs
 Environment=CONTENT_ROOT=/opt/shrincs/current/content
 Environment=DB_PATH=/var/lib/shrincs/db/api.sqlite

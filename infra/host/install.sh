@@ -113,6 +113,17 @@ elif [ "$REL_DIR" != "$DEST" ]; then
 fi
 (cd "$DEST" && sha256sum --quiet --strict -c SHA256SUMS) || die "installed release failed SHA256SUMS"
 
+# ---- database access ------------------------------------------------------------------------------------
+# A maintenance process that opened the database first may have left -wal and -shm in its private group. The API cannot open
+# those, so neither this release nor the way back would start (2027-01-02, 38 minutes down). The owner changes the group, not root.
+for suffix in -wal -shm; do
+  sidecar="${CFG[DB_PATH]}$suffix"
+  if [ -f "$sidecar" ] && [ ! -L "$sidecar" ] && [ "$(stat -c %U:%G "$sidecar")" = shrincs-maint:shrincs-maint ]; then
+    runuser -u shrincs-maint -- chgrp shrincs-db "$sidecar" || die "nothing changed: the API cannot be given access to $sidecar"
+    log "gave shrincs-db access to $sidecar"
+  fi
+done
+
 # ---- the new program, before anything that runs is touched ---------------------------------------------
 # It runs on this host, takes the settings and reads the content. The environment is the one of the unit.
 if [ "${SHRINCS_SKIP_SYSTEMCTL:-0}" != 1 ]; then
