@@ -1553,6 +1553,12 @@ async fn mcp_without_the_writer() {
     Arc::into_inner(api).unwrap().stop().await;
 }
 
+/// No heavy job of the startup runs, and none comes: the first content-sync poll takes its turn only at its end.
+async fn startup_is_over(app: &shrincs_api::context::App) {
+    wait(|| shrincs_api::memory_watch::status(app).unwrap()["recent"].as_array().unwrap().iter().any(|j| j["job"] == "content-sync")).await;
+    drop(app.heavy_turn("startup").await);
+}
+
 /// Heavy background jobs take turns: a snapshot build does not start beside another heavy job, and its turn is recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn heavy_jobs_take_turns() {
@@ -1602,7 +1608,7 @@ async fn the_mcp_corpus_takes_its_turn() {
         let live = shrincs_api::memory_watch::status(&app).unwrap();
         live["recent"].as_array().unwrap().iter().filter(|j| j["job"] == name).count()
     };
-    // Startup jobs (a snapshot build, the first content-sync poll) may have the turn still.
+    startup_is_over(&app).await;
     let held = app.heavy_turn("held").await;
     let asked: Vec<_> = (0..6).map(|_| tokio::task::spawn_blocking(corpus.clone())).collect();
     let mut made = vec![];
@@ -1640,7 +1646,7 @@ async fn a_request_that_waited_out_the_mcp_corpus_does_not_make_another() {
         let live = shrincs_api::memory_watch::status(&app).unwrap();
         live["recent"].as_array().unwrap().iter().chain(live["running"].as_array().unwrap()).filter(|j| j["job"] == name).count()
     };
-    let _ = app.heavy_turn("startup").await;
+    startup_is_over(&app).await;
     // The first build is held until the late request has its answer. Only the first: a second build fails the test, not hangs it.
     let (making, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
     let (m, r) = (making.clone(), release.clone());
@@ -1683,7 +1689,7 @@ async fn an_import_makes_the_mcp_corpus_anew_at_its_end() {
         let live = shrincs_api::memory_watch::status(&app).unwrap();
         live["recent"].as_array().unwrap().iter().filter(|j| j["job"] == name).count()
     };
-    let _ = app.heavy_turn("startup").await;
+    startup_is_over(&app).await;
     let before = tokio::task::spawn_blocking(corpus.clone()).await.unwrap();
     assert_eq!(jobs("mcp-corpus"), 1);
     // The old corpus is gone before the new one is made: made beside it, the new one was the import's peak.
@@ -1719,7 +1725,7 @@ async fn the_mcp_corpus_after_an_import_waits_for_the_one_before_to_be_freed() {
         let live = shrincs_api::memory_watch::status(&app).unwrap();
         live["recent"].as_array().unwrap().iter().filter(|j| j["job"] == name).count()
     };
-    let _ = app.heavy_turn("startup").await;
+    startup_is_over(&app).await;
     // A request that started before the import, and still has the corpus of the content before.
     let before = tokio::task::spawn_blocking(corpus.clone()).await.unwrap();
     assert_eq!(jobs("mcp-corpus"), 1);
@@ -1752,7 +1758,7 @@ async fn an_import_does_not_wait_for_the_help_with_a_question() {
         let (status, text) = (r.status().as_u16(), r.text().await.unwrap());
         assert!(status == 200 && text.contains("FND-000001"), "{status} {text}");
     };
-    let _ = app.heavy_turn("startup").await;
+    startup_is_over(&app).await;
     search().await;
     let asked = || api.outside.requests().iter().filter(|r| r.json()["mode"].is_string()).count();
     let ask = |body: Value| {

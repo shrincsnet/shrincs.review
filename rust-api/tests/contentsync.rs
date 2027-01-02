@@ -467,6 +467,26 @@ async fn settle() {
         tokio::task::yield_now().await;
     }
 }
+/// A download takes minutes and no memory: snapshots and exports do not wait for it. What follows it waits for them.
+#[tokio::test]
+async fn the_download_leaves_the_heavy_turn_to_others() {
+    let s = setup();
+    s.f.head(B, DATE);
+    s.f.tar(B, tarball(Some("TASK-000907"), B));
+    let go = Stub::hold(&s.f.hold_tar);
+    let run = tokio::spawn({ let sync = s.sync.clone(); async move { sync.sync(None).await } });
+    wait(|| s.f.calls.lock().unwrap().iter().any(|c| c.starts_with("tarball"))).await;
+    let other = s.env.app.try_heavy_turn("other").expect("free during the download");
+    go.notify_one();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!run.is_finished());
+    s.untouched();
+    drop(other);
+    assert_eq!(run.await.unwrap().status(), "imported");
+    assert!(s.env.app.try_heavy_turn("other").is_some());
+}
+
 async fn advance(ms: u64) {
     tokio::time::advance(Duration::from_millis(ms)).await;
     settle().await;
@@ -567,6 +587,25 @@ async fn stop_cuts_a_download_and_removes_its_workspace() {
     tokio::time::timeout(Duration::from_secs(2), s.sync.drain()).await.expect("drains at once");
     f.wait_cut(1).await;
     s.cancelled(&run.await, &[]);
+}
+
+/// A snapshot build can have the turn for longer than the server may take to stop.
+#[tokio::test]
+async fn stop_does_not_wait_for_another_heavy_job() {
+    for downloaded in [false, true] {
+        let s = setup();
+        s.f.tar(B, tarball(Some("TASK-000912"), B));
+        let go = Stub::hold(&s.f.hold_tar);
+        let _other = s.env.app.try_heavy_turn("other").unwrap();
+        let run = s.sync.sync(Some(B.into()));
+        wait(|| s.f.calls.lock().unwrap().iter().any(|c| c.starts_with("tarball"))).await;
+        if downloaded {
+            go.notify_one();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(2), s.sync.drain()).await.expect("drains at once");
+        s.cancelled(&run.await, &[]);
+    }
 }
 
 /// Content that is being read is read to the end, and not published.

@@ -34,6 +34,8 @@ pub enum Answer {
     Hang,
     /// Sends the headers and the beginning of the body, then nothing.
     Stall(Vec<u8>),
+    /// So many pieces of the body, each after this time. Never the end, without a number.
+    Drip(Option<usize>, Duration, Vec<u8>),
     /// Sends exactly this and closes.
     Raw(Vec<u8>),
     After(Duration, Box<Answer>),
@@ -110,6 +112,17 @@ async fn serve(mut s: TcpStream, answer: Arc<dyn Fn(&Request) -> Answer + Send +
                 let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100000000\r\n\r\n").await;
                 let _ = s.write_all(&start).await;
                 return gone(&mut s, &cut).await;
+            }
+            Answer::Drip(pieces, gap, piece) => {
+                let length = pieces.map_or(100_000_000, |n| n * piece.len());
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n").as_bytes()).await;
+                for _ in 0..pieces.unwrap_or(usize::MAX) {
+                    tokio::time::sleep(gap).await;
+                    if s.write_all(&piece).await.is_err() {
+                        cut.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                }
             }
             Answer::Raw(bytes) => {
                 let _ = s.write_all(&bytes).await;

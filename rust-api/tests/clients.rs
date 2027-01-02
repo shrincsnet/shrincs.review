@@ -574,7 +574,7 @@ async fn the_tarball_follows_the_redirect_without_the_token() {
 }
 
 #[tokio::test]
-async fn a_tarball_has_four_times_as_long_and_a_stop_cuts_it() {
+async fn a_tarball_that_stands_still_ends_and_a_stop_cuts_it() {
     let f = Fake::new(|_| Answer::Stall(vec![7; 1000])).await;
     let (t, b) = (common::Temp::new(), "b".repeat(40));
     let dest = t.join("x.tgz");
@@ -590,6 +590,27 @@ async fn a_tarball_has_four_times_as_long_and_a_stop_cuts_it() {
     let f = Fake::new(|_| Answer::Http(200, vec![], vec![0; 100_000])).await;
     let e = content(&f, None, LONG).tarball_to_file(&b, &t.join("no/such/dir"), &Stop::default()).await.unwrap_err();
     assert_eq!(e.message, format!("tarball/{b}: request failed"));
+}
+
+/// More than 120 s of steady download ended every sync on 2027-01-02.
+#[tokio::test]
+async fn a_slow_tarball_arrives_whole_within_twenty_times_as_long() {
+    let (t, b, limit, gap) = (common::Temp::new(), "b".repeat(40), Duration::from_millis(300), Duration::from_millis(100));
+    let (slow, endless) = (Fake::new(move |_| Answer::Drip(Some(16), gap, vec![7; 1000])).await, Fake::new(move |_| Answer::Drip(None, gap, vec![7; 1000])).await);
+    let (whole, cut, at) = (t.join("whole.tgz"), t.join("cut.tgz"), Instant::now());
+    let stop = Stop::default();
+    let (slow_fetcher, endless_fetcher) = (content(&slow, None, limit), content(&endless, None, limit));
+    let (first, second) = tokio::join!(
+        // Longer in all than it may be silent (1.2 s), and never silent for long.
+        async { slow_fetcher.tarball_to_file(&b, &whole, &stop).await.map(|()| at.elapsed()) },
+        // One that never ends does not go on for ever.
+        async { (endless_fetcher.tarball_to_file(&b, &cut, &stop).await.unwrap_err().message, at.elapsed().as_millis()) },
+    );
+    assert!(first.unwrap() > 4 * limit);
+    assert_eq!(std::fs::read(&whole).unwrap(), [7; 16_000]);
+    assert_eq!(second.0, format!("tarball/{b}: request timed out"));
+    assert!((6000..15_000).contains(&second.1));
+    endless.wait_cut(1).await;
 }
 
 // ---- Lambda ---------------------------------------------------------------------------------------------------------------------------

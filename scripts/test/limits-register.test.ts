@@ -90,8 +90,8 @@ describe("limits register", () => {
 
   it("includes the time content sync allows for the tarball download: the base timeout times its factor", () => {
     const l = raw.limits.find((x) => x.id === "content-sync-download-time")!;
-    expect(l.defined.map((d) => [d.file, d.value])).toEqual([["rust-api/src/server.rs", "30"], ["rust-api/src/contentsync.rs", "4"]]);
-    expect(l.cap).toBe(120);
+    expect(l.defined.map((d) => [d.file, d.value])).toEqual([["rust-api/src/server.rs", "30"], ["rust-api/src/contentsync.rs", "20"]]);
+    expect(l.cap).toBe(600);
     expect(l.unit).toBe("seconds");
     // Seconds are not measured anywhere public: they are estimated from the tarball's size, and the entry says so.
     expect(l.measure).toBe("tarball.compressed_bytes");
@@ -921,7 +921,7 @@ describe("limits report", () => {
     const lines = out.join("").trimEnd().split("\n");
     expect(lines).toHaveLength(loadRegister().limits.length);
     for (const line of lines) expect(line).toMatch(/^[a-z0-9-]+\t[\d,.]+( MiB| GiB| s)?\t[A-Za-z0-9_./-]+:\d+(, [A-Za-z0-9_./-]+:\d+)*$/);
-    expect(lines.find((line) => line.startsWith("content-sync-download-time\t"))).toMatch(/^content-sync-download-time\t120\.0 s\trust-api\/src\/server\.rs:\d+, rust-api\/src\/contentsync\.rs:\d+$/);
+    expect(lines.find((line) => line.startsWith("content-sync-download-time\t"))).toMatch(/^content-sync-download-time\t600\.0 s\trust-api\/src\/server\.rs:\d+, rust-api\/src\/contentsync\.rs:\d+$/);
   });
 
   it("refuses arguments it does not know", async () => {
