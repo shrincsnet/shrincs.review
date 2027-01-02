@@ -66,7 +66,7 @@ disabled. Fixture jobs omit only the root tasks, findings, graveyard and reviews
   shard 1 also builds the sampled live site.
 - `check-rust` (2 shards: `rules`, `core`): `rules` checks out the deterministic `O(1)` ~1.5k-record rule sample
   (`bun scripts/ci-rust-tests.ts sample`) and runs `rules`, `kat_pin` and `import_prepared` (`SHRINCS_FULL_REAL_REPO_TESTS=1`
-  runs full-corpus parity); `core` runs Clippy, library/binaries/examples/doctests, and all remaining Cargo
+  runs full-corpus parity), plus the fixture-only `snapshot` target to balance the two shards; `core` runs Clippy, library/binaries/examples/doctests, and all remaining Cargo
   integration targets discovered from Cargo metadata (running `server`'s disconnect test in isolation last). Without
   `SHRINCS_RULES_SHARD`, `cargo test --locked` still runs the complete suite.
 

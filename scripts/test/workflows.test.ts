@@ -322,8 +322,8 @@ describe("workflow files", () => {
     const matrix = (rust.strategy as { matrix: { suite: string[] } }).matrix.suite;
     expect(matrix.toSorted()).toEqual([...groups.keys()].sort());
     expect([...groups.values()].flat().sort()).toEqual(targets.toSorted());
-    expect(groups.get("rules")).toEqual(["rules", "import_prepared", "kat_pin"]);
-    expect(groups.get("core")).toEqual(["content_sync_lock", "new-test", "other", "replay", "server", "snapshot"]);
+    expect(groups.get("rules")).toEqual(["rules", "import_prepared", "kat_pin", "snapshot"]);
+    expect(groups.get("core")).toEqual(["content_sync_lock", "new-test", "other", "replay", "server"]);
     expect(rust.steps![0]!.with?.["sparse-checkout"]).toBe("${{ env.PLATFORM_PATHS }}");
     expect(rust.steps!.find(step => step.name === "integration tests")?.env).toMatchObject({
       SHRINCS_CI_SPARSE: "1",

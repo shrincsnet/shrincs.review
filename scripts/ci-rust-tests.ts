@@ -7,17 +7,21 @@ import { join, resolve } from "node:path";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const RULES_TARGETS = ["rules", "import_prepared", "kat_pin"] as const;
-const REQUIRED_TARGETS = ["snapshot", "replay", "server", "content_sync_lock", ...RULES_TARGETS] as const;
+// `core` also runs Clippy and the library tests and was the slowest CI job. These targets read only fixtures, so they
+// can run beside the rule sample and use the time `rules` would otherwise sit idle.
+const BALANCE_TARGETS = ["snapshot"] as const;
+const REQUIRED_TARGETS = ["replay", "server", "content_sync_lock", ...RULES_TARGETS, ...BALANCE_TARGETS] as const;
 
-/** Partition all Cargo integration test targets into two shards: `rules` (live/sampled rules parity) and `core` (everything else). */
+/** Partition all Cargo integration test targets into two shards: `rules` (live/sampled rules parity and the balancing targets) and `core` (everything else). */
 export function rustTestShards(names: string[]): Map<string, string[]> {
   for (const name of REQUIRED_TARGETS) {
     if (!names.includes(name)) throw new Error(`Rust CI: missing Cargo test target ${name}`);
   }
-  const rulesSet = new Set<string>(RULES_TARGETS);
+  const rules: string[] = [...RULES_TARGETS, ...BALANCE_TARGETS];
+  const rulesSet = new Set<string>(rules);
   const core = names.filter(name => !rulesSet.has(name)).toSorted();
   return new Map<string, string[]>([
-    ["rules", [...RULES_TARGETS]],
+    ["rules", rules],
     ["core", core],
   ]);
 }
