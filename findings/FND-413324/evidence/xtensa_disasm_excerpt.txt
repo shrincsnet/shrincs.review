@@ -1,0 +1,53 @@
+Compiler: Debian clang version 23.1.8 (1)
+Flags: --target=xtensa-unknown-elf -ffreestanding -Os -g1 -S -DUSE_FORCE_WIDEMUL_INT128_STRUCT
+Function: p521_fe_impl_normalize (19 branches: 18 bltu, 1 beq)
+
+--- [field_9x58_impl.h:50] ---
+	add	a10, a11, a8
+	movi	a7, 0
+	movi	a9, 1
+	or	a8, a9, a9
+	bltu	a10, a11, .LBB83_2
+# %bb.1:
+	.loc	11 0 8 is_stmt 0                # /src/p521/src/field_9x58_impl.h:0:8
+	or	a8, a7, a7
+
+--- [field_9x58_impl.h:58] ---
+	l32i	a8, a2, 64
+	.loc	11 58 8                         # /src/p521/src/field_9x58_impl.h:58:8
+	add	a13, a12, a8
+	or	a8, a9, a9
+	bltu	a13, a12, .LBB83_18
+# %bb.17:
+	.loc	11 0 8 is_stmt 0                # /src/p521/src/field_9x58_impl.h:0:8
+	or	a8, a7, a7
+
+--- [field_9x58_impl.h:64] ---
+	or	a8, a14, a8
+	or	a11, a8, a11
+	or	a8, a9, a9
+	.loc	11 64 59                        # /src/p521/src/field_9x58_impl.h:64:59
+	beq	a11, a7, .LBB83_20
+# %bb.19:
+	.loc	11 0 59                         # /src/p521/src/field_9x58_impl.h:0:59
+	or	a8, a7, a7
+
+--- [field_9x58_impl.h:67] ---
+	.loc	11 80 13                        # /src/p521/src/field_9x58_impl.h:80:13
+	s32i	a14, a2, 0
+	or	a8, a9, a9
+	.loc	11 67 8                         # /src/p521/src/field_9x58_impl.h:67:8
+	bltu	a14, a11, .LBB83_22
+# %bb.21:
+	.loc	11 0 8 is_stmt 0                # /src/p521/src/field_9x58_impl.h:0:8
+	or	a8, a7, a7
+
+--- [field_9x58_impl.h:75] ---
+	add	a11, a8, a13
+	.loc	11 81 55 is_stmt 1              # /src/p521/src/field_9x58_impl.h:81:55
+	s32i	a11, a2, 64
+	.loc	11 75 8                         # /src/p521/src/field_9x58_impl.h:75:8
+	bltu	a11, a8, .LBB83_38
+# %bb.37:
+	.loc	11 0 8 is_stmt 0                # /src/p521/src/field_9x58_impl.h:0:8
+	or	a9, a7, a7

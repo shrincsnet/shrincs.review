@@ -1,0 +1,25 @@
+compiler: Debian clang version 23.1.8 (1)
+function: p521_fe_impl_normalize
+xtensa:
+  -O1: present=False g0_total=0 g1_total=0 ops={} by_loc={}
+  -O2: present=False g0_total=0 g1_total=0 ops={} by_loc={}
+  -O3: present=False g0_total=0 g1_total=0 ops={} by_loc={}
+  -Os: present=True g0_total=19 g1_total=19 ops={'bltu': 18, 'beq': 1} by_loc={'field_9x58_impl.h:50': 1, 'field_9x58_impl.h:51': 1, 'field_9x58_impl.h:52': 1, 'field_9x58_impl.h:53': 1, 'field_9x58_impl.h:54': 1, 'field_9x58_impl.h:55': 1, 'field_9x58_impl.h:56': 1, 'field_9x58_impl.h:57': 1, 'field_9x58_impl.h:58': 1, 'field_9x58_impl.h:64': 1, 'field_9x58_impl.h:67': 1, 'field_9x58_impl.h:68': 1}
+  -Oz: present=True g0_total=19 g1_total=19 ops={'bltu': 18, 'beq': 1} by_loc={'field_9x58_impl.h:50': 1, 'field_9x58_impl.h:51': 1, 'field_9x58_impl.h:52': 1, 'field_9x58_impl.h:53': 1, 'field_9x58_impl.h:54': 1, 'field_9x58_impl.h:55': 1, 'field_9x58_impl.h:56': 1, 'field_9x58_impl.h:57': 1, 'field_9x58_impl.h:58': 1, 'field_9x58_impl.h:64': 1, 'field_9x58_impl.h:67': 1, 'field_9x58_impl.h:68': 1}
+xtensa -O2 inlined field_9x58_impl.h:43-78 (171 total):
+  secp521r1_adaptor_extract: 76 (bltu=72, beq=4)
+  secp521r1_pubkey_save: 38 (bltu=36, beq=2)
+  secp521r1_ecdsa_sign: 38 (bltu=36, beq=2)
+  p521_fe_impl_inv: 19 (bltu=18, beq=1)
+controls (-g0, -Os):
+  x86_64: -Os=0
+  aarch64: -Os=None
+  rv64: -Os=0
+  rv32: -Os=0
+  mips32: -Os=0
+  armv7: -Os=0
+  thumbv7m: -Os=0
+  ppc32: -Os=0
+  ppc64: -Os=0
+  s390x: -Os=0
+  loong64: -Os=0
