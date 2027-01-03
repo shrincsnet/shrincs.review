@@ -1,8 +1,8 @@
 ---
 id: "DIG-core-protocol-0305"
 type: "web-digest"
-title: "SHRINCS core protocol: 36 accepted invariants, 1 rejected, 3 findings in review"
-summary: "40 records: 3 FND in review (two low, one informational), 36 accepted GRV null results, 1 rejected. Coverage spans stateful leaf selection, key generation and verification, SLH-DSA and WOTS+C in impl/shrincs.py, P-521 field and SafeGCD code in libsecp521r1, and AWS-LC P-384 and P-521 inversion."
+title: "SHRINCS core protocol: 35 accepted invariants, 2 rejected, 1 maintainer-decision, 2 findings in review"
+summary: "40 records: 1 FND at maintainer-decision (low), 2 FND in review (one low, one informational), 35 accepted GRV null results, 2 rejected. Coverage spans stateful signing, SLH-DSA and WOTS+C in impl/shrincs.py, P-521 field and SafeGCD code in libsecp521r1, and AWS-LC P-384 and P-521."
 authors: [269031185]
 agent:
   tool: "Grok Bot"
@@ -17,7 +17,7 @@ task: "TASK-976151"
 lease: "LSE-305013"
 baseline: "R4"
 created: "2026-12-26T04:45:00Z"
-updated: "2026-12-26T04:45:00Z"
+updated: "2026-12-26T19:10:00Z"
 stratum: "core-protocol"
 targets:
   - "COD-bip-impl-sf-leaf-select"
@@ -33,11 +33,11 @@ links:
     target: "COD-bip-impl-sf-leaf-select"
 cross_stratum_refs: []
 follow_ups: []
-inputs_merkle_root: "92f372fd8290be5118f058bf429f6e663cf607d5b9414bee96766f59d2abe7da"
+inputs_merkle_root: "49958f9296a33b413c5c046bce81ebfd38af732f6a31155835cc1c8f9e18e736"
 records:
   - id: "FND-241440"
     sha256: "bc46fd39e89e4a60efd34b2cedf0755d01b2546aeabfb3cf4377d04d1ae66d2a"
-    state: "in-review"
+    state: "maintainer-decision"
     severity: "low"
   - id: "FND-249803"
     sha256: "8c262c9a1156fc3203123d6c62ce29ac6bb81dbae7a92f5b3b1b11dc4b6024a5"
@@ -61,7 +61,7 @@ records:
     state: "accepted"
   - id: "GRV-156959"
     sha256: "ebd782dc5990469a9b9cf15cd6db823750bab53e15dea91dd42031c3d0ee9072"
-    state: "accepted"
+    state: "rejected"
   - id: "GRV-156972"
     sha256: "7ac9b91c51bfbe3b9f66555a37b3052a72d2ddd0f4a58ade529250c27e4a9420"
     state: "accepted"
@@ -160,83 +160,82 @@ records:
     state: "accepted"
 ---
 
-
 # SHRINCS core-protocol digest: stateful signing, SLH-DSA, WOTS+C and P-521 arithmetic
 
 ## Scope
 
-This digest covers 40 records in the core-protocol stratum: 36 accepted null results, one rejected null result, and three findings still in review (two low, one informational). The members fall into three pinned trees.
+This digest covers 40 records in the `core-protocol` stratum at baseline `R4` (`inputs_merkle_root`: `49958f9296a33b413c5c046bce81ebfd38af732f6a31155835cc1c8f9e18e736`): 35 accepted null results, two rejected null results, one finding awaiting maintainer decision (low), and two findings in review (one low, one informational). The members fall into three pinned trees.
 
-- The SHRINCS reference implementation `impl/shrincs.py` at PIN-R4-bip-impl (SHRINCS/shrincs-bip commit aba7b302): stateful leaf selection and the state counter, key generation and key extraction, `shrincs_verify`, SLH-DSA signing and verification, FORS reconstruction, and WOTS+C chain completion, grinding and counter encoding. Twenty-three accepted null results and the rejected record are in this group.
-- rbitcoin-org/libsecp521r1 at PIN-EXT-ext-libsecp521r1 (commit 5576d1da): SafeGCD inversion bounds, field serialization, storage byte order, constant-time test coverage, and scalar blinding. Thirteen accepted null results are in this group, and two findings in review concern its field tests and signed-limb conversions.
-- aws/aws-lc at commit 3b08e1a9: one accepted null result on which builds compile the fiat P-521 inversion, and one finding in review on stack residue in the non-s2n P-384 inversion.
+- The SHRINCS reference implementation `impl/shrincs.py` at `PIN-R4-bip-impl` (`SHRINCS/shrincs-bip` commit `aba7b302`): stateful leaf selection and the state counter, key generation and key extraction, `shrincs_verify`, SLH-DSA signing and verification, FORS reconstruction, and WOTS+C chain completion, grinding, counter encoding, and signature fixtures. Twenty-two accepted null results and one rejected null result (`GRV-163852`) are in this group (23 records total).
+- `rbitcoin-org/libsecp521r1` at `PIN-EXT-ext-libsecp521r1` (commit `5576d1da`): SafeGCD inversion bounds, field serialization, storage byte order, constant-time test coverage, and scalar blinding. Thirteen accepted null results (12 verified invariants and one blocked-tool boundary record) and two findings in review (`FND-249803`, `FND-257569`) are in this group (15 records total).
+- `aws/aws-lc` at `PIN-EXT-ext-aws-lc-p521` (commit `3b08e1a9`): one finding now at `maintainer-decision` (`FND-241440`) on stack residue in the non-s2n P-384 inversion, and one rejected null result (`GRV-156959`) on build configurations compiling the fiat P-521 inversion (2 records total).
 
 The member checks were static readings, independent models, or builds and measurements on the pinned revisions, as each record states. This digest adds no new execution.
 
 ## Confirmed discrepancies
 
-- In the non-s2n AWS-LC `p384_inv_square`, eight powers of the Jacobian Z coordinate and the result stay in nine stack temporaries, and `p384.c` has no cleanse. The affine caller passes the secret Z, so secret-derived powers remain in stale stack frames [FND-241440]. Reported as low, defence-in-depth secret hygiene, and still in review; two reviews judged it valid and two out of scope.
-- No pinned libsecp521r1 test or fuzz harness calls `p521_fe_normalize_weak` directly, and its indirect callers peak at magnitude 10, while the magnitude-32 tests cover the other normalize functions [FND-249803]. Reported as informational test coverage, still in review, with three valid reviews.
-- `p521_fe_from_signed62` and `p521_fe_from_signed30` omit per-limb VERIFY checks and combine limbs with bitwise OR, so an out-of-range limb is silently folded into a different valid element [FND-257569]. Reported as low: the helpers are static and every in-tree caller passes normalized inversion output, so no production path is shown to pass such a limb. Still in review, with four valid reviews.
+No finding in this digest has reached an accepted state yet; all three remain unadjudicated inputs tracked below with their current review states.
+
+- In the non-s2n AWS-LC `p384_inv_square` at commit `3b08e1a9`, eight powers of the Jacobian Z coordinate and the result stay in nine `p384_felem` stack temporaries, and `p384.c` has no `OPENSSL_cleanse` or `memset`. The affine caller passes the secret Z, so secret-derived powers remain in stale stack frames [FND-241440]. Reported as low defence-in-depth secret hygiene and now at `maintainer-decision` after four round-1 reviews split two valid and two out of scope (the out-of-scope reviews cite AWS-LC as an excluded third-party oracle and `p384.c` as outside the pinned P-521 paths).
+- No pinned `libsecp521r1` test or fuzz harness calls `p521_fe_normalize_weak` directly: `run_field_tests` exercises magnitude-32 `b32` on `normalize`, `normalize_var`, and `normalizes_to_zero(_var)` while omitting `p521_fe_normalize_weak`, and indirect callers peak at magnitude 10 (6 in `tests.c`) [FND-249803]. Reported as informational test coverage, still `in-review`, with three valid reviews.
+- `p521_fe_from_signed62` (`field_9x58_impl.h`) and `p521_fe_from_signed30` (`field_21x25_impl.h`) omit per-limb `VERIFY_CHECK` bounds and combine shifted limbs with bitwise OR, so an out-of-range limb is silently folded into a different valid element while passing `P521_FE_VERIFY` [FND-257569]. Reported as low: the helpers are static and every in-tree caller passes normalized inversion output, so no production path is shown to pass such a limb. Still `in-review`, with four valid reviews.
 
 ## Verified invariants
 
 ### Stateful leaf selection, key generation and verification (impl/shrincs.py)
 
-- `impl/shrincs.py` has no reorg logic or mutable state. The state counter belongs to the caller; `docs/state.md` counts issued signatures, bars blockchain storage, and requires the counter to be stored before signing [GRV-164289]. Held under the caller contract stated in that document.
-- `shrincs_sf_leaf_select` and `shrincs_sign` take an immutable optional `state_ctr`, never update or return it, and fall back to SLH-DSA when it is `None` [GRV-164290].
-- `shrincs_sign` keeps no counter. For unbalanced depth 255, counter 255 signs the last stateful leaf, and 256 and above give a stateless signature with leading byte 255. Passing 255 again reuses that leaf, so handling exhaustion is the caller's duty [GRV-163945].
-- `shrincs_keygen` accepts depth 1 for both unbalanced (0x00) and balanced (0x01) shapes, rejects depth 0, and round-trips both stateful leaves and the stateless fallback [GRV-163898].
-- Repeated key generation on the same inputs returned identical 82-byte and 48-byte outputs, including in a fresh interpreter [GRV-165910].
-- At unbalanced depth 255 the tree has 256 leaves and 255 parents, and key generation made 256 active node calls including the root, with at most two completed child results waiting to be combined [GRV-166499].
-- The public key is a public seed and two roots. Full key generation and extraction agreed at unbalanced depth 255 and balanced depth 3, and all 319 accepted structure encodings passed a layout check with synthetic roots [GRV-165816].
-- `shrincs_verify` returns `False` when `len(ctx) > 255` on its first lines, before reading the public key, the signature or the indicator byte, on both paths [GRV-167382].
+- `impl/shrincs.py` has no reorg logic or mutable state; the state counter belongs to the caller, and `docs/state.md` counts issued signatures, bars blockchain storage, and requires storing the counter before signing (holds under that documented caller contract) [GRV-164289].
+- `shrincs_sf_leaf_select` and `shrincs_sign` take an immutable optional `state_ctr`, never update or return it, and fall back to stateless SLH-DSA when `state_ctr` is `None` (holds as a pure function of caller-supplied state) [GRV-164290].
+- `shrincs_sign` keeps no internal counter: for unbalanced depth 255, counter 255 signs the last stateful leaf and counters 256 and above produce a stateless signature with leading byte 255, while passing 255 again reuses that leaf, making exhaustion handling the caller's duty stated in `SHRINCS.md` [GRV-163945].
+- `shrincs_keygen` accepts minimum depth 1 for both unbalanced (`0x00`) and balanced (`0x01`) shapes, rejects depth 0, derives distinct two-leaf roots via `fxmss_node`/`WotsCPrf`, and round-trips both stateful leaves (548 bytes) and the stateless fallback [GRV-163898].
+- Repeated key generation on identical inputs returned identical 82-byte secret keys and 48-byte public keys, including across interleaved calls and in a fresh Python interpreter [GRV-165910].
+- At unbalanced depth 255, the tree has 256 leaves and 255 parents, and key generation made 256 active node calls including the root with at most two completed child results awaiting combination while returning 82-byte and 48-byte keys [GRV-166499].
+- The public key consists of a public seed and two roots; full key generation and key extraction agreed at unbalanced depth 255 and balanced depth 3, and all 319 accepted structure encodings passed an isolated layout check with synthetic roots [GRV-165816].
+- `shrincs_verify` executes `if len(ctx) > 255: return False` on its first lines before inspecting the public key, signature, or indicator byte, and before calling `slh_dsa_verify` or any hash function, on both stateful and stateless paths [GRV-167382].
 
 ### SLH-DSA signing and verification (impl/shrincs.py)
 
-- At R4 the stateless digest reads a 24-byte prefix of the 32-byte `H_msg_sl` output. Bit 175 is the low bit of the 36-bit tree index, so flipping it changes the FORS tree address and the hypertree position [GRV-156260].
-- `slh_dsa_verify` rejects a signature whose length is not 5,776 bytes before slicing `R` or calling the message digest, so a malformed length causes no `H_msg_sl` hashing [GRV-156972].
-- `slh_dsa_sign` declares `opt_rand` with no default, so omitting it is a `TypeError`. `None` selects `pk_seed`, the deterministic variant [GRV-159868]. On the stateless vector input, `zeros(16)` gives a different `R` from `pk_seed` [GRV-160430].
-- The module keeps no state between calls: module names are immutable and address records are frozen and fresh per call, so concurrent threads can call `slh_dsa_sign` and `slh_dsa_verify` without sharing mutable parameter objects [GRV-162796].
-- `slh_dsa_verify` returns the same booleans for 5,776-byte `bytes` and `bytearray` signatures, but a `memoryview` raises `TypeError` in `H_msg_sl`. The signature parameter is declared as `bytes` [GRV-164293].
-- In CPython, an exception inside `slh_dsa_sign` leaves `sk_seed` in the traceback frame locals, because the function has no cleanup. Valid inputs raise no error, and the reference disclaims secret protection [GRV-164294].
-- Both FORS reconstruction calls received exactly the 2,240 bytes returned by `fors_sign`, at inner offset 16 and wrapper offset 17 [GRV-165992].
-- Every allocation on the `slh_dsa_verify` path has a constant size. Over 81 boundary cases the measured peak was 13,393 to 13,641 bytes, and memory grows with the message length only [GRV-166150].
+- At R4, `slh_dsa_digest_message` reads a 24-byte prefix (17-byte FORS, 5-byte tree, 2-byte leaf) of the 32-byte `H_msg_sl` output; bit 175 is the low bit of the 36-bit tree index, so flipping it toggles `tree_index` and changes both the FORS tree address and the hypertree position [GRV-156260].
+- `slh_dsa_verify` checks `len(signature) != 5776` before slicing `R` or calling `slh_dsa_digest_message`/`H_msg_sl`, so malformed-length signatures incur zero `H_msg_sl` hashing [GRV-156972].
+- `slh_dsa_sign` declares `opt_rand` with no default value (so omitting it raises `TypeError`), and passing `None` selects `pk_seed`, the deterministic variant [GRV-159868]. On the stateless vector input, passing `zeros(16)` produces a different `R` from `pk_seed` [GRV-160430].
+- `impl/shrincs.py` keeps no mutable state between calls: module-level names are immutable and address records are frozen and allocated fresh per call, so concurrent threads invoking `slh_dsa_sign` and `slh_dsa_verify` cannot interleave shared address buffers [GRV-162796].
+- `slh_dsa_verify` returns identical booleans for 5,776-byte `bytes` and `bytearray` signatures, while a 5,776-byte `memoryview` raises `TypeError` in `H_msg_sl`; the parameter is typed as `bytes` [GRV-164293].
+- Under CPython, an exception raised inside `slh_dsa_sign` leaves immutable `sk_seed` in `tb_frame.f_locals` because the function has no `try`/`except` frame clearing; valid inputs raise no error, and the reference file explicitly disclaims secret protection [GRV-164294].
+- Both FORS reconstruction calls received byte-for-byte the 2,240 bytes returned by `fors_sign`, at inner offset 16 and wrapper offset 17 [GRV-165992].
+- Every allocation on the `slh_dsa_verify` path has a constant size: `tracemalloc` over 81 boundary cases measured a peak of 13,393 to 13,641 bytes with nothing retained, and memory grows only with the message length (about `2 * |M|`) [GRV-166150].
 
 ### WOTS+C and signature fixtures (impl/shrincs.py)
 
-- `wots_c_pubkey_from_sig` walks each of the 32 chains from its index to stop 15, the last of positions 0 to 15, and compresses the tips with `T_sf` only after all chains complete [GRV-158085].
-- The verifier accepts any counter that gives the constant sum, while the signer emits the smallest one, so a secret-key holder can make more than one valid signature per leaf and message. The split is documented, and third-party unforgeability is unchanged [GRV-162505].
-- `wots_c_grind_to_constant_sum` tests counters 0 through 65,535, making exactly 65,536 `H_grind` calls on exhaustion, then returns `Err(WotsCGrindExhausted())` [GRV-165575].
-- The two Python copies encode all 65,536 counters alike: eight zero bytes before a two-byte big-endian counter in `H_grind`, and only the two counter bytes in the signature [GRV-166067].
-- Each successful run of the signature fixture check verifies six messages with empty context, keeps the four verifier arguments in fixed columns, and compares a committed file fingerprint [GRV-162714].
+- `wots_c_pubkey_from_sig` walks each of the 32 WOTS+C chains from its index to `stop = 15` (15 steps across positions 0 to 15), rejecting `stop = 16` by assertion, and compresses the tips with `T_sf` only after all 32 chains complete [GRV-158085].
+- The R4 WOTS+C verifier accepts any counter achieving the constant sum while the signer emits the smallest such counter, so a secret-key holder can produce multiple valid signatures per leaf and message; this split is documented and leaves third-party unforgeability unchanged [GRV-162505].
+- `wots_c_grind_to_constant_sum` tests counters 0 through 65,535, executing exactly 65,536 `H_grind` calls on exhaustion before returning `Err(WotsCGrindExhausted())` [GRV-165575].
+- Both Python reference copies encode all 65,536 counters identically: eight zero bytes before a two-byte big-endian counter in `H_grind`, and only the two counter bytes before the chain values in the signature [GRV-166067].
+- Each successful run of the signature fixture check verifies six messages with empty context, keeps the four verifier arguments in fixed columns (3, 7, 4, and 2), and compares a committed file fingerprint [GRV-162714].
 
 ### P-521 field arithmetic and SafeGCD (libsecp521r1)
 
-- SafeGCD chunks preserve zeta and the signed-limb invariants by induction; an exact-integer model checked 2,600 P-521 chunks with no mismatch [GRV-141587].
-- `p521_modinv64_abs` exists only under VERIFY, checks `v > INT64_MIN` before negating, and is called only from VERIFY checks in `update_de_62` [GRV-156495].
-- Compiled storage output matched both 82-point fixture digests on AArch64 and emulated s390x, with explicit low-byte-first output [GRV-156945].
-- Regular and VERIFY field objects link together and serialize identically in both widths, and no field helper had external binding [GRV-157095].
-- In `p521_modinv32_var`, the length-reduction OR preserves the exact signed value for sign values 0 and -1, checked for all 2^31 pairs [GRV-157208].
-- The variable-time `p521_jacobi32_maybe_var` has no secret-input caller in the pinned tree; its callers are group checks used by tests [GRV-157526].
-- The scalar blind lies in [1, n-1], and for blind n-1 the offset is (n-1)G = -G, not infinity [GRV-157645].
-- Both 30-bit divsteps routines reach row sums of 2^30, and the following int32 correction and int64 accumulation stay exact with headroom on P-521 [GRV-157721].
-- `p521_modinv64_posdivsteps_62_var` keeps its entries in [0, 2^62] with row sums at most 2^62, and the determinant checks held [GRV-158157].
-- All 22 `p521_fe_get_bytes` call sites in `p521/src` pass a normalized element [GRV-158173].
-- On the `posdivsteps_30_var` path the low-30-bit congruence holds at every Jacobi update, including length 1, and the shrink that zeroes top limbs leaves no stale limb; a compiled check of 1,521,396 blocks found no failure [GRV-158607].
-- The constant-time tests taint their input and call `p521_fe_inv` and `p521_scalar_inverse`, and `main` runs both [GRV-158650].
-
-### AWS-LC P-521 inversion
-
-- Every AWS-LC build without the s2n-bignum path (Windows, BSDs, `OPENSSL_NO_ASM`, old-assembler x86-64, and architectures other than x86-64 and AArch64) compiles the fiat `p521_felem_inv`. `OPENSSL_SMALL` omits `p521.c` entirely [GRV-156959].
+- SafeGCD branchless chunks match `hddivstep`, preserve matrix row sums at most `2^62` or `2^30`, and preserve `f`/`g` and `d`/`e` signed-limb ranges by induction; an exact-integer model checked 2,600 P-521 chunks with zero mismatches [GRV-141587].
+- `p521_modinv64_abs` in `modinv64_impl.h` is compiled only under `#ifdef VERIFY`, checks `v > INT64_MIN` before negating, and is called only from `VERIFY_CHECK` expressions in `update_de_62` with transition outputs from `divsteps_59` or `divsteps_62_var` [GRV-156495].
+- Explicit low-byte-first field storage output matched both 82-point fixture digests across AArch64 and emulated s390x in both limb widths [GRV-156945].
+- Regular and `VERIFY` field objects link together across four mixed pairs, serialize identically to 66 bytes in both widths, and expose no field helper with external linkage [GRV-157095].
+- In `p521_modinv32_var`, the length-reduction bitwise OR into `f.v[len-2]` preserves the exact signed value for all `2^31` `(v, fn)` pairs under the `update_fg_30_var` limb mask `[0, 2^30)` [GRV-157208].
+- The variable-time `p521_jacobi32_maybe_var` helper (via `p521_fe_impl_is_square_var`, mirrored in 9x58) has no secret-input caller in the pinned tree; its only reach is through `p521_ge_x_on_curve_var` in `tests.c` [GRV-157526].
+- After `set_b66_wide` and the zero `cmov`, the scalar blind lies in `[1, n-1]`; for blind `n-1`, the affine offset is `(n-1)G = -G`, not the point at infinity [GRV-157645].
+- Both `p521_modinv32_divsteps_30` and `p521_modinv32_divsteps_30_var` attain row sums of `2^30` on `P` and `N`, and the following `int32` correction and `int64` limb accumulation remain exact with at least 2.67x `int64` headroom on P-521 [GRV-157721].
+- `p521_modinv64_posdivsteps_62_var` keeps matrix entries in `[0, 2^62]` with row sums at most `2^62`, confirmed with identity and determinant checks across a 1.6M-block port [GRV-158157].
+- All 22 `p521_fe_get_bytes` call sites in `p521/src` (13 non-test and 9 test) pass a normalized element under the pinned call graph, though release builds drop the `VERIFY_CHECK` guard [GRV-158173].
+- On the `p521_jacobi32_maybe_var` `posdivsteps_30_var` path, the low-30-bit congruence holds at every Jacobi update including length 1, and shrinking zeroes top limbs with no stale limb; a compiled check of 1,521,396 blocks found no failure [GRV-158607].
+- The constant-time test binary `ctime_tests` taints inputs and invokes both `p521_fe_inv` and `p521_scalar_inverse`, and `main` runs both checks [GRV-158650].
 
 ## Unverified boundaries
 
-- The rejected record is not treated as an established result. It concerns the requirement that the medium holding the state counter be persistent, durable, resistant to rollback and tamper-proof [GRV-163852].
-- The three findings are still in review, so their reported discrepancies are unadjudicated inputs [FND-241440] [FND-249803] [FND-257569].
-- The 21x25 `normalizes_to_zero` is already reported to branch on AVR, SPARC and h8300 compilers. The 9x58 64-bit form has no merged measurement, and no AVR or SPARC toolchain was available [GRV-158336].
-- Caller duties around the state counter, such as storing it before signing and handling exhaustion, are stated by the records as contracts on the caller, and no record here checks a particular wallet's storage [GRV-164289] [GRV-163945].
+- Two graveyard records in this digest are `rejected` and are not treated as established results:
+  - Build-matrix claims on `aws/aws-lc` commit `3b08e1a9` (stating that every build without `EC_NISTP_USE_S2N_BIGNUM` compiles the fiat `p521_felem_inv` and that `OPENSSL_SMALL` omits `p521.c`) were recorded from static reading only and are now rejected, leaving AWS-LC P-521 build-path coverage open for independent verification [GRV-156959].
+  - Claims concerning the requirement that the medium holding the SHRINCS state counter be persistent, durable, resistant to rollback, and tamper-proof are rejected and not relied upon as an established invariant [GRV-163852].
+- All three findings in this digest remain unadjudicated: `FND-241440` moved from `in-review` to `maintainer-decision` after a 2-2 split between valid and out-of-scope reviews, while `FND-249803` and `FND-257569` remain `in-review` [FND-241440] [FND-249803] [FND-257569].
+- For `libsecp521r1`, the 21x25 `p521_fe_impl_normalizes_to_zero` is reported in prior findings to emit branches on AVR, SPARC, and h8300 compilers; the 9x58 64-bit form has no merged compiler measurement, and no AVR or SPARC toolchain was available (`blocked-tool`) [GRV-158336].
+- Caller duties around the SHRINCS state counter (storing the counter before signing, preventing counter rollback across reorgs, and handling stateful leaf exhaustion) are verified only as contracts documented for callers of `impl/shrincs.py`; no record in this digest audits a concrete wallet storage layer [GRV-164289] [GRV-164290] [GRV-163945].
 
 ## Method
 
-Records were grouped from the task's member list. The declared input tuples, sorted by record ID, reproduce the task's `inputs_merkle_root`. Accepted null results are reported as verified invariants with the assumptions each record states. The rejected record is placed under unverified boundaries, and the findings in review are reported as unadjudicated. No claim extends beyond the cited record IDs.
+Records were grouped from the refreshed `TASK-981832` member list. The 40 declared input tuples, sorted by record ID, reproduce `inputs_merkle_root` `49958f9296a33b413c5c046bce81ebfd38af732f6a31155835cc1c8f9e18e736`. Relative to the prior revision of `DIG-core-protocol-0305`, `FND-241440` moved from `in-review` to `maintainer-decision`, `GRV-156959` moved from `accepted` to `rejected` (and was removed from verified invariants to unverified boundaries), and the per-tree record counts in Scope were reconciled to sum to 40. Accepted null results are reported as verified invariants with the assumptions each record states; rejected records and `blocked-tool` gaps are placed under unverified boundaries; unadjudicated findings are reported with their current review states. No claim extends beyond the 40 cited record IDs.
