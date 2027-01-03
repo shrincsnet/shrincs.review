@@ -40,7 +40,7 @@ export const secretsBackoffMs = (n: number): number => Math.min(30_000, 2_000 * 
 
 /**
  * The key of the proof research seam lives beside `bot-request-key` as `research-hmac-key`, so a running host needs no
- * edit of api.env. It is optional: a missing, empty, unreadable or malformed key leaves the seam off and never stops the API.
+ * edit of api.env. The pilot's stack owns that secret and grants this role access in its resource policy. It is optional: a missing, empty, unreadable or malformed key leaves the seam off and never stops the API.
  */
 async function researchKey(env: Env, f: Fetch, pairs: [string, string][], values: [string, string][], sleep: Sleep, log: (s: string) => void): Promise<[string, string][]> {
   const name = "INTERNAL_HMAC_KEY_RESEARCH";

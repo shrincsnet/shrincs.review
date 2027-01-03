@@ -67,8 +67,6 @@ locals {
     github-client-secret = "Client secret of the shrincs-review-login GitHub App (identity only)."
     address-hash-key     = "Keyed-hash key for sign-in source addresses (01 REQ-1318)."
     bot-request-key      = "Key for bot-originated requests to the Task API."
-    # Optional and absent from SECRET_ARNS: hostctl finds it beside bot-request-key, and an empty one leaves the seam off.
-    research-hmac-key = "Key shared with the separate proof research service (INTERNAL_HMAC_KEY_RESEARCH)."
   }
   extra_hmac_secret_arns = [
     for a in [var.internal_hmac_llm_secret_arn, var.internal_hmac_mirror_secret_arn] : a
