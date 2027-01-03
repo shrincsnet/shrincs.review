@@ -1,9 +1,0 @@
-# L91-mips32-gcc-int128struct: commands (cloud, Ubuntu 24.04)
-pin rbitcoin-org/libsecp521r1 5576d1da62415864b2046e0e208ad63f89d95258
-apt-get install gcc-mips-linux-gnu gcc-mipsisa32r6-linux-gnu qemu-user   # mips-linux-gnu-gcc 12.4.0 (default -march=mips32r2), mipsisa32r6-linux-gnu-gcc 12.4.0, qemu-mips 8.2
-cd p521; for f in secp521r1 precomputed_ecmult precomputed_ecmult_gen; do mips-linux-gnu-gcc -O2 -DUSE_FORCE_WIDEMUL_INT128_STRUCT -std=c89 -Wno-long-long -DECMULT_WINDOW_SIZE=13 -DENABLE_MODULE_ECDH -DENABLE_MODULE_RECOVERY -DENABLE_MODULE_EXTRAKEYS -DENABLE_MODULE_HD -DENABLE_MODULE_SCHNORRSIG -DENABLE_MODULE_MUSIG -DENABLE_MODULE_SILENTPAYMENTS -DENABLE_MODULE_ELLSQ -Iinclude -Isrc -I../src -c src/$f.c; done  (same DEFS as p521/Makefile; also -O1 -Os -O3)
-mips-linux-gnu-gcc -O2 -Iinclude -c h.c; mips-linux-gnu-gcc -static -o h h.o secp521r1.o precomputed_ecmult.o precomputed_ecmult_gen.o
-qemu-mips -d exec,nochain -D log ./h <op> 1 <byte>   # sk[0]=0, sk[1..65]=<byte>; op1=secp521r1_ec_pubkey_create, op3=ec_pubkey_tweak_mul(tweak=secret)
-tr.py/tr2.sh: count executed translation blocks per symbol for two secret keys; same counts = same control flow
-control: same build WITHOUT -DUSE_FORCE_WIDEMUL_INT128_STRUCT (21x25 default): ops 1,3,4,5,6 identical traces (only libc argv-parse noise).
-also same on ppc/sh4 (powerpc-linux-gnu-gcc 13.3 dup FND-139226; sh4 bf/s skip-one not visible in TB traces)

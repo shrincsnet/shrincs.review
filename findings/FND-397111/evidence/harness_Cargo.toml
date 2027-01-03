@@ -1,9 +1,0 @@
-[package]
-name="wt"
-version="0.1.0"
-edition="2021"
-[dependencies]
-bdk_wallet={path="../bdkgit", features=["test-utils"]}
-bitcoin="0.32.8"
-[patch.crates-io]
-miniscript = { git = "https://github.com/shrincsnet/rust-miniscript-dev", branch = "p2mr" }

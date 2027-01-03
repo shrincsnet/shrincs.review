@@ -1,8 +1,0 @@
-# build (unmodified pin 96710ea2 + decaf448.zig af7a0c50, Zig 0.17.1 = LLVM backend)
-mkdir -p $R/work/$tag; cd $R/work/$tag; [ -s x.s ] && { echo "$tag cached"; exit; }
-timeout 280 $R/bin/zig build-lib -O $m -target $t -mcpu=$c -fno-strip --cache-dir $R/zc --dep decaf448 -Mroot=$P/src/c_api.zig -O $m -target $t -mcpu=$c -Mdecaf448=$P/deps/decaf448.zig/src/root.zig -femit-asm=x.s -femit-bin=x.a >err.txt 2>&1 </dev/null
-./build.sh riscv32-freestanding-none generic_rv32+m+c+a ReleaseSafe  (same for ReleaseFast/ReleaseSmall)
-./link.sh riscv32_generic_rv32pmpcpa_Safe riscv32-freestanding-none generic_rv32+m+c+a   (ld.lld, Zig compiler_rt)
-f7ae2333a2864950ce6f4a716cab83d515f0e7bb462381e79189ff10a9c04962  ../work/riscv32_generic_rv32pmpcpa_Safe/x.a
-4b2e6e521539543ea9a392d2caeb19d998b05bb053a9a15ab8832c25776ab834  ../work/riscv32_generic_rv32pmpcpa_Fast/x.a
-0.17.1

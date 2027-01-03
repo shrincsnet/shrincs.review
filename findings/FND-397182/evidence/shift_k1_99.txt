@@ -1,3 +1,0 @@
-k=52: chunk starting at line 11549 of the list (first register-offset form: `bts %rdx, 8(%rsp,%r8,1)` as form 50): 17182720 bytes = 2556 records + 6400 bytes (expected 16128000); runaway output
-k=53: chunk starting at line 11548 of the list (first register-offset form: `bts %rdx, 8(%rsp,%r8,1)` as form 51): 17182720 bytes = 2556 records + 6400 bytes (expected 16128000); runaway output
-shift k=1..99: 844 chunk runs at the default seed and N=24, 2 not as expected

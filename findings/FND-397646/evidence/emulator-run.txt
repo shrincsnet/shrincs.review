@@ -1,6 +1,0 @@
-Emulator run (Unicorn 2.1.1), mips32r2 big-endian, ReleaseFast, x*G; keys of 446,446,440,440,430,430,400,400,350,350 bits
-mips_mips32r2_Fast model=m4k n=10 seed=8 signatures correct 11/11; hardware multiplies [1365748]; block trace identical: True
-  per-run cycles [2645029, 2645135, 2644746, 2644741, 2644130, 2644124, 2642221, 2642244, 2639010, 2638956]
-  modelled multiplier cycles 2638956..2645135 spread 6179 distinct 10/10; same key again: identical
-   field.Fe.mul                       muls 1117632 cycles 2143224..2149400 spread 6176 distinct 9
-   field.sq8                          muls 240948 cycles 481396..481428 spread 32 distinct 7
