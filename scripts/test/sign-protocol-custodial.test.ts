@@ -31,10 +31,20 @@ echo "env $GIT_CONFIG_COUNT $GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0 $GIT_CONFIG_KE
 [ -n "$(find "$key" "$GIT_CONFIG_VALUE_1" -perm 600)" ] && echo "keymode 600" >> "${log}"
 grep -q FAKE-MINISIGN "$key" && echo "minisign-key-present" >> "${log}"
 grep -q FAKE-SSH "$GIT_CONFIG_VALUE_1" && echo "ssh-key-present" >> "${log}"
+[ -n "\${GH_CONFIG_DIR:-}" ] && echo "pat $GH_CONFIG_DIR [$GIT_CONFIG_VALUE_3] $GIT_CONFIG_VALUE_4" >> "${log}"
 exit \${BUN_RC:-0}`);
-  const run = (args: string[], env: Record<string, string> = {}) => {
+  stub("gh", `echo "gh $*" >> "${log}"
+case "$*" in
+  *permissions.admin*) echo "\${GH_ADMIN:-true}" ;;
+  *"/pulls?"*) echo "7 abc" ;;
+  */files*) printf 'protocol/protocol.txt.minisig\n%s\n' "\${GH_FILE:-protocol/versions/protocol-v0.3.1.txt.minisig}" ;;
+  */ci.yml/runs*) echo "\${GH_CI:-success}" ;;
+  "pr merge"*) [ -z "$(find "${shm}" -name '*.key')" ] && echo "keys-gone" >> "${log}" ;;
+esac`);
+  const run = (args: string[], env: Record<string, string> = {}, input = "") => {
     const r = spawnSync("bash", [join(repo, "scripts/maintainer/sign-protocol-custodial.sh"), ...args], {
       encoding: "utf8",
+      input,
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: d, SIGN_TMPFS: shm, ...env },
     });
     return { code: r.status, out: r.stdout + r.stderr, log: existsSync(log) ? readFileSync(log, "utf8") : "" };
@@ -110,5 +120,49 @@ describe("sign-protocol-custodial.sh", () => {
     const r = run(["0.2.9", "--dry-run", "--accept-text-key-mismatch"]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("WARNING: protocol 0.2.9 names key ID C1DA24EE77117EA2");
+  });
+
+  const PAT = "github_pat_FAKE123";
+  it("--pat takes a fine-grained token from GH_TOKEN or the prompt and never prints or logs it", () => {
+    for (const fromEnv of [true, false]) {
+      const { run, shm } = setup();
+      const r = fromEnv ? run(["0.3.1", "--pat"], { GH_TOKEN: PAT }) : run(["0.3.1", "--pat"], {}, `${PAT}\n`);
+      expect(r.code, r.out).toBe(0);
+      expect(r.log).toMatch(/env 5 gpg\.format=ssh/);
+      expect(r.log).toContain(`pat ${shm}/shrincs-sign.`);
+      expect(r.log).toContain('[] !f() { [ "$1" = get ]');
+      expect(r.out + r.log).not.toContain(PAT);
+      expect(r.log).not.toContain("auth login");
+      expect(readdirSync(shm)).toEqual([]);
+    }
+  });
+  it("--pat refuses other tokens and a non-admin before fetching secrets", () => {
+    const { run, shm } = setup();
+    expect(run(["0.3.1", "--pat"], { GH_TOKEN: "ghp_classic" }).code).toBe(4);
+    expect(run(["0.3.1", "--pat"]).code).toBe(4);
+    const r = run(["0.3.1", "--pat"], { GH_TOKEN: PAT, GH_ADMIN: "false" });
+    expect(r.code).toBe(4);
+    expect(r.log).not.toContain("aws ");
+    expect(readdirSync(shm)).toEqual([]);
+  });
+  it("--merge merges the checked commit after the keys are shredded and the operator confirms", () => {
+    const { run, shm } = setup();
+    const r = run(["0.3.1", "--merge"], { GH_TOKEN: PAT }, "merge\n");
+    expect(r.code, r.out).toBe(0);
+    expect(r.log).toContain("gh pr merge 7 -R shrincsnet/shrincs.review --squash --admin --match-head-commit abc");
+    expect(r.log).toContain("keys-gone");
+    expect(readdirSync(shm)).toEqual([]);
+  });
+  it("--merge does not merge on failed ci, foreign files, no confirmation or --dry-run", () => {
+    const { run } = setup();
+    const cases: [Record<string, string>, string][] = [[{ GH_CI: "failure" }, "merge\n"], [{ GH_FILE: "README.md" }, "merge\n"], [{}, "no\n"]];
+    for (const [env, input] of cases) {
+      const r = run(["0.3.1", "--merge"], { GH_TOKEN: PAT, ...env }, input);
+      expect(r.code, r.out).toBe(1);
+      expect(r.log).not.toContain("pr merge");
+    }
+    const r = run(["0.3.1", "--merge", "--dry-run"], { GH_TOKEN: PAT }, "merge\n");
+    expect(r.code, r.out).toBe(0);
+    expect(r.log).not.toContain("pr merge");
   });
 });
