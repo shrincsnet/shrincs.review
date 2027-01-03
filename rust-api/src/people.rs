@@ -270,6 +270,12 @@ struct LedgerProjection {
 #[derive(Default)]
 struct TierLedgerCache(Mutex<HashMap<i64, LedgerProjection>>);
 
+/// Whether an entry is research credit or takes some back. Such entries leave the points that count for tiers and probation alone.
+fn is_research(e: &LedgerInputRow, by_seq: &FxHashMap<i64, &LedgerInputRow>) -> bool {
+    let root = e.reverses.and_then(|s| by_seq.get(&s).copied()).unwrap_or(e);
+    root.event == crate::http_research::EVENT
+}
+
 fn compute_ledger_part(entries: &[LedgerInputRow]) -> (ProjectInputs, Option<String>) {
     let distinct_days = |at: &mut dyn Iterator<Item = &String>| at.map(|a| js::parse_date(a).map(utc_day).unwrap_or_default()).collect::<FxHashSet<_>>().len() as f64;
     let by_seq: FxHashMap<i64, &LedgerInputRow> = entries.iter().map(|e| (e.seq, e)).collect();
@@ -382,7 +388,7 @@ fn compute_ledger_part(entries: &[LedgerInputRow]) -> (ProjectInputs, Option<Str
         accepted_outputs: accepted.len() as f64,
         accepted_distinct_days: distinct_days(&mut accepted.iter().map(|e| &e.at)),
         matched_reviews: 0.0, matched_distinct_days: 0.0, match_rate: 0.0, independence_violations: 0.0,
-        centipoints: entries.iter().map(|e| e.centipoints).sum(),
+        centipoints: entries.iter().filter(|e| !is_research(e, &by_seq)).map(|e| e.centipoints).sum(),
         findings_refuted: entries.iter().filter(|e| e.event == "finding-refuted" && !excluded.contains(&e.seq)).count() as f64,
         findings_accepted: entries.iter().filter(|e| e.event == "finding-accepted" && !excluded.contains(&e.seq)).count() as f64,
         ..ProjectInputs::default()
@@ -792,11 +798,15 @@ fn first_probation_trigger_at<'a>(entries: &'a [LedgerInputRow], pol: &Probation
         .filter(|e| (e.event == "finding-refuted" || e.centipoints < 0.0) && reversed_by_reversal.contains(&e.seq))
         .map(|e| e.seq)
         .collect();
+    let research: HashSet<i64> = entries.iter().filter(|e| e.event == crate::http_research::EVENT).map(|e| e.seq).collect();
     let mut centipoints = 0.0;
     let mut refuted: HashSet<i64> = HashSet::new();
     let mut accepted: HashSet<i64> = HashSet::new();
     for e in entries {
         if overturned_adverse.contains(&e.seq) || (e.event == REVERSAL_EVENT && e.reverses.is_some_and(|s| overturned_adverse.contains(&s))) {
+            continue;
+        }
+        if research.contains(&e.seq) || e.reverses.is_some_and(|s| research.contains(&s)) {
             continue;
         }
         centipoints += e.centipoints;

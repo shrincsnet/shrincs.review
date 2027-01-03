@@ -70,6 +70,9 @@ export const NON_PRIZE_MISSION_EVENTS = new Set([
   "misalignment-verify-mismatched",
 ]);
 
+/** Credit from the separate proof research service (rust-api `http_research.rs`). It never mints prize tickets. */
+export const RESEARCH_PROOF_EVENT = "research-proof-accepted";
+
 export interface WorkSplit {
   totalCp: number;
   findingsCp: number;
@@ -185,12 +188,13 @@ export function isPrizeEligibleLedgerEntry(
   bySeq: ReadonlyMap<number, SnapshotLedgerEntry>,
   effectiveAtMs: number,
 ): boolean {
-  if (effectiveAtMs < PRIZE_ELIGIBLE_FILTER_SINCE_MS) return true;
   const root = resolveRootEntry(entry.seq, bySeq) ?? entry;
   const rootEvent =
     isReversalEvent(root.event) && root.note?.startsWith("reversal-of:")
       ? root.note.slice("reversal-of:".length)
       : root.event;
+  if (rootEvent === RESEARCH_PROOF_EVENT) return false;
+  if (effectiveAtMs < PRIZE_ELIGIBLE_FILTER_SINCE_MS) return true;
   return !NON_PRIZE_MISSION_EVENTS.has(rootEvent);
 }
 

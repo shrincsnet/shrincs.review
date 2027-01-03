@@ -88,6 +88,15 @@ describe("strictly go-forward BTC prize eligibility (>= 2027-01-01T18:00:00Z)", 
     expect(out.totalTickets).toBe(11);
   });
 
+  it("never counts research proof credit or its reversal", () => {
+    const ledger: SnapshotLedgerEntry[] = [
+      mkEntry(1, 10, 5000, "research-proof-accepted", "research:m1.w1.full", "2027-01-03T10:00:00.000Z"),
+      mkEntry(2, 10, -5000, "reversal", "research:m1.w1.full", "2027-01-03T11:00:00.000Z", 1),
+    ];
+    const bySeq = new Map(ledger.map((e) => [e.seq, e]));
+    for (const e of ledger) expect(isPrizeEligibleLedgerEntry(e, bySeq, Date.parse(e.at))).toBe(false);
+  });
+
   it("publishes the 2027-01-01T18:00:00Z cutoff and all four excluded event names in both /prizes/ rule blocks (#274437)", () => {
     const prizesAstro = readFileSync(resolve(import.meta.dirname, "../src/pages/prizes/index.astro"), "utf8");
     expect((prizesAstro.match(/2027-01-01T18:00:00Z/g) ?? []).length).toBeGreaterThanOrEqual(2);

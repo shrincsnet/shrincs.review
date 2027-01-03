@@ -99,7 +99,7 @@ pub fn verify_request(ctx: &Ctx, c: &TaskRequest, body: &str) -> Res<String> {
 fn signed_limit(path: &str) -> Option<usize> {
     match path {
         "/internal/events" => Some(INTERNAL_BODY_LIMIT),
-        "/internal/quotas/consume" | "/internal/orchestrator/credential" | "/internal/approvals/involvement" => Some(PUBLIC_BODY_LIMIT),
+        "/internal/quotas/consume" | "/internal/orchestrator/credential" | "/internal/approvals/involvement" | "/internal/research/standing" | "/internal/research/credit" => Some(PUBLIC_BODY_LIMIT),
         _ => None,
     }
 }

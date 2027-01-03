@@ -45,6 +45,7 @@ pub mod http_mcp;
 pub mod http_node_ssr;
 pub mod http_patrons;
 pub mod http_public;
+pub mod http_research;
 pub mod http_session_writes;
 pub mod implementers;
 pub mod internal;

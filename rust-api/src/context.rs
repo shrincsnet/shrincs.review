@@ -36,6 +36,8 @@ pub struct ApiConfig {
     /// Runner fleet attestation mode: `"quarantine"` (default) records & displays attestations without auto-clearing
     /// `prover-verified` or `unverified_execution` provisional gates; `"live"` enables automatic closed-loop clearance.
     pub runner_fleet_mode: String,
+    /// The seam to the proof research service. None, the default, leaves its routes out.
+    pub research: Option<crate::http_research::SeamConfig>,
 }
 
 impl Default for ApiConfig {
@@ -53,6 +55,7 @@ impl Default for ApiConfig {
             minisign_keys: vec![],
             admin_http_controls: false,
             runner_fleet_mode: "quarantine".into(),
+            research: None,
         }
     }
 }

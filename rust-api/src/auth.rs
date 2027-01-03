@@ -243,6 +243,7 @@ pub fn check_channel_scope(a: &Auth, method: &str, path: &str) -> Res {
                         "/api/v1/me"
                             | "/api/v1/me/attention"
                             | "/api/v1/me/ledger"
+                            | "/api/v1/me/research-ticket"
                             | "/api/v1/me/stored-data"
                             | "/api/v1/leases"
                             | "/api/v1/tasks"

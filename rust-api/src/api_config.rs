@@ -309,6 +309,20 @@ pub fn load_api_config(env: &Env, log: &dyn Fn(&str)) -> Result<Settings, String
         return Err("invalid environment variable RUNNER_FLEET_MODE".into());
     }
     config.runner_fleet_mode = raw_fleet_mode.unwrap_or("quarantine").into();
+    if let Some(key) = optional(env, "INTERNAL_HMAC_KEY_RESEARCH") {
+        let others = ["INTERNAL_HMAC_KEY", "INTERNAL_HMAC_KEY_LLM", "INTERNAL_HMAC_KEY_MIRROR", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"];
+        if key.len() < 32 || others.iter().any(|o| env.get(*o) == Some(&key)) {
+            return Err("INTERNAL_HMAC_KEY_RESEARCH must be a key of its own, 32 characters or more".into());
+        }
+        let d = crate::http_research::SeamConfig::default();
+        let amount = |name: &str, default: i64| Ok::<i64, String>(number(env, name, |n| n.fract() == 0.0 && (0.0..=1e12).contains(&n))?.map_or(default, |n| n as i64));
+        config.research = Some(crate::http_research::SeamConfig {
+            key,
+            budget: amount("RESEARCH_CREDIT_BUDGET_CP", d.budget)?,
+            max_award: amount("RESEARCH_CREDIT_MAX_AWARD_CP", d.max_award)?,
+            per_day: amount("RESEARCH_CREDIT_PER_DAY_CP", d.per_day)?,
+        });
+    }
     config.minisign_keys = read_keyring(&boot.root)?;
     let db_path = env.get("DB_PATH").or(env.get("DATABASE_PATH")).map_or_else(|| boot.root.join("api/data/api.sqlite"), PathBuf::from);
     // Port 0 requests an ephemeral bind. Only validate the effective alias.

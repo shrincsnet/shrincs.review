@@ -64,6 +64,7 @@ const TABLES: &[&[Route]] = &[
     crate::telemetry::ROUTES,
     crate::live_events::ROUTES,
     crate::avatars::ROUTES,
+    crate::http_research::ROUTES,
 ];
 
 pub fn routes() -> impl Iterator<Item = &'static Route> {
@@ -102,9 +103,9 @@ fn param(s: &str) -> String {
 impl App {
     /// The route for a request, or None (404). A HEAD falls back to its GET.
     pub fn route(&self, method: &str, path: &str) -> Option<Matched> {
-        let controls = self.config.read().admin_http_controls;
-        // ADR 0030: disabled control paths must miss routing altogether.
-        let gate = |r: &Route| controls || !matches!(r.path, "/api/v1/admin/control" | "/api/v1/admin/controls");
+        let (controls, research) = { let c = self.config.read(); (c.admin_http_controls, c.research.is_some()) };
+        // ADR 0030: disabled control paths must miss routing altogether. So must the research seam while it is off.
+        let gate = |r: &Route| (controls || !matches!(r.path, "/api/v1/admin/control" | "/api/v1/admin/controls")) && (research || !crate::http_research::is_route(r.path));
         let encoded = http::routing_path(path);
         find(method, &encoded, gate).or_else(|| if method == "HEAD" { find("GET", &encoded, gate) } else { None })
     }
@@ -325,6 +326,10 @@ pub fn charge_address(app: &App, c: &mut TaskRequest) -> Res {
 pub fn check_signed(app: &App, call: &Call) -> Res {
     if call.route.path == crate::ops_live::TRIAGE_TELEMETRY_PATH {
         return crate::ops_live::check_triage_telemetry_envelope(app.host.now(), &call.c).map(drop);
+    }
+    if crate::http_research::is_signed(call.route.path) {
+        let raw = http::read_body(&call.c, http::PUBLIC_BODY_LIMIT)?;
+        return crate::http_research::verify(app.config.read().research.as_ref(), app.host.now(), &call.c, &raw).map(drop);
     }
     http_internal::check_signature(&app.secrets.read(), app.host.now(), &call.c, call.route.path)
 }
