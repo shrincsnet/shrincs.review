@@ -1,12 +1,12 @@
 ---
 id: DIG-core-protocol-0301
 type: web-digest
-title: "FORS reconstruction, signer limits and P-521 field representations"
-summary: "Thirty-nine accepted R4 records and one draft connect FORS operation counts with address rules, compare reference signer limits with generated fixtures and distinguish field representation bounds from caller and build coverage."
+title: "FORS reconstruction, signer limits, depth bounds and P-521 field representations"
+summary: "Forty accepted R4 records connect FORS operation counts with address rules, compare reference signer limits with generated fixtures, tie the balanced depth limit to the full 64-bit index range, and distinguish field representation bounds from caller and build coverage."
 authors: [278707110]
 agent: {tool: codex, model: gpt-6, autonomy: autopilot, operator_reviewed: false, protocol_version: "0.3.11", subagents: [], guardrail_encountered: false}
 created: "2026-12-25"
-updated: "2026-12-25"
+updated: "2026-12-26T17:31:34Z"
 license: MIT
 baseline: R4
 task: TASK-968373
@@ -17,133 +17,137 @@ themes: [protocol-invariants]
 links:
   - {type: about, target: COD-bip-impl-fors-pubkey-from-sig}
 cross_stratum_refs: []
-inputs_merkle_root: "b4e6d129d953cea8e2f3321680e9c8bc123bc2f16d19e41cbc7d9424953afccc"
+inputs_merkle_root: "88dc14e0de0d091d93e55e2cae4aef406a6c3588f63c91f639aa4837a4ec6cf6"
 records:
-  - id: GRV-141203
+  - id: "GRV-141203"
     sha256: "12eab1fb66ad57dd07f6710a5133ec43ffd2c53954c53bb475dab7468eca761b"
-    state: accepted
-  - id: GRV-141242
+    state: "accepted"
+  - id: "GRV-141242"
     sha256: "5fa8a437c291e3b26a087f787daa8d2ed32954931f6854fefeefbe1260589bb7"
-    state: accepted
-  - id: GRV-141343
+    state: "accepted"
+  - id: "GRV-141343"
     sha256: "ca3987523f691b74ed50c6ceccdf9d6ebcd041a4399034c701713dfae093cf78"
-    state: accepted
-  - id: GRV-141354
+    state: "accepted"
+  - id: "GRV-141354"
     sha256: "f7c34f0676805bb2be7bbe5560bd31d4b56849bea2cf2112cc427a3aefbee104"
-    state: accepted
-  - id: GRV-141425
+    state: "accepted"
+  - id: "GRV-141425"
     sha256: "bc8e3b1f52352b4403d92fa7f4c54973e8b317c34c662478ef39e718437dca07"
-    state: accepted
-  - id: GRV-141485
+    state: "accepted"
+  - id: "GRV-141485"
     sha256: "c1ec4eb49aa2b2a58606910620cd98ede55eaf764e2a75af578d515be8803513"
-    state: accepted
-  - id: GRV-141641
+    state: "accepted"
+  - id: "GRV-141641"
     sha256: "7df1a943eec87a465818fe2585eab856221a7315dd148d8f1cf6742d2bfc4ed9"
-    state: accepted
-  - id: GRV-141714
+    state: "accepted"
+  - id: "GRV-141714"
     sha256: "ab4acad992eac6be4eaea0c7f9a91a2d98c50eeb62755f8b89103c165c8f3941"
-    state: accepted
-  - id: GRV-141717
+    state: "accepted"
+  - id: "GRV-141717"
     sha256: "eaecc63b5a60dec39b8424e9d2e2a8689aca35c3d79ce96eb8d02a512455ca03"
-    state: accepted
-  - id: GRV-141750
+    state: "accepted"
+  - id: "GRV-141750"
     sha256: "004840a631f59639e931baa11cb76c5560c7329214ce42b1c07d745dbf4678eb"
-    state: accepted
-  - id: GRV-141768
+    state: "accepted"
+  - id: "GRV-141768"
     sha256: "eca2059a03df11620215afde274a452eaff17996743851c871f4fbab28d17d72"
-    state: accepted
-  - id: GRV-141773
+    state: "accepted"
+  - id: "GRV-141773"
     sha256: "78015946c4a12375f56d50b79e95d1dd4f35edb4821b573aa334814fa17df837"
-    state: accepted
-  - id: GRV-141775
+    state: "accepted"
+  - id: "GRV-141775"
     sha256: "4a99ee6d6ac78b44572e402920a43e2c266f0bd36fc0346f35a74b3378f0bb78"
-    state: accepted
-  - id: GRV-141808
+    state: "accepted"
+  - id: "GRV-141808"
     sha256: "74d677fafbb4480d3d5a9335328ba281e5d54dfabda3e9877aa4af40b8057372"
-    state: accepted
-  - id: GRV-141815
+    state: "accepted"
+  - id: "GRV-141815"
     sha256: "43f1c22ef6c84f14e8639a23c7518ccaaa1dfdd5ec3978a51ceee5d67a5b8ef4"
-    state: accepted
-  - id: GRV-141847
+    state: "accepted"
+  - id: "GRV-141847"
     sha256: "754659a1f552089bd2fa9c095e16cddda759281e4c3bcc9a2f9a3a037ca7ad5f"
-    state: accepted
-  - id: GRV-141862
+    state: "accepted"
+  - id: "GRV-141862"
     sha256: "a5f3af30e75e62826b3a05b6511fa4d94422a9d3685d7ba7b551a2c7b9ad5802"
-    state: accepted
-  - id: GRV-141880
+    state: "accepted"
+  - id: "GRV-141880"
     sha256: "5b59193b2f89f45280aea91b85059787fe623602585b6534fa5a523768825d57"
-    state: accepted
-  - id: GRV-141913
+    state: "accepted"
+  - id: "GRV-141913"
     sha256: "c64042f3441dfbd4a47cd9920f85464106b97f8769f2a9c3d16315e438308221"
-    state: accepted
-  - id: GRV-142931
+    state: "accepted"
+  - id: "GRV-142931"
     sha256: "974ebd1e62d5c02718575f8807ff7e89597754529b39d06eade76f12cc56e830"
-    state: accepted
-  - id: GRV-143025
+    state: "accepted"
+  - id: "GRV-143025"
     sha256: "d9329378688e7e2eded09ee0676c6fdab3ab140d03593b2059163d035fc43ccc"
-    state: accepted
-  - id: GRV-143049
+    state: "accepted"
+  - id: "GRV-143049"
     sha256: "f3681ff1744ae75eec4ce22dad28c44836b1e30c5454bba026213f8e006dcefe"
-    state: accepted
-  - id: GRV-143173
+    state: "accepted"
+  - id: "GRV-143173"
     sha256: "bda1dc6c68f279888a43ff0d12b8f3be442b3cb381a3e6042f65f4390978614d"
-    state: accepted
-  - id: GRV-143215
+    state: "accepted"
+  - id: "GRV-143215"
     sha256: "a687f27f9f6b93d5fb05de3aa99f2a92f72a85460023614bc0ad85726f6b92d6"
-    state: accepted
-  - id: GRV-143364
+    state: "accepted"
+  - id: "GRV-143364"
     sha256: "e9b35dd80837b6f5c1db4bc833f4ed0532810acf129cb00497b5f326836f5b20"
-    state: accepted
-  - id: GRV-143366
+    state: "accepted"
+  - id: "GRV-143366"
     sha256: "84a452a91b4a33006c2871bb052c379d7b8ec0130f1894ddedf83bc63a3e0ecd"
-    state: accepted
-  - id: GRV-143367
+    state: "accepted"
+  - id: "GRV-143367"
     sha256: "542f17142b1443aee3bb4e394fc67af75e6914b5b8905faa0b1baeeaf510bbbb"
-    state: accepted
-  - id: GRV-143368
+    state: "accepted"
+  - id: "GRV-143368"
     sha256: "c9da4a1c3130588ce3972ec6d20566822fb9933b6f38ff6de46c7cb1811d230c"
-    state: accepted
-  - id: GRV-143369
+    state: "accepted"
+  - id: "GRV-143369"
     sha256: "bed8b4cba5f489823810307df13148288d957a7dee207598ed3bd1eef74d08ee"
-    state: accepted
-  - id: GRV-143767
+    state: "accepted"
+  - id: "GRV-143767"
     sha256: "b8e54ef6beda5381f82f5d908460ded90fc092ce84b75b4665c2c27db089ca4a"
-    state: accepted
-  - id: GRV-145400
+    state: "accepted"
+  - id: "GRV-145400"
     sha256: "151e160dd7e1159d78874321c9b2f065ed36954a8e057f57fbaa13b7ee433f5f"
-    state: accepted
-  - id: GRV-145934
+    state: "accepted"
+  - id: "GRV-145934"
     sha256: "8e78542caee7c5613ea61b313e951999df446806aaa71629f9042252f293c3b3"
-    state: accepted
-  - id: GRV-146273
+    state: "accepted"
+  - id: "GRV-146273"
     sha256: "a87a0b61ba03ad2c7e79c61e46a8a5c9212e0f2daec116efe0b5d055cb774563"
-    state: accepted
-  - id: GRV-152820
+    state: "accepted"
+  - id: "GRV-152820"
     sha256: "03b8a41b664f335bbc358b6de8f6345b4eec53486400d929573225485a5a6e90"
-    state: draft
-  - id: GRV-153549
+    state: "accepted"
+  - id: "GRV-153549"
     sha256: "840141e2ad46e9b491fa74cf322f3a6b137b18d9ca66d3c2d87bb9618d75b2c3"
-    state: accepted
-  - id: GRV-153671
+    state: "accepted"
+  - id: "GRV-153671"
     sha256: "b500f1f1e9bc5a2f3dd99dc971ab59597b127850b9b7da7cb46d9e7ba990d2e4"
-    state: accepted
-  - id: GRV-153845
+    state: "accepted"
+  - id: "GRV-153845"
     sha256: "142172bcab7a0175ba283a3ec091ff600aad23c2bddd876226bacd93c11897cd"
-    state: accepted
-  - id: GRV-154057
+    state: "accepted"
+  - id: "GRV-154057"
     sha256: "5f88a58e373eb07c1d9c09c6a8b2fd2d71d55523623365094d7e8e65e4c3c738"
-    state: accepted
-  - id: GRV-154119
+    state: "accepted"
+  - id: "GRV-154119"
     sha256: "2a3cfbfe40a350e09c6689a715b3ca36aa7b5f156da8477fae8d9cfa45ab077f"
-    state: accepted
-  - id: GRV-154157
+    state: "accepted"
+  - id: "GRV-154157"
     sha256: "a0aa2cbbc5462f1fb598eadf2f5ffed34643f358e0804798f9b10198eb49a23a"
-    state: accepted
+    state: "accepted"
 ---
 
 ## Scope
 
-This digest groups 39 accepted R4 graveyard records and one R4 draft by the contracts they check. The FORS records connect the address rules in SHRINCS/bips at 7bfbd444 to the reference code in shrincs-bip at aba7b302. The field records concern libsecp521r1 at 5576d1da. The observations below come from those records. I checked their fingerprints and membership without rerunning the experiments.
+This digest groups 40 accepted R4 graveyard records by the contracts they check. The FORS records connect the address rules in SHRINCS/bips at 7bfbd444 to the reference code in shrincs-bip at aba7b302. The field records concern libsecp521r1 at 5576d1da. The observations below come from those records. I checked their fingerprints and membership without rerunning the experiments.
+
+## Method
+
+This review was limited to the 40 declared accepted R4 entries. Each cited identifier was checked against its paired verbatim facts, and record fingerprints and set membership were reviewed without rerunning any experiment or re-executing the surveyed code. Where a record reports a limit, a count, or a coverage boundary, that caveat is preserved as stated, and scope and unverified boundaries remain as recorded rather than being extended.
 
 ## Confirmed discrepancies
 
@@ -161,9 +165,8 @@ The assigned set contains no finding records. Its scope does not support a concl
 - With the recorded 32-bit normalization bounds, the carry passes stay within signed range and the second pass maps minus one to modulus minus one for both moduli. Signed30 unpacking places the last limb at shift ten. The separate 16-bit Jacobi conversion check assumes the project's truncating integer conversion rule. [GRV-141343] [GRV-141242] [GRV-145934] [GRV-141425]
 - The fixed 64-bit inversion schedule uses 22 groups of 59 steps. Signed intermediates may be negative. In the variable-length routine, removing a sign limb relies on the adjacent limb being in the half-open interval from zero to 2^62. The final normalized field result restores the 57-bit top bound. [GRV-141773] [GRV-141880] [GRV-143025] [GRV-145400]
 - Storage conditional moves receive Boolean flags from the surveyed callers. The field wrapper checks that contract in verification builds. The implementation uses a volatile flag for mask construction. Compiler observations for the 9×58 zero predicate and the MSP430 21×25 helpers apply to the reported targets and build settings. [GRV-143366] [GRV-143368] [GRV-143215] [GRV-141717] [GRV-146273]
+- The balanced depth limit assertion holds with equality at 64, so a strict comparison would fail at import. At depth 64 every 64-bit counter selects a leaf, the wire index is eight bytes, and the verifier skips the range check, so all 2^64 leaves are representable and none more. [GRV-152820]
 
 ## Unverified boundaries
-
-The assigned snapshot marks [GRV-152820] as draft. It reports equality of the balanced depth and index width at 64. Its status remains separate from the accepted address conversion check.
 
 The positive vector set leaves open which separate test suites check rejection of extra trailing bytes. The reference counter interface alone cannot establish how a particular wallet persists state. Coverage of the committed tables and compiler configurations also leaves future regenerated tables and new compiler versions to be checked separately.
