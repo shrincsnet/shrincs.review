@@ -276,6 +276,12 @@ It refuses under CI, refuses a working directory that is not a tmpfs (`SIGN_TMPF
    `gpg.ssh.allowedSignersFile=protocol/allowed_signers`);
 3. shreds the files and removes the directory on every exit path.
 
+`--pat` runs all of this with a fine-grained GitHub token instead of a stored `gh` login. The token comes from
+`GH_TOKEN` or a hidden prompt, stays in the environment of that one run, and replaces any configured git credential
+helper for that run only. Limit it to `shrincsnet/shrincs.review` with Contents and Pull requests read and write.
+`--merge` adds to that: once the keys are shredded it waits for the `ci` workflow on the signature PR (the token also
+needs Actions read) and, after you type `merge`, squash-merges that commit with the admin bypass.
+
 `bun run sign-protocol` itself is unchanged: it fetches `main` and refuses unless `versions/protocol-v<version>.txt`
 (and `protocol.txt`, when it is that version) at `origin/main` match `SHA256SUMS` and the `README.md` hash. It then
 creates the SSH-signed annotated tag `protocol-v<version>` on that commit, runs `minisign -S` on the version file,
