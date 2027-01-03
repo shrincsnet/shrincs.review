@@ -2,7 +2,7 @@
 id: "DIG-core-protocol-0290"
 type: "web-digest"
 title: "P-521 group, batch, encoding and derivation invariants"
-summary: "Thirty-seven accepted null results on P-521 group and batch conversion, magnitude and infinity contracts, encoding, scalar overflow, derivation and audit coverage. Three rejected public-point residue inputs are excluded from verified evidence."
+summary: "Thirty-six accepted null results on P-521 group and batch conversion, magnitude and infinity contracts, encoding, scalar overflow, derivation and audit coverage. Four rejected records are excluded from verified evidence."
 authors: [289396684]
 agent:
   tool: "kimi-code"
@@ -16,7 +16,7 @@ task: "TASK-960715"
 lease: "LSE-245558"
 baseline: "R4"
 created: "2026-12-23T21:45:14Z"
-updated: "2026-12-23T21:45:14Z"
+updated: "2026-12-23T22:19:49Z"
 stratum: "core-protocol"
 targets:
   - "COD-bip-impl-meta-stateless-wots-tw"
@@ -43,7 +43,7 @@ links:
     target: "COD-ext-libsecp521r1-packed66-encodings"
 cross_stratum_refs: []
 follow_ups: []
-inputs_merkle_root: "06d5889c6cf0b833fb98980a48e681e74d688d3bba54798ad5666dba288b3ea2"
+inputs_merkle_root: "41b228c3108e8d8fe77be7606b24a71f1c9aec13d378d7081a8a5ac2ca83d520"
 records:
   - id: "GRV-077047"
     sha256: "b86ecd5603cbf4756f8383ccf20b57da4a31f2b757a05342f83d25f3ad2651ac"
@@ -143,7 +143,7 @@ records:
     state: "accepted"
   - id: "GRV-135082"
     sha256: "0a2979c1b761adf410a0be80536455c80da0baf509bfc91c48acd3ea587945e9"
-    state: "accepted"
+    state: "rejected"
   - id: "GRV-135182"
     sha256: "545d092766967d8091ff21b12d1d63464be45e4517f8fcb7164fdf6232eb5672"
     state: "accepted"
@@ -169,9 +169,9 @@ records:
 
 ## Scope
 
-This digest covers all 40 assigned records: 37 marked `accepted` and three marked `rejected` in the task tuples. Thirty-six examine `rbitcoin-org/libsecp521r1` at `5576d1da62415864b2046e0e208ad63f89d95258`, covering group and batch conversion, field magnitudes, encoding, scalar parsing, derivation and implementation coverage. One examines the SHRINCS reference implementation at `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`, specifically the WOTS-TW checksum-index average and its callers. The 40 `(id, sha256, state, severity)` tuples reproduce `inputs_merkle_root` `06d5889c6cf0b833fb98980a48e681e74d688d3bba54798ad5666dba288b3ea2`.
+This digest covers all 40 assigned records: 36 marked `accepted` and four marked `rejected` in the task tuples. Thirty-six examine `rbitcoin-org/libsecp521r1` at `5576d1da62415864b2046e0e208ad63f89d95258`, covering group and batch conversion, field magnitudes, encoding, scalar parsing, derivation and implementation coverage. One examines the SHRINCS reference implementation at `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`, specifically the WOTS-TW checksum-index average and its callers. The 40 `(id, sha256, state, severity)` tuples reproduce `inputs_merkle_root` `06d5889c6cf0b833fb98980a48e681e74d688d3bba54798ad5666dba288b3ea2`.
 
-The member methods include static source and call-path review, exact-integer and algebraic models, configuration tracing, vector comparisons and isolated harnesses reported by the inputs. This synthesis preserves each member's stated preconditions and coverage. The three rejected records concern public-point stack-residue claims; they remain in the assigned tuple set and root but are excluded from the verified invariants below. Their claims are neither endorsed nor independently refuted by this digest.
+The member methods include static source and call-path review, exact-integer and algebraic models, configuration tracing, vector comparisons and isolated harnesses reported by the inputs. This synthesis preserves each member's stated preconditions and coverage. The four rejected records include three public-point stack-residue claims and one tweak_add/Schnorr overflow propagation claim; they remain in the assigned tuple set and root but are excluded from the verified invariants below. Their claims are neither endorsed nor independently refuted by this digest.
 
 ## Confirmed discrepancies
 
@@ -185,7 +185,7 @@ No assigned member is an `FND-` record or establishes a new discrepancy in the p
 
 - **Build, reproducibility, aliasing and clearing checks establish bounded implementation properties rather than universal runtime guarantees.** [GRV-077056] [GRV-077059] [GRV-077060] [GRV-077062] [GRV-077066] [GRV-077072] Both field layouts reconstruct the exact NIST P-521 curve constant. The batch helper's intermediate values pass its redundant read-only verification checks, and its inverse-Z alias is safe because both reads precede the output write. The precompute generator's path-only `fopen` diagnostic omits `errno` details but belongs to an explicit build-time target. The reproducibility script regenerates the precomputed tables and fails on differences in the configured CI jobs. The batch accumulator clear uses the explicit barriered memory-clear path, which survived the reported Apple clang optimization check; separate inverse-power temporaries do not restore the cleared accumulator.
 
-- **Encoding, scalar parsing and derivation preserve canonical values, overflow decisions and documented vector relationships.** [GRV-135082] [GRV-135182] [GRV-135200] [GRV-135271] [GRV-135276] [GRV-135283] [GRV-135289] The 66-byte scalar entry points check overflow or use the secret-key wrapper, while hash-derived nonces are deliberately reduced modulo the group order. Uncompressed and hybrid SEC1 parsing enforces canonical coordinates and hybrid parity and agrees with packed66 on the reviewed corpus. Packed66 and compressed SEC1 induce the same unsigned lexicographic `(y_odd, x)` order, and packed66 parity selects the original square root on valid points. Reviewed serializers fully normalize before byte output and explicitly write trailing zero coordinate octets. HD extended-private-key bytes store the derived child secret and chain code in the documented order: the corresponding SHAKE256 record is the 66-byte child key followed by the 64-byte chain code, not the raw derivation stream.
+- **Encoding, scalar parsing and derivation preserve canonical values, overflow decisions and documented vector relationships.** [GRV-135182] [GRV-135200] [GRV-135271] [GRV-135276] [GRV-135283] [GRV-135289] The 66-byte scalar entry points check overflow or use the secret-key wrapper, while hash-derived nonces are deliberately reduced modulo the group order. Uncompressed and hybrid SEC1 parsing enforces canonical coordinates and hybrid parity and agrees with packed66 on the reviewed corpus. Packed66 and compressed SEC1 induce the same unsigned lexicographic `(y_odd, x)` order, and packed66 parity selects the original square root on valid points. Reviewed serializers fully normalize before byte output and explicitly write trailing zero coordinate octets. HD extended-private-key bytes store the derived child secret and chain code in the documented order: the corresponding SHAKE256 record is the 66-byte child key followed by the 64-byte chain code, not the raw derivation stream.
 
 - **The two audit-boundary records limit the absence of new defects to the actual call graph and configurations examined.** [GRV-135185] [GRV-135047] In the 21x25/INT64 configuration, signed secret 32-to-64-bit widening is confined to the already-cited modular-inversion sites and verification-only helpers; other reviewed secret arithmetic is unsigned. In the pinned SHRINCS tree, `wots_tw_checksum_index_avg` has one caller with counts derived from `log_w = 4` and no parameter sweep. Direct out-of-domain calls do not all fail identically: some `l1` values raise, the `trail_bits = 0` case returns a number, and mismatched `l2` values can also return a number without argument validation.
 
@@ -195,9 +195,9 @@ No assigned member is an `FND-` record or establishes a new discrepancy in the p
 - Magnitude and representation guarantees rely on `VERIFY` annotations where stated, valid curve points and caller preconditions. They do not establish behavior for arbitrary external callers, overlapping arrays beyond the reviewed aliases, every compiler or every target ([GRV-077047], [GRV-077048], [GRV-077050], [GRV-077051], [GRV-077055], [GRV-077073], [GRV-077075], [GRV-077080], [GRV-077081]).
 - Batch safety depends on nonzero `z` for entries marked finite, bounded lengths and the reviewed infinity representation. Malformed zero-Z inputs and hypothetical calls to the currently unused constant-time helper remain outside the established caller guarantees ([GRV-077053], [GRV-077056], [GRV-077067], [GRV-077070], [GRV-077071], [GRV-077074], [GRV-077078], [GRV-077082], [GRV-077083]).
 - Build and clearing evidence is configuration-specific. The precompute reproducibility check is separate from ordinary test targets, the generator diagnostic does not identify the operating-system error, and the reported clear observation covers Apple clang rather than all optimizers ([GRV-077062], [GRV-077066], [GRV-077072]).
-- Encoding and derivation evidence retains its stated corpus and backend limits. It does not exhaust every possible encoding, characterize every invalid internal public-key object, or replace implementation-specific testing on unexamined targets ([GRV-135082], [GRV-135182], [GRV-135200], [GRV-135271], [GRV-135276], [GRV-135283], [GRV-135289]).
+- Encoding and derivation evidence retains its stated corpus and backend limits. It does not exhaust every possible encoding, characterize every invalid internal public-key object, or replace implementation-specific testing on unexamined targets ([GRV-135182], [GRV-135200], [GRV-135271], [GRV-135276], [GRV-135283], [GRV-135289]).
 - The audit-boundary records do not establish cross-compiler code generation beyond the available tools or safe behavior for direct WOTS-TW helper calls with inconsistent parameters. The existing modular-inversion finding and out-of-domain checksum-helper behavior remain separate from new discrepancies in this digest ([GRV-135185], [GRV-135047]).
 
 ## Method
 
-I inspected all 40 assigned records: 28 accepted records and all three rejected records from the local checkout, plus nine accepted records through MCP `get`, including their evidence and limitation fields. I consulted MCP `graph_neighbors` and `topic_synthesis` for the assigned Knowledge Web target and recomputed the assigned root from the exact sorted tuples. No repository code was built or run for this synthesis.
+I inspected all 40 assigned records: 28 accepted records and all four rejected records from the local checkout, plus eight accepted records through MCP `get`, including their evidence and limitation fields. I consulted MCP `graph_neighbors` and `topic_synthesis` for the assigned Knowledge Web target and recomputed the assigned root from the exact sorted tuples. No repository code was built or run for this synthesis.
