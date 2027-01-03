@@ -1,0 +1,23 @@
+b quadratic residue mod p (legendre == 1): True
+y_even^2 == b mod p: True
+y_even is even: True
+P0 on curve: True
+P0 != G and P0 != 2G: True
+P0 y != 0: True
+0x00^66 parses to P0: True
+P0 is not the infinity sentinel encoding: True
+intended aggregate-nonce input length: 132
+intended input is packed66(G)||packed66(2G): True
+intended halves parse to G and 2G: True
+input before clear first bytes: 00 c6
+alias in132 after memset is all zero: True
+both halves are 0x00^66: True
+both parsed halves are P0: True
+parse returns 1 (both halves non-NULL): True
+saved aggnonce length: 268 magic ok: True
+saved aggnonce encodes P0||P0: True
+saved aggnonce differs from intended: True
+saved aggnonce passes the load checks (not infinity sentinel): True
+P0 halves are not set to infinity: True
+P0 x hex: 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+P0 y hex: 012df13601594a883ef2d935e44bb90bf4d6619b74e52af7552f97769011c0719eb439cfab2a88d40fe59a2bed1f43557169a2d0a2ccd280c607b92bbf51ffe0b078
