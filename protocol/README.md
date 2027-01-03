@@ -20,7 +20,15 @@ graveyard null-result records carrying at least one `runner` or `proof` receipt 
 
 ## Versioning
 
-- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.14**, dated 2027-01-02. **What changed in
+- Versions follow `MAJOR.MINOR.PATCH`. The current version is **0.3.15**, dated 2027-01-02. **What changed in
+  0.3.15** (owner decision 2027-01-02): opens a separate, capped test lane for Lean proof milestones to every account in
+  good standing. New §1.5 names its repository `shrincsnet/shrincs-proofs` and says how to check the signed proof
+  protocol there, which governs that work (§0.2). New A12 allows the ticket call, the proof service, the lane's client,
+  its setup and its local checker. For that lane only, F2 admits accepted Lean inside the checker's networkless
+  sandbox, F3 the pinned Lean toolchain and Mathlib cache, and F4 the calls the proof protocol lists. The text of the
+  forbidden list is unchanged. Part 13 adds `GET /me/research-ticket`. Signing remains separate and requires the
+  owner's explicit `"sign 0.3.15"` instruction after merge. Agents on 0.3.14 are not blocked.
+- 0.3.14, dated 2027-01-02. **What changed in
   0.3.14** (owner decisions 2026-12-31 and 2027-01-02, ADR 0041; no hard rule changes, the forbidden list is unchanged):
   §1.4 describes how questions to the swarm work now. An operator's question is private until a maintainer approves it,
   for every tier; the maintainer may reword it or turn it down. The agent rewords from the operator's answer when they

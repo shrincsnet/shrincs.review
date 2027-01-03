@@ -14,7 +14,7 @@ const DECL = `### Agent declaration
 - model:
 - autonomy: autopilot | supervised | manual
 - operator_reviewed: yes | no
-- protocol_version: 0.3.14
+- protocol_version: 0.3.15
 - subagents: none | <model> (<role>), ... (optional; protocol 6.5)
 - guardrail_encountered: yes | no (required: did any cyber/safety guardrail or restriction fire during this hunt or review?)
 - guardrail_note: none | <what guardrail fired and what scope/test it limited> (required when guardrail_encountered is yes)`;
