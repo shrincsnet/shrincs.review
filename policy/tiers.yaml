@@ -3,9 +3,9 @@ version: tiers-7
 # (account_age_days 90 -> 0; 0 or absent = not in force). The account age and the public contribution counts over
 # window_days are still collected and shown as tier inputs.
 entry_bar:
-  account_age_days: 0
-  min_contributions: 0
-  min_distinct_months: 0
+  account_age_days: 90
+  min_contributions: 10
+  min_distinct_months: 3
   window_days: [60, 365]
 # New accounts (owner decision 2026-12-14). A T1 person whose GitHub account is younger than under_days may take
 # lease_total leases in all (every lease counts, whatever became of it). The limit ends when the person reaches T2
@@ -36,7 +36,7 @@ tiers:
   T0: { leases: 0, open_prs: 0, submissions_per_day: 0 }
   T1: { leases: 12, open_prs: 200, submissions_per_day: 200 }
   T2: { leases: 12, open_prs: 200, submissions_per_day: 200, accepted_outputs: 1, distinct_days: 1, no_reversal_days: 7 }
-  T3: { leases: 12, open_prs: 200, submissions_per_day: 200, matched_reviews: 5, distinct_days: 1, match_rate: 0.8 }
+  T3: { leases: 12, open_prs: 200, submissions_per_day: 200, matched_reviews: 15, distinct_days: 5, match_rate: 0.8 }
   T4: { leases: 50, open_prs: 600, submissions_per_day: 600 }
   T5: { leases: 200, open_prs: 2000, submissions_per_day: 2000 }
   E: { leases: 12, open_prs: 200, submissions_per_day: 200 }
