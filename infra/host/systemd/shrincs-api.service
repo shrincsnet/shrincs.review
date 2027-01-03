@@ -42,6 +42,10 @@ Environment=GITHUB_API_BASE=https://api.github.com
 Environment=GITHUB_DOWNLOAD_BASE=https://codeload.github.com
 # Profile pictures (rust-api/src/avatars.rs). Until the egress proxy allows this host, pages show initials.
 Environment=GITHUB_AVATAR_BASE=https://avatars.githubusercontent.com
+# Caps on credit from the proof research service, in centipoints: 2,100 points in all and 400 per award (owner decision
+# 2027-01-02). They apply only once the research key exists.
+Environment=RESEARCH_CREDIT_BUDGET_CP=210000
+Environment=RESEARCH_CREDIT_MAX_AWARD_CP=40000
 # Root rotates the API role session in tmpfs.
 Environment=SHRINCS_CREDENTIAL_FILE=/run/shrincs-roles/api.json
 EnvironmentFile=/etc/shrincs/api.env

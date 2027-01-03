@@ -112,6 +112,20 @@ describe("hostctl", () => {
     await expect(fetchSecrets({ ...env, SECRET_ARNS: `INTERNAL_HMAC_KEY=${arn("INTERNAL_HMAC_KEY")}` }, f, out)).rejects.toThrow(/lacks/);
   });
 
+  it("adds the research key when it exists and is well formed, and starts without it otherwise", async () => {
+    const names = ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"];
+    const id = (n: string) => (n === "BOT_REQUEST_KEY" ? arn("api-host/bot-request-key") : arn(n));
+    const env = { AWS_REGION: "us-east-1", SECRET_ARNS: names.map((n) => `${n}=${id(n)}`).join(","), SHRINCS_ALLOW_DISK_SECRETS: "1" };
+    const key = "ab".repeat(32);
+    const base = Object.fromEntries(names.map((n) => [id(n), n === "ADDRESS_HASH_KEY" ? "cd".repeat(32) : "v"]));
+    const run = async (extra: Record<string, string>) => fetchSecrets(env, fakeAws({ ...base, ...extra }).f, join(tmp, "r.env"), async () => {}, () => {});
+    expect(await run({ "shrincs/api-host/research-hmac-key": key })).toEqual([...names, "INTERNAL_HMAC_KEY_RESEARCH"]);
+    expect(readFileSync(join(tmp, "r.env"), "utf8")).toContain(`INTERNAL_HMAC_KEY_RESEARCH=${key}\n`);
+    for (const bad of [undefined, "", "short", "cd".repeat(32)]) {
+      expect(await run(bad === undefined ? {} : { "shrincs/api-host/research-hmac-key": bad })).toEqual(names);
+    }
+  });
+
   it("retries fetch-secrets before the next event-loop turn after sleep resolves", async () => {
     const names = ["GITHUB_CLIENT_SECRET", "INTERNAL_HMAC_KEY", "ADDRESS_HASH_KEY", "BOT_REQUEST_KEY"];
     const env = { AWS_REGION: "us-east-1", SECRET_ARNS: names.map((n) => `${n}=${arn(n)}`).join(","), SHRINCS_ALLOW_DISK_SECRETS: "1", SECRETS_FETCH_ATTEMPTS: "2" };

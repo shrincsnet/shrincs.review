@@ -38,6 +38,30 @@ const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Backoff before attempt n+1 (n >= 1): 2 s, 4 s, 8 s, ... capped at 30 s. */
 export const secretsBackoffMs = (n: number): number => Math.min(30_000, 2_000 * 2 ** (n - 1));
 
+/**
+ * The key of the proof research seam lives beside `bot-request-key` as `research-hmac-key`, so a running host needs no
+ * edit of api.env. It is optional: a missing, empty, unreadable or malformed key leaves the seam off and never stops the API.
+ */
+async function researchKey(env: Env, f: Fetch, pairs: [string, string][], values: [string, string][], sleep: Sleep, log: (s: string) => void): Promise<[string, string][]> {
+  const name = "INTERNAL_HMAC_KEY_RESEARCH";
+  if (pairs.some(([n]) => n === name)) return [];
+  const id = /:secret:([A-Za-z0-9/_+=.@-]+\/api-host\/)bot-request-key-[A-Za-z0-9]{6}$/.exec(pairs.find(([n]) => n === "BOT_REQUEST_KEY")?.[1] ?? "")?.[1];
+  if (!id) return [];
+  for (let n = 1; ; n++) {
+    try {
+      const v = (await getSecretValue(await aws(env, f), `${id}research-hmac-key`)).trim();
+      if (/^[0-9a-f]{64}$/.test(v) && !values.some(([, o]) => o === v)) return [[name, v]];
+      log(`hostctl: ${name} ignored: expected 64 hex characters of its own`);
+      return [];
+    } catch (e) {
+      // HTTP 400 and 403 mean absent, empty or not granted. Anything else may pass.
+      if (n < 4 && !/: HTTP 40[03] /.test((e as Error).message)) { await sleep(secretsBackoffMs(n)); continue; }
+      log(`hostctl: no ${name}; the research seam stays off`);
+      return [];
+    }
+  }
+}
+
 export async function fetchSecrets(env: Env, f: Fetch, out: string, sleep: Sleep = realSleep, log: (s: string) => void = (s) => console.error(s)): Promise<string[]> {
   const pairs = parseSecretArns(env.SECRET_ARNS);
   const names = pairs.map(([n]) => n);
@@ -77,12 +101,13 @@ export async function fetchSecrets(env: Env, f: Fetch, out: string, sleep: Sleep
     if (batch._tag === "Failure") return yield* Effect.fail(new Error(`fetch-secrets failed after ${attempts} attempts: ${batch.failure.message}`));
     return batch.success;
   }));
+  values.push(...(await researchKey(env, f, pairs, values, sleep, log)));
   const text = renderSecretsEnv(values);
   mkdirSync(dirname(resolvedOut), { recursive: true, mode: 0o700 });
   const tmp = `${resolvedOut}.tmp`;
   writeFileSync(tmp, text, { mode: 0o600 });
   renameSync(tmp, resolvedOut);
-  return names;
+  return values.map(([n]) => n);
 }
 
 // ---- snapshot ------------------------------------------------------------------------------------------
