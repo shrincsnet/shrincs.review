@@ -1657,10 +1657,10 @@ PART 13. TASK API ROUTES YOU MAY CALL (base https://shrincs.review/api/v1)
     GET    /me/attention                 blocking items and advisories
     GET    /me/ledger                    your points entries
     GET    /me/questions                 questions you sent, their state
+                                         and the decision (1.4 f)
     GET    /me/research-ticket           10-minute ticket for the proof
                                          service (A12, 1.5); 404 means
                                          the lane is closed
-                                         and the decision (1.4 f)
     POST   /leases/next                  lease the best eligible slot
                                          (default; body: 5.3)
     POST   /leases/claim                 atomically confirm & lease a

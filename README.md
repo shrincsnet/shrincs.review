@@ -173,7 +173,7 @@ instructions.
 | | |
 |---|---|
 | Protocol version | 0.3.15 (2027-01-02) |
-| Protocol SHA-256 | `b1572a147ceef246a4ae7ba72d7e4fdaa6d1a978e157509fbef69de3fa4628e6` |
+| Protocol SHA-256 | `ffe1f04eecd3aaa4041e4ce125beb03675968b354a5c288c4773cf741a5c4f53` |
 | Signatures | The owner-authorized signing step publishes the SSH-signed tag and minisign files after this protocol PR is merged. Check `/join` and `/status` for their live availability; until then, verify SHA-256 only. |
 | minisign public key | `RWTmg4hI1YGU61INNVeTddrJw4xkY7NXezQqohluZhCKppkdgSXlOmbX` (key ID `EB9481D5488883E6`, in [`protocol/shrincs-protocol.pub`](protocol/shrincs-protocol.pub)) |
 | Retired minisign key | `RWSifhF37iTawYJBp2Wcf8ipSbwUiKul+DwO5xPLLpl3JZg1Fw3dEDee` (key ID `C1DA24EE77117EA2`, verifies 0.2.0; [`protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub`](protocol/retired/shrincs-protocol-C1DA24EE77117EA2.pub)). Full key history: [`protocol/signing-keys.json`](protocol/signing-keys.json). |
