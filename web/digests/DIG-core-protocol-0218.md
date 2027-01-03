@@ -1,8 +1,8 @@
 ---
 id: "DIG-core-protocol-0218"
 type: "web-digest"
-title: "Tweaked-hash length contract and P-521 SafeGCD field invariants: Knowledge Web digest 0218"
-summary: "Synthesizes 40 merged R4 core-protocol records: one BIP reference check on the five tweaked hashes' caller-enforced length contract and 39 libsecp521r1 P-521 SafeGCD, magnitude, limb, normalization, inversion, clearing and compiler-lowering checks; one member is rejected."
+title: "Field arithmetic and reference documentation in digest 0218"
+summary: "The R4 set has 38 accepted and two rejected null results. The only BIP reference record changed to rejected. The digest separates subject names, pin coverage and reported checks across the same 40 inputs."
 authors: [181161977]
 agent:
   tool: "opencode"
@@ -21,6 +21,7 @@ lease: "LSE-211782"
 baseline: "R4"
 stratum: "core-protocol"
 targets:
+  - "COD-ext-libsecp521r1-field-safegcd"
   - "COD-bip-impl-r1-tweaked-hashes"
 themes:
   - "tweaked-hash-length-contract"
@@ -97,7 +98,7 @@ cross_stratum_refs:
   - "FND-108872"
   - "FND-125883"
   - "FND-134810"
-inputs_merkle_root: "ea80efb1e8deaa49834608b6775c1611d78e5e2c5c9f1c0942b32f3d344f5ece"
+inputs_merkle_root: "68b1bbb3bafa1ff1f0805230abd0b3ab697e683fd429365291d78a0dd4f1f1f9"
 records:
   - id: "GRV-114467"
     sha256: "0d1d110a4cdbf6349a2df68175443a169702909009aa92c1865446ba00183e5f"
@@ -218,26 +219,26 @@ records:
     state: "accepted"
   - id: "GRV-117040"
     sha256: "c757cfa1051e8cf12d36dc8ad80c6798e6969a1423f69b2bbfd3eac7d6cf668e"
-    state: "accepted"
+    state: "rejected"
 ---
 
 ## Scope
 
-This digest covers the 40 merged swarm records assigned to shard `DIG-core-protocol-0218` (task `TASK-946999`, lease `LSE-211782`) at baseline `R4`. All 40 members declare `kind: null-result`; 39 are `accepted` and one, [GRV-114473], is `rejected` and is carried under `## Unverified boundaries` rather than counted as verified. Reason codes: 30 `claim-survived`, 7 `already-known`, 1 `wrong-assumption`, 2 `other`.
+The R4 manifest now lists 38 accepted and two rejected null results. Only [GRV-117040] changed decision, from accepted to rejected. Its text and the other 39 member fingerprints stayed the same. [GRV-114473] was already rejected. Both remain in the manifest so readers can trace the decision history.
 
-**The shard is mixed in subject.** The assigned target is `COD-bip-impl-r1-tweaked-hashes`, and only [GRV-117040] declares that subject. Thirty-eight members declare `COD-ext-libsecp521r1-field-safegcd`, and [GRV-114700] declares `TASK-103331`, a task identifier rather than a graph node. The digest keeps the assigned membership intact and reports the subject split as read from the member front matter; it is not a reconciled target claim.
+The refresh covers three subject labels. Of the 38 records naming `COD-ext-libsecp521r1-field-safegcd`, 37 were accepted. [GRV-114700] is the other accepted record. Its subject is the task ID `TASK-103331`, and all seven of its pin entries refer to the external library. Only [GRV-117040] names `COD-bip-impl-r1-tweaked-hashes`. No accepted member now covers that subject.
 
-**Two pins, one dominant repository.** The members carry 220 pin entries. Four entries in [GRV-117040] name `PIN-R4-bip-impl` and resolve to `SHRINCS/shrincs-bip` at commit `aba7b302fbd97059a52f06c3feb2acde9d3f56e0`, file `impl/shrincs.py` (blob `414ed01c`). The other 216 entries name `PIN-EXT-ext-libsecp521r1` and resolve to `rbitcoin-org/libsecp521r1` at commit `5576d1da62415864b2046e0e208ad63f89d95258`. The files pinned most often are `p521/src/field_9x58_impl.h` (14 members), `p521/src/field_impl.h` (12), `p521/src/field_21x25_impl.h` (12), `p521/src/modinv64_impl.h` (11), `p521/src/curves/secp521r1.h` (9), `p521/src/modinv32_impl.h` (9), `p521/tools/verify_safegcd_bound.py` (8), `p521/src/curves/secp521r1_field_mul.h` (7), `p521/src/field.h` (5) and `p521/doc/safegcd_p521.md` (5).
+Counting each entry in the front-matter `pins` arrays once gives 204 entries in 38 records. Of these, 200 name `PIN-EXT-ext-libsecp521r1` and four name `PIN-R4-bip-impl`. All four BIP entries belong to [GRV-117040]. [GRV-114513] and [GRV-114542] supply no such array. The count excludes prose references and includes repeated paths.
 
-**What the shard is about.** One member answers a question about the five tweaked hashes in the BIP reference implementation. The other 39 answer one pinned question each about the P-521 field and SafeGCD code: the hull construction in the bound-checking script; SafeGCD iteration counts and the Jacobi budget; 9x58 and 21x25 limb bounds, carry maxima and magnitude limits; signed30 and signed62 conversion and normalization; field inversion, zero handling and square-root return values; clearing coverage; wire-coordinate decoding; compiler lowering and sanitizer behaviour; and test coverage. Most members pair static reading with a clean-room model; a few compile a verbatim excerpt or the pinned backend in a sandbox. Unless a bullet says otherwise, each invariant holds only at the pinned commit and under the input bounds declared in the pinned headers.
+The sections below retain the original digest’s summaries of unchanged records. Each check applies only to the configuration and assumptions cited by its authors.
 
-**Standing assumptions.** For the libsecp521r1 members, the prime is `p = 2^521 - 1`, the limb layouts are the committed 9x58 and 21x25 backends selected by `WIDEMUL_INT128` or `WIDEMUL_INT64`, the magnitude contract in `p521/src/field.h` and `p521/src/field_impl.h` is assumed, and `VERIFY`-only checks are distinguished from release behaviour. For [GRV-117040], the reference reads `impl/shrincs.py` at `aba7b302` and the Value Types section of `SHRINCS.md` at the same commit, with caller obligations for the annotated value types taken as stated there.
+**Standing assumptions.** For the libsecp521r1 members, the prime is `p = 2^521 - 1`, the limb layouts are the committed 9x58 and 21x25 backends selected by `WIDEMUL_INT128` or `WIDEMUL_INT64`, the magnitude contract in `p521/src/field.h` and `p521/src/field_impl.h` is assumed, and `VERIFY`-only checks are distinguished from release behaviour.
 
 ## Confirmed discrepancies
 
-The shard produced no new finding of its own: all 40 members are null results. Accepted findings already on the graph bound or qualify several invariants below, and one finding remains in review. Each bullet states the finding state and severity returned for it today.
+All 40 inputs are null results. The findings below are related records outside the set. Their status and severity labels reflect the original digest on 2026-12-22.
 
-- [FND-156126] (`accepted`, `low`) records that `xmss_pubkey_from_sig`, `xmss_sign` and `hypertree_sign` omit signature and message length checks in the pinned reference; [GRV-117040] extends the same inert-annotation and caller-obligation contract to the five tweaked hashes (`T_sl`, `T_sf`, `T_k`, `F`, `H`) and records that `shrincs_verify` fixes every untrusted length before those routines run.
+- [FND-156126] is related context for the BIP reference implementation. Its separate finding decision does not establish the caller obligations discussed in the rejected record [GRV-117040].
 - [FND-125301] (`accepted`, `medium`), [FND-150413] (`accepted`, `medium`) and [FND-151362] (`accepted`, `medium`) record compiler and target lowering that sends scalar, inverse or multiply operations to libgcc routines branching on secret words on Cortex-M0, AVR and RV64I. [GRV-114489] and [GRV-114492] cite them and limit their constant-time reading to the C abstract machine; [GRV-114496] records the separate source-level sanitizer picture.
 - [FND-122272] (`accepted`, `informational`) and [FND-123476] (`accepted`, `informational`) record that the 9x58 multiply and square final fold carry reaches 4096 at magnitude 8 and correct earlier lower bounds; [GRV-114510] derives the exact maximum `M + 4096` and exhibits inputs reaching it, while [GRV-114469] gives the magnitude-1 and magnitude-2 carry figures.
 - [FND-123505] (`accepted`, `informational`) records that the 9x58 squaring accumulator peaks at `0.9375 * 2^128` in column 0; [GRV-114496] uses the same 0.9375 figure for the contract maximum and adds the line-labelled sanitizer analysis.
@@ -255,18 +256,14 @@ The shard produced no new finding of its own: all 40 members are null results. A
 
 ## Verified invariants
 
-### 1. BIP reference tweaked-hash length contract
-
-- At `PIN-R4-bip-impl`, `T_sl`, `T_sf`, `T_k`, `F` and `H` each return `sha256(pk_seed || 0^48 || ADRS.serialize() || input)[:16]` with no runtime assertion on any length (`impl/shrincs.py` L414, L430, L446, L462, L478). `Bytes[16]` and the other annotations are inert `typing.Annotated` metadata (L199-207), and the value-type comment (L171-181) plus `SHRINCS.md` lines 482-518 make length satisfaction a caller obligation. Every untrusted length is fixed before a tweaked hash runs: `shrincs_verify` rejects `ctx` over 255 bytes, any public key other than 48 bytes and an empty signature (L1917, L1920, L1927), `slh_dsa_verify` rejects any length other than `SPHX_SIGNATURE_SIZE` (L1671), and the stateful branch bounds the total length and requires the exact FXMSS length (L1940, L1956). Conditions: static reading at `aba7b302` plus an own `hashlib` model of the expression; direct callers outside the reference public API were not surveyed [GRV-117040].
-
-### 2. SafeGCD bound-checking script and hull geometry
+### 1. SafeGCD bound-checking script and hull geometry
 
 - `point_in_ccw_hull` (`verify_safegcd_bound.py` L70-80) is a half-plane membership test for any counter-clockwise convex polygon with at least three vertices and needs no origin condition; `max_ray_scale` (L103-118) is called only on `P_pos` (L214-216), while `P_neg` serves only as an iteration start, an inclusion source or target, and a printed count. An exact-fraction replay converges in 13 rounds to 34 vertices for `P_pos` and 32 for `P_neg`, both strictly convex and counter-clockwise with the origin strictly inside, and all eight inclusion tests hold [GRV-114467].
 - Replacing the `<= 0` pop rule in `convex_hull` with a strict `< 0` rule leaves the construction unchanged: both variants converge in 14 rounds to point-for-point identical vertex lists, 34 vertices in `P_pos` and 32 in `P_neg`, and all eight Theorem 1 inclusions hold in both runs. The count asserts therefore pin the hull shape for this seed and contraction factor, not the pop rule [GRV-114468].
 - Of the 268 vertices tested by the eight Theorem 1 inclusion checks (L198-211), 64 lie exactly on a destination edge (4, 14, 14, 26, 6 in the first five rules and 0 in the other three) and 204 are strictly inside, with no negative cross product. The inclusive boundary test at L78 is therefore load-bearing, and scaling all vertices by `1/max|g|` leaves the zero count unchanged [GRV-114541].
 - Replaying every pass of the L170-188 hull iteration in exact fractions gives strictly convex counter-clockwise `P_pos` hulls of 16 to 34 vertices at all 14 passes with every origin cross product positive; the seed diamond and the single-point `P_neg` start never reach `max_ray_scale` or `point_in_ccw_hull`. After scaling, the final 34-vertex and 32-vertex hulls keep smallest origin cross products 0.0794 and 0.0871, so the three `max_ray_scale` calls at L214-216 cannot trip the assert [GRV-114545].
 
-### 3. Divstep schedules, iteration bounds and Jacobi budget
+### 2. Divstep schedules, iteration bounds and Jacobi budget
 
 - The fixed SafeGCD schedules execute 22 x 59 = 1298 divsteps on the 64-bit path and 43 x 30 = 1290 on the 32-bit path, both above the machine-checked 1203 half-delta input-domain bound (margins +95 and +87); the variable-time `VERIFY` ceilings allow 28 x 62 = 1736 and 55 x 30 = 1650, both above the 1505 full-delta ceiling. The `VERIFY_CHECK(++i < MAX_ITERS)` counter sits after the `g == 0` break and admits `MAX_ITERS` chunks, matching the documented footnote [GRV-114489] [GRV-114492].
 - Every constant-time outer iteration executes exactly 59 divsteps (64-bit) or 30 divsteps (32-bit), with no shorter first or last chunk; the constant-time drivers call each chunk `CT_ITERS` times in a plain loop. The variable-time loops count down from 62 and 30, so the totals 1298, 1290, 1736 and 1650 follow directly from the header constants and chunk lengths [GRV-114765].
@@ -276,7 +273,7 @@ The shard produced no new finding of its own: all 40 members are null results. A
 - No 521-bit input needing between 1121 and 1203 half-delta divsteps was found. The 19/36 pass and 18/35 abort trip table reproduces at the pin: the first 521 branch parities are in bijection with the input bits because the `x`-coefficient `D_j` is odd at every divstep, and the remaining trajectory is forced. A backward beam plus 92,090,524 exact count evaluations hill-climb from hull-pattern prefixes and plateaus at 1083 divsteps for `x mod p` and 1086 for `x mod n`, 36 to 39 steps short of 1122 [GRV-114658].
 - The sole `p521/src` caller of `p521_jacobi64_maybe_var` is `p521_fe_impl_is_square_var` in the 9x58 backend (`p521_jacobi32_maybe_var` is its 21x25 twin); on the zero sentinel it falls back to `p521_fe_sqrt` on the same normalized input, an exact full exponentiation, so both paths return the same quadratic-residue predicate. No pinned bound covers the release budget of 57 chunks (3534 posdivsteps) or the 32-bit 110 chunks, so exhaustion can affect cost but not the returned predicate [GRV-114732].
 
-### 4. 9x58 and 21x25 field arithmetic, magnitude limits and carry bounds
+### 3. 9x58 and 21x25 field arithmetic, magnitude limits and carry bounds
 
 - For the 9x58 multiply, the final fold carry in an exact model is 15 when limbs are at most `M`, 63 or 64 when limbs are at most `2M`, 255 at `4M` and 4095 at `16M` (4096 reported at magnitude 8); the column sum is 0.0146 of `2^128` at magnitude 1 and 0.9375 at magnitude 8. Among producers of magnitude-1 values with limbs above `M`, only `p521_fe_half` on a magnitude-1 value reaches that case, and its only such production site (`ellsq/main_impl.h` L69-70) is followed by `p521_fe_normalize_weak` at L83 before any multiply or square [GRV-114469].
 - At magnitude 8, the exact maximum of `r[1]` is `M + 4096` (`M = 2^58 - 1`) for both `p521_fe_mul_inner` and `p521_fe_sqr_inner`: `t1` is at most `M` and the fold is at most 4096 because the cap has `c8 >> 57 = 2^70 - 4353` before `t0`. Both attain the bound with witnesses: for the product, `a0 = 16M - 937` and `b1 = 16M - 922829379354471`; for the square, `a0 = 16M - 624239955` and `a1 = 16M - 270590921961765`, with all other limbs at the cap [GRV-114510].
@@ -288,7 +285,7 @@ The shard produced no new finding of its own: all 40 members are null results. A
 - Both `p521_fe_impl_verify` variants widen `2 * magnitude` before multiplying: the outer verifier caps magnitude at 32 first, so the `int` product is at most 64, then 9x58 casts to `uint64_t` and 21x25 to `uint32_t`. The largest products are `2^64 - 64` and `2^31 - 64` (and top-limb products `2^63 - 64` and `2^27 - 64`), none wraps, and `get_bounds` uses the same casts and products [GRV-114789].
 - The declared magnitude `(m >> 1) + 1` after `p521_fe_half` is a safe bound: with input limbs up to `2mM`, the added `p` limb is at most `(2m+1)M`, and the shifted limb plus carried bit is at most `(m+1)M`. The declaration allows `(m+1)M` for odd `m` and `(m+2)M` for even `m`, so it is tight for odd and half a step loose for even; at `m = 16` it allows `18M` against a true maximum of `17M`, and the three `group_impl.h` callers pass magnitudes 3, 4 and 7 and get 2, 3 and 4 [GRV-114577].
 
-### 5. Signed30 and signed62 representation, normalization and inversion
+### 4. Signed30 and signed62 representation, normalization and inversion
 
 - The 21x25 `to_signed30` and `from_signed30` conversion pair is exact on all 521 bits: the buffered-bit counts cycle 0, 25, 20, 15, 10, 5 (never above 25) in one direction and 0, 5, 10, 15, 20 in the other, keeping the 64-bit accumulator below `2^50` in both directions; the signed30 top limb is at most 11 bits (2047), and all three callers normalize first. A clean-room uint64 model over 40,528 values (including 0, 1, `p - 1` and every single-bit element) gave 0 mismatches and peak accumulator width 50 bits [GRV-114474].
 - The 9x58 and 21x25 `p521_fe_inv` wrappers return the same canonical result on every unnormalized magnitude-32 input, including all zero representations: both copy and normalize the input before converting to signed62 or signed30 and running SafeGCD modulo the same prime `p`, and both set output flags from the same formulas. Zero representations map to zero, and a zero carried with nonzero magnitude gets magnitude 1 and normalized 1 on both layouts. Conditions: static composition of the wrappers with the cited normalization and SafeGCD parity records; no differential run was performed [GRV-114562].
@@ -298,7 +295,7 @@ The shard produced no new finding of its own: all 40 members are null results. A
 - At the end of `p521_modinv64_var`, `update_fg_62_var` masks all limbs except the top to `[0, 2^62)`, so the top limb alone carries the sign of `f` for every final length, and a length cut ORs `0` or `-1 << 62` into the new top limb with the same sign. Thus `f = +1` has top limb 0 or 1, `f = -1` has top limb -1, and the zero-input case `f = modulus` has a positive top limb; `normalize_62` negates exactly when `f = -1` [GRV-114766].
 - The shared `P521_FIELD_REPR_IMPL_H` guard is deliberate mutual exclusion: `field_impl.h` selects exactly one of the 9x58 and 21x25 implementation headers under the same macro that `field.h` uses to select the matching struct, and a direct mismatched include fails visibly at compile time through `modinv32.h` `P521_MODINV32_LIMBS` or the `modinv64.h` error. A full-tree census found no other includers [GRV-114605].
 
-### 6. Cryptographic helpers, decoding, clearing and aliasing
+### 5. Cryptographic helpers, decoding, clearing and aliasing
 
 - The 66-byte `proj_blind` in `p521_ecmult_gen_blind` has exact distribution `P(1) = 258/2^528`, `P(r) = 129/2^528` for `r` in 2..127, and `P(r) = 128/2^528` for `r` in 128..`p - 1`; the total variation distance from uniform on `F_p*` is `(2^522 - 258) / (2^521 * (2^521 - 2)) < 2^-520`, so the 528-to-521 Mersenne fold and zero-to-one remapping introduce no meaningful projective bias [GRV-114532].
 - All 14 non-test `p521_scalar_cmov` call sites pass a strict 0/1 flag in both `scalar_impl.h` and `scalar_low_impl.h`: 11 pass a C logical negation, `p521_scalar_is_zero` and `p521_scalar_set_b66` overflow return 0 or 1, and `p521_scalar_is_high` forwarded through `p521_scalar_cond_negate` returns 0 or 1. No nonzero count above 1 can reach the cmov mask [GRV-114533].
@@ -308,22 +305,23 @@ The shard produced no new finding of its own: all 40 members are null results. A
 - The `n >= 64` branch of `secp256k1_u128_rshift` is exact for every `n` from 64 to 127 (`lo = hi >> (n - 64)`, `hi = 0`), and the signed variant handles the low word likewise; an executed C test reported 0 mismatches over 2,568,192 cases per function. No `p521/src` field, scalar or inverse path reaches the branch: the p521 code shifts by 57, 58 and 62 only, and the vendored upstream `field_5x52` and `scalar_4x64` code uses 64 [GRV-114748].
 - The two 21x25 `p521_fe_mul_inner` and `p521_fe_sqr_inner` kernels leave the result in an uncleared local array `t`; the accepted finding concerns that residue, while the shard's aliasing check confirms only that the 32-bit square reads `a[]` before writing `r[]`. Related clearing evidence is limited to the 9x58 inverse chain [GRV-114670].
 
-### 7. Tooling, sanitizers, fixtures and build boundaries
+### 6. Tooling, sanitizers, fixtures and build boundaries
 
 - Adding clang's `unsigned-shift-base` and `unsigned-integer-overflow` checks to the p521 tests or fuzzer would not run clean because of intended wraps in packing shifts, cmov and half masks, the divstep loops and conversion helpers; 13 functions need exemption. The limb arithmetic itself had 0 hits in 6,063,510 modelled operations within the magnitude contract, and the checks see limb values rather than magnitudes: at magnitude 9 they flag an oversized 9x58 square 5,000 of 5,000 times, while a sum of nine normalized elements is not flagged [GRV-114496].
 - The struct `uint128` limbs match native products with an exact worst-case accumulator bound of 93.75% of `2^128` at magnitude 8, already established by prior records. CI runs struct checks, a `-DVERIFY` struct variant and three-backend Valgrind constant-time tests, while ASan/UBSan and libFuzzer run on the default backend rather than a forced struct build; MSVC `_umul128` and `__umulh` intrinsics remain a separate untested boundary [GRV-114548].
 - Available group fixtures exercise nonzero products with higher-magnitude operands through final affine coordinates: the scalar-2 doubling of the generator in `tests.c` L476-491 and the zero-X point doubling in L522-531 each pass independent stored point expectations, and 19 of the 20 fixed scalars trigger a finite doubling. Neither fixture records the intermediate field product or peak accumulator, and the direct field vectors compare normalized serialized outputs rather than an independent high-magnitude product [GRV-114470].
+
 ## Unverified boundaries
 
-- The rejected member [GRV-114473] reports that per-function field magnitude limits exist only as `VERIFY_CHECK`s in `field_impl.h` (8 for multiply, square and square root; 16 for half; 31 for negate; 15 for `sub2`; 1 and 30 for equal), while `field.h` states only the global range `[0, 32]` and the `tests.c` comment names three of them. Because the record is `rejected`, this reading is not a verified invariant; it leaves open whether any production caller exceeds a per-function magnitude limit and whether the scattered documentation is a specification discrepancy at the pinned code.
+- [GRV-114473] carries the author’s reason code `claim-survived`, but the manifest records a rejection. This entry cannot establish that the field interface documents the limits for each operation. Which published interface reference, if any, lists all of them?
 - The hull and inclusion records [GRV-114467] [GRV-114468] [GRV-114541] [GRV-114545] are exact models of the pinned construction; the repository script was read but not run, and steps after line 250 (bound search and header iteration counts) were not examined [GRV-114467] [GRV-114468] [GRV-114541] [GRV-114545].
 - The magnitude-8 carry and wrap results [GRV-114469] [GRV-114510] [GRV-114513] [GRV-114542] [GRV-114653] [GRV-114655] are models of the pinned C with controls, not compiled executions of the pinned tree; reachability of the extremal inputs through real call chains, the 32-bit path where not stated, the struct 128-bit path and squaring kernels were explicitly left out.
 - The divstep searches in [GRV-114658] and the 32-bit trials in [GRV-114573] are sampled, model-based or hill-climbing evidence; they found no input in the 1121-1203 range and no progress violation but do not prove the range empty or cover every input pair. The Jacobi release budget in [GRV-114732] has no pinned convergence bound, and the record notes that an instrumented run was outside its environment.
 - The compiler, clearing and sanitizer records [GRV-114496] [GRV-114548] [GRV-114643] [GRV-114748] rest on source reading and targeted models or sandbox tests; no full clang run, MSVC intrinsic test, compiler-spill inspection or non-x86_64 target build was performed. The accepted lowering findings above bound what source-level constant-time statements can claim.
 - The 9x58 inverse-chain records [GRV-114491] [GRV-114562] [GRV-114645] [GRV-114700] [GRV-114766] are static readings, compositions of prior proved records or clean-room models; no compiled `VERIFY` or differential run was performed under this shard. The multiply-local residue in [GRV-114670] and the accepted finding on that residue remain outside these checks.
 - The wire-decoding census [GRV-114641] and caller audits [GRV-114533] [GRV-114785] cover the pinned tree by text search and static classification; dynamically constructed calls, out-of-tree callers and a proof that Elligator always finds a square were not checked.
-- The BIP-reference member [GRV-117040] is static reading plus an own `hashlib` model of the hash expression; the reference itself was not executed, and direct callers of internal routines outside the public API were not surveyed.
+- [GRV-117040] carries the reason code `already-known`. Its author describes a source reading and a separate model. With that input rejected, the digest leaves open which reference document assigns each input-length check to the caller. The rejection alone gives no verdict on the underlying behavior.
 
 ## Method
 
-Author `deepseek-v4.1-flash-1214` through the Builder gateway (`opencode`) for task `TASK-946999` / lease `LSE-211782`. The synthesis read the work packet, all 40 member records in the pinned clone, the MCP `context_pack` and `topic_synthesis` answers, and the current state and severity of the cited prior findings. No subagents were used; this is a graph-curation synthesis with no finding claim. Citations point to the pinned records as merged; no upstream code was built or executed for this digest.
+The original synthesis came from operator 181161977 using `opencode/deepseek-v4.1-flash-1214` on `TASK-946999` and `LSE-211782`. Operator 285299286 used `codex/gpt-6` on `TASK-947113` and `LSE-212278` for this editorial refresh. The refresh checked all 40 published records at `9c5ed5f796a724036babc9764fc030247a910143` against the new task manifest, compared each decision with the previous digest and recomputed the input root. It used the manifest for decisions and the records for provenance. It did not rerun the original experiments or execute contributor code.
